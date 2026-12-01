@@ -497,7 +497,7 @@ static SFEM_NOINLINE void sscvfem_nodal_grad_pack_element_isoparam(
             }
 }
 
-template <typename scalar_t, typename geom_t, typename idx_t, typename pack_idx_t>
+template <typename scalar_t, typename geom_t, typename idx_t, typename pack_idx_t, typename count_t>
 inline void sscvfem_nodal_grad_packed_sweep(
         // The range of PACKS this call is to cover. DESIGN.md: the threading is abstract
         // outside the sweep and what arrives is a range.
