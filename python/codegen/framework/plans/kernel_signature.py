@@ -515,8 +515,8 @@ def packed_mesh_ghost_reduce_arguments(scalar="s_t"):
     return (
         KernelArgument("n_ghost_entries", "const ptrdiff_t n_ghost_entries", "ghost"),
         KernelArgument("n_ghost_reduce_rows", "const ptrdiff_t n_ghost_reduce_rows", "ghost"),
-        KernelArgument("ghost_reduce_ptr", "const ptrdiff_t *const RSTR ghost_reduce_ptr", "ghost"),
-        KernelArgument("ghost_reduce_idx", "const ptrdiff_t *const RSTR ghost_reduce_idx", "ghost"),
+        KernelArgument("ghost_reduce_ptr", "const count_t *const RSTR ghost_reduce_ptr", "ghost"),
+        KernelArgument("ghost_reduce_idx", "const count_t *const RSTR ghost_reduce_idx", "ghost"),
         KernelArgument("ghost_reduce_dest", "const idx_t *const RSTR ghost_reduce_dest", "ghost"),
         KernelArgument("ghost_buf", "%s *const RSTR ghost_buf" % scalar, "ghost"),
     )
