@@ -185,8 +185,8 @@ static SFEM_INLINE void cvfem_hex8_fill_pack_fields(const ptrdiff_t *const SFEM_
 template <int W, bool SCALED = false, typename scalar_t, typename idx_t>
 static SFEM_INLINE void cvfem_hex8_ghost_reduce_soa_range(const cvfem_range rows,
         const idx_t *const SFEM_RESTRICT     ghost_reduce_dest,
-        const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_ptr,
-        const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_idx,
+        const count_t *const SFEM_RESTRICT ghost_reduce_ptr,
+        const count_t *const SFEM_RESTRICT ghost_reduce_idx,
         const ptrdiff_t                      n_ghost_entries,
         const scalar_t *const SFEM_RESTRICT  ghost_buf,
         const scalar_t *const SFEM_RESTRICT  scale,
@@ -228,8 +228,8 @@ static SFEM_INLINE void cvfem_hex8_ghost_reduce_soa_range(const cvfem_range rows
 template <typename scalar_t, typename idx_t>
 static SFEM_INLINE void cvfem_hex8_ghost_reduce_wide_range(const cvfem_range rows,
         const idx_t *const SFEM_RESTRICT     ghost_reduce_dest,
-        const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_ptr,
-        const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_idx,
+        const count_t *const SFEM_RESTRICT ghost_reduce_ptr,
+        const count_t *const SFEM_RESTRICT ghost_reduce_idx,
         const ptrdiff_t                      n_ghost_entries,
         const scalar_t *const SFEM_RESTRICT buf,
         const int                           width,
@@ -263,8 +263,8 @@ static SFEM_INLINE void cvfem_hex8_ghost_reduce_wide_range(const cvfem_range row
 template <typename scalar_t, typename idx_t>
 static SFEM_INLINE void cvfem_hex8_ghost_reduce_interleaved_range(const cvfem_range rows,
         const idx_t *const SFEM_RESTRICT     ghost_reduce_dest,
-        const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_ptr,
-        const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_idx,
+        const count_t *const SFEM_RESTRICT ghost_reduce_ptr,
+        const count_t *const SFEM_RESTRICT ghost_reduce_idx,
         const ptrdiff_t                      n_ghost_entries,
         const scalar_t *const SFEM_RESTRICT  ghost_buf,
         scalar_t *const SFEM_RESTRICT jv) {

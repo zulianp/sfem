@@ -72,8 +72,8 @@ struct PackedLayout {
     // is the same information grouped by destination instead of by pack.
     ptrdiff_t n_ghost_entries = 0;
     ptrdiff_t n_ghost_reduce_rows = 0;
-    std::vector<ptrdiff_t> ghost_reduce_ptr;
-    std::vector<ptrdiff_t> ghost_reduce_idx;
+    std::vector<count_t> ghost_reduce_ptr;
+    std::vector<count_t> ghost_reduce_idx;
     std::vector<idx_t> ghost_reduce_dest;
 };
 
@@ -194,7 +194,7 @@ static PackedLayout build_packed_layout(const std::vector<std::vector<idx_t>> &e
             ++j;
         }
         p.ghost_reduce_dest.push_back(dest);
-        p.ghost_reduce_ptr.push_back((ptrdiff_t)p.ghost_reduce_idx.size());
+        p.ghost_reduce_ptr.push_back((count_t)p.ghost_reduce_idx.size());
         i = j;
     }
     p.n_ghost_reduce_rows = (ptrdiff_t)p.ghost_reduce_dest.size();

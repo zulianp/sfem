@@ -61,8 +61,8 @@ struct cvfem_cuda_ctx {
     ptrdiff_t *n_shared{nullptr};           // [n_packs]
     ptrdiff_t *ghost_ptr{nullptr};          // [n_packs + 1]
     int32_t   *ghost_idx{nullptr};          // [n_ghost_entries]
-    ptrdiff_t *ghost_reduce_ptr{nullptr};
-    ptrdiff_t *ghost_reduce_idx{nullptr};
+    count_t *ghost_reduce_ptr{nullptr};
+    count_t *ghost_reduce_idx{nullptr};
     int32_t   *ghost_reduce_dest{nullptr};
 
     double *adj{nullptr};                   // [9 * nelements], c * nelements + e
@@ -511,8 +511,8 @@ extern "C" int cvfem_cuda_create(cvfem_cuda_ctx **out_ctx,
                                  const uint16_t *elems_flat,
                                  const ptrdiff_t *owned_nodes_ptr, const ptrdiff_t *n_shared,
                                  const ptrdiff_t *ghost_ptr, const int32_t *ghost_idx,
-                                 const ptrdiff_t *ghost_reduce_ptr,
-                                 const ptrdiff_t *ghost_reduce_idx,
+                                 const count_t *ghost_reduce_ptr,
+                                 const count_t *ghost_reduce_idx,
                                  const int32_t *ghost_reduce_dest,
                                  const double *adj_flat, const double *det) {
     // Box domains with closed faces only, and the refusal is here because nothing else

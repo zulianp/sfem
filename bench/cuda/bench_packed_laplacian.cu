@@ -22,8 +22,8 @@ namespace {
         const ptrdiff_t   *n_shared;
         const ptrdiff_t   *ghost_ptr;
         const idx_t       *ghost_idx;
-        const ptrdiff_t   *ghost_reduce_ptr;
-        const ptrdiff_t   *ghost_reduce_idx;
+        const count_t   *ghost_reduce_ptr;
+        const count_t   *ghost_reduce_idx;
         const idx_t       *ghost_reduce_dest;
         const jacobian_t  *fff;
         const real_t      *x;
@@ -316,8 +316,8 @@ namespace {
 
     template <typename T>
     __global__ void packed_laplacian_two_pass_reduce_kernel(const ptrdiff_t                      n_rows,
-                                                            const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_ptr,
-                                                            const ptrdiff_t *const SFEM_RESTRICT ghost_reduce_idx,
+                                                            const count_t *const SFEM_RESTRICT ghost_reduce_ptr,
+                                                            const count_t *const SFEM_RESTRICT ghost_reduce_idx,
                                                             const idx_t *const SFEM_RESTRICT     ghost_reduce_dest,
                                                             const T *const SFEM_RESTRICT         ghost_buf,
                                                             T *const SFEM_RESTRICT               values) {
@@ -600,8 +600,8 @@ extern "C" int bench_packed_laplacian_launch_two_pass(const int                e
                                                       const ptrdiff_t *const   owned_nodes_ptr,
                                                       const ptrdiff_t *const   ghost_ptr,
                                                       const idx_t *const       ghost_idx,
-                                                      const ptrdiff_t *const   ghost_reduce_ptr,
-                                                      const ptrdiff_t *const   ghost_reduce_idx,
+                                                      const count_t *const   ghost_reduce_ptr,
+                                                      const count_t *const   ghost_reduce_idx,
                                                       const idx_t *const       ghost_reduce_dest,
                                                       const jacobian_t *const  fff,
                                                       const real_t *const      x,

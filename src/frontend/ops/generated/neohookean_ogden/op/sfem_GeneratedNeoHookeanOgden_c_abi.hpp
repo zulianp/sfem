@@ -401,8 +401,8 @@ extern "C" int neohookean_ogden_apply_packed_two_pass_3d_a_msoa(
         const idx_t *const RSTR ghost_idx,
         const ptrdiff_t n_ghost_entries,
         const ptrdiff_t n_ghost_reduce_rows,
-        const ptrdiff_t *const RSTR ghost_reduce_ptr,
-        const ptrdiff_t *const RSTR ghost_reduce_idx,
+        const count_t *const RSTR ghost_reduce_ptr,
+        const count_t *const RSTR ghost_reduce_idx,
         const idx_t *const RSTR ghost_reduce_dest,
         void *const RSTR ghost_buf,
         const geom_t *const RSTR g_adj0,
@@ -446,8 +446,8 @@ extern "C" int neohookean_ogden_apply_packed_two_pass_3d_a_msoa_team(
         const idx_t *const RSTR ghost_idx,
         const ptrdiff_t n_ghost_entries,
         const ptrdiff_t n_ghost_reduce_rows,
-        const ptrdiff_t *const RSTR ghost_reduce_ptr,
-        const ptrdiff_t *const RSTR ghost_reduce_idx,
+        const count_t *const RSTR ghost_reduce_ptr,
+        const count_t *const RSTR ghost_reduce_idx,
         const idx_t *const RSTR ghost_reduce_dest,
         void *const RSTR ghost_buf,
         const geom_t *const RSTR g_adj0,
@@ -491,8 +491,8 @@ extern "C" int neohookean_ogden_apply_packed_two_pass_3d_i_msoa(
         const idx_t *const RSTR ghost_idx,
         const ptrdiff_t n_ghost_entries,
         const ptrdiff_t n_ghost_reduce_rows,
-        const ptrdiff_t *const RSTR ghost_reduce_ptr,
-        const ptrdiff_t *const RSTR ghost_reduce_idx,
+        const count_t *const RSTR ghost_reduce_ptr,
+        const count_t *const RSTR ghost_reduce_idx,
         const idx_t *const RSTR ghost_reduce_dest,
         void *const RSTR ghost_buf,
         const geom_t *const *const RSTR points,
@@ -527,8 +527,8 @@ extern "C" int neohookean_ogden_apply_packed_two_pass_3d_i_msoa_team(
         const idx_t *const RSTR ghost_idx,
         const ptrdiff_t n_ghost_entries,
         const ptrdiff_t n_ghost_reduce_rows,
-        const ptrdiff_t *const RSTR ghost_reduce_ptr,
-        const ptrdiff_t *const RSTR ghost_reduce_idx,
+        const count_t *const RSTR ghost_reduce_ptr,
+        const count_t *const RSTR ghost_reduce_idx,
         const idx_t *const RSTR ghost_reduce_dest,
         void *const RSTR ghost_buf,
         const geom_t *const *const RSTR points,
@@ -715,8 +715,8 @@ extern "C" int neohookean_ogden_gradient_packed_two_pass_3d_a_msoa(
         const idx_t *const RSTR ghost_idx,
         const ptrdiff_t n_ghost_entries,
         const ptrdiff_t n_ghost_reduce_rows,
-        const ptrdiff_t *const RSTR ghost_reduce_ptr,
-        const ptrdiff_t *const RSTR ghost_reduce_idx,
+        const count_t *const RSTR ghost_reduce_ptr,
+        const count_t *const RSTR ghost_reduce_idx,
         const idx_t *const RSTR ghost_reduce_dest,
         void *const RSTR ghost_buf,
         const geom_t *const RSTR g_adj0,
@@ -756,8 +756,8 @@ extern "C" int neohookean_ogden_gradient_packed_two_pass_3d_i_msoa(
         const idx_t *const RSTR ghost_idx,
         const ptrdiff_t n_ghost_entries,
         const ptrdiff_t n_ghost_reduce_rows,
-        const ptrdiff_t *const RSTR ghost_reduce_ptr,
-        const ptrdiff_t *const RSTR ghost_reduce_idx,
+        const count_t *const RSTR ghost_reduce_ptr,
+        const count_t *const RSTR ghost_reduce_idx,
         const idx_t *const RSTR ghost_reduce_dest,
         void *const RSTR ghost_buf,
         const geom_t *const *const RSTR points,
@@ -792,7 +792,9 @@ extern "C" int neohookean_ogden_hessian_bsr_2d_a_msoa(
         const void *const RSTR uy,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
-        void *const RSTR values
+        void *const RSTR values,
+        const count_t *const RSTR n2e_ptr,
+        const element_idx_t *const RSTR n2e_idx
 );
 
 extern "C" int neohookean_ogden_hessian_bsr_2d_i_msoa(
@@ -810,7 +812,9 @@ extern "C" int neohookean_ogden_hessian_bsr_2d_i_msoa(
         const void *const RSTR uy,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
-        void *const RSTR values
+        void *const RSTR values,
+        const count_t *const RSTR n2e_ptr,
+        const element_idx_t *const RSTR n2e_idx
 );
 
 extern "C" int neohookean_ogden_hessian_bsr_3d_a_msoa(
@@ -838,7 +842,9 @@ extern "C" int neohookean_ogden_hessian_bsr_3d_a_msoa(
         const void *const RSTR uz,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
-        void *const RSTR values
+        void *const RSTR values,
+        const count_t *const RSTR n2e_ptr,
+        const element_idx_t *const RSTR n2e_idx
 );
 
 extern "C" int neohookean_ogden_hessian_bsr_3d_i_msoa(
@@ -857,7 +863,9 @@ extern "C" int neohookean_ogden_hessian_bsr_3d_i_msoa(
         const void *const RSTR uz,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
-        void *const RSTR values
+        void *const RSTR values,
+        const count_t *const RSTR n2e_ptr,
+        const element_idx_t *const RSTR n2e_idx
 );
 
 extern "C" void neohookean_ogden_hex27_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements);

@@ -202,8 +202,8 @@ struct PackedLaplacianApply {
                               const ptrdiff_t *const SFEM_RESTRICT  ghost_ptr,
                               const idx_t *const SFEM_RESTRICT      ghost_idx,
                               const ptrdiff_t                       n_ghost_reduce_rows,
-                              const ptrdiff_t *const SFEM_RESTRICT  ghost_reduce_ptr,
-                              const ptrdiff_t *const SFEM_RESTRICT  ghost_reduce_idx,
+                              const count_t *const SFEM_RESTRICT  ghost_reduce_ptr,
+                              const count_t *const SFEM_RESTRICT  ghost_reduce_idx,
                               const idx_t *const SFEM_RESTRICT      ghost_reduce_dest,
                               real_t *const SFEM_RESTRICT           ghost_buf,
                               const real_t *const SFEM_RESTRICT     u,
@@ -649,8 +649,8 @@ static int packed_laplacian_apply_two_pass(smesh::ElemType                      
                                            const ptrdiff_t *const SFEM_RESTRICT  ghost_ptr,
                                            const idx_t *const SFEM_RESTRICT      ghost_idx,
                                            const ptrdiff_t                       n_ghost_reduce_rows,
-                                           const ptrdiff_t *const SFEM_RESTRICT  ghost_reduce_ptr,
-                                           const ptrdiff_t *const SFEM_RESTRICT  ghost_reduce_idx,
+                                           const count_t *const SFEM_RESTRICT  ghost_reduce_ptr,
+                                           const count_t *const SFEM_RESTRICT  ghost_reduce_idx,
                                            const idx_t *const SFEM_RESTRICT      ghost_reduce_dest,
                                            real_t *const SFEM_RESTRICT           ghost_buf,
                                            const real_t *const SFEM_RESTRICT     u,
@@ -746,8 +746,8 @@ namespace sfem {
             const ptrdiff_t        *ghost_ptr{nullptr};
             const idx_t            *ghost_idx{nullptr};
             ptrdiff_t               n_ghost_reduce_rows{0};
-            const ptrdiff_t        *ghost_reduce_ptr{nullptr};
-            const ptrdiff_t        *ghost_reduce_idx{nullptr};
+            const count_t        *ghost_reduce_ptr{nullptr};
+            const count_t        *ghost_reduce_idx{nullptr};
             const idx_t            *ghost_reduce_dest{nullptr};
             real_t                 *ghost_buf{nullptr};
             PackedLaplacianScratch *scratch{nullptr};

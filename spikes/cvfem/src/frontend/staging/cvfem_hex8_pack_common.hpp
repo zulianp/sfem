@@ -50,8 +50,8 @@ struct PackedData {
     const smesh::idx_t                            *ghost_idx{nullptr};
     ptrdiff_t                                      n_ghost_entries{0};
     ptrdiff_t                                      n_ghost_reduce_rows{0};
-    const ptrdiff_t                               *ghost_reduce_ptr{nullptr};
-    const ptrdiff_t                               *ghost_reduce_idx{nullptr};
+    const count_t                               *ghost_reduce_ptr{nullptr};
+    const count_t                               *ghost_reduce_idx{nullptr};
     const smesh::idx_t                            *ghost_reduce_dest{nullptr};
     std::vector<scalar_t>                          ghost_buf;
     ptrdiff_t                                      mean_nodes_per_pack{0};
