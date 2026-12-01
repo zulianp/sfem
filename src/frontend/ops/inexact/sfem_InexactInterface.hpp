@@ -59,8 +59,8 @@ namespace sfem {
             const ptrdiff_t          *ghost_ptr{nullptr};
             const idx_t              *ghost_idx{nullptr};
             ptrdiff_t                 n_ghost_reduce_rows{0};
-            const ptrdiff_t          *ghost_reduce_ptr{nullptr};
-            const ptrdiff_t          *ghost_reduce_idx{nullptr};
+            const count_t          *ghost_reduce_ptr{nullptr};
+            const count_t          *ghost_reduce_idx{nullptr};
             const idx_t              *ghost_reduce_dest{nullptr};
             real_t                   *ghost_buf{nullptr};  // 3 * n_ghost_entries
             ptrdiff_t                 n_nodes{0};          // the mesh's, which the outputs span

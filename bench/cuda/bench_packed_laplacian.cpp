@@ -61,8 +61,8 @@ namespace {
         smesh::SharedBuffer<ptrdiff_t>    n_shared;
         smesh::SharedBuffer<ptrdiff_t>    ghost_ptr;
         smesh::SharedBuffer<idx_t>        ghost_idx;
-        smesh::SharedBuffer<ptrdiff_t>    ghost_reduce_ptr;
-        smesh::SharedBuffer<ptrdiff_t>    ghost_reduce_idx;
+        smesh::SharedBuffer<count_t>    ghost_reduce_ptr;
+        smesh::SharedBuffer<count_t>    ghost_reduce_idx;
         smesh::SharedBuffer<idx_t>        ghost_reduce_dest;
         smesh::SharedBuffer<jacobian_t>   fff;
         smesh::SharedBuffer<real_t>       x;

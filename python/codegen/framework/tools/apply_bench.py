@@ -248,8 +248,8 @@ struct Packed {
     std::vector<idx_t> ghost_idx;
     // Two-pass ghost reduction, grouping ghost slots by destination node.
     ptrdiff_t n_ghost_entries = 0, n_ghost_reduce_rows = 0;
-    std::vector<ptrdiff_t> ghost_reduce_ptr;
-    std::vector<ptrdiff_t> ghost_reduce_idx;
+    std::vector<count_t> ghost_reduce_ptr;
+    std::vector<count_t> ghost_reduce_idx;
     std::vector<idx_t> ghost_reduce_dest;
     std::vector<double> ghost_buf;
 };
@@ -330,7 +330,7 @@ static Packed build_packed(const Mesh &m, int n, int layers_per_pack) {
             ++j;
         }
         p.ghost_reduce_dest.push_back(dest);
-        p.ghost_reduce_ptr.push_back((ptrdiff_t)p.ghost_reduce_idx.size());
+        p.ghost_reduce_ptr.push_back((count_t)p.ghost_reduce_idx.size());
         i = j;
     }
     p.n_ghost_reduce_rows = (ptrdiff_t)p.ghost_reduce_dest.size();

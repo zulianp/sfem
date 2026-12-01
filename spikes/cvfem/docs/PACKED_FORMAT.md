@@ -169,10 +169,10 @@ Two items in the packed total are avoidable, and together they are most of the d
 - `node_map`, 1.00 B/dof, is the permutation between packed and unpacked numbering. The apply
   never reads it, and neither does a solver whose fields live in packed numbering throughout.
   Excluding it gives 72%.
-- `ghost_reduce_ptr` and `ghost_reduce_idx` are `ptrdiff_t` while indexing fewer than a million
-  entries — eight bytes per index with three orders of magnitude to spare. Narrowing them to a
-  32-bit count saves a further 0.58 B/dof and gives **65%**, or **58%** at 4096 elements per
-  pack, where there are proportionally fewer ghosts.
+- `ghost_reduce_ptr` and `ghost_reduce_idx` were `ptrdiff_t` while indexing fewer than a million
+  entries. They are now `count_t` (32-bit by default), which saves 0.58 B/dof and gives **65%**,
+  or **58%** at 4096 elements per pack, where there are proportionally fewer ghosts. The build
+  aborts if the ghost entries exceed `count_t`; configure `SFEM_COUNT_TYPE=int64` for such meshes.
 
 The narrowing has **not** been done. Both arrays are public smesh API consumed by several
 hundred generated operator files across the codegen framework as well as the CUDA paths, so
@@ -230,8 +230,8 @@ Then per block, in a subdirectory named after the block:
 | `n_shared.<ptrdiff_t>` | `ptrdiff_t` |
 | `ghost_ptr.<ptrdiff_t>` | `ptrdiff_t` |
 | `ghost_idx.<idx_t>` | `idx_t` |
-| `ghost_reduce_ptr.<ptrdiff_t>` | `ptrdiff_t`, optional |
-| `ghost_reduce_idx.<ptrdiff_t>` | `ptrdiff_t`, optional |
+| `ghost_reduce_ptr.<count_t>` | `count_t`, optional |
+| `ghost_reduce_idx.<count_t>` | `count_t`, optional |
 | `ghost_reduce_dest.<idx_t>` | `idx_t`, optional |
 
 The `ghost_reduce_*` triple is written only when it was built.
