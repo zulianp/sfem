@@ -145,7 +145,9 @@ namespace sfem {
                 flips_             = flip ? flips_ + 1 : 0;
                 previous_          = torque_;
                 measured_ = true;
-                if (flips_ == 8) {
+                // The torque is every rank's sum, and so are its flips: rank 0 alone says so.
+                const bool speaks = f_->space()->mesh()->comm()->rank() == 0;
+                if (flips_ == 8 && speaks) {
                     fprintf(stderr,
                             "TorqueProbe: the torque has changed sign on %d consecutive steps up to t = %g. That is the\n"
                             "  2 dt saw-tooth of a non-dissipative time integrator, not a response of the material:\n"
@@ -155,10 +157,12 @@ namespace sfem {
                             (double)record.t);
                 }
                 if (flips_ >= 32) {
-                    fprintf(stderr,
-                            "TorqueProbe: abandoning at t = %g: the torque has alternated for %d consecutive steps\n",
-                            (double)record.t,
-                            flips_);
+                    if (speaks) {
+                        fprintf(stderr,
+                                "TorqueProbe: abandoning at t = %g: the torque has alternated for %d consecutive steps\n",
+                                (double)record.t,
+                                flips_);
+                    }
                     return SFEM_FAILURE;
                 }
                 return SFEM_SUCCESS;

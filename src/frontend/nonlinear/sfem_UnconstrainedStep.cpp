@@ -6,6 +6,7 @@
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_OwnedReductions.hpp"
+#include "sfem_ParallelOperator.hpp"
 #include "sfem_SELLTangent.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_bcgs.hpp"
@@ -24,15 +25,27 @@ namespace sfem {
     namespace {
         /// The operator the Krylov method applies, with the exact tangent applied beside it: the
         /// encoding's error in the energy on each vector the method applies it to, |x'(K~ - K)x| / x'Kx.
-        class ErrorProbe final : public Operator<real_t> {
+        /// Distributed, it is the encoded operator's ParallelOperator (its ranks and allocation), so
+        /// the Krylov method's sums span the ranks as without it, and its own dots are over every
+        /// rank's owned rows.
+        class ErrorProbe final : public ParallelOperator<real_t> {
         public:
             ErrorProbe(const std::shared_ptr<Operator<real_t>> &exact,
                        const std::shared_ptr<BLAS<real_t>>     &blas,
                        const ptrdiff_t                          n,
-                       const ExecutionSpace                     es)
-                : exact_(exact), blas_(blas), n_(n), w_(create_buffer<real_t>(n, es)), z_(create_buffer<real_t>(n, es)) {}
+                       const ExecutionSpace                     es,
+                       const OwnedReductions                   &reductions)
+                : exact_(exact),
+                  blas_(blas),
+                  n_(n),
+                  w_(create_buffer<real_t>(n, es)),
+                  z_(create_buffer<real_t>(n, es)),
+                  reductions_(reductions) {}
 
-            void set_encoded(const std::shared_ptr<Operator<real_t>> &encoded) { encoded_ = encoded; }
+            void set_encoded(const std::shared_ptr<Operator<real_t>> &encoded) {
+                encoded_  = encoded;
+                parallel_ = std::dynamic_pointer_cast<ParallelOperator<real_t>>(encoded);
+            }
             void reset() {
                 max_ratio_ = 0;
                 count_     = 0;
@@ -45,10 +58,18 @@ namespace sfem {
                 blas_->zeros(n_, z_->data());
                 encoded_->apply(x, w_->data());
                 exact_->apply(x, z_->data());
-                const real_t xKx = blas_->dot(n_, x, z_->data());
-                const real_t xDx = blas_->dot(n_, x, w_->data()) - xKx;
+                // x'Kx and x'K~x over the owned rows, summed over the ranks in one message.
+                const ptrdiff_t n_owned = reductions_.n_owned();
+                real_t          dots[2] = {blas_->dot(n_owned, x, z_->data()), blas_->dot(n_owned, x, w_->data())};
+                if (reductions_.comm()->size() > 1) reductions_.comm()->sum(dots, 2, smesh::TypeToEnum<real_t>::value());
+                const real_t xKx = dots[0];
+                const real_t xDx = dots[1] - xKx;
                 return xKx > 0 ? std::abs(xDx) / xKx : real_t(-1);
             }
+
+            std::shared_ptr<Communicator> comm() const override { return parallel_ ? parallel_->comm() : reductions_.comm(); }
+            std::ptrdiff_t row_allocation_size() const override { return parallel_ ? parallel_->row_allocation_size() : rows(); }
+            std::ptrdiff_t col_allocation_size() const override { return parallel_ ? parallel_->col_allocation_size() : cols(); }
 
             int apply(const real_t *const x, real_t *const y) override {
                 const real_t r = ratio(x);
@@ -69,13 +90,15 @@ namespace sfem {
             int                                      count() const { return count_; }
 
         private:
-            std::shared_ptr<Operator<real_t>> encoded_;
-            std::shared_ptr<Operator<real_t>> exact_;
+            std::shared_ptr<Operator<real_t>>         encoded_;
+            std::shared_ptr<ParallelOperator<real_t>> parallel_;
+            std::shared_ptr<Operator<real_t>>         exact_;
             std::shared_ptr<BLAS<real_t>>     blas_;
             ptrdiff_t                         n_;
             SharedBuffer<real_t>              w_, z_;
             real_t                            max_ratio_{0};
             int                               count_{0};
+            const OwnedReductions            &reductions_;  // the step's, which outlives its probe
         };
     }  // namespace
 
@@ -116,13 +139,15 @@ namespace sfem {
             blas->zeros(ndofs, e->data());
             K->apply(dx, e->data());
             blas->axpby(ndofs, 1, rhs->data(), -1, e->data());
-            const real_t res = blas->norm2(ndofs, e->data());
+            // Over every rank's owned rows; rank 0 reports.
+            const real_t res = reductions->norm2(e->data());
             blas->zeros(ndofs, w->data());
             f->copy_constrained_dofs(rhs->data(), w->data());
             blas->zeros(ndofs, e->data());
             K->apply(w->data(), e->data());
             blas->axpby(ndofs, 1, rhs->data(), -1, e->data());
-            const real_t res0 = blas->norm2(ndofs, e->data());
+            const real_t res0 = reductions->norm2(e->data());
+            if (reductions->comm()->rank() != 0) return;
             printf("error_probe: iterations %d directions %d max_ratio %.6e step_ratio %.6e exact_forcing %.6e\n",
                    iterations,
                    probe->count(),
@@ -318,7 +343,7 @@ namespace sfem {
                 // Reads the iterate in impl.state, as the formats that read one do.
                 auto exact = create_linear_operator(op_type::MATRIX_FREE, impl.f, impl.state, impl.es);
                 if (!exact) return SFEM_FAILURE;
-                impl.probe   = std::make_shared<ErrorProbe>(exact, impl.blas, impl.ndofs, impl.es);
+                impl.probe   = std::make_shared<ErrorProbe>(exact, impl.blas, impl.ndofs, impl.es, *impl.reductions);
                 impl.probe_w = create_buffer<real_t>(impl.ndofs, impl.es);
                 impl.probe_e = create_buffer<real_t>(impl.ndofs, impl.es);
             }
