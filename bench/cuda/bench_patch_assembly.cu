@@ -402,9 +402,9 @@ int run_patch_bench(const PatchBenchInput &in) {
     d.ne = in.nelements;
     d.n  = in.nnodes;
     d.h_rowptr.assign(in.rowptr, in.rowptr + in.nnodes + 1);
-    // A blocking stream: the synchronous copies and memsets below (legacy default stream) stay
-    // ordered with it.
-    CHECK(cudaStreamCreate(&d.stream));
+    // The calling thread's default stream: SFEM builds with --default-stream per-thread, so the
+    // plain cudaMemcpy/cudaMemset calls below run on it too and stay ordered with the launches.
+    d.stream = cudaStreamPerThread;
     std::vector<idx_t *> eptr(NS);
     for (int s = 0; s < NS; ++s) eptr[s] = to_device(in.elements[s], d.ne);
     d.elements = to_device(eptr.data(), NS);
@@ -478,6 +478,5 @@ int run_patch_bench(const PatchBenchInput &in) {
             CHECK(cudaMemset(g_formed, 0, sizeof(unsigned long long)));
         }
     }
-    CHECK(cudaStreamDestroy(d.stream));
     return EXIT_SUCCESS;
 }
