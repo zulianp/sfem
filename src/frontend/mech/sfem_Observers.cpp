@@ -883,12 +883,15 @@ namespace sfem {
                            record.report.reference > 0 ? (double)(record.report.final_measure / record.report.reference) : 0.0);
             }
             // Every rank samples (a probe may reduce over the ranks); the one with the file writes.
+            // A probe that fails does not stop the later ones, whose sums the other ranks take.
             std::vector<real_t> sampled;
+            bool                failed = false;
             for (auto &p : probes) {
                 values.assign(p->columns().size(), 0);
-                if (p->sample(record, values.data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+                failed |= p->sample(record, values.data()) != SFEM_SUCCESS;
                 sampled.insert(sampled.end(), values.begin(), values.end());
             }
+            if (failed) return SFEM_FAILURE;
             if (!csv) return SFEM_SUCCESS;
 
             fprintf(csv,
@@ -951,10 +954,10 @@ namespace sfem {
     }
 
     int StepHistory::converged(const StepRecord &record) {
-        for (auto &p : impl_->probes) {
-            if (p->converged(record) != SFEM_SUCCESS) return SFEM_FAILURE;
-        }
-        return SFEM_SUCCESS;
+        // Every probe, whatever another returned: a probe may reduce over the ranks.
+        bool failed = false;
+        for (auto &p : impl_->probes) failed |= p->converged(record) != SFEM_SUCCESS;
+        return failed ? SFEM_FAILURE : SFEM_SUCCESS;
     }
 
     int StepHistory::committed(const StepRecord &record) { return impl_->row(record, to_string(record.report.status)); }
