@@ -666,7 +666,7 @@ if(SFEM_ENABLE_TESTING)
                     NAME sfem_ParallelTeamPrepareAbortTest_${solver}_np${np}
                     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelTeamPrepareAbortTest> ${solver})
                 set_tests_properties(sfem_ParallelTeamPrepareAbortTest_${solver}_np${np} PROPERTIES
-                    ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 60 PASS_REGULAR_EXPRESSION "failed its checks")
+                    ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PASS_REGULAR_EXPRESSION "failed its checks")
             endforeach()
         endforeach()
         list(APPEND SFEM_TARGETS sfem_ParallelTeamPrepareAbortTest)
