@@ -5,6 +5,7 @@
 #include "sfem_DIA.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
+#include "sfem_OwnedReductions.hpp"
 #include "sfem_SELLTangent.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_bcgs.hpp"
@@ -85,6 +86,8 @@ namespace sfem {
         LinearSolverOptions           options;
         std::shared_ptr<BLAS<real_t>> blas;
         ptrdiff_t                     ndofs{0};
+        // The residual's measure over the owned rows of every rank: Newton's decisions read it.
+        std::unique_ptr<OwnedReductions> reductions;
 
         std::shared_ptr<BSRTangent>                       tangent;  // format BSR
         std::shared_ptr<SELLTangent>                      sell;     // format SELL on a vector problem
@@ -153,7 +156,8 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
 
-            solver->set_n_dofs(ndofs);
+            // The operator's rows: distributed, the owned ones (the solver's sums span the ranks).
+            solver->set_n_dofs(applied->rows());
             solver->set_max_it(options.max_it);
             if (jacobi) {
                 solver->set_preconditioner_op(jacobi);
@@ -175,6 +179,7 @@ namespace sfem {
         impl.options                            = options;
         impl.blas                               = blas<real_t>(es);
         impl.ndofs                              = f->space()->n_dofs();
+        impl.reductions                         = std::make_unique<OwnedReductions>(f->space(), es);
         impl.state                              = create_buffer<real_t>(impl.ndofs, es);
         impl.rhs                                = create_buffer<real_t>(impl.ndofs, es);
 
@@ -237,7 +242,7 @@ namespace sfem {
 
     StepMeasure UnconstrainedStep::measure(const real_t *const, const real_t *const r) {
         StepMeasure m;
-        m.value     = impl_->blas->norm2(impl_->ndofs, r);
+        m.value     = impl_->reductions->norm2(r);
         m.reference = m.value;
         return m;
     }
