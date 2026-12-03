@@ -655,6 +655,21 @@ if(SFEM_ENABLE_TESTING)
             endforeach()
             list(APPEND SFEM_TARGETS sfem_ParallelCollectivesTest)
         endif()
+
+        # A team prepare that fails on one rank stops the job at once, with the solver's message:
+        # the test passes on that message; a hang fails it at the timeout.
+        add_executable(sfem_ParallelTeamPrepareAbortTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelTeamPrepareAbortTest.cpp)
+        target_link_libraries(sfem_ParallelTeamPrepareAbortTest PRIVATE sfem)
+        foreach(solver cg bcgs)
+            foreach(np 2 4)
+                add_test(
+                    NAME sfem_ParallelTeamPrepareAbortTest_${solver}_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelTeamPrepareAbortTest> ${solver})
+                set_tests_properties(sfem_ParallelTeamPrepareAbortTest_${solver}_np${np} PROPERTIES
+                    ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 60 PASS_REGULAR_EXPRESSION "failed its checks")
+            endforeach()
+        endforeach()
+        list(APPEND SFEM_TARGETS sfem_ParallelTeamPrepareAbortTest)
     endif()
 endif()
 
