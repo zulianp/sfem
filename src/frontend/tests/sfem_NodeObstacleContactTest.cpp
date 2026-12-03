@@ -547,9 +547,66 @@ int test_capped_qp_projects() {
     return SFEM_TEST_SUCCESS;
 }
 
+// NodeObstacleStep with Newton managing the projection (tangent_projection: on_failure): a QP that
+// meets negative curvature on the tangent itself returns without its fallbacks, for Newton to
+// repeat the iteration projected; one that carries the boundary's increment, which Newton takes
+// whole, falls back (the curvature capped). The cube of the Newton tests above a ball of radius
+// 1/4, every node pushed against it by a reaction of 10: the ball's curvature, -10 (I - n n^T) /
+// |x - c| at each node, outweighs the material's tangent.
+int test_negative_curvature_increment_falls_back() {
+    auto            p    = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto            comm = sfem::Communicator::world();
+    const ptrdiff_t n    = p.fs->n_dofs();
+    const geom_t    c[3] = {geom_t(0.5), geom_t(0.5), geom_t(-0.3)};
+    auto sdf = smesh::create_sdf(comm, 41, 41, 41, -1, -1, -1, 2, 2, 2, [c](const geom_t x, const geom_t y, const geom_t z) -> geom_t {
+        return geom_t(0.25) - std::sqrt((x - c[0]) * (x - c[0]) + (y - c[1]) * (y - c[1]) + (z - c[2]) * (z - c[2]));
+    });
+    auto nodes = sfem::create_host_buffer<idx_t>(p.mesh->n_nodes());
+    for (ptrdiff_t i = 0; i < p.mesh->n_nodes(); ++i) nodes->data()[i] = (idx_t)i;
+    auto contact = std::make_shared<sfem::NodeObstacleContact>(sdf, comm, nodes, p.mesh->points(), n, n, 2);
+
+    // r = -mu n at every node, n the unit gradient of the SDF (towards the ball's centre).
+    auto                 r      = sfem::create_host_buffer<real_t>(n);
+    auto                 dx     = sfem::create_host_buffer<real_t>(n);
+    const geom_t *const *points = p.mesh->points()->data();
+    for (ptrdiff_t i = 0; i < p.mesh->n_nodes(); ++i) {
+        real_t d[3], norm = 0;
+        for (int k = 0; k < 3; ++k) {
+            d[k] = points[k][i] + p.x->data()[i * 3 + k] - c[k];
+            norm += d[k] * d[k];
+        }
+        for (int k = 0; k < 3; ++k) r->data()[i * 3 + k] = 10 * d[k] / std::sqrt(norm);
+    }
+    p.f->set_value_to_constrained_dofs(0, r->data());
+
+    sfem::StepContext context;
+    context.dt = 1;
+    for (const bool increment : {false, true}) {
+        auto step = sfem::NodeObstacleStep::create(p.f, contact, nullptr, sfem::NodeObstacleStepOptions());
+        SFEM_TEST_ASSERT(step != nullptr);
+        step->set_tangent_projection(false);
+        SFEM_TEST_ASSERT(step->begin_step(context) == SFEM_SUCCESS);
+        step->measure(p.x->data(), r->data());
+        SFEM_TEST_ASSERT(step->linearize(p.x->data(), r->data()) == SFEM_SUCCESS);
+        std::fill(dx->data(), dx->data() + n, real_t(0));
+        if (increment) p.f->set_value_to_constrained_dofs(real_t(0.01), dx->data());
+        step->set_carries_increment(increment);
+        step->solve(p.x->data(), r->data(), dx->data());
+        step->set_carries_increment(false);
+        printf("  increment %d: negative curvature %d, curvature capped %d\n",
+               increment,
+               step->met_negative_curvature(),
+               step->capped_curvature());
+        SFEM_TEST_ASSERT(step->met_negative_curvature());
+        SFEM_TEST_ASSERT(step->capped_curvature() == increment);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_capped_qp_projects);
+    SFEM_RUN_TEST(test_negative_curvature_increment_falls_back);
     SFEM_RUN_TEST(test_gap_and_frames);
     SFEM_RUN_TEST(test_scaled_frames);
     SFEM_RUN_TEST(test_shift_cutoff_release);

@@ -7,6 +7,7 @@
 
 #ifdef SFEM_ENABLE_RYAML
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -1041,7 +1042,7 @@ namespace sfem {
             }
             newton_options.project_below_alpha =
                     read<real_t>(nn, "project_below_alpha", newton_options.project_below_alpha);
-            // A fraction of the step: 1 or more would project after every damped step.
+            // A fraction of the step: 1 or more would discard every step the line search shortens.
             if (!(newton_options.project_below_alpha >= 0 && newton_options.project_below_alpha < 1)) {
                 fprintf(stderr, "Playground: solver.newton.project_below_alpha must be in [0, 1)\n");
                 return SFEM_FAILURE;
@@ -1078,6 +1079,28 @@ namespace sfem {
                 if (!(newton_options.line_search.damping > 0 && newton_options.line_search.damping <= 1)) {
                     fprintf(stderr, "Playground: solver.newton.line_search.damping must be in (0, 1]\n");
                     return SFEM_FAILURE;
+                }
+            }
+            if (newton_options.tangent_projection == TangentProjection::ON_FAILURE && newton_options.project_below_alpha > 0) {
+                const auto &search = newton_options.line_search;
+                if (search.rule == LineSearchOptions::Rule::DAMPED) {
+                    if (mesh->comm()->rank() == 0 && log_enabled(LOG_SETUP, LOG_NORMAL)) {
+                        log_printf(LOG_SETUP,
+                                   LOG_NORMAL,
+                                   LOG_SUMMARY,
+                                   "Playground: solver.newton.project_below_alpha is ignored under line_search.rule: damped");
+                    }
+                } else if (search.enabled && !search.steps.empty()) {
+                    // A schedule whose every step is below the fraction would have every step discarded.
+                    const real_t largest = *std::max_element(search.steps.begin(), search.steps.end());
+                    if (newton_options.project_below_alpha > largest) {
+                        fprintf(stderr,
+                                "Playground: solver.newton.project_below_alpha (%g) exceeds the largest of "
+                                "solver.newton.line_search.steps (%g)\n",
+                                (double)newton_options.project_below_alpha,
+                                (double)largest);
+                        return SFEM_FAILURE;
+                    }
                 }
             }
 

@@ -642,6 +642,12 @@ solver:
             SFEM_TEST_ASSERT(linear > 3 * newton);
         }
     }
+
+    // newton.project_below_alpha above every step of an Armijo schedule would discard every step:
+    // refused. At or below its largest step it is taken.
+    const std::string schedule = "solver.newton.line_search={steps: [0.5, 0.25]}";
+    SFEM_TEST_ASSERT(assemble(yaml, {schedule, "solver.newton.project_below_alpha=0.6"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {schedule, "solver.newton.project_below_alpha=0.5"}) != nullptr);
     return SFEM_TEST_SUCCESS;
 }
 
