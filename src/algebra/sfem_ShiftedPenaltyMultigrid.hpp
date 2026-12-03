@@ -1065,18 +1065,23 @@ namespace sfem {
 
             const ptrdiff_t n_c   = constraints_op_->rows();
             const auto      fine  = constraints_op_x_op_[level];
-            // One block per constrained row on every rank (both are the rank's contact nodes): a
-            // mismatch is a broken set-up, and a test that could differ between ranks would send
-            // them to different paths. The job stops.
-            if (fine_shift_ && fine->n_blocks() != n_c) {
-                SFEM_ERROR("ShiftedPenaltyMultigrid: %ld fine blocks for %ld constrained rows\n", (long)fine->n_blocks(), (long)n_c);
-            }
 
             // Outside the region: the smoother over the shifted operator (its shift is the steps'),
             // and every part's checks and scratch.
             smoother->set_op_and_diag_shift(sop, sbv, weights);
             auto tsmoother = std::dynamic_pointer_cast<TeamOperator<T>>(smoother);
             if (!tsmoother || !tsmoother->team_capable()) return false;
+            // The fine blocks and the constrained rows are both the rank's contact nodes, ghosts
+            // included, as one list (create_ssmgc: the blocks' index is the contact surface's
+            // node_mapping, whose size is n_constrained_dofs, the projection's rows). A mismatch
+            // is a broken set-up, not a case for the plain steps, and a count that could differ
+            // between ranks would send them to different paths: the job stops.
+            if (fine_shift_ && fine->n_blocks() != n_c) {
+                SFEM_ERROR("ShiftedPenaltyMultigrid: %ld fine blocks for %ld constrained rows: the blocks and the "
+                           "constraints must index the same contact nodes\n",
+                           (long)fine->n_blocks(),
+                           (long)n_c);
+            }
             // Every part prepared whatever another gave (a prepare may gather over the ranks).
             int failed = 0;
             failed |= tsmoother->prepare() != SFEM_SUCCESS;
@@ -1312,13 +1317,17 @@ namespace sfem {
                     return -1;
                 }
             }
+            // Every level's every part, whatever another gave (a prepare may gather over the
+            // ranks); a failed one stops the job once all are done.
+            int failed_level = -1;
             for (int l = top; l < n; l++) {
                 auto& tl = team_cycle_[l];
                 for (auto op : {tl.op, tl.smoother, tl.restriction, tl.prolongation}) {
-                    if (op && op->prepare() != SFEM_SUCCESS) SFEM_ERROR("ShiftedPenaltyMultigrid: a level's team part failed its checks\n");
+                    if (op && op->prepare() != SFEM_SUCCESS) failed_level = l;
                 }
                 team_reduction_buffer(tl.sums, level_owned(l));
             }
+            if (failed_level >= 0) SFEM_ERROR("ShiftedPenaltyMultigrid: a team part of level %d failed its checks\n", failed_level);
 
             const bool distributed = parallel_comm() != nullptr;
 #pragma omp parallel
