@@ -56,7 +56,8 @@ namespace sfem {
         virtual int diagonal(real_t *const out) = 0;
         /// A bound on the largest eigenvalue of S K S, S = diag(scale); 0 when the tangent has
         /// none to offer (its caller estimates it).
-        virtual real_t max_eig(const real_t *const scale) const = 0;
+        /// `valid` false: this rank's scale is not; a bound is then +inf on every rank (0 stays 0).
+        virtual real_t max_eig(const real_t *const scale, const bool valid) const = 0;
         /// y = K x, y overwritten. Taken again after each assemble.
         virtual std::shared_ptr<Operator<real_t>> op() const = 0;
         /// op() as a product a caller's region can run (host BSR), or null.

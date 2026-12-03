@@ -81,8 +81,8 @@ namespace sfem {
         bool                                 capped_curvature{false};
         real_t                               shift{0};
 
-        real_t kkt(const real_t *const r, real_t &penetration) {
-            return contact->kkt_residual(r, k_ref->data(), projected->data(), &penetration);
+        real_t kkt(const real_t *const r, real_t &penetration, const bool valid = true) {
+            return contact->kkt_residual(r, k_ref->data(), projected->data(), &penetration, valid);
         }
 
         // scale = D^{-1/2} from the tangent as it stands, D its diagonal with each contact node's
@@ -124,7 +124,9 @@ namespace sfem {
 
         int solve_qp(const real_t *const r) {
             SFEM_TRACE_SCOPE("NodeObstacleStep::solve_qp");
-            if (update_scaling() != SFEM_SUCCESS) return SFEM_FAILURE;
+            // A scaling failed on one rank is decided on all: in the bound's max where the tangent
+            // has one, otherwise before the power method's products.
+            const bool scaled = update_scaling() == SFEM_SUCCESS;
             // The QP's iterations are the contact's debug output.
             qp->verbose = log_enabled(LOG_CONTACT, LOG_DEBUG);
             // Gershgorin's bound for S K S where the tangent has its rows: the scale is one per
@@ -133,12 +135,14 @@ namespace sfem {
             real_t bound = 0;
             {
                 SFEM_TRACE_SCOPE("NodeObstacleStep::max_eig");
-                bound = tangent->max_eig(scale->data());
+                bound = tangent->max_eig(scale->data(), scaled);
             }
             if (bound <= 0) {
                 SFEM_TRACE_SCOPE("NodeObstacleStep::estimate_max_eig");
+                if (!reductions->all(scaled)) return SFEM_FAILURE;
                 bound = estimate_max_eig();
             }
+            if (!std::isfinite(bound)) return SFEM_FAILURE;
             qp->set_max_eig(bound);
             blas->zaxpby(ndofs, -1, r, 0, r, qp_rhs->data());
             // The constrained rows are the identity: their right-hand side and start are the
@@ -153,10 +157,10 @@ namespace sfem {
         }
 
         /// The merit at x with residual r: the KKT residual, penetration counted as k_max of it.
-        real_t merit_at(const real_t *const x, const real_t *const r) {
+        real_t merit_at(const real_t *const x, const real_t *const r, const bool valid = true) {
             contact->update(x);
             real_t       penetration = 0;
-            const real_t value       = kkt(r, penetration);
+            const real_t value       = kkt(r, penetration, valid);
             return value + k_max * penetration;
         }
 
@@ -164,9 +168,10 @@ namespace sfem {
         real_t merit_value(const real_t *const x) {
             f->update(x);
             blas->zeros(ndofs, trial_r->data());
-            if (f->gradient(x, trial_r->data()) != SFEM_SUCCESS) return std::numeric_limits<real_t>::infinity();
-            f->set_value_to_constrained_dofs(0, trial_r->data());
-            const real_t m = merit_at(x, trial_r->data());
+            // A failure on one rank reaches every rank through the KKT residual's sum.
+            const bool evaluated = f->gradient(x, trial_r->data()) == SFEM_SUCCESS;
+            if (evaluated) f->set_value_to_constrained_dofs(0, trial_r->data());
+            const real_t m = merit_at(x, trial_r->data(), evaluated);
             return std::isfinite(m) ? m : std::numeric_limits<real_t>::infinity();
         }
     };
@@ -276,21 +281,26 @@ namespace sfem {
         // of the step to the last, and its backward-Euler start).
         const real_t shift = context.scheme ? context.scheme->shift() : real_t(0);
         if (context.dt != impl.k_ref_dt || shift != impl.k_ref_shift) {
-            auto reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
-            if (impl.tangent->assemble(reference->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
-            if (impl.tangent->diagonal(impl.k_ref->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
-            impl.k_ref_dt    = context.dt;
-            impl.k_ref_shift = shift;
-            // Read on the host: once per assembly.
-            auto                host  = on_host(impl.k_ref);
-            const real_t *const k     = host->data();
-            const idx_t *const  nodes = impl.contact->nodes()->data();
-            real_t              k_max = 0;
+            auto       reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
+            // A failure on one rank reaches every rank through k_max's max, as +inf.
+            const bool assembled = impl.tangent->assemble(reference->data()) == SFEM_SUCCESS &&
+                                   impl.tangent->diagonal(impl.k_ref->data()) == SFEM_SUCCESS;
+            real_t     k_max     = std::numeric_limits<real_t>::infinity();
+            if (assembled) {
+                // Read on the host: once per assembly.
+                auto                host  = on_host(impl.k_ref);
+                const real_t *const k     = host->data();
+                const idx_t *const  nodes = impl.contact->nodes()->data();
+                k_max                     = 0;
 #pragma omp parallel for reduction(max : k_max)
-            for (ptrdiff_t i = 0; i < impl.contact->size(); ++i) {
-                k_max = std::max(k_max, k[(ptrdiff_t)nodes[i] * 3]);
+                for (ptrdiff_t i = 0; i < impl.contact->size(); ++i) {
+                    k_max = std::max(k_max, k[(ptrdiff_t)nodes[i] * 3]);
+                }
             }
             impl.k_max = impl.reductions->max(k_max);
+            if (!std::isfinite(impl.k_max)) return SFEM_FAILURE;
+            impl.k_ref_dt    = context.dt;
+            impl.k_ref_shift = shift;
         }
         impl.first_measure = true;
         return SFEM_SUCCESS;
