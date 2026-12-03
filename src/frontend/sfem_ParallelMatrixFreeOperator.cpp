@@ -108,10 +108,9 @@ namespace sfem {
         if (impl_->exchange->gather_begin(x_mut, impl_->block_size) != SFEM_SUCCESS) {
             return SFEM_FAILURE;
         }
-        if (impl_->function->apply(state_local, x_mut, y, ElementScope::OWNED_NOT_SHARED) != SFEM_SUCCESS) {
-            return SFEM_FAILURE;
-        }
-        if (impl_->exchange->gather_wait() != SFEM_SUCCESS) {
+        // The gather is collective: complete it on every path, so no neighbour is left waiting.
+        const int owned_ok = impl_->function->apply(state_local, x_mut, y, ElementScope::OWNED_NOT_SHARED);
+        if (impl_->exchange->gather_wait() != SFEM_SUCCESS || owned_ok != SFEM_SUCCESS) {
             return SFEM_FAILURE;
         }
 
