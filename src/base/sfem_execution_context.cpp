@@ -46,8 +46,8 @@ namespace sfem {
         };
         OwnedEvent& owned = device_thread_scratch<OwnedEvent>();
         if (!owned.e) {
-            device_thread_scratch_allocates("order_after event");
             cudaEventCreateWithFlags(&owned.e, cudaEventDisableTiming);
+            device_thread_scratch_allocated<OwnedEvent>("order_after event");
         }
         const cudaEvent_t event = owned.e;
         cudaEventRecord(event, static_cast<cudaStream_t>(on.stream()));

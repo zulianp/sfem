@@ -416,8 +416,8 @@ namespace sfem {
         MPRGPControl<T>* staging() {
             Staging<T>& owned = device_thread_scratch<Staging<T>>();
             if (!owned.pinned) {
-                device_thread_scratch_allocates("MPRGP staging");
                 SFEM_CUDA_CHECK(cudaMallocHost(&owned.pinned, sizeof(MPRGPControl<T>)));
+                device_thread_scratch_allocated<Staging<T>>("MPRGP staging");
             }
             return owned.pinned;
         }

@@ -66,11 +66,11 @@ namespace sfem {
                 slot.host   = nullptr;
                 slot.size   = 0;
             }
-            device_thread_scratch_allocates("reduction_scratch");
             const std::ptrdiff_t size = std::max<std::ptrdiff_t>(n, 1024);
             SFEM_CUDA_CHECK(cudaMalloc((void**)&slot.device, size * sizeof(T)));
             SFEM_CUDA_CHECK(cudaMallocHost((void**)&slot.host, size * sizeof(T)));
             slot.size = size;
+            device_thread_scratch_allocated<ReductionScratchSlot<T>>("reduction_scratch");
         }
         return {slot.device, slot.host};
     }

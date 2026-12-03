@@ -342,9 +342,9 @@ namespace sfem {
             SFEM_TRACE_SCOPE("ConjugateGradient::device_run");
             RunScalars<T>& scalars = device_thread_scratch<RunScalars<T>>();
             if (!scalars.device) {
-                device_thread_scratch_allocates("CG run scalars");
                 SFEM_CUDA_CHECK(cudaMalloc((void**)&scalars.device, RUN_N * sizeof(T)));
                 SFEM_CUDA_CHECK(cudaMallocHost((void**)&scalars.host, 2 * sizeof(T)));
+                device_thread_scratch_allocated<RunScalars<T>>("CG run scalars");
             }
             T* const           s      = scalars.device;
             const cudaStream_t stream     = static_cast<cudaStream_t>(run.stream);

@@ -106,11 +106,11 @@ namespace {
   T **permuted_connectivity_table(const cudaStream_t stream) {
     T **&table = sfem::device_thread_scratch<PermutedConnectivityTables<T, N>>().tables[stream];
     if (!table) {
-      sfem::device_thread_scratch_allocates("permuted connectivity table");
       cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
       cudaThreadExchangeStreamCaptureMode(&mode);
       if (cudaMalloc((void **)&table, N * sizeof(T *)) != cudaSuccess) table = nullptr;
       cudaThreadExchangeStreamCaptureMode(&mode);
+      sfem::device_thread_scratch_allocated<PermutedConnectivityTables<T, N>>("permuted connectivity table");
     }
     return table;
   }
