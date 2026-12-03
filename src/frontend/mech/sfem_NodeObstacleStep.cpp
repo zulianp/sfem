@@ -369,7 +369,20 @@ namespace sfem {
         impl.curvature_set    = true;  // linearize's, which Newton agreed on
         impl.blas->copy(impl.ndofs, dx, impl.lift->data());
 
-        int        status = impl.solve_qp(r);
+        // A QP that stopped before its iterations (qp_unset: the scaling or the curvature failed on
+        // some rank, decided on every rank) has no iterations, curvature or step of its own to
+        // read: dx stays the increment the step arrived with.
+        auto not_solved = [&impl, dx](const int status) {
+            impl.negative_curvature = false;
+            impl.blas->copy(impl.ndofs, impl.lift->data(), dx);
+            if (log_enabled(LOG_CONTACT, LOG_NORMAL)) {
+                log_printf(LOG_CONTACT, LOG_NORMAL, LOG_EVENT, "contact QP not solved: its scaling or curvature failed");
+            }
+            return status;
+        };
+
+        int status = impl.solve_qp(r);
+        if (impl.qp_unset) return not_solved(status);
         const bool capped = status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
         // A QP whose projected gradient rose far past its least has an energy that falls without
         // end: negative curvature that no conjugate direction met.
@@ -415,7 +428,7 @@ namespace sfem {
             // descends, and a stable solution needs no shift.
             real_t shift = 0;
             while ((status = impl.solve_qp(r)) != SFEM_SUCCESS) {
-                if (impl.qp_unset) break;  // on every rank: no shift helps
+                if (impl.qp_unset) return not_solved(status);  // on every rank: no shift helps
                 if (shift >= 100) {
                     if (log_enabled(LOG_CONTACT, LOG_NORMAL)) {
                         log_printf(LOG_CONTACT, LOG_NORMAL, LOG_EVENT, "contact QP did not reach its tolerance");
