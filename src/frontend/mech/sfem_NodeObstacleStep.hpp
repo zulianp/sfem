@@ -71,8 +71,8 @@ namespace sfem {
         StepMeasure            measure(const real_t *const x, const real_t *const r) override;
         int                    linearize(const real_t *const x, const real_t *const r) override;
         int                    solve(const real_t *const x, const real_t *const r, real_t *const dx) override;
-        /// The solve that carries the boundary's increment keeps a capped QP's fallbacks
-        /// (qp_capped_projects does not apply to it).
+        /// The solve that carries the boundary's increment keeps a failed QP's fallbacks: neither
+        /// negative curvature nor qp_capped_projects hands it to the projected tangent.
         void                   set_carries_increment(const bool on) override;
         std::shared_ptr<Merit> merit() override;
         int                    iterations() const override;

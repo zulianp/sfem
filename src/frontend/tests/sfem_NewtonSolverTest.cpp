@@ -280,12 +280,16 @@ int test_cg_stops_on_negative_curvature() {
 
 // tangent_projection: on_failure with project_below_alpha: a step the line search shortened below
 // the fraction is not taken, and the iteration is repeated on the projected tangent; at 0 (the
-// default), or without on_failure, it is taken. Every step here is a quarter of the direction.
+// default), without on_failure, or under the damped rule (its step length compares no merits),
+// it is taken. Every step here is a quarter of the direction.
 int test_projects_below_alpha() {
-    const sfem::TangentProjection projections[] = {
-            sfem::TangentProjection::ON_FAILURE, sfem::TangentProjection::ON_FAILURE, sfem::TangentProjection::NONE};
-    const real_t below[] = {0, real_t(0.5), real_t(0.5)};
-    for (int c = 0; c < 3; ++c) {
+    const sfem::TangentProjection projections[] = {sfem::TangentProjection::ON_FAILURE,
+                                                   sfem::TangentProjection::ON_FAILURE,
+                                                   sfem::TangentProjection::NONE,
+                                                   sfem::TangentProjection::ON_FAILURE};
+    const real_t below[]  = {0, real_t(0.5), real_t(0.5), real_t(0.5)};
+    const bool   damped[] = {false, false, false, true};
+    for (int c = 0; c < 4; ++c) {
         auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
         auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
         step->direction = -1e-3;  // a descent direction for the residual's merit, any step length
@@ -294,6 +298,11 @@ int test_projects_below_alpha() {
         options.line_search.steps   = {real_t(0.25)};
         options.project_below_alpha = below[c];
         options.max_it              = 3;
+        if (damped[c]) {
+            options.line_search.rule    = sfem::LineSearchOptions::Rule::DAMPED;
+            options.line_search.steps   = {1};
+            options.line_search.damping = real_t(0.25);
+        }
 
         sfem::NewtonSolver  newton(p.f, step, options);
         std::vector<real_t> measures, alphas;
@@ -305,9 +314,10 @@ int test_projects_below_alpha() {
             discarded.push_back(it.discarded);
         });
         auto report = newton.solve(sfem::StepContext(), p.x->data());
-        printf("  tangent_projection %s, project_below_alpha %g: %s after %d iterations, %d projections\n",
+        printf("  tangent_projection %s, project_below_alpha %g, %s: %s after %d iterations, %d projections\n",
                projections[c] == sfem::TangentProjection::NONE ? "none" : "on_failure",
                double(below[c]),
+               damped[c] ? "damped" : "armijo",
                sfem::to_string(report.status),
                report.iterations,
                report.projections);
@@ -435,6 +445,47 @@ int test_discarded_step_keeps_window() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The iteration repeated after no decrease (tangent_projection: on_failure) does not push its
+// iterate's merit into the nonmonotone window again, as test_discarded_step_keeps_window for a
+// discarded step. A scripted merit, a window of two, the steps 1 and 1/4:
+//  - from 10, the full step to 5 is accepted;
+//  - from 5, both steps raise it (11 and 12), past Armijo of 10 too: no decrease, the iteration
+//    repeated on the projected tangent;
+//  - from 5 again, 7 and 6, within Armijo of 10: a nonmonotone full step. With 5 in the window
+//    twice the line search finds no decrease again, and fails.
+int test_no_decrease_keeps_window() {
+    auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
+    auto merit      = std::make_shared<ScriptedMerit>();
+    merit->values   = {10, 5, 5};
+    merit->trials   = {5, 11, 12, 7, 6};
+    step->own_merit = merit;
+    sfem::NewtonOptions options;
+    options.tangent_projection      = sfem::TangentProjection::ON_FAILURE;
+    options.line_search.steps       = {1, real_t(0.25)};
+    options.line_search.nonmonotone = 2;
+    options.max_it                  = 3;
+
+    sfem::NewtonSolver                          newton(p.f, step, options);
+    std::vector<sfem::LineSearchResult::Status> statuses;
+    std::vector<real_t>                         alphas;
+    newton.add_monitor([&](const sfem::NewtonIteration &it) {
+        statuses.push_back(it.line_search.status);
+        alphas.push_back(it.line_search.alpha);
+    });
+    auto report = newton.solve(sfem::StepContext(), p.x->data());
+    printf("  %s after %d iterations, %d projections\n", sfem::to_string(report.status), report.iterations, report.projections);
+
+    SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::MAX_IT);
+    SFEM_TEST_ASSERT(report.iterations == 3);
+    SFEM_TEST_ASSERT(report.projections == 1);
+    SFEM_TEST_ASSERT(statuses.size() == 4);
+    SFEM_TEST_ASSERT(statuses[1] == sfem::LineSearchResult::Status::ACCEPTED && alphas[1] == 1);
+    SFEM_TEST_ASSERT(statuses[2] == sfem::LineSearchResult::Status::NO_DECREASE && alphas[2] == 0);
+    SFEM_TEST_ASSERT(statuses[3] == sfem::LineSearchResult::Status::NONMONOTONE && alphas[3] == 1);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The correction that carries a prescribed boundary increment is solved with the step told so
 // (LinearizedStep::set_carries_increment), and Newton's iterations after it without: the cube
 // from rest, its stretch prescribed, two fixed iterations after the increment. From the stretched
@@ -476,6 +527,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_projects_below_alpha);
     SFEM_RUN_TEST(test_below_alpha_last_fixed_iteration);
     SFEM_RUN_TEST(test_discarded_step_keeps_window);
+    SFEM_RUN_TEST(test_no_decrease_keeps_window);
     SFEM_RUN_TEST(test_increment_announced);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

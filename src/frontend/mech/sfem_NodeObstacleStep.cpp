@@ -360,9 +360,11 @@ namespace sfem {
             // sets the flag on every rank: every rank takes the same branch.
             impl.negative_curvature = true;
         }
-        if (status != SFEM_SUCCESS && impl.negative_curvature && impl.projection_managed && !impl.tangent_projected) {
+        if (status != SFEM_SUCCESS && impl.negative_curvature && impl.projection_managed && !impl.tangent_projected &&
+            !impl.carries_increment) {
             // The material's tangent is indefinite here: Newton repeats the iteration on the
-            // projected one (tangent_projection: on_failure) rather than on a shifted one.
+            // projected one (tangent_projection: on_failure) rather than on a shifted one. Not the
+            // step that carries the boundary's increment, which Newton takes whole: it falls back.
             impl.contact->from_frame(impl.scale->data(), impl.framed->data(), dx);
             impl.f->copy_constrained_dofs(impl.lift->data(), dx);
             return status;

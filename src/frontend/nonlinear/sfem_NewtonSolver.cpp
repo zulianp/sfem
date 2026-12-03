@@ -255,12 +255,14 @@ namespace sfem {
                     case LineSearchResult::Status::BEST_DECREASE:
                     case LineSearchResult::Status::NONMONOTONE:
                         if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected &&
+                            opts.line_search.rule != LineSearchOptions::Rule::DAMPED &&
                             log.line_search.alpha < opts.project_below_alpha && !(opts.fixed_iterations && it + 1 == opts.max_it)) {
                             // A direction the merit decreases along only for a tiny step: the
                             // tangent is indefinite here, as for no decrease at all. The step is
                             // not taken: the next iterate's monitor shows x where it was, the step
                             // discarded. On the last of fixed iterations no iteration is left to
-                            // repeat, and the short step is taken.
+                            // repeat, and the short step is taken. The damped rule shortens a step
+                            // without comparing merits, which says nothing about the tangent.
                             projected             = true;
                             ++report.projections;
                             impl.step->set_tangent_projection(true);
@@ -281,7 +283,8 @@ namespace sfem {
                             projected = true;
                             ++report.projections;
                             impl.step->set_tangent_projection(true);
-                            known = false;
+                            known    = false;
+                            repeated = true;
                             continue;
                         }
                         return NonlinearReport::Status::LINE_SEARCH_FAILED;

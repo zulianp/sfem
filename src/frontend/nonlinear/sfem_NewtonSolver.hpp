@@ -54,7 +54,8 @@ namespace sfem {
         /// indefinite tangent the direction can stay a descent direction for the merit only
         /// barely, and Newton then creeps on with tiny steps instead of failing. 0: only a
         /// direction without decrease (or negative curvature) projects. On the last of
-        /// fixed_iterations the short step is taken: no iteration is left to repeat.
+        /// fixed_iterations the short step is taken: no iteration is left to repeat. Ignored under
+        /// line_search.rule DAMPED, whose step length does not measure the merit.
         real_t project_below_alpha{0};
     };
 
