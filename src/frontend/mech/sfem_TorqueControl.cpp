@@ -17,9 +17,10 @@ namespace sfem {
                         const SharedBuffer<real_t> &scratch,
                         real_t                     &torque) {
         sfem::blas<real_t>(EXECUTION_SPACE_HOST)->zeros(scratch->size(), scratch->data());
-        if (material.gradient(x, scratch->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
-        torque = rotation.torque(x, scratch->data());
-        return SFEM_SUCCESS;
+        // Every rank takes the torque's sum, a failed gradient with it: the outcome is the same on all.
+        const bool evaluated = material.gradient(x, scratch->data()) == SFEM_SUCCESS;
+        torque               = rotation.torque(x, scratch->data(), evaluated);
+        return std::isfinite(torque) ? SFEM_SUCCESS : SFEM_FAILURE;
     }
 
     class TorqueControl::Impl {
