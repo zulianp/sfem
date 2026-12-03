@@ -1063,7 +1063,11 @@ namespace sfem {
 
             const ptrdiff_t n_c   = constraints_op_->rows();
             const auto      fine  = constraints_op_x_op_[level];
-            if (fine_shift_ && fine->n_blocks() != n_c) return false;
+            // One block per constrained row on every rank (both are the rank's contact nodes): a
+            // test that could differ between ranks would send them to different paths.
+            if (fine_shift_ && fine->n_blocks() != n_c) {
+                SFEM_ERROR("ShiftedPenaltyMultigrid: %ld fine blocks for %ld constrained rows\n", (long)fine->n_blocks(), (long)n_c);
+            }
 
             // Outside the region: the smoother over the shifted operator (its shift is the steps'),
             // and every part's checks and scratch.
@@ -1220,14 +1224,16 @@ namespace sfem {
                         // ATTENTION to code changes and side-effects
                         SFEM_TRACE_SCOPE("ShiftedPenaltyMultigrid::line_search");
 
+                        // Over the owned rows of every rank (n_fine): the ghost and aura entries are
+                        // other ranks' rows, and every rank scales by the same alpha.
                         //  dot(c, (b - A * x))
-                        T numerator = blas_->dot(correction->size(), correction->data(), mem->work->data());
+                        T numerator = reduce_sum(blas_->dot(n_fine, correction->data(), mem->work->data()));
                         blas_->zeros(mem->work->size(), mem->work->data());
                         sop->apply(correction->data(), mem->work->data());
                         trap_finite("line_search:Jc", mem->work->data(), n_fine);
 
                         // dot(c, A * c)
-                        T denominator = blas_->dot(correction->size(), correction->data(), mem->work->data());
+                        T denominator = reduce_sum(blas_->dot(n_fine, correction->data(), mem->work->data()));
                         T alpha       = numerator / (denominator == 0 ? T(1e-16) : denominator);
                         trap_finite_scalar("line_search:alpha", alpha);
 

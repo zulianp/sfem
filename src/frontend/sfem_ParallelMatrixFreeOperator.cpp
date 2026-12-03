@@ -106,7 +106,8 @@ namespace sfem {
         std::fill(y, y + impl_->local_dofs, real_t(0));
 
         if (impl_->exchange->gather_begin(x_mut, impl_->block_size) != SFEM_SUCCESS) {
-            return SFEM_FAILURE;
+            // Its neighbours' gathers have begun: they cannot be told.
+            SFEM_ERROR("ParallelMatrixFreeOperator: the gather of x did not start\n");
         }
         // The gather is collective: complete it on every path, so no neighbour is left waiting.
         const int owned_ok = impl_->function->apply(state_local, x_mut, y, ElementScope::OWNED_NOT_SHARED);
@@ -195,9 +196,13 @@ namespace sfem {
                         function->team_apply(team, state ? state->data() : nullptr, x, y, scope);
                     },
                     [function, state, space] {
-                        const int err = function->team_prepare();
-                        if (err != SFEM_SUCCESS || !state) return err;
-                        return space->synchronize(state->data(), EXECUTION_SPACE_HOST);
+                        // The state's gather is collective: a rank that failed its checks cannot
+                        // skip it alone, and its peers cannot be told.
+                        if (function->team_prepare() != SFEM_SUCCESS) SFEM_ERROR("distributed team operator: the function failed its checks\n");
+                        if (state && space->synchronize(state->data(), EXECUTION_SPACE_HOST) != SFEM_SUCCESS) {
+                            SFEM_ERROR("distributed team operator: the gather of the state did not complete\n");
+                        }
+                        return SFEM_SUCCESS;
                     });
         }
 

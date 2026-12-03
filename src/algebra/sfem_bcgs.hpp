@@ -131,8 +131,12 @@ namespace sfem {
             auto team_prec = std::dynamic_pointer_cast<TeamOperator<T>>(prec_);
             int  info      = SFEM_FAILURE;
             if (team_op && team_op->team_capable() && (!precond || (team_prec && team_prec->team_capable())) &&
-                this->execution_space() == EXECUTION_SPACE_HOST && team_op->prepare() == SFEM_SUCCESS &&
-                (!precond || team_prec->prepare() == SFEM_SUCCESS)) {
+                this->execution_space() == EXECUTION_SPACE_HOST) {
+                // A check failed on one rank cannot be told to the others, and a rank that went
+                // vector by vector alone would meet them in other sums: the whole job stops.
+                if (team_op->prepare() != SFEM_SUCCESS || (precond && team_prec->prepare() != SFEM_SUCCESS)) {
+                    SFEM_ERROR("BiCGStab: the operator or the preconditioner failed its checks\n");
+                }
                 T* const buffer = team_reduction_buffer(team_sums_, n);
 #pragma omp parallel
                 {

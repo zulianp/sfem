@@ -89,6 +89,9 @@ namespace sfem {
         // takes each step's decision. run_state_ is the loop of this solve.
         bool                  device_runs_{true};
         std::shared_ptr<void> run_state_;
+        // Across ranks: whether every rank built this solve's run loop (agreed at its first run),
+        // so all take the device's runs or all the host's iterations.
+        bool                  device_runs_agreed_{false};
         int                   device_run_count_{0};
 
         std::shared_ptr<BLAS<T>> blas;
@@ -550,6 +553,15 @@ namespace sfem {
             r.product  = apply_op;
             r.reduce   = device_reduce_;
             r.stream                 = this->blas->context().stream();
+            if (comm_ && !run_state_) {
+                // A loop not captured on one rank sends it to the host's iterations, whose tests are
+                // per step: once per solve, all ranks take the one path.
+                r.build_only        = true;
+                const bool built    = impl.cg_run(r, iterations_, run_state_).ran;
+                device_runs_agreed_ = comm_->max(built ? 0 : 1) == 0;
+                r.build_only        = false;
+            }
+            if (comm_ && !device_runs_agreed_) return false;
             MPRGPRunResult run;
             {
                 SFEM_TRACE_SCOPE("MPRGP::cg_run");  // the run's launch and its wait
@@ -597,7 +609,8 @@ namespace sfem {
 
             // The team operator's checks and scratch, before the runs of CG steps take its
             // products inside their regions (each plain product prepares itself).
-            if (team_op_ && team_op_->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
+            // A check failed on one rank cannot be told to the others: the whole job stops.
+            if (team_op_ && team_op_->prepare() != SFEM_SUCCESS) SFEM_ERROR("MPRGP: the operator failed its checks\n");
 
             ensure_workspace();
             T* g        = workspace_[0];  // Gradient
