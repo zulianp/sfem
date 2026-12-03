@@ -23,7 +23,8 @@ namespace sfem {
     class Playground {
     public:
         /// Null, with the reason on stderr, when the case cannot be assembled.
-        /// On more than one rank a rank that cannot assemble it stops the job instead.
+        /// On more than one rank a rank that cannot assemble it past its settings (from the mesh
+        /// on) stops the job instead.
         static std::unique_ptr<Playground> create(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config);
         ~Playground();
 
@@ -48,8 +49,10 @@ namespace sfem {
 
     private:
         Playground();
-        // create on this rank alone: null where it stops.
-        static std::unique_ptr<Playground> build(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config);
+        // create on this rank alone: null where it stops; `past_settings` once it builds the mesh.
+        static std::unique_ptr<Playground> build(const std::shared_ptr<Communicator> &comm,
+                                                 const ElasticityCase                &config,
+                                                 bool                                &past_settings);
 
         class Impl;
         std::unique_ptr<Impl> impl_;

@@ -1503,14 +1503,19 @@ namespace sfem {
     std::unique_ptr<Playground> Playground::create(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config) {
         SFEM_TRACE_SCOPE("Playground::create");
 
-        // A case this rank could not set up: on one rank nothing is returned; across ranks the job
-        // stops, for the peers may be in the set-up's collectives, past where this rank stopped.
-        auto built = build(comm, config);
-        if (!built && comm->size() > 1) SFEM_ERROR("Playground: rank %d could not set up the case\n", comm->rank());
+        // A case this rank could not set up: on one rank nothing is returned. Across ranks so too
+        // for the case's own settings, read before the mesh: every rank reads the same case and
+        // fails at the same point. From the mesh on a failure can be this rank's alone, its peers
+        // in the set-up's collectives past where it stopped: the job stops.
+        bool past_settings = false;
+        auto built         = build(comm, config, past_settings);
+        if (!built && past_settings && comm->size() > 1) SFEM_ERROR("Playground: rank %d could not set up the case\n", comm->rank());
         return built;
     }
 
-    std::unique_ptr<Playground> Playground::build(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config) {
+    std::unique_ptr<Playground> Playground::build(const std::shared_ptr<Communicator> &comm,
+                                                  const ElasticityCase                &config,
+                                                  bool                                &past_settings) {
         std::unique_ptr<Playground> ret(new Playground());
         auto                       &impl = *ret->impl_;
         auto                        root = config.root();
@@ -1551,6 +1556,7 @@ namespace sfem {
             return nullptr;
         }
 
+        past_settings = true;
         if (impl.build_mesh(comm, config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_function(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_constraints(config) != SFEM_SUCCESS) return nullptr;

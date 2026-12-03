@@ -37,13 +37,20 @@ namespace sfem {
             return failed ? SFEM_FAILURE : SFEM_SUCCESS;
         }
 
-        /// A failure this rank alone can have: on one rank it is returned; across ranks the job
-        /// stops, for the peers are in collectives this rank would skip, and what the run returns
-        /// must be every rank's.
-        int local_failure(const char *const what) const {
+        /// An outcome every rank reaches at the same point of the run (`ok` on this rank), taken
+        /// over the ranks with one max: a failure all ranks share is returned, as on one rank (a
+        /// load profile that cannot be read at t); one the ranks do not share stops the job, for
+        /// what the run returns must be every rank's.
+        int agree(const bool ok, const char *const what) const {
             auto comm = f->space()->mesh()->comm();
-            if (comm->size() > 1) SFEM_ERROR("Stepper: rank %d: %s\n", comm->rank(), what);
-            return SFEM_FAILURE;
+            if (comm->size() > 1) {
+                // Whether some rank failed and whether some rank did not, in one message.
+                int some[2] = {!ok, ok};
+                comm->max(some, 2, smesh::TypeToEnum<int>::value());
+                if (some[0] && some[1]) SFEM_ERROR("Stepper: rank %d%s: %s\n", comm->rank(), ok ? " (another rank failed)" : "", what);
+                return some[0] ? SFEM_FAILURE : SFEM_SUCCESS;
+            }
+            return ok ? SFEM_SUCCESS : SFEM_FAILURE;
         }
 
         /// Moves the conditions to `t`; releases a constraint once t reaches its time, and takes
@@ -114,7 +121,9 @@ namespace sfem {
 
         // x is the initial state as given: the solver of the first step carries it onto the
         // prescribed values (NewtonSolver's first iteration), rather than setting them here.
-        if (impl.set_time(opts.t0, tol) != SFEM_SUCCESS) return impl.local_failure("the conditions could not be set to the start");
+        if (impl.agree(impl.set_time(opts.t0, tol) == SFEM_SUCCESS, "the conditions could not be set to the start") != SFEM_SUCCESS) {
+            return SFEM_FAILURE;
+        }
         blas->copy(ndofs, x, x_n->data());
         if (impl.notify([&](StepObserver &o) { return o.initial(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
@@ -140,7 +149,10 @@ namespace sfem {
             for (;;) {
                 for (;;) {
                     const real_t t_new = t + dt >= target - snap ? target : t + dt;
-                    if (impl.set_time(t_new, tol) != SFEM_SUCCESS) return impl.local_failure("the conditions could not be moved to the step's end");
+                    if (impl.agree(impl.set_time(t_new, tol) == SFEM_SUCCESS, "the conditions could not be moved to the step's end") !=
+                        SFEM_SUCCESS) {
+                        return SFEM_FAILURE;
+                    }
                     if (impl.scheme) impl.scheme->begin_step(t, dt);
                     for (auto &h : impl.histories) h->begin_step(t_new, dt, x_n->data());
 
@@ -212,7 +224,7 @@ namespace sfem {
             record.last     = t >= t_end - tol;
             if (impl.notify([&](StepObserver &o) { return o.converged(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
-            if (impl.solver->commit(x) != SFEM_SUCCESS) return impl.local_failure("the solver could not commit the step");
+            if (impl.agree(impl.solver->commit(x) == SFEM_SUCCESS, "the solver could not commit the step") != SFEM_SUCCESS) return SFEM_FAILURE;
             for (auto &h : impl.histories) h->advance(x_n->data(), x);
             if (impl.scheme) impl.scheme->advance(x);
             blas->copy(ndofs, x, x_n->data());
