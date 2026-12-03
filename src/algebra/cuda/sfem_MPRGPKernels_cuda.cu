@@ -391,14 +391,23 @@ namespace sfem {
         // The record's pinned copy on the host, one per thread: a write to the device is then
         // asynchronous, ordered before the passes that read it. The next write follows a read,
         // which waits for the previous one.
+        // It owns the pinned record and frees it with the thread's storage (the main thread's at
+        // exit, before the runtime's teardown), unchecked as ReductionScratchSlot's.
+        template <typename T>
+        struct Staging {
+            MPRGPControl<T>* pinned{nullptr};
+            Staging() { SFEM_CUDA_CHECK(cudaMallocHost(&pinned, sizeof(MPRGPControl<T>))); }
+            Staging(const Staging&)            = delete;
+            Staging& operator=(const Staging&) = delete;
+            ~Staging() {
+                if (pinned) cudaFreeHost(pinned);
+            }
+        };
+
         template <typename T>
         MPRGPControl<T>* staging() {
-            static thread_local MPRGPControl<T>* pinned = [] {
-                MPRGPControl<T>* p = nullptr;
-                SFEM_CUDA_CHECK(cudaMallocHost(&p, sizeof(MPRGPControl<T>)));
-                return p;
-            }();
-            return pinned;
+            static thread_local Staging<T> owned;
+            return owned.pinned;
         }
 
         template <typename T>

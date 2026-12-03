@@ -163,10 +163,21 @@ namespace {
   //! products of a captured solver run (the coarse CG's) allocate nothing this way. The first
   //! call on a stream allocates, in relaxed capture mode: a capture under way on this thread
   //! would otherwise refuse the allocation and be invalidated.
+  //! The tables are owned by the thread's storage and freed with it (the main thread's at
+  //! exit, before the runtime's teardown).
+  template <typename T>
+  struct PermutedConnectivityTables {
+    std::unordered_map<cudaStream_t, T **> tables;
+    ~PermutedConnectivityTables() {
+      for (auto &entry : tables)
+        if (entry.second) cudaFree(entry.second);
+    }
+  };
+
   template <typename T, int N>
   T **permuted_connectivity_table(const cudaStream_t stream) {
-    static thread_local std::unordered_map<cudaStream_t, T **> tables;
-    T **&table = tables[stream];
+    static thread_local PermutedConnectivityTables<T> owned;
+    T **&table = owned.tables[stream];
     if (!table) {
       cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
       cudaThreadExchangeStreamCaptureMode(&mode);

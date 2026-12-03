@@ -24,11 +24,19 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
         // One event per thread: a wait takes the event as recorded when it is enqueued, so the
         // next record can reuse it.
-        static thread_local cudaEvent_t event = [] {
-            cudaEvent_t e = nullptr;
-            cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
-            return e;
-        }();
+        // Owned by the thread's storage and destroyed with it (the main thread's at exit, before
+        // the runtime's teardown).
+        struct OwnedEvent {
+            cudaEvent_t e{nullptr};
+            OwnedEvent() { cudaEventCreateWithFlags(&e, cudaEventDisableTiming); }
+            OwnedEvent(const OwnedEvent&)            = delete;
+            OwnedEvent& operator=(const OwnedEvent&) = delete;
+            ~OwnedEvent() {
+                if (e) cudaEventDestroy(e);
+            }
+        };
+        static thread_local OwnedEvent owned;
+        const cudaEvent_t              event = owned.e;
         cudaEventRecord(event, static_cast<cudaStream_t>(on.stream()));
         cudaStreamWaitEvent(static_cast<cudaStream_t>(waiting.stream()), event, 0);
 #endif

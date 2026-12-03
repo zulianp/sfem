@@ -61,6 +61,7 @@
 #define cudaMemPoolAttrUsedMemHigh hipMemPoolAttrUsedMemHigh
 #define cudaMemPoolProps hipMemPoolProps
 #define cudaMemPoolCreate hipMemPoolCreate
+#define cudaMemPoolDestroy hipMemPoolDestroy
 #define cudaMemPoolTrimTo hipMemPoolTrimTo
 #define cudaMallocFromPoolAsync hipMallocFromPoolAsync
 #define cudaMemAllocationTypePinned hipMemAllocationTypePinned
