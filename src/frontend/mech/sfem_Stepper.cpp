@@ -37,6 +37,15 @@ namespace sfem {
             return failed ? SFEM_FAILURE : SFEM_SUCCESS;
         }
 
+        /// A failure this rank alone can have: on one rank it is returned; across ranks the job
+        /// stops, for the peers are in collectives this rank would skip, and what the run returns
+        /// must be every rank's.
+        int local_failure(const char *const what) const {
+            auto comm = f->space()->mesh()->comm();
+            if (comm->size() > 1) SFEM_ERROR("Stepper: rank %d: %s\n", comm->rank(), what);
+            return SFEM_FAILURE;
+        }
+
         /// Moves the conditions to `t`; releases a constraint once t reaches its time, and takes
         /// the release back if a shorter attempt ends before it.
         int set_time(const real_t t, const real_t tol) {
@@ -105,7 +114,7 @@ namespace sfem {
 
         // x is the initial state as given: the solver of the first step carries it onto the
         // prescribed values (NewtonSolver's first iteration), rather than setting them here.
-        if (impl.set_time(opts.t0, tol) != SFEM_SUCCESS) return SFEM_FAILURE;
+        if (impl.set_time(opts.t0, tol) != SFEM_SUCCESS) return impl.local_failure("the conditions could not be set to the start");
         blas->copy(ndofs, x, x_n->data());
         if (impl.notify([&](StepObserver &o) { return o.initial(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
@@ -131,7 +140,7 @@ namespace sfem {
             for (;;) {
                 for (;;) {
                     const real_t t_new = t + dt >= target - snap ? target : t + dt;
-                    if (impl.set_time(t_new, tol) != SFEM_SUCCESS) return SFEM_FAILURE;
+                    if (impl.set_time(t_new, tol) != SFEM_SUCCESS) return impl.local_failure("the conditions could not be moved to the step's end");
                     if (impl.scheme) impl.scheme->begin_step(t, dt);
                     for (auto &h : impl.histories) h->begin_step(t_new, dt, x_n->data());
 
@@ -178,6 +187,11 @@ namespace sfem {
                 record.last     = record.t >= t_end - tol;
                 bool again      = false;
                 for (auto &o : impl.observers) again = o->resolve(record) || again;
+                // Solved again on every rank or on none.
+                if (!impl.observers.empty()) {
+                    auto comm = f->space()->mesh()->comm();
+                    if (comm->size() > 1) again = comm->max(int(again)) != 0;
+                }
                 if (!again) break;
                 // A solve asked for again is not a failed attempt: the step's attempts count from
                 // the last one.
@@ -198,7 +212,7 @@ namespace sfem {
             record.last     = t >= t_end - tol;
             if (impl.notify([&](StepObserver &o) { return o.converged(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
-            if (impl.solver->commit(x) != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (impl.solver->commit(x) != SFEM_SUCCESS) return impl.local_failure("the solver could not commit the step");
             for (auto &h : impl.histories) h->advance(x_n->data(), x);
             if (impl.scheme) impl.scheme->advance(x);
             blas->copy(ndofs, x, x_n->data());

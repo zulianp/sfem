@@ -1503,6 +1503,14 @@ namespace sfem {
     std::unique_ptr<Playground> Playground::create(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config) {
         SFEM_TRACE_SCOPE("Playground::create");
 
+        // A case this rank could not set up: on one rank nothing is returned; across ranks the job
+        // stops, for the peers may be in the set-up's collectives, past where this rank stopped.
+        auto built = build(comm, config);
+        if (!built && comm->size() > 1) SFEM_ERROR("Playground: rank %d could not set up the case\n", comm->rank());
+        return built;
+    }
+
+    std::unique_ptr<Playground> Playground::build(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config) {
         std::unique_ptr<Playground> ret(new Playground());
         auto                       &impl = *ret->impl_;
         auto                        root = config.root();

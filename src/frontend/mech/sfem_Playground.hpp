@@ -23,10 +23,13 @@ namespace sfem {
     class Playground {
     public:
         /// Null, with the reason on stderr, when the case cannot be assembled.
+        /// On more than one rank a rank that cannot assemble it stops the job instead.
         static std::unique_ptr<Playground> create(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config);
         ~Playground();
 
         /// Every step of the case. SFEM_FAILURE when a step could not be solved.
+        /// On more than one rank SFEM_FAILURE is every rank's (cut-backs, the observers); a failure
+        /// one rank alone meets stops the job.
         int run();
 
         /// The state a run carries between steps, after a committed step at time `t` (step
@@ -45,6 +48,8 @@ namespace sfem {
 
     private:
         Playground();
+        // create on this rank alone: null where it stops.
+        static std::unique_ptr<Playground> build(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config);
 
         class Impl;
         std::unique_ptr<Impl> impl_;
