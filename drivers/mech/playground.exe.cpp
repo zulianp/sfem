@@ -44,13 +44,26 @@ int main(int argc, char *argv[]) {
         return SFEM_SUCCESS;
     }
 
-    // A failure is this rank's: under MPI the whole job stops with it, for a rank that returned
-    // alone would wait in MPI_Finalize while its peers wait for it in a collective.
-    auto       comm       = ctx->communicator();
-    auto       playground = sfem::Playground::create(comm, *config);
-    const int  status     = playground ? playground->run() : SFEM_FAILURE;
-    if (status != SFEM_SUCCESS && comm->size() > 1) {
-        SFEM_ERROR("playground: rank %d %s\n", comm->rank(), playground ? "failed to run the case" : "failed to set up the case");
+    // The run's outcome is agreed over the ranks (a case that stops on its cut-backs or diverges
+    // stops on all). The playground is released first, so its output is complete and its writer
+    // joined. A failure the ranks do not share stops the whole job: a rank that returned alone
+    // would wait in MPI_Finalize while its peers wait for it in a collective.
+    auto comm   = ctx->communicator();
+    int  status = SFEM_FAILURE;
+    bool set_up = false;
+    {
+        auto playground = sfem::Playground::create(comm, *config);
+        set_up          = playground != nullptr;
+        if (set_up) status = playground->run();
+    }
+    if (comm->size() > 1) {
+        const int failed = status != SFEM_SUCCESS;
+        const int any    = comm->max(failed);
+        const int all    = 1 - comm->max(1 - failed);
+        if (any != all) {
+            if (failed) SFEM_ERROR("playground: rank %d %s alone\n", comm->rank(), set_up ? "failed to run the case" : "failed to set up the case");
+            SFEM_ERROR("playground: rank %d succeeded where another rank failed\n", comm->rank());
+        }
     }
     return status;
 }
