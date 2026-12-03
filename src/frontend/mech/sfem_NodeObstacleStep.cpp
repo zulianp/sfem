@@ -84,6 +84,8 @@ namespace sfem {
         // last QP stopped before its iterations on a failure every rank shares (scaling, curvature).
         bool                                 curvature_set{true};
         bool                                 qp_unset{false};
+        // ... and among those, a diagonal that failed on some rank (every rank's verdict).
+        bool                                 qp_unscaled{false};
 
         real_t kkt(const real_t *const r, real_t &penetration, const bool valid = true) {
             return contact->kkt_residual(r, k_ref->data(), projected->data(), &penetration, valid);
@@ -131,8 +133,17 @@ namespace sfem {
             // A scaling failed on one rank is decided on all: in the bound's max where the tangent
             // has one, otherwise before the power method's products.
             // So is a curvature the rank could not set.
-            const bool scaled = update_scaling() == SFEM_SUCCESS && curvature_set;
-            qp_unset          = false;
+            const bool diagonal_ok = update_scaling() == SFEM_SUCCESS;
+            const bool scaled      = diagonal_ok && curvature_set;
+            qp_unset               = false;
+            qp_unscaled            = false;
+            // Stopped before the QP, on every rank; whether some rank's diagonal failed, which no
+            // other curvature mends, is taken here, on this failure's path only.
+            auto unset = [this, diagonal_ok]() {
+                qp_unset    = true;
+                qp_unscaled = !reductions->all(diagonal_ok);
+                return SFEM_FAILURE;
+            };
             // The QP's iterations are the contact's debug output.
             qp->verbose = log_enabled(LOG_CONTACT, LOG_DEBUG);
             // Gershgorin's bound for S K S where the tangent has its rows: the scale is one per
@@ -145,16 +156,10 @@ namespace sfem {
             }
             if (bound <= 0) {
                 SFEM_TRACE_SCOPE("NodeObstacleStep::estimate_max_eig");
-                if (!reductions->all(scaled)) {
-                    qp_unset = true;
-                    return SFEM_FAILURE;
-                }
+                if (!reductions->all(scaled)) return unset();
                 bound = estimate_max_eig();
             }
-            if (!std::isfinite(bound)) {
-                qp_unset = true;
-                return SFEM_FAILURE;
-            }
+            if (!std::isfinite(bound)) return unset();
             qp->set_max_eig(bound);
             blas->zaxpby(ndofs, -1, r, 0, r, qp_rhs->data());
             // The constrained rows are the identity: their right-hand side and start are the
@@ -382,11 +387,16 @@ namespace sfem {
         };
 
         int status = impl.solve_qp(r);
-        if (impl.qp_unset) return not_solved(status);
-        const bool capped = status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
+        // Unset with the curvature on and every diagonal there (a bound the curvature made
+        // non-finite, or a curvature not set), the capped curvature below may mend it: the QP that
+        // did not run has no cap, curvature or divergence of its own, and the retry follows.
+        // Otherwise no retry helps. Every flag here is every rank's.
+        const bool unset = impl.qp_unset;
+        if (unset && (!impl.options.curvature || impl.qp_unscaled)) return not_solved(status);
+        const bool capped = !unset && status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
         // A QP whose projected gradient rose far past its least has an energy that falls without
         // end: negative curvature that no conjugate direction met.
-        impl.negative_curvature = impl.qp->met_negative_curvature() || impl.qp->met_divergence();
+        impl.negative_curvature = !unset && (impl.qp->met_negative_curvature() || impl.qp->met_divergence());
         if (!impl.negative_curvature && capped && impl.options.qp_capped_projects && impl.projection_managed &&
             !impl.tangent_projected && !impl.carries_increment) {
             // So does one that max_it stopped on the tangent itself (qp_capped_projects), but not
