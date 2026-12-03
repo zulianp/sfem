@@ -14,9 +14,9 @@
 inline void sfem_cuda_check(cudaError_t code, const char* file, int line, bool abort = true) {
     if (code != cudaSuccess) {
         fprintf(stderr, "cuda_check: %s %s:%d\n", cudaGetErrorString(code), file, line);
-        assert(!code);
         // The whole job (sfem_abort): a rank leaving alone strands its peers in their collectives.
         if (abort) sfem_abort();
+        assert(!code);
     }
 }
 

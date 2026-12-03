@@ -23,7 +23,6 @@
                    __LINE__,                                              \
                    cudaGetErrorString(status),                            \
                    status);                                               \
-            assert(false);                                                \
             sfem_abort();                                                 \
         }                                                                 \
     } while (0)
@@ -70,7 +69,6 @@ static const char *myCublasGetErrorString(cublasStatus_t error) {
                    __LINE__,                                                \
                    myCublasGetErrorString(status),                          \
                    status);                                                 \
-            assert(false);                                                  \
             sfem_abort();                                                   \
         }                                                                   \
     } while (0)
