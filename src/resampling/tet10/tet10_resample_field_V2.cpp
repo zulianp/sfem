@@ -1,4 +1,5 @@
 #include "tet10_resample_field_V2.hpp"
+#include "sfem_base.hpp"
 
 #include "quadratures_rule.hpp"
 
@@ -277,7 +278,7 @@ void assert_vec_real(const vec_real a, const vec_real b) {
     for (int i = 0; i < _VL_; i++) {
         if (a[i] == b[i]) {
             printf("Error: %f == %f\n", a[i], b[i]);
-            exit(1);
+            sfem_abort();
         }
     }
 }

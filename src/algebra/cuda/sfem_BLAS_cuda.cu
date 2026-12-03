@@ -24,7 +24,7 @@
                    cudaGetErrorString(status),                            \
                    status);                                               \
             assert(false);                                                \
-            exit(EXIT_FAILURE);                                           \
+            sfem_abort();                                                 \
         }                                                                 \
     } while (0)
 
@@ -71,7 +71,7 @@ static const char *myCublasGetErrorString(cublasStatus_t error) {
                    myCublasGetErrorString(status),                          \
                    status);                                                 \
             assert(false);                                                  \
-            exit(EXIT_FAILURE);                                             \
+            sfem_abort();                                                   \
         }                                                                   \
     } while (0)
 

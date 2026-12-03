@@ -44,7 +44,13 @@ int main(int argc, char *argv[]) {
         return SFEM_SUCCESS;
     }
 
-    auto playground = sfem::Playground::create(ctx->communicator(), *config);
-    if (!playground) return SFEM_FAILURE;
-    return playground->run();
+    // A failure is this rank's: under MPI the whole job stops with it, for a rank that returned
+    // alone would wait in MPI_Finalize while its peers wait for it in a collective.
+    auto       comm       = ctx->communicator();
+    auto       playground = sfem::Playground::create(comm, *config);
+    const int  status     = playground ? playground->run() : SFEM_FAILURE;
+    if (status != SFEM_SUCCESS && comm->size() > 1) {
+        SFEM_ERROR("playground: rank %d %s\n", comm->rank(), playground ? "failed to run the case" : "failed to set up the case");
+    }
+    return status;
 }

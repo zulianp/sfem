@@ -1775,7 +1775,7 @@ int hex8_to_isoparametric_tet10_resample_field_local_cube1(
                             n[0],
                             n[1],
                             n[2]);
-                    exit(1);
+                    sfem_abort();
                 }
 
                 // Integrate field
