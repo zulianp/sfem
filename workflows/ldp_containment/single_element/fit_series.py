@@ -139,6 +139,8 @@ def main():
     if a.out.exists():
         sys.exit("fit_series: %s exists; give a new folder" % a.out)
     series, mu_inf0 = base_series()
+    if not 0 <= a.slow <= len(series):
+        sys.exit("fit_series: --slow %d, but %s has %d Prony terms" % (a.slow, BASE, len(series)))
     if mu_inf0 <= 0 or any(w <= 0 for _, w in series[:a.slow]):
         sys.exit("fit_series: %s has mu_inf %g and slow weights %s; the log-space fit needs all positive"
                  % (BASE, mu_inf0, ", ".join("%g" % w for _, w in series[:a.slow])))
