@@ -207,6 +207,7 @@ namespace sfem {
 
             ensure_init();
             prepare_fine_blocks();
+            fine_blocks_per_row_ = -1;  // decided again, by all ranks, at this apply's first region
 
             count_smoothing_steps = 0;
 
@@ -1063,10 +1064,15 @@ namespace sfem {
 
             const ptrdiff_t n_c   = constraints_op_->rows();
             const auto      fine  = constraints_op_x_op_[level];
-            // One block per constrained row on every rank (both are the rank's contact nodes): a
-            // test that could differ between ranks would send them to different paths.
-            if (fine_shift_ && fine->n_blocks() != n_c) {
-                SFEM_ERROR("ShiftedPenaltyMultigrid: %ld fine blocks for %ld constrained rows\n", (long)fine->n_blocks(), (long)n_c);
+            // The region needs one fine block per constrained row; otherwise the plain steps. The
+            // ranks decide together, once per apply (apply resets it), so all take the one path.
+            if (fine_shift_) {
+                if (fine_blocks_per_row_ < 0) {
+                    int mismatch = fine->n_blocks() != n_c;
+                    if (auto comm = parallel_comm()) mismatch = comm->max(mismatch);
+                    fine_blocks_per_row_ = !mismatch;
+                }
+                if (!fine_blocks_per_row_) return false;
             }
 
             // Outside the region: the smoother over the shifted operator (its shift is the steps'),
@@ -1225,15 +1231,20 @@ namespace sfem {
                         SFEM_TRACE_SCOPE("ShiftedPenaltyMultigrid::line_search");
 
                         // Over the owned rows of every rank (n_fine): the ghost and aura entries are
-                        // other ranks' rows, and every rank scales by the same alpha.
+                        // other ranks' rows, and every rank scales by the same alpha. Both local
+                        // dots first, then one sum of the two over the ranks.
+                        T dots[2];
                         //  dot(c, (b - A * x))
-                        T numerator = reduce_sum(blas_->dot(n_fine, correction->data(), mem->work->data()));
+                        dots[0] = blas_->dot(n_fine, correction->data(), mem->work->data());
                         blas_->zeros(mem->work->size(), mem->work->data());
                         sop->apply(correction->data(), mem->work->data());
                         trap_finite("line_search:Jc", mem->work->data(), n_fine);
 
                         // dot(c, A * c)
-                        T denominator = reduce_sum(blas_->dot(n_fine, correction->data(), mem->work->data()));
+                        dots[1] = blas_->dot(n_fine, correction->data(), mem->work->data());
+                        if (auto comm = parallel_comm()) comm->sum(dots, 2, smesh::TypeToEnum<T>::value());
+                        T numerator   = dots[0];
+                        T denominator = dots[1];
                         T alpha       = numerator / (denominator == 0 ? T(1e-16) : denominator);
                         trap_finite_scalar("line_search:alpha", alpha);
 
@@ -1544,6 +1555,7 @@ namespace sfem {
         SharedBuffer<T>                                    fine_block_values_;
         std::shared_ptr<SparseBlockVector<T>>              fine_blocks_;
         std::shared_ptr<SparseBlockVector<T>>              fine_shift_;  // weighted_blocks_, unit weights
+        int fine_blocks_per_row_{-1};  // every rank's fine_shift_ has one block per constrained row; -1 not yet decided
         std::shared_ptr<Operator<T>>                       fine_blocks_op_;
         SharedBuffer<T>                                    unit_weights_;
         SharedBuffer<T>                                    penalty_weights_;

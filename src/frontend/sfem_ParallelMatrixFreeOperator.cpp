@@ -196,13 +196,13 @@ namespace sfem {
                         function->team_apply(team, state ? state->data() : nullptr, x, y, scope);
                     },
                     [function, state, space] {
-                        // The state's gather is collective: a rank that failed its checks cannot
-                        // skip it alone, and its peers cannot be told.
-                        if (function->team_prepare() != SFEM_SUCCESS) SFEM_ERROR("distributed team operator: the function failed its checks\n");
+                        // The state's gather is collective: a rank that failed its checks takes it
+                        // all the same, and returns the failure for its caller to decide.
+                        const int checked = function->team_prepare();
                         if (state && space->synchronize(state->data(), EXECUTION_SPACE_HOST) != SFEM_SUCCESS) {
                             SFEM_ERROR("distributed team operator: the gather of the state did not complete\n");
                         }
-                        return SFEM_SUCCESS;
+                        return checked;
                     });
         }
 
