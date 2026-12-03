@@ -18,29 +18,24 @@
 
 namespace sfem {
 
-    class SSMGCStep::Impl {
+    /// The contact nodes' state the step's measures leave, shared with the step (SSMGCStep::contact):
+    /// what the contact-stabilised scheme reads. It holds neither the material nor the solver, so
+    /// the scheme, which the material holds, does not keep them alive.
+    class SSMGCStep::Obstacle final : public ContactStabilisedNewmarkScheme::Contact {
     public:
-        std::shared_ptr<Function>          f;
+        ExecutionSpace                     es{EXECUTION_SPACE_HOST};
         std::shared_ptr<ContactConditions> contact;
-        std::shared_ptr<NewmarkScheme>     newmark;
-        SSMGCStepOptions                   options;
         std::shared_ptr<BLAS<real_t>>      blas;
         ptrdiff_t                          ndofs{0};
-        std::shared_ptr<SSMGC<real_t>>     ssmgc;
-        real_t                             built_alpha{-1};
-        SharedBuffer<real_t>               k, b, y, trial_r, stationary, gap, mu, complementarity, penetration;
-        SharedBuffer<idx_t>                idx;  // the contact nodes in the execution space
-        SharedBuffer<real_t>               curvature, blocks;  // options.curvature only
-        real_t                             k_max{0};
-        real_t                             tol{0};
-        bool                               first_measure{true};
-        int                                iterations{0};
+        SharedBuffer<real_t>               y, gap, mu;
+        SharedBuffer<idx_t>                idx;        // the contact nodes in the execution space
+        SharedBuffer<real_t>               curvature;  // options.curvature only
 
         /// The contact nodes as last updated, with the gap and multipliers of the last kkt (and the
         /// curvature with `curvature`).
         NodeObstacleView view() const {
             NodeObstacleView c;
-            c.es   = f->execution_space();
+            c.es   = es;
             c.size = contact->n_constrained_dofs();
             c.idx  = idx->data();
             real_t *n[3];
@@ -53,6 +48,49 @@ namespace sfem {
             c.mu  = mu->data();
             return c;
         }
+
+        /// -mu_i n_i at the contact nodes with mu_i of the last measure, zero elsewhere: the
+        /// residual's part that is the obstacle's reaction (the step's scaling, see
+        /// create_contact_probe).
+        void reaction(real_t *const out) const override {
+            blas->zeros(ndofs, out);
+            node_obstacle_reaction(view(), out);
+        }
+
+        /// Moves each contact node of x + dt v that penetrates the obstacle back onto it along the
+        /// normal, and v with it.
+        void project_velocity(const real_t *const x, real_t *const v, const real_t dt) override {
+            const ptrdiff_t n = ndofs;
+            blas->copy(n, x, y->data());
+            blas->axpy(n, dt, v, y->data());
+            contact->update(y->data());
+            blas->zeros(contact->n_constrained_dofs(), gap->data());
+            contact->signed_distance(gap->data());
+            // n points towards the obstacle: a negative gap went past the surface by -gap along n.
+            node_obstacle_project_velocity(view(), v, dt);
+        }
+    };
+
+    class SSMGCStep::Impl {
+    public:
+        std::shared_ptr<Function>          f;
+        std::shared_ptr<ContactConditions> contact;
+        std::shared_ptr<NewmarkScheme>     newmark;
+        SSMGCStepOptions                   options;
+        std::shared_ptr<BLAS<real_t>>      blas;
+        ptrdiff_t                          ndofs{0};
+        std::shared_ptr<SSMGC<real_t>>     ssmgc;
+        real_t                             built_alpha{-1};
+        SharedBuffer<real_t>               k, b, y, trial_r, stationary, gap, mu, complementarity, penetration;
+        SharedBuffer<idx_t>                idx;  // the contact nodes in the execution space
+        SharedBuffer<real_t>               blocks;  // options.curvature only
+        std::shared_ptr<Obstacle>          obstacle;  // y, gap, mu, idx shared; the curvature its own
+        real_t                             k_max{0};
+        real_t                             tol{0};
+        bool                               first_measure{true};
+        int                                iterations{0};
+
+        NodeObstacleView view() const { return obstacle->view(); }
 
         /// The KKT residual at the state the contact was last updated to, residual r; the
         /// multipliers it implies are kept for the reaction.
@@ -78,14 +116,14 @@ namespace sfem {
             SFEM_TRACE_SCOPE("SSMGCStep::set_curvature");
             const ptrdiff_t n = contact->n_constrained_dofs();
             if (!blocks) {
-                curvature = create_buffer<real_t>(6 * n, f->execution_space());
-                blocks    = create_buffer<real_t>(6 * n, f->execution_space());
+                obstacle->curvature = create_buffer<real_t>(6 * n, f->execution_space());
+                blocks              = create_buffer<real_t>(6 * n, f->execution_space());
             }
             if (contact->update(x) != SFEM_SUCCESS) return SFEM_FAILURE;
             blas->zeros(n, gap->data());
             if (contact->signed_distance(gap->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
             real_t *C[6];
-            for (int c = 0; c < 6; ++c) C[c] = curvature->data() + c * n;
+            for (int c = 0; c < 6; ++c) C[c] = obstacle->curvature->data() + c * n;
             if (contact->curvature(C) != SFEM_SUCCESS) return SFEM_FAILURE;
             node_obstacle_curvature_blocks(view(), r, k->data(), capped, blocks->data());
             ssmgc->set_curvature(blocks);
@@ -141,6 +179,16 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
         if (es == EXECUTION_SPACE_DEVICE) impl.idx = smesh::to_device(impl.idx);
 #endif
+        impl.obstacle         = std::make_shared<Obstacle>();
+        auto &obstacle        = *impl.obstacle;
+        obstacle.es           = es;
+        obstacle.contact      = contact;
+        obstacle.blas         = impl.blas;
+        obstacle.ndofs        = impl.ndofs;
+        obstacle.y            = impl.y;
+        obstacle.gap          = impl.gap;
+        obstacle.mu           = impl.mu;
+        obstacle.idx          = impl.idx;
         if (contact->init() != SFEM_SUCCESS) return nullptr;
         return ret;
     }
@@ -195,7 +243,7 @@ namespace sfem {
     int SSMGCStep::linearize(const real_t *const x, const real_t *const r) {
         auto &impl = *impl_;
         if (!impl.options.curvature) {
-            impl.curvature = nullptr;
+            impl.obstacle->curvature = nullptr;
             impl.blocks    = nullptr;
             impl.ssmgc->set_curvature(nullptr);
             return SFEM_SUCCESS;
@@ -267,22 +315,7 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    void SSMGCStep::reaction(real_t *const out) const {
-        impl_->blas->zeros(impl_->ndofs, out);
-        node_obstacle_reaction(impl_->view(), out);
-    }
-
-    void SSMGCStep::project_velocity(const real_t *const x, real_t *const v, const real_t dt) {
-        auto           &impl = *impl_;
-        const ptrdiff_t n    = impl.ndofs;
-        impl.blas->copy(n, x, impl.y->data());
-        impl.blas->axpy(n, dt, v, impl.y->data());
-        impl.contact->update(impl.y->data());
-        impl.blas->zeros(impl.contact->n_constrained_dofs(), impl.gap->data());
-        impl.contact->signed_distance(impl.gap->data());
-        // n points towards the obstacle: a negative gap went past the surface by -gap along n.
-        node_obstacle_project_velocity(impl.view(), v, dt);
-    }
+    std::shared_ptr<ContactStabilisedNewmarkScheme::Contact> SSMGCStep::contact() const { return impl_->obstacle; }
 
     real_t SSMGCStep::min_gap() const {
         auto gaps = impl_->gap;
