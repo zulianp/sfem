@@ -3,6 +3,7 @@
 #include "sfem_aliases.hpp"
 
 #include "sfem_cuda_base.hpp"
+#include "sfem_device_thread_scratch.hpp"
 #include "sfem_mprgp_bounds.hpp"
 #include "sfem_mprgp_control.hpp"
 
@@ -391,14 +392,21 @@ namespace sfem {
         // The record's pinned copy on the host, one per thread: a write to the device is then
         // asynchronous, ordered before the passes that read it. The next write follows a read,
         // which waits for the previous one.
-        // It owns the pinned record and frees it with the thread's storage (the main thread's at
-        // exit, before the runtime's teardown), unchecked as ReductionScratchSlot's.
+        // It owns the pinned record (device_thread_scratch), allocated at the thread's first use.
         template <typename T>
         struct Staging {
             MPRGPControl<T>* pinned{nullptr};
-            Staging() { SFEM_CUDA_CHECK(cudaMallocHost(&pinned, sizeof(MPRGPControl<T>))); }
+            Staging()                          = default;
             Staging(const Staging&)            = delete;
             Staging& operator=(const Staging&) = delete;
+            Staging& operator=(Staging&& other) noexcept {
+                if (this != &other) {
+                    if (pinned) cudaFreeHost(pinned);
+                    pinned       = other.pinned;
+                    other.pinned = nullptr;
+                }
+                return *this;
+            }
             ~Staging() {
                 if (pinned) cudaFreeHost(pinned);
             }
@@ -406,7 +414,11 @@ namespace sfem {
 
         template <typename T>
         MPRGPControl<T>* staging() {
-            static thread_local Staging<T> owned;
+            Staging<T>& owned = device_thread_scratch<Staging<T>>();
+            if (!owned.pinned) {
+                device_thread_scratch_allocates("MPRGP staging");
+                SFEM_CUDA_CHECK(cudaMallocHost(&owned.pinned, sizeof(MPRGPControl<T>)));
+            }
             return owned.pinned;
         }
 

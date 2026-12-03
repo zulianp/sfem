@@ -312,23 +312,40 @@ namespace sfem {
 
         // The run's scalars on the device and its stop read back, kept for the thread's later runs.
         template <typename T>
+        // Owned by device_thread_scratch, allocated at the thread's first run.
         struct RunScalars {
             T* device{nullptr};
             T* host{nullptr};  // pinned: RUN_ITER, RUN_STOP
-            RunScalars() {
-                SFEM_CUDA_CHECK(cudaMalloc((void**)&device, RUN_N * sizeof(T)));
-                SFEM_CUDA_CHECK(cudaMallocHost((void**)&host, 2 * sizeof(T)));
+            RunScalars()                             = default;
+            RunScalars(const RunScalars&)            = delete;
+            RunScalars& operator=(const RunScalars&) = delete;
+            RunScalars& operator=(RunScalars&& other) noexcept {
+                if (this != &other) {
+                    release();
+                    std::swap(device, other.device);
+                    std::swap(host, other.host);
+                }
+                return *this;
             }
-            ~RunScalars() {
+            ~RunScalars() { release(); }
+
+            void release() {
                 if (device) cudaFree(device);
                 if (host) cudaFreeHost(host);
+                device = nullptr;
+                host   = nullptr;
             }
         };
 
         template <typename T>
         static CGDeviceRunResult run_precond(const CGDeviceRun<T>& run) {
             SFEM_TRACE_SCOPE("ConjugateGradient::device_run");
-            static thread_local RunScalars<T> scalars;
+            RunScalars<T>& scalars = device_thread_scratch<RunScalars<T>>();
+            if (!scalars.device) {
+                device_thread_scratch_allocates("CG run scalars");
+                SFEM_CUDA_CHECK(cudaMalloc((void**)&scalars.device, RUN_N * sizeof(T)));
+                SFEM_CUDA_CHECK(cudaMallocHost((void**)&scalars.host, 2 * sizeof(T)));
+            }
             T* const           s      = scalars.device;
             const cudaStream_t stream     = static_cast<cudaStream_t>(run.stream);
             const ptrdiff_t    allocation = std::max(run.n, run.allocation);
