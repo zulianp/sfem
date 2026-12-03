@@ -87,16 +87,20 @@ namespace sfem {
             team_restrictions_.assign(n, nullptr);
             team_prolongations_.assign(n, nullptr);
             team_sums_.resize(n);
+            int failed = -1;
             for (int l = 0; l < n; l++) {
                 team_operators_[l] = team_operator(operator_[l]);
                 team_smoothers_[l] = team_operator(smoother_[l]);
                 if (l != coarsest_level()) team_restrictions_[l] = team_operator(restriction_[l]);
                 if (l != finest_level()) team_prolongations_[l] = team_operator(prolongation_[l]);
+                // Every level's every part, whatever another gave (a prepare may gather over the
+                // ranks); a failed one stops the job once all are done.
                 for (auto op : {team_operators_[l], team_smoothers_[l], team_restrictions_[l], team_prolongations_[l]}) {
-                    if (op && op->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
+                    if (op && op->prepare() != SFEM_SUCCESS) failed = l;
                 }
                 team_reduction_buffer(team_sums_[l], level_owned_[l]);
             }
+            if (failed >= 0) SFEM_ERROR("Multigrid: a team part of level %d failed its checks\n", failed);
             return SFEM_SUCCESS;
         }
         // A run changes what it reports (iterations), the team leader's to write.

@@ -130,16 +130,16 @@ namespace sfem {
             auto team_op   = std::dynamic_pointer_cast<TeamOperator<T>>(op_);
             auto team_prec = std::dynamic_pointer_cast<TeamOperator<T>>(prec_);
             int  info      = SFEM_FAILURE;
-            bool in_region = team_op && team_op->team_capable() && (!precond || (team_prec && team_prec->team_capable())) &&
-                             this->execution_space() == EXECUTION_SPACE_HOST;
-            if (in_region) {
-                // A failed check sends the run vector by vector; across ranks all go, or none, for
-                // a rank alone there would meet the others in other sums.
-                int failed = team_op->prepare() != SFEM_SUCCESS || (precond && team_prec->prepare() != SFEM_SUCCESS);
-                if (span_.comm) failed = span_.comm->max(failed);
-                in_region = !failed;
-            }
-            if (in_region) {
+            if (team_op && team_op->team_capable() && (!precond || (team_prec && team_prec->team_capable())) &&
+                this->execution_space() == EXECUTION_SPACE_HOST) {
+                // A failed check stops the job. There is no way around it: the vector-by-vector run
+                // applies the same team operators, whose products prepare them again. Both are
+                // prepared whatever the other gave (a prepare may gather over the ranks).
+                const bool op_ok   = team_op->prepare() == SFEM_SUCCESS;
+                const bool prec_ok = !precond || team_prec->prepare() == SFEM_SUCCESS;
+                if (!op_ok || !prec_ok) {
+                    SFEM_ERROR("BiCGStab: the %s failed its checks\n", !op_ok ? "operator" : "preconditioner");
+                }
                 T* const buffer = team_reduction_buffer(team_sums_, n);
 #pragma omp parallel
                 {

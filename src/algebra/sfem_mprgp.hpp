@@ -609,12 +609,9 @@ namespace sfem {
 
             // The team operator's checks and scratch, before the runs of CG steps take its
             // products inside their regions (each plain product prepares itself).
-            // A failed check is returned on one rank; across ranks it cannot be told to the others:
-            // the whole job stops.
-            if (team_op_ && team_op_->prepare() != SFEM_SUCCESS) {
-                if (comm_) SFEM_ERROR("MPRGP: the operator failed its checks\n");
-                return SFEM_FAILURE;
-            }
+            // A failed check stops the job: across ranks it cannot be told to the others, and the
+            // plain products prepare the same operator again.
+            if (team_op_ && team_op_->prepare() != SFEM_SUCCESS) SFEM_ERROR("MPRGP: the operator failed its checks\n");
 
             ensure_workspace();
             T* g        = workspace_[0];  // Gradient

@@ -207,7 +207,6 @@ namespace sfem {
 
             ensure_init();
             prepare_fine_blocks();
-            fine_blocks_per_row_ = -1;  // decided again, by all ranks, at this apply's first region
 
             count_smoothing_steps = 0;
 
@@ -909,9 +908,11 @@ namespace sfem {
                 tjac->team_apply(team, x, y);
                 if (diag) team_blas::xypaz(team.begin, team.end, x, diag->data(), T(1), y);
             };
+            // Both prepared whatever the other gave (a prepare may gather over the ranks).
             auto prepare = [tjac, blocks]() -> int {
-                if (tjac->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
-                return blocks ? blocks->prepare() : SFEM_SUCCESS;
+                const bool jac_ok    = tjac->prepare() == SFEM_SUCCESS;
+                const bool blocks_ok = !blocks || blocks->prepare() == SFEM_SUCCESS;
+                return jac_ok && blocks_ok ? SFEM_SUCCESS : SFEM_FAILURE;
             };
             if (distributed) {
                 return make_team_op<T>(pop->comm(),
@@ -1064,15 +1065,11 @@ namespace sfem {
 
             const ptrdiff_t n_c   = constraints_op_->rows();
             const auto      fine  = constraints_op_x_op_[level];
-            // The region needs one fine block per constrained row; otherwise the plain steps. The
-            // ranks decide together, once per apply (apply resets it), so all take the one path.
-            if (fine_shift_) {
-                if (fine_blocks_per_row_ < 0) {
-                    int mismatch = fine->n_blocks() != n_c;
-                    if (auto comm = parallel_comm()) mismatch = comm->max(mismatch);
-                    fine_blocks_per_row_ = !mismatch;
-                }
-                if (!fine_blocks_per_row_) return false;
+            // One block per constrained row on every rank (both are the rank's contact nodes): a
+            // mismatch is a broken set-up, and a test that could differ between ranks would send
+            // them to different paths. The job stops.
+            if (fine_shift_ && fine->n_blocks() != n_c) {
+                SFEM_ERROR("ShiftedPenaltyMultigrid: %ld fine blocks for %ld constrained rows\n", (long)fine->n_blocks(), (long)n_c);
             }
 
             // Outside the region: the smoother over the shifted operator (its shift is the steps'),
@@ -1080,10 +1077,14 @@ namespace sfem {
             smoother->set_op_and_diag_shift(sop, sbv, weights);
             auto tsmoother = std::dynamic_pointer_cast<TeamOperator<T>>(smoother);
             if (!tsmoother || !tsmoother->team_capable()) return false;
-            if (tsmoother->prepare() != SFEM_SUCCESS || project->prepare() != SFEM_SUCCESS || distribute->prepare() != SFEM_SUCCESS ||
-                material->prepare() != SFEM_SUCCESS || (fine_blocks && fine_blocks->prepare() != SFEM_SUCCESS)) {
-                SFEM_ERROR("ShiftedPenaltyMultigrid: a team part failed its checks\n");
-            }
+            // Every part prepared whatever another gave (a prepare may gather over the ranks).
+            int failed = 0;
+            failed |= tsmoother->prepare() != SFEM_SUCCESS;
+            failed |= project->prepare() != SFEM_SUCCESS;
+            failed |= distribute->prepare() != SFEM_SUCCESS;
+            failed |= material->prepare() != SFEM_SUCCESS;
+            failed |= fine_blocks && fine_blocks->prepare() != SFEM_SUCCESS;
+            if (failed) SFEM_ERROR("ShiftedPenaltyMultigrid: a team part failed its checks\n");
             if (has_team_zero && team_prepare_zero_constraints_[level] && team_prepare_zero_constraints_[level]() != SFEM_SUCCESS) {
                 SFEM_ERROR("ShiftedPenaltyMultigrid: the constraints' team form failed its checks\n");
             }
@@ -1555,7 +1556,6 @@ namespace sfem {
         SharedBuffer<T>                                    fine_block_values_;
         std::shared_ptr<SparseBlockVector<T>>              fine_blocks_;
         std::shared_ptr<SparseBlockVector<T>>              fine_shift_;  // weighted_blocks_, unit weights
-        int fine_blocks_per_row_{-1};  // every rank's fine_shift_ has one block per constrained row; -1 not yet decided
         std::shared_ptr<Operator<T>>                       fine_blocks_op_;
         SharedBuffer<T>                                    unit_weights_;
         SharedBuffer<T>                                    penalty_weights_;

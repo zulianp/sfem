@@ -456,8 +456,10 @@ namespace sfem {
                         f->team_apply_zero_constraints(team, to);
                     },
                     [team_transfer, f]() {
-                        if (team_transfer->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
-                        return f->team_prepare_constraints();
+                        // Both, whatever the other gave (a prepare may gather over the ranks).
+                        const bool transfer_ok    = team_transfer->prepare() == SFEM_SUCCESS;
+                        const bool constraints_ok = f->team_prepare_constraints() == SFEM_SUCCESS;
+                        return transfer_ok && constraints_ok ? SFEM_SUCCESS : SFEM_FAILURE;
                     });
         }
 
