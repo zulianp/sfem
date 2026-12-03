@@ -123,6 +123,13 @@ namespace sfem {
 
         const char *name(const size_t k) const { return k == 0 ? "disp" : fields[k - 1].name.c_str(); }
 
+        /// What failed in the output. Gathered, rank 0 writes alone and the other ranks cannot be
+        /// told: the whole job stops.
+        int failed_to(const char *const what) const {
+            if (gathered) SFEM_ERROR("FieldExport: failed to %s\n", what);
+            return SFEM_FAILURE;
+        }
+
         void run() {
 #ifdef __linux__
             // Not on the core of the thread that started it, which OMP_PROC_BIND binds to one.
@@ -200,18 +207,25 @@ namespace sfem {
         int write(const StepRecord &record) {
             SFEM_TRACE_SCOPE("FieldExport::write");
             const ExecutionSpace es = f->execution_space();
-            if (output && acquire(staged) != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (output && acquire(staged) != SFEM_SUCCESS) return failed_to("write an earlier export");
 
             stage(es, record.x, output ? staged[0]->data() : nullptr);
+            // Every rank stages every field, through the same gathers: one it could not fill goes
+            // as zeros, and its failure to the observers' outcome (Stepper, over all ranks).
+            bool filled = true;
             for (size_t k = 0; k < fields.size(); ++k) {
                 if (fields[k].fill(record, scratch->data()) != SFEM_SUCCESS) {
-                    if (output) {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        idle.push_back(std::move(staged));
-                    }
-                    return SFEM_FAILURE;
+                    filled = false;
+                    sfem::blas<real_t>(es)->zeros(f->space()->n_dofs(), scratch->data());
                 }
                 stage(es, scratch->data(), output ? staged[k + 1]->data() : nullptr);
+            }
+            if (!filled) {
+                if (output) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    idle.push_back(std::move(staged));
+                }
+                return SFEM_FAILURE;
             }
 
             if (output) {
@@ -224,7 +238,8 @@ namespace sfem {
                 if (!writer.joinable()) writer = std::thread([this] { run(); });
             }
             index++;
-            return record.last ? drain() : SFEM_SUCCESS;
+            if (record.last && drain() != SFEM_SUCCESS) return failed_to("write the output");
+            return SFEM_SUCCESS;
         }
     };
 
@@ -316,7 +331,7 @@ namespace sfem {
         if (impl.gathered) {
             if (impl.serial_mesh) {
                 smesh::create_directory(impl.path);
-                if (impl.serial_mesh->write(impl.path / "mesh") != SFEM_SUCCESS) return SFEM_FAILURE;
+                if (impl.serial_mesh->write(impl.path / "mesh") != SFEM_SUCCESS) return impl.failed_to("write the mesh");
                 impl.output = std::make_shared<Output>(FunctionSpace::create(impl.serial_mesh, fs->block_size()));
                 impl.output->set_output_dir(impl.path / "out");
                 impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
@@ -342,7 +357,7 @@ namespace sfem {
         return impl_->write(record);
     }
 
-    int FieldExport::failed(const StepRecord &) { return impl_->drain(); }
+    int FieldExport::failed(const StepRecord &) { return impl_->drain() == SFEM_SUCCESS ? SFEM_SUCCESS : impl_->failed_to("write the output"); }
 
     // ---------------------------------------------------------------------------------------------
 

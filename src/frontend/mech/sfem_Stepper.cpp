@@ -26,12 +26,15 @@ namespace sfem {
         std::vector<Release>                            releases;
         std::vector<std::shared_ptr<StepObserver>>      observers;
 
+        /// Every observer, whatever another returned: an observer can gather from every rank. Its
+        /// outcome is decided by all ranks together, so all stop or none.
         template <typename Call>
         int notify(Call &&call) {
-            for (auto &o : observers) {
-                if (call(*o) != SFEM_SUCCESS) return SFEM_FAILURE;
-            }
-            return SFEM_SUCCESS;
+            int failed = 0;
+            for (auto &o : observers) failed |= call(*o) != SFEM_SUCCESS;
+            auto comm = f->space()->mesh()->comm();
+            if (comm->size() > 1) failed = comm->max(failed);
+            return failed ? SFEM_FAILURE : SFEM_SUCCESS;
         }
 
         /// Moves the conditions to `t`; releases a constraint once t reaches its time, and takes

@@ -1336,7 +1336,8 @@ namespace sfem {
                         serial = Mesh::create_from_file(Communicator::self(),
                                                         smesh::Path(config.resolve(read_string(node, "path", ""))),
                                                         read_list<std::string>(node, "blocks", {}));
-                        if (!serial) return SFEM_FAILURE;
+                        // Its peers are on their way to the gathers of gather_to.
+                        if (!serial) SFEM_ERROR("Playground: rank 0 could not read the mesh for the output\n");
                     }
                     if (fields->gather_to(serial) != SFEM_SUCCESS) return SFEM_FAILURE;
                 }
