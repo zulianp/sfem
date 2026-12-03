@@ -138,6 +138,10 @@ def main():
     a = p.parse_args()
     if a.out.exists():
         sys.exit("fit_series: %s exists; give a new folder" % a.out)
+    series, mu_inf0 = base_series()
+    if mu_inf0 <= 0 or any(w <= 0 for _, w in series[:a.slow]):
+        sys.exit("fit_series: %s has mu_inf %g and slow weights %s; the log-space fit needs all positive"
+                 % (BASE, mu_inf0, ", ".join("%g" % w for _, w in series[:a.slow])))
     a.out.mkdir(parents=True)
     mesh = a.out / "mesh"
     subprocess.run([sys.executable, str(ROOT / "python/sfem/mesh/box_mesh.py"), str(mesh), "--cell_type=HEX8",
@@ -151,7 +155,6 @@ def main():
         histories[test] = [r for i, r in enumerate(hist) if i == 0 or r[0] > hist[i - 1][0]]
     dma = [r for r in ({k: float(v) for k, v in r.items()} for r in csv.DictReader(open(a.measurements / "dma.csv")))
            if r["temperature"] == a.dma_temp]
-    series, mu_inf0 = base_series()
     changed = base_differences()
     if changed:
         print("fit_series: warning: %s differs from this script's material in %s; the fit starts from its series"
