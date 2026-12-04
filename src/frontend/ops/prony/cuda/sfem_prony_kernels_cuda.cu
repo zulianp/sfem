@@ -752,9 +752,20 @@ namespace sfem {
         /// store's code areas live from one step to the next: emptied after every call, so it is
         /// trimmed whole rather than around the codes. One per device, made at first use.
         cudaMemPool_t work_pool() {
-            static cudaMemPool_t pools[64] = {};
-            int                  device    = 0;
+            int device = 0;
             if (cudaGetDevice(&device) != cudaSuccess || device >= 64) SFEM_ERROR("cu_prony: no usable device\n");
+            // The pools are destroyed with this static, made after the runtime started and so
+            // destroyed before its teardown at exit; every work buffer is back by then (emptied
+            // after every call).
+            struct Pools {
+                cudaMemPool_t pools[64] = {};
+                ~Pools() {
+                    for (const cudaMemPool_t pool : pools)
+                        if (pool) cudaMemPoolDestroy(pool);
+                }
+            };
+            static Pools   owned;
+            cudaMemPool_t *pools = owned.pools;
             if (!pools[device]) {
                 cudaMemPoolProps props = {};
                 props.allocType        = cudaMemAllocationTypePinned;

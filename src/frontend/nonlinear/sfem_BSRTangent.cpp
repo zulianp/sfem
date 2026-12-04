@@ -181,7 +181,9 @@ namespace sfem {
                             // All of it on the tangent's stream, the exchange's copies included.
                             void *const main = context.stream();
                             side->fork(main);
-                            if (space->synchronize_begin(xs, context) != SFEM_SUCCESS) return;
+                            if (space->synchronize_begin(xs, context) != SFEM_SUCCESS) {
+                                SFEM_ERROR("BSRTangent: the gather of x did not start\n");
+                            }
                             d_bsr_spmv_ranges<count_t, idx_t, V, real_t>(rows, bs, rp, sp, ci, v, scale_output, x, y, side->stream());
                             space->synchronize_end(context);
                             side->join(main);

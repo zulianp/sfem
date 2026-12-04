@@ -178,6 +178,8 @@ extern "C" const sfem::codegen::KernelDiagnostics * cu_linear_elasticity_proteus
 
 #if defined(SFEM_ENABLE_HIP)
 #include <unordered_map>
+
+#include "sfem_device_thread_scratch.hpp"
 #endif
 
 namespace {
@@ -202,15 +204,37 @@ namespace {
   //! products of a captured solver run (the coarse CG's) allocate nothing this way. The first
   //! call on a stream allocates, in relaxed capture mode: a capture under way on this thread
   //! would otherwise refuse the allocation and be invalidated.
+  //! The tables of N rows, owned by device_thread_scratch.
+  template <typename T, int N>
+  struct PermutedConnectivityTables {
+    std::unordered_map<cudaStream_t, T **> tables;
+    PermutedConnectivityTables() = default;
+    PermutedConnectivityTables(const PermutedConnectivityTables &) = delete;
+    PermutedConnectivityTables &operator=(const PermutedConnectivityTables &) = delete;
+    PermutedConnectivityTables &operator=(PermutedConnectivityTables &&other) noexcept {
+      if (this != &other) {
+        release();
+        tables.swap(other.tables);
+      }
+      return *this;
+    }
+    ~PermutedConnectivityTables() { release(); }
+    void release() {
+      for (auto &entry : tables)
+        if (entry.second) cudaFree(entry.second);
+      tables.clear();
+    }
+  };
+
   template <typename T, int N>
   T **permuted_connectivity_table(const cudaStream_t stream) {
-    static thread_local std::unordered_map<cudaStream_t, T **> tables;
-    T **&table = tables[stream];
+    T **&table = sfem::device_thread_scratch<PermutedConnectivityTables<T, N>>().tables[stream];
     if (!table) {
       cudaStreamCaptureMode mode = cudaStreamCaptureModeRelaxed;
       cudaThreadExchangeStreamCaptureMode(&mode);
       if (cudaMalloc((void **)&table, N * sizeof(T *)) != cudaSuccess) table = nullptr;
       cudaThreadExchangeStreamCaptureMode(&mode);
+      sfem::device_thread_scratch_allocated<PermutedConnectivityTables<T, N>>("permuted connectivity table");
     }
     return table;
   }

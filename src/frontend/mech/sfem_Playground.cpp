@@ -986,7 +986,7 @@ namespace sfem {
                 if (ssmgc_contact) {
                     ssmgc_step = SSMGCStep::create(f, ssmgc_contact, newmark, SSMGCStepOptions{});
                     if (!ssmgc_step) return SFEM_FAILURE;
-                    obstacle = ssmgc_step;
+                    obstacle = ssmgc_step->contact();
                 }
                 if (obstacle) scheme = std::make_shared<ContactStabilisedNewmarkScheme>(newmark, obstacle);
             } else if (type == "bdf2") {
