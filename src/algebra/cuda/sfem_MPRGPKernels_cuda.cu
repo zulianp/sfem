@@ -630,6 +630,10 @@ namespace sfem {
             }
             MPRGPRunResult result;
             if (run->failed) return result;
+            if (r.build_only) {
+                result.ran = true;
+                return result;
+            }
 
             T* const loop = r.work + LOOP;
             run_start_kernel<T><<<1, 1, 0, run->stream>>>(loop, T(iterations));

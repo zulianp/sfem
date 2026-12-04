@@ -64,8 +64,9 @@ namespace sfem {
 #ifdef _OPENMP
         assert(!omp_in_parallel());
 #endif
-        const int err = op.prepare();
-        if (err != SFEM_SUCCESS) return err;
+        // A check failed on one rank cannot be told to the others, who go on to the region's
+        // collectives: the whole job stops.
+        if (op.prepare() != SFEM_SUCCESS) SFEM_ERROR("team_region_apply: the operator failed its checks\n");
 #pragma omp parallel
         op.team_apply(op.team(), x, y);
         return SFEM_SUCCESS;

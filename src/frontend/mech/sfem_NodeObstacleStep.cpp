@@ -80,9 +80,15 @@ namespace sfem {
         // its diagonal the tangent was last shifted by (0: not shifted).
         bool                                 capped_curvature{false};
         real_t                               shift{0};
+        // The curvature the QP is to solve with was set on this rank (solve's fallback), and the
+        // last QP stopped before its iterations on a failure every rank shares (scaling, curvature).
+        bool                                 curvature_set{true};
+        bool                                 qp_unset{false};
+        // ... and among those, a diagonal that failed on some rank (every rank's verdict).
+        bool                                 qp_unscaled{false};
 
-        real_t kkt(const real_t *const r, real_t &penetration) {
-            return contact->kkt_residual(r, k_ref->data(), projected->data(), &penetration);
+        real_t kkt(const real_t *const r, real_t &penetration, const bool valid = true) {
+            return contact->kkt_residual(r, k_ref->data(), projected->data(), &penetration, valid);
         }
 
         // scale = D^{-1/2} from the tangent as it stands, D its diagonal with each contact node's
@@ -124,7 +130,20 @@ namespace sfem {
 
         int solve_qp(const real_t *const r) {
             SFEM_TRACE_SCOPE("NodeObstacleStep::solve_qp");
-            if (update_scaling() != SFEM_SUCCESS) return SFEM_FAILURE;
+            // A scaling failed on one rank is decided on all: in the bound's max where the tangent
+            // has one, otherwise before the power method's products.
+            // So is a curvature the rank could not set.
+            const bool diagonal_ok = update_scaling() == SFEM_SUCCESS;
+            const bool scaled      = diagonal_ok && curvature_set;
+            qp_unset               = false;
+            qp_unscaled            = false;
+            // Stopped before the QP, on every rank; whether some rank's diagonal failed, which no
+            // other curvature mends, is taken here, on this failure's path only.
+            auto unset = [this, diagonal_ok]() {
+                qp_unset    = true;
+                qp_unscaled = !reductions->all(diagonal_ok);
+                return SFEM_FAILURE;
+            };
             // The QP's iterations are the contact's debug output.
             qp->verbose = log_enabled(LOG_CONTACT, LOG_DEBUG);
             // Gershgorin's bound for S K S where the tangent has its rows: the scale is one per
@@ -133,12 +152,17 @@ namespace sfem {
             real_t bound = 0;
             {
                 SFEM_TRACE_SCOPE("NodeObstacleStep::max_eig");
-                bound = tangent->max_eig(scale->data());
+                bound = tangent->max_eig(scale->data(), scaled);
             }
             if (bound <= 0) {
                 SFEM_TRACE_SCOPE("NodeObstacleStep::estimate_max_eig");
+                if (!reductions->all(scaled)) return unset();
                 bound = estimate_max_eig();
+                // A non-finite estimate left its vector so: the next estimate (the retry, the
+                // next step) starts from ones again.
+                if (!std::isfinite(bound)) blas->values(ndofs, 1, eigen_vector->data());
             }
+            if (!std::isfinite(bound)) return unset();
             qp->set_max_eig(bound);
             blas->zaxpby(ndofs, -1, r, 0, r, qp_rhs->data());
             // The constrained rows are the identity: their right-hand side and start are the
@@ -153,10 +177,10 @@ namespace sfem {
         }
 
         /// The merit at x with residual r: the KKT residual, penetration counted as k_max of it.
-        real_t merit_at(const real_t *const x, const real_t *const r) {
+        real_t merit_at(const real_t *const x, const real_t *const r, const bool valid = true) {
             contact->update(x);
             real_t       penetration = 0;
-            const real_t value       = kkt(r, penetration);
+            const real_t value       = kkt(r, penetration, valid);
             return value + k_max * penetration;
         }
 
@@ -164,9 +188,10 @@ namespace sfem {
         real_t merit_value(const real_t *const x) {
             f->update(x);
             blas->zeros(ndofs, trial_r->data());
-            if (f->gradient(x, trial_r->data()) != SFEM_SUCCESS) return std::numeric_limits<real_t>::infinity();
-            f->set_value_to_constrained_dofs(0, trial_r->data());
-            const real_t m = merit_at(x, trial_r->data());
+            // A failure on one rank reaches every rank through the KKT residual's sum.
+            const bool evaluated = f->gradient(x, trial_r->data()) == SFEM_SUCCESS;
+            if (evaluated) f->set_value_to_constrained_dofs(0, trial_r->data());
+            const real_t m = merit_at(x, trial_r->data(), evaluated);
             return std::isfinite(m) ? m : std::numeric_limits<real_t>::infinity();
         }
     };
@@ -276,21 +301,26 @@ namespace sfem {
         // of the step to the last, and its backward-Euler start).
         const real_t shift = context.scheme ? context.scheme->shift() : real_t(0);
         if (context.dt != impl.k_ref_dt || shift != impl.k_ref_shift) {
-            auto reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
-            if (impl.tangent->assemble(reference->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
-            if (impl.tangent->diagonal(impl.k_ref->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
-            impl.k_ref_dt    = context.dt;
-            impl.k_ref_shift = shift;
-            // Read on the host: once per assembly.
-            auto                host  = on_host(impl.k_ref);
-            const real_t *const k     = host->data();
-            const idx_t *const  nodes = impl.contact->nodes()->data();
-            real_t              k_max = 0;
+            auto       reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
+            // A failure on one rank reaches every rank through k_max's max, as +inf.
+            const bool assembled = impl.tangent->assemble(reference->data()) == SFEM_SUCCESS &&
+                                   impl.tangent->diagonal(impl.k_ref->data()) == SFEM_SUCCESS;
+            real_t     k_max     = std::numeric_limits<real_t>::infinity();
+            if (assembled) {
+                // Read on the host: once per assembly.
+                auto                host  = on_host(impl.k_ref);
+                const real_t *const k     = host->data();
+                const idx_t *const  nodes = impl.contact->nodes()->data();
+                k_max                     = 0;
 #pragma omp parallel for reduction(max : k_max)
-            for (ptrdiff_t i = 0; i < impl.contact->size(); ++i) {
-                k_max = std::max(k_max, k[(ptrdiff_t)nodes[i] * 3]);
+                for (ptrdiff_t i = 0; i < impl.contact->size(); ++i) {
+                    k_max = std::max(k_max, k[(ptrdiff_t)nodes[i] * 3]);
+                }
             }
             impl.k_max = impl.reductions->max(k_max);
+            if (!std::isfinite(impl.k_max)) return SFEM_FAILURE;
+            impl.k_ref_dt    = context.dt;
+            impl.k_ref_shift = shift;
         }
         impl.first_measure = true;
         return SFEM_SUCCESS;
@@ -344,13 +374,33 @@ namespace sfem {
         impl.iterations       = 0;
         impl.capped_curvature = false;
         impl.shift            = 0;
+        impl.curvature_set    = true;  // linearize's, which Newton agreed on
         impl.blas->copy(impl.ndofs, dx, impl.lift->data());
 
-        int        status = impl.solve_qp(r);
-        const bool capped = status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
+        // A QP that stopped before its iterations (qp_unset: the scaling or the curvature failed on
+        // some rank, decided on every rank) has no iterations, curvature or step of its own to
+        // read: dx stays the increment the step arrived with.
+        auto not_solved = [&impl, dx](const int status) {
+            impl.negative_curvature = false;
+            impl.blas->copy(impl.ndofs, impl.lift->data(), dx);
+            if (log_enabled(LOG_CONTACT, LOG_NORMAL)) {
+                log_printf(LOG_CONTACT, LOG_NORMAL, LOG_EVENT, "contact QP not solved: its scaling or curvature failed");
+            }
+            return status;
+        };
+
+        int status = impl.solve_qp(r);
+        // Unset with the curvature on and every diagonal there (a bound the curvature made
+        // non-finite, or a curvature not set), the capped curvature below may mend it: the QP that
+        // did not run has no cap, curvature or divergence of its own, and the retry follows.
+        // Otherwise no retry helps; nor on the projected tangent, whose curvature linearize
+        // already set to the PSD one the retry would set again. Every flag here is every rank's.
+        const bool unset = impl.qp_unset;
+        if (unset && (!impl.options.curvature || impl.qp_unscaled || impl.tangent_projected)) return not_solved(status);
+        const bool capped = !unset && status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
         // A QP whose projected gradient rose far past its least has an energy that falls without
         // end: negative curvature that no conjugate direction met.
-        impl.negative_curvature = impl.qp->met_negative_curvature() || impl.qp->met_divergence();
+        impl.negative_curvature = !unset && (impl.qp->met_negative_curvature() || impl.qp->met_divergence());
         if (!impl.negative_curvature && capped && impl.options.qp_capped_projects && impl.projection_managed &&
             !impl.tangent_projected && !impl.carries_increment) {
             // So does one that max_it stopped on the tangent itself (qp_capped_projects), but not
@@ -382,7 +432,8 @@ namespace sfem {
                            impl.negative_curvature ? " on negative curvature" : "",
                            impl.tangent_projected ? "projected" : "capped");
             }
-            if (impl.options.curvature && tangent.set_curvature(x, r, impl.k_ref->data(), capped) != SFEM_SUCCESS) return SFEM_FAILURE;
+            // A curvature not set on this rank stops the next QP on every rank, through its bound.
+            impl.curvature_set    = !impl.options.curvature || tangent.set_curvature(x, r, impl.k_ref->data(), capped) == SFEM_SUCCESS;
             impl.capped_curvature = impl.options.curvature;
 
             // The material's tangent can be indefinite too (a hyperelastic block under
@@ -391,6 +442,7 @@ namespace sfem {
             // descends, and a stable solution needs no shift.
             real_t shift = 0;
             while ((status = impl.solve_qp(r)) != SFEM_SUCCESS) {
+                if (impl.qp_unset) return not_solved(status);  // on every rank: no shift helps
                 if (shift >= 100) {
                     if (log_enabled(LOG_CONTACT, LOG_NORMAL)) {
                         log_printf(LOG_CONTACT, LOG_NORMAL, LOG_EVENT, "contact QP did not reach its tolerance");

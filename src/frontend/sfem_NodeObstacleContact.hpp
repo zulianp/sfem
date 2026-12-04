@@ -108,10 +108,13 @@ namespace sfem {
         // obstacle: stationarity and complementarity, both forces, with k_i the stiffness of the
         // node's equation. Penetration is a length, max_i -gap_i, and goes to *penetration.
         // Keeps mu_i for `reaction`.
+        // `valid` false: this rank could not evaluate r, and the residual is +inf on every rank,
+        // decided by the same sum.
         real_t kkt_residual(const real_t *const r,
                             const real_t *const k,  // per dof
                             real_t *const       projected,
-                            real_t *const       penetration);
+                            real_t *const       penetration,
+                            const bool          valid = true);
 
         // The constraints' share of the Newton tangent at the nodes displaced by x. The Lagrangian
         // E - sum_i mu_i gap_i adds -mu_i hess(gap_i), and on a curved obstacle that term is what

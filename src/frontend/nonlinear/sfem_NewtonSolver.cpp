@@ -135,8 +135,8 @@ namespace sfem {
         // Every evaluation reads x over all local elements: its ghost and aura copies from their
         // owners, once; the steps then keep them.
         if (impl.f->space()->synchronize(x, impl.f->execution_space()) != SFEM_SUCCESS) {
-            report.status = NonlinearReport::Status::STEP_FAILED;
-            return report;
+            // A gather left unfinished on one rank: its neighbours cannot be told.
+            SFEM_ERROR("NewtonSolver: the gather of x did not complete\n");
         }
 
         std::shared_ptr<Merit> merit;
@@ -215,7 +215,9 @@ namespace sfem {
                     log.linear_capped = !impl.reductions->all(impl.step->solve(x, r, dx) == SFEM_SUCCESS);
                 }
                 // The solve sets the owned rows; x + s dx keeps every copy consistent from here.
-                if (impl.f->space()->synchronize(dx, impl.f->execution_space()) != SFEM_SUCCESS) return NonlinearReport::Status::STEP_FAILED;
+                if (impl.f->space()->synchronize(dx, impl.f->execution_space()) != SFEM_SUCCESS) {
+                    SFEM_ERROR("NewtonSolver: the gather of the step did not complete\n");
+                }
                 log.linear_iterations = impl.step->iterations();
                 report.linear_iterations += log.linear_iterations;
                 report.capped_linear_solves += log.linear_capped;
@@ -347,7 +349,7 @@ namespace sfem {
             // r(x) + K(x) increment on the free rows, the force the increment puts on them. Not
             // x's own residual: x is the last converged state, whose residual is at the solver's
             // resolution and would make every iterate of the step look diverged.
-            if (impl.f->apply(x, increment, r) != SFEM_SUCCESS) {
+            if (!impl.reductions->all(impl.f->apply(x, increment, r) == SFEM_SUCCESS)) {
                 report.status = NonlinearReport::Status::STEP_FAILED;
                 return report;
             }
@@ -393,8 +395,7 @@ namespace sfem {
                 impl.step->set_carries_increment(false);
             }
             if (impl.f->space()->synchronize(dx, impl.f->execution_space()) != SFEM_SUCCESS) {
-                report.status = NonlinearReport::Status::STEP_FAILED;
-                return report;
+                SFEM_ERROR("NewtonSolver: the gather of the step did not complete\n");
             }
             log.linear_iterations = impl.step->iterations();
             report.linear_iterations += log.linear_iterations;

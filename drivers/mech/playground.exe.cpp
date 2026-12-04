@@ -37,14 +37,34 @@ int main(int argc, char *argv[]) {
         return SFEM_FAILURE;
     }
 
-    auto config = sfem::ElasticityCase::read(path, overrides);
+    // Read on rank 0 and sent to every rank: a case that cannot be read fails on all.
+    auto comm   = ctx->communicator();
+    auto config = sfem::ElasticityCase::read(comm, path, overrides);
     if (!config) return SFEM_FAILURE;
     if (dry_run) {
         printf("%s", config->emit().c_str());
         return SFEM_SUCCESS;
     }
 
-    auto playground = sfem::Playground::create(ctx->communicator(), *config);
-    if (!playground) return SFEM_FAILURE;
-    return playground->run();
+    // The run's outcome is agreed over the ranks (a case that stops on its cut-backs or diverges
+    // stops on all). The playground is released first, so its output is complete and its writer
+    // joined. A failure the ranks do not share stops the whole job: a rank that returned alone
+    // would wait in MPI_Finalize while its peers wait for it in a collective.
+    int  status = SFEM_FAILURE;
+    bool set_up = false;
+    {
+        auto playground = sfem::Playground::create(comm, *config);
+        set_up          = playground != nullptr;
+        if (set_up) status = playground->run();
+    }
+    if (comm->size() > 1) {
+        const int failed = status != SFEM_SUCCESS;
+        const int any    = comm->max(failed);
+        const int all    = 1 - comm->max(1 - failed);
+        if (any != all) {
+            if (failed) SFEM_ERROR("playground: rank %d %s alone\n", comm->rank(), set_up ? "failed to run the case" : "failed to set up the case");
+            SFEM_ERROR("playground: rank %d succeeded where another rank failed\n", comm->rank());
+        }
+    }
+    return status;
 }

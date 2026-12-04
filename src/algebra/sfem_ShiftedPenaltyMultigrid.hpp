@@ -908,9 +908,11 @@ namespace sfem {
                 tjac->team_apply(team, x, y);
                 if (diag) team_blas::xypaz(team.begin, team.end, x, diag->data(), T(1), y);
             };
+            // Both prepared whatever the other gave (a prepare may gather over the ranks).
             auto prepare = [tjac, blocks]() -> int {
-                if (tjac->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
-                return blocks ? blocks->prepare() : SFEM_SUCCESS;
+                const bool jac_ok    = tjac->prepare() == SFEM_SUCCESS;
+                const bool blocks_ok = !blocks || blocks->prepare() == SFEM_SUCCESS;
+                return jac_ok && blocks_ok ? SFEM_SUCCESS : SFEM_FAILURE;
             };
             if (distributed) {
                 return make_team_op<T>(pop->comm(),
@@ -1063,17 +1065,31 @@ namespace sfem {
 
             const ptrdiff_t n_c   = constraints_op_->rows();
             const auto      fine  = constraints_op_x_op_[level];
-            if (fine_shift_ && fine->n_blocks() != n_c) return false;
 
             // Outside the region: the smoother over the shifted operator (its shift is the steps'),
             // and every part's checks and scratch.
             smoother->set_op_and_diag_shift(sop, sbv, weights);
             auto tsmoother = std::dynamic_pointer_cast<TeamOperator<T>>(smoother);
             if (!tsmoother || !tsmoother->team_capable()) return false;
-            if (tsmoother->prepare() != SFEM_SUCCESS || project->prepare() != SFEM_SUCCESS || distribute->prepare() != SFEM_SUCCESS ||
-                material->prepare() != SFEM_SUCCESS || (fine_blocks && fine_blocks->prepare() != SFEM_SUCCESS)) {
-                SFEM_ERROR("ShiftedPenaltyMultigrid: a team part failed its checks\n");
+            // The fine blocks and the constrained rows are both the rank's contact nodes, ghosts
+            // included, as one list (create_ssmgc: the blocks' index is the contact surface's
+            // node_mapping, whose size is n_constrained_dofs, the projection's rows). A mismatch
+            // is a broken set-up, not a case for the plain steps, and a count that could differ
+            // between ranks would send them to different paths: the job stops.
+            if (fine_shift_ && fine->n_blocks() != n_c) {
+                SFEM_ERROR("ShiftedPenaltyMultigrid: %ld fine blocks for %ld constrained rows: the blocks and the "
+                           "constraints must index the same contact nodes\n",
+                           (long)fine->n_blocks(),
+                           (long)n_c);
             }
+            // Every part prepared whatever another gave (a prepare may gather over the ranks).
+            int failed = 0;
+            failed |= tsmoother->prepare() != SFEM_SUCCESS;
+            failed |= project->prepare() != SFEM_SUCCESS;
+            failed |= distribute->prepare() != SFEM_SUCCESS;
+            failed |= material->prepare() != SFEM_SUCCESS;
+            failed |= fine_blocks && fine_blocks->prepare() != SFEM_SUCCESS;
+            if (failed) SFEM_ERROR("ShiftedPenaltyMultigrid: a team part failed its checks\n");
             if (has_team_zero && team_prepare_zero_constraints_[level] && team_prepare_zero_constraints_[level]() != SFEM_SUCCESS) {
                 SFEM_ERROR("ShiftedPenaltyMultigrid: the constraints' team form failed its checks\n");
             }
@@ -1220,14 +1236,21 @@ namespace sfem {
                         // ATTENTION to code changes and side-effects
                         SFEM_TRACE_SCOPE("ShiftedPenaltyMultigrid::line_search");
 
+                        // Over the owned rows of every rank (n_fine): the ghost and aura entries are
+                        // other ranks' rows, and every rank scales by the same alpha. Both local
+                        // dots first, then one sum of the two over the ranks.
+                        T dots[2];
                         //  dot(c, (b - A * x))
-                        T numerator = blas_->dot(correction->size(), correction->data(), mem->work->data());
+                        dots[0] = blas_->dot(n_fine, correction->data(), mem->work->data());
                         blas_->zeros(mem->work->size(), mem->work->data());
                         sop->apply(correction->data(), mem->work->data());
                         trap_finite("line_search:Jc", mem->work->data(), n_fine);
 
                         // dot(c, A * c)
-                        T denominator = blas_->dot(correction->size(), correction->data(), mem->work->data());
+                        dots[1] = blas_->dot(n_fine, correction->data(), mem->work->data());
+                        if (auto comm = parallel_comm()) comm->sum(dots, 2, smesh::TypeToEnum<T>::value());
+                        T numerator   = dots[0];
+                        T denominator = dots[1];
                         T alpha       = numerator / (denominator == 0 ? T(1e-16) : denominator);
                         trap_finite_scalar("line_search:alpha", alpha);
 
@@ -1294,13 +1317,17 @@ namespace sfem {
                     return -1;
                 }
             }
+            // Every level's every part, whatever another gave (a prepare may gather over the
+            // ranks); a failed one stops the job once all are done.
+            int failed_level = -1;
             for (int l = top; l < n; l++) {
                 auto& tl = team_cycle_[l];
                 for (auto op : {tl.op, tl.smoother, tl.restriction, tl.prolongation}) {
-                    if (op && op->prepare() != SFEM_SUCCESS) SFEM_ERROR("ShiftedPenaltyMultigrid: a level's team part failed its checks\n");
+                    if (op && op->prepare() != SFEM_SUCCESS && failed_level < 0) failed_level = l;
                 }
                 team_reduction_buffer(tl.sums, level_owned(l));
             }
+            if (failed_level >= 0) SFEM_ERROR("ShiftedPenaltyMultigrid: a team part of level %d failed its checks\n", failed_level);
 
             const bool distributed = parallel_comm() != nullptr;
 #pragma omp parallel
