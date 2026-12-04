@@ -158,6 +158,9 @@ namespace sfem {
                 SFEM_TRACE_SCOPE("NodeObstacleStep::estimate_max_eig");
                 if (!reductions->all(scaled)) return unset();
                 bound = estimate_max_eig();
+                // A non-finite estimate left its vector so: the next estimate (the retry, the
+                // next step) starts from ones again.
+                if (!std::isfinite(bound)) blas->values(ndofs, 1, eigen_vector->data());
             }
             if (!std::isfinite(bound)) return unset();
             qp->set_max_eig(bound);
@@ -390,9 +393,10 @@ namespace sfem {
         // Unset with the curvature on and every diagonal there (a bound the curvature made
         // non-finite, or a curvature not set), the capped curvature below may mend it: the QP that
         // did not run has no cap, curvature or divergence of its own, and the retry follows.
-        // Otherwise no retry helps. Every flag here is every rank's.
+        // Otherwise no retry helps; nor on the projected tangent, whose curvature linearize
+        // already set to the PSD one the retry would set again. Every flag here is every rank's.
         const bool unset = impl.qp_unset;
-        if (unset && (!impl.options.curvature || impl.qp_unscaled)) return not_solved(status);
+        if (unset && (!impl.options.curvature || impl.qp_unscaled || impl.tangent_projected)) return not_solved(status);
         const bool capped = !unset && status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
         // A QP whose projected gradient rose far past its least has an energy that falls without
         // end: negative curvature that no conjugate direction met.
