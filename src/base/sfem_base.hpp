@@ -60,7 +60,7 @@
         fprintf(stderr, __VA_ARGS__);                               \
         fprintf(stderr, "Aborting at %s:%d\n", __FILE__, __LINE__); \
         fflush(stderr);                                             \
-        sfem_abort(); /* flushes, aborts the job; asserts serial */ \
+        sfem_abort(); /* flushes, aborts the job; asserts w/o MPI */ \
     } while (0)
 
 #define SFEM_IMPLEMENT_ME() SFEM_ERROR("Implement me!\n")

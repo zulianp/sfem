@@ -96,7 +96,7 @@ namespace sfem {
                 // Every level's every part, whatever another gave (a prepare may gather over the
                 // ranks); a failed one stops the job once all are done.
                 for (auto op : {team_operators_[l], team_smoothers_[l], team_restrictions_[l], team_prolongations_[l]}) {
-                    if (op && op->prepare() != SFEM_SUCCESS) failed = l;
+                    if (op && op->prepare() != SFEM_SUCCESS && failed < 0) failed = l;
                 }
                 team_reduction_buffer(team_sums_[l], level_owned_[l]);
             }

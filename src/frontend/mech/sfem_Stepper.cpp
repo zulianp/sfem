@@ -42,15 +42,19 @@ namespace sfem {
         /// load profile that cannot be read at t); one the ranks do not share stops the job, for
         /// what the run returns must be every rank's.
         int agree(const bool ok, const char *const what) const {
-            auto comm = f->space()->mesh()->comm();
+            auto comm   = f->space()->mesh()->comm();
+            bool failed = !ok;
             if (comm->size() > 1) {
                 // Whether some rank failed and whether some rank did not, in one message.
                 int some[2] = {!ok, ok};
                 comm->max(some, 2, smesh::TypeToEnum<int>::value());
                 if (some[0] && some[1]) SFEM_ERROR("Stepper: rank %d%s: %s\n", comm->rank(), ok ? " (another rank failed)" : "", what);
-                return some[0] ? SFEM_FAILURE : SFEM_SUCCESS;
+                failed = some[0];
             }
-            return ok ? SFEM_SUCCESS : SFEM_FAILURE;
+            if (!failed) return SFEM_SUCCESS;
+            // Every rank's: rank 0 says why.
+            if (comm->rank() == 0) fprintf(stderr, "Stepper: %s\n", what);
+            return SFEM_FAILURE;
         }
 
         /// Moves the conditions to `t`; releases a constraint once t reaches its time, and takes

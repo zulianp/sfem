@@ -1323,7 +1323,7 @@ namespace sfem {
             for (int l = top; l < n; l++) {
                 auto& tl = team_cycle_[l];
                 for (auto op : {tl.op, tl.smoother, tl.restriction, tl.prolongation}) {
-                    if (op && op->prepare() != SFEM_SUCCESS) failed_level = l;
+                    if (op && op->prepare() != SFEM_SUCCESS && failed_level < 0) failed_level = l;
                 }
                 team_reduction_buffer(tl.sums, level_owned(l));
             }
