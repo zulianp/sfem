@@ -42,7 +42,7 @@ int main(int argc, char *argv[]) {
     auto config = sfem::ElasticityCase::read(comm, path, overrides);
     if (!config) return SFEM_FAILURE;
     if (dry_run) {
-        printf("%s", config->emit().c_str());
+        if (comm->rank() == 0) printf("%s", config->emit().c_str());
         return SFEM_SUCCESS;
     }
 

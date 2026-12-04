@@ -2,8 +2,10 @@
 
 #ifdef SFEM_ENABLE_RYAML
 
+#include <climits>
 #include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <list>
 #include <sstream>
@@ -294,16 +296,28 @@ namespace sfem {
     }
 
     // The file's contents; false, with the reason on stderr, when it cannot be read.
+    // A read that stops part way, or throws (an allocation), is a failure too: across ranks rank 0
+    // must reach the size's broadcast whatever happened here.
     static bool read_file(const std::string &path, std::string &contents) {
-        std::ifstream is(path);
-        if (!is.good()) {
-            fprintf(stderr, "ElasticityCase: unable to read %s\n", path.c_str());
+        try {
+            std::ifstream is(path);
+            if (!is.good()) {
+                fprintf(stderr, "ElasticityCase: unable to read %s\n", path.c_str());
+                return false;
+            }
+            std::stringstream ss;
+            // An empty file inserts nothing, which would mark the copy failed.
+            if (is.peek() != std::ifstream::traits_type::eof()) ss << is.rdbuf();
+            if (is.bad() || ss.fail()) {
+                fprintf(stderr, "ElasticityCase: %s could not be read whole\n", path.c_str());
+                return false;
+            }
+            contents = ss.str();
+            return true;
+        } catch (const std::exception &e) {
+            fprintf(stderr, "ElasticityCase: reading %s failed: %s\n", path.c_str(), e.what());
             return false;
         }
-        std::stringstream ss;
-        ss << is.rdbuf();
-        contents = ss.str();
-        return true;
     }
 
     std::unique_ptr<ElasticityCase> ElasticityCase::read(const std::string &path, const std::vector<std::string> &overrides) {
@@ -323,6 +337,11 @@ namespace sfem {
         if (comm->rank() == 0 && read_file(path, contents)) size = (int64_t)contents.size();
         comm->broadcast(&size, 1, 0);
         if (size < 0) return nullptr;
+        // One message carries at most INT_MAX bytes; the same size, so the same answer, on every rank.
+        if (size > (int64_t)INT_MAX) {
+            if (comm->rank() == 0) fprintf(stderr, "ElasticityCase: %s is too large to send (%lld bytes)\n", path.c_str(), (long long)size);
+            return nullptr;
+        }
         contents.resize(size);
         if (size > 0) comm->broadcast(contents.data(), (int)size, 0);
 
