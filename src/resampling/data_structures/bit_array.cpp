@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "bit_array.hpp"
+#include "sfem_base.hpp"
 #include "sfem_config.h"
 
 /**
@@ -17,7 +18,7 @@ BitArray create_bit_array(size_t num_bits) {
     bit_array.array = (unsigned int *)calloc((num_bits + BITS_PER_INT - 1) / BITS_PER_INT, sizeof(unsigned int));
     if (bit_array.array == NULL) {
         fprintf(stderr, "Memory allocation failed\n");
-        exit(1);
+        sfem_abort();
     }
     return bit_array;
 }

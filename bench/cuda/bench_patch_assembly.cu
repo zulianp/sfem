@@ -306,6 +306,7 @@ namespace {
         idx_t         *colidx{nullptr};
         element_idx_t *n2e_idx{nullptr};
         std::vector<count_t> h_rowptr;
+        cudaStream_t   stream{nullptr};  // all of the bench's device work, in order
     };
 
     float elapsed(cudaEvent_t a, cudaEvent_t b) {
@@ -321,25 +322,25 @@ namespace {
     template <typename v_t>
     void assemble(const Device &d, const Strategy s, const ptrdiff_t r0, const ptrdiff_t r1, v_t *const values) {
         const ptrdiff_t nnz = d.h_rowptr[r1] - d.h_rowptr[r0];
-        window_rowptr<<<(unsigned)((d.n + 1 + 255) / 256), 256>>>(d.n, d.rowptr, r0, r1, d.wrp);
-        CHECK(cudaMemsetAsync(values, 0, nnz * 9 * sizeof(v_t)));
+        window_rowptr<<<(unsigned)((d.n + 1 + 255) / 256), 256, 0, d.stream>>>(d.n, d.rowptr, r0, r1, d.wrp);
+        CHECK(cudaMemsetAsync(values, 0, nnz * 9 * sizeof(v_t), d.stream));
         const idx_t *const ci = d.colidx + d.h_rowptr[r0];
         if (s == COOP) {
             const int status = cu_mooney_rivlin_prony_tet10_hessian_bsr_i_msoa(
                     8, (int)sizeof(v_t), d.ne, d.n, d.elements, d.points, C01, C10, KB, GAMMA, d.history, 3, d.u, d.u + 1, d.u + 2, d.wrp, ci,
-                    values, nullptr);
+                    values, d.stream);
             if (status != SFEM_SUCCESS) {
                 fprintf(stderr, "cooperative assembly failed\n");
                 exit(EXIT_FAILURE);
             }
         } else if (s == OWNER) {
             const unsigned blocks = (unsigned)((r1 - r0 + OWNER_ROWS - 1) / OWNER_ROWS);
-            owner_rows<v_t><<<blocks, OWNER_ROWS, sizeof(OwnerShared)>>>(r0, r1, d.ne, d.elements, d.points, d.history, d.u, d.wrp, ci,
+            owner_rows<v_t><<<blocks, OWNER_ROWS, sizeof(OwnerShared), d.stream>>>(r0, r1, d.ne, d.elements, d.points, d.history, d.u, d.wrp, ci,
                                                                          d.n2e_ptr, d.n2e_idx, values, g_formed);
             CHECK(cudaGetLastError());
         } else {
             const int threads = 128;
-            patch_rows<v_t><<<(unsigned)((r1 - r0 + threads - 1) / threads), threads>>>(
+            patch_rows<v_t><<<(unsigned)((r1 - r0 + threads - 1) / threads), threads, 0, d.stream>>>(
                     r0, r1, d.ne, d.elements, d.points, d.history, d.u, d.wrp, ci, d.n2e_ptr, d.n2e_idx, values);
             CHECK(cudaGetLastError());
         }
@@ -362,10 +363,10 @@ namespace {
         double diff = 0, top = 0;
         std::vector<uint64_t> digests;
         for (int r = 0; r < repeats; ++r) {
-            CHECK(cudaEventRecord(a));
+            CHECK(cudaEventRecord(a, d.stream));
             uint64_t h = 1469598103934665603ull;
             for (int k = 0; k < W; ++k) assemble<v_t>(d, s, bounds[k], bounds[k + 1], values);
-            CHECK(cudaEventRecord(b));
+            CHECK(cudaEventRecord(b, d.stream));
             CHECK(cudaEventSynchronize(b));
             best = std::min(best, elapsed(a, b));
             // The bits of every window (assembled again, off the clock) for the digest and the error.
@@ -401,6 +402,9 @@ int run_patch_bench(const PatchBenchInput &in) {
     d.ne = in.nelements;
     d.n  = in.nnodes;
     d.h_rowptr.assign(in.rowptr, in.rowptr + in.nnodes + 1);
+    // The calling thread's default stream: SFEM builds with --default-stream per-thread, so the
+    // plain cudaMemcpy/cudaMemset calls below run on it too and stay ordered with the launches.
+    d.stream = cudaStreamPerThread;
     std::vector<idx_t *> eptr(NS);
     for (int s = 0; s < NS; ++s) eptr[s] = to_device(in.elements[s], d.ne);
     d.elements = to_device(eptr.data(), NS);
@@ -419,9 +423,9 @@ int run_patch_bench(const PatchBenchInput &in) {
     CHECK(cudaMalloc(&d.wrp, (d.n + 1) * sizeof(count_t)));
     CHECK(cudaMalloc(&d.u, d.n * 3 * sizeof(double)));
     CHECK(cudaMalloc(&d.history, (size_t)6 * NQ * d.ne * sizeof(double)));
-    init_state<<<(unsigned)((d.n + 255) / 256), 256>>>(d.n, pptr[0], pptr[1], pptr[2], L, d.u);
-    init_history<<<(unsigned)((6 * NQ * d.ne + 255) / 256), 256>>>(6 * NQ * d.ne, d.history);
-    CHECK(cudaDeviceSynchronize());
+    init_state<<<(unsigned)((d.n + 255) / 256), 256, 0, d.stream>>>(d.n, pptr[0], pptr[1], pptr[2], L, d.u);
+    init_history<<<(unsigned)((6 * NQ * d.ne + 255) / 256), 256, 0, d.stream>>>(6 * NQ * d.ne, d.history);
+    CHECK(cudaStreamSynchronize(d.stream));
 
     cudaFuncAttributes attr;
     CHECK(cudaFuncGetAttributes(&attr, patch_rows<double>));

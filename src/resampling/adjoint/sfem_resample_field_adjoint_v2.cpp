@@ -1,4 +1,5 @@
 #include "sfem_resample_field.hpp"
+#include "sfem_base.hpp"
 #include "sfem_resample_field_tet4_math.hpp"
 #include "sfem_stack.hpp"
 
@@ -137,7 +138,7 @@ tet4_resample_tetrahedron_local_adjoint(const real_type                      x0,
                     n[0],
                     n[1],
                     n[2]);
-            exit(1);
+            sfem_abort();
         }
 
         // Get the reminder [0, 1]
@@ -686,7 +687,7 @@ push_tet_vertices(struct sfem_stack*         stack,     //
         struct tet_vertices* tet = (struct tet_vertices*)malloc(sizeof(struct tet_vertices));
         if (tet == NULL) {
             fprintf(stderr, "ERROR: malloc failed: %s:%d\n", __FILE__, __LINE__);
-            exit(1);
+            sfem_abort();
         }
 
         tet->x0 = tets_ref[i].x0;
@@ -710,7 +711,7 @@ push_tet_vertices(struct sfem_stack*         stack,     //
         const void* res = sfem_stack_push(stack, tet);
         if (res == NULL) {
             fprintf(stderr, "ERROR: sfem_stack_push failed, %s:%d\n", __FILE__, __LINE__);
-            exit(1);
+            sfem_abort();
         }
     }
 
@@ -827,7 +828,7 @@ tet4_iterative_refinement(const real_type       x0,                // Tetrahedro
 
         if (res == NULL) {
             fprintf(stderr, "ERROR: sfem_stack_push failed\n");
-            exit(1);
+            sfem_abort();
         }
     }  // end push the first tetrahedron on the stack
 
@@ -838,7 +839,7 @@ tet4_iterative_refinement(const real_type       x0,                // Tetrahedro
 
         if (tet_head == NULL) {
             fprintf(stderr, "ERROR: sfem_stack_pop failed\n");
-            exit(1);
+            sfem_abort();
         }
 
         real_type edges_length[6];

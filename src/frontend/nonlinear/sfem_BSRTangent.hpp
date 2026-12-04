@@ -47,7 +47,9 @@ namespace sfem {
         /// max_i sum_j |K_ij|, a bound on the largest eigenvalue.
         /// Gershgorin's bound on the largest eigenvalue, of S A S with `scale` (in the tangent's
         /// execution space).
-        real_t max_abs_row_sum(const real_t *scale = nullptr) const;
+        /// Distributed, over every rank. `valid` false: this rank's operands are not, and the
+        /// bound is +inf on every rank, decided by the same max.
+        real_t max_abs_row_sum(const real_t *scale = nullptr, const bool valid = true) const;
 
         /// K_dd += factor * |reference_d| on the diagonal.
         int shift_diagonal(const real_t factor, const real_t *const reference);

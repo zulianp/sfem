@@ -41,7 +41,10 @@ namespace sfem {
     /// k = c0 M from the step's Newmark, penetration as a length (gap_tol: SSMGC is a penalty
     /// method). The gap is ContactConditions' (ContactConditions::Gap, nodal by default). It is also the contact the
     /// contact-stabilised Newmark scheme reads: the reaction and the velocity projection.
-    class SSMGCStep final : public LinearizedStep, public ContactStabilisedNewmarkScheme::Contact {
+    ///
+    /// That contact is a part of the step (`contact`), not the step: the scheme is the material's,
+    /// the step holds the material, and a scheme holding the step would keep both alive.
+    class SSMGCStep final : public LinearizedStep {
     public:
         static std::shared_ptr<SSMGCStep> create(const std::shared_ptr<Function>          &f,
                                                  const std::shared_ptr<ContactConditions> &contact,
@@ -65,18 +68,16 @@ namespace sfem {
         /// The obstacle's gap is linearised: Newton measures every iterate.
         bool solves_linear_function_exactly() const override { return false; }
 
-        /// -mu_i n_i at the contact nodes with mu_i of the last measure, zero elsewhere: the
-        /// residual's part that is the obstacle's reaction (the step's scaling, see
-        /// create_contact_probe).
-        void reaction(real_t *const out) const override;
-        /// Moves each contact node of x + dt v that penetrates the obstacle back onto it along the
-        /// normal, and v with it.
-        void project_velocity(const real_t *const x, real_t *const v, const real_t dt) override;
+        /// The contact the contact-stabilised Newmark scheme reads (its reaction and velocity
+        /// projection, SSMGCStep::Obstacle): the contact nodes' state of the step's last measure,
+        /// and nothing that holds the material.
+        std::shared_ptr<ContactStabilisedNewmarkScheme::Contact> contact() const;
         /// The smallest gap of the contact nodes at the last measure.
         real_t min_gap() const;
 
     private:
         SSMGCStep();
+        class Obstacle;
         class Impl;
         std::unique_ptr<Impl> impl_;
     };

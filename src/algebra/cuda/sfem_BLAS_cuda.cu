@@ -23,8 +23,7 @@
                    __LINE__,                                              \
                    cudaGetErrorString(status),                            \
                    status);                                               \
-            assert(false);                                                \
-            exit(EXIT_FAILURE);                                           \
+            sfem_abort();                                                 \
         }                                                                 \
     } while (0)
 
@@ -70,8 +69,7 @@ static const char *myCublasGetErrorString(cublasStatus_t error) {
                    __LINE__,                                                \
                    myCublasGetErrorString(status),                          \
                    status);                                                 \
-            assert(false);                                                  \
-            exit(EXIT_FAILURE);                                             \
+            sfem_abort();                                                   \
         }                                                                   \
     } while (0)
 
@@ -669,6 +667,13 @@ namespace sfem {
         cudaPointerAttributes attributes;
         cudaError_t           err = cudaPointerGetAttributes(&attributes, ptr);
 
+#if defined(__HIP_PLATFORM_SPIRV__)
+        // chipStar (HIP on SPIR-V) does not know memory it did not allocate, a plain host pointer: not device memory.
+        if (err == hipErrorInvalidValue) {
+            (void)hipGetLastError();
+            return false;
+        }
+#endif
         if (err != cudaSuccess) {
             SFEM_ERROR("cudaPointerGetAttributes failed: %s\n", cudaGetErrorString(err));
         }

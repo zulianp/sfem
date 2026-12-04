@@ -713,12 +713,14 @@ namespace sfem {
         return true;
     }
 
+    // Every op and every constraint, whatever another gave; then the outcome.
     int Function::team_prepare() {
+        bool failed = false;
         for (auto &op : impl_->ops) {
-            if (op->team_supported() && op->team_prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (op->team_supported() && op->team_prepare() != SFEM_SUCCESS) failed = true;
         }
-        if (impl_->handle_constraints) return team_prepare_constraints();
-        return SFEM_SUCCESS;
+        if (impl_->handle_constraints && team_prepare_constraints() != SFEM_SUCCESS) failed = true;
+        return failed ? SFEM_FAILURE : SFEM_SUCCESS;
     }
 
     bool Function::team_constraints_supported() const {
@@ -729,10 +731,11 @@ namespace sfem {
     }
 
     int Function::team_prepare_constraints() {
+        bool failed = false;
         for (auto &c : impl_->constraints) {
-            if (c->team_supported() && c->team_prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (c->team_supported() && c->team_prepare() != SFEM_SUCCESS) failed = true;
         }
-        return SFEM_SUCCESS;
+        return failed ? SFEM_FAILURE : SFEM_SUCCESS;
     }
 
     // An operator's last phase may still write other threads' rows when the next begins:

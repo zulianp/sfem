@@ -4,6 +4,8 @@
 
 #ifdef SFEM_ENABLE_CUDA
 #include <cuda_runtime_api.h>
+
+#include "sfem_device_thread_scratch.hpp"
 #endif
 
 namespace sfem {
@@ -24,11 +26,30 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
         // One event per thread: a wait takes the event as recorded when it is enqueued, so the
         // next record can reuse it.
-        static thread_local cudaEvent_t event = [] {
-            cudaEvent_t e = nullptr;
-            cudaEventCreateWithFlags(&e, cudaEventDisableTiming);
-            return e;
-        }();
+        // Owned by device_thread_scratch, created at the thread's first wait.
+        struct OwnedEvent {
+            cudaEvent_t e{nullptr};
+            OwnedEvent()                             = default;
+            OwnedEvent(const OwnedEvent&)            = delete;
+            OwnedEvent& operator=(const OwnedEvent&) = delete;
+            OwnedEvent& operator=(OwnedEvent&& other) noexcept {
+                if (this != &other) {
+                    if (e) cudaEventDestroy(e);
+                    e       = other.e;
+                    other.e = nullptr;
+                }
+                return *this;
+            }
+            ~OwnedEvent() {
+                if (e) cudaEventDestroy(e);
+            }
+        };
+        OwnedEvent& owned = device_thread_scratch<OwnedEvent>();
+        if (!owned.e) {
+            cudaEventCreateWithFlags(&owned.e, cudaEventDisableTiming);
+            device_thread_scratch_allocated<OwnedEvent>("order_after event");
+        }
+        const cudaEvent_t event = owned.e;
         cudaEventRecord(event, static_cast<cudaStream_t>(on.stream()));
         cudaStreamWaitEvent(static_cast<cudaStream_t>(waiting.stream()), event, 0);
 #endif

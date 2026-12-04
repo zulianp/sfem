@@ -128,7 +128,7 @@ tet10_refine_two_edge_vertex(const real_t* const          x,         //
     const int vertex_N = tet10_get_intermediate_index(vertex_a, vertex_b);
     if (vertex_N < 0) {
         printf("Error: vertex_N < 0\n");
-        exit(1);
+        sfem_abort();
     }
 
     // if (vertex_a == 0 && vertex_b == 1) {
@@ -594,7 +594,7 @@ insert_tet10_in_output_array(struct tet10_vertices*  tet10_head,    //
         *rTets_out = (struct tet10_vertices*)realloc(*rTets_out, sizeof(struct tet10_vertices) * (*tets_capacity));
         if (*rTets_out == NULL) {
             fprintf(stderr, "ERROR: realloc failed in insert_tet10_in_output_array: %s:%d\n", __FILE__, __LINE__);
-            exit(1);
+            sfem_abort();
         }
     }
 
@@ -654,7 +654,7 @@ tet10_iterative_refinement(const real_t* const           x,                     
 
         if (tet10_head == NULL) {
             fprintf(stderr, "tet10_iterative_refinement: tet10_head == NULL\n");
-            exit(1);
+            sfem_abort();
             return -1;
         }
 
@@ -725,7 +725,7 @@ tet10_iterative_refinement(const real_t* const           x,                     
 
             if (nt != 2) {
                 fprintf(stderr, "tet10_refine_two_edge_vertex: %d != 2, %s:%d\n", nt, __FILE__, __LINE__);
-                exit(1);
+                sfem_abort();
                 return -1;
             }
 

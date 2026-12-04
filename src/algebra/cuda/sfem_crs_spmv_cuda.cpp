@@ -23,7 +23,7 @@
                    __LINE__,                                           \
                    cudaGetErrorString(status),                         \
                    status);                                            \
-            abort();                                                   \
+            sfem_abort();                                              \
         }                                                              \
     } while (0)
 
@@ -35,7 +35,7 @@
                    __LINE__,                                               \
                    cusparseGetErrorString(status),                         \
                    status);                                                \
-            abort();                                                       \
+            sfem_abort();                                                  \
         }                                                                  \
     } while (0)
 
