@@ -12,6 +12,10 @@
 #include <ryml.hpp>
 #include <ryml_std.hpp>
 
+namespace smesh {
+    class Communicator;
+}
+
 namespace sfem {
 
     /// An elasticity problem as one YAML document: mesh, material, loads, boundary conditions,
@@ -135,6 +139,13 @@ namespace sfem {
         /// Reads the file, applies `overrides` ("solver.newton.max_it=50", "mesh.box.n=[4,4,4]"),
         /// and checks the keys. Null, with the reason on stderr, when any of that fails.
         static std::unique_ptr<ElasticityCase> read(const std::string &path, const std::vector<std::string> &overrides = {});
+
+        /// The same over the ranks of `comm`: the file is read on rank 0 and its contents sent to
+        /// every rank, so every rank parses the same document and returns null together (an
+        /// unreadable file included).
+        static std::unique_ptr<ElasticityCase> read(const std::shared_ptr<smesh::Communicator> &comm,
+                                                    const std::string                          &path,
+                                                    const std::vector<std::string>             &overrides = {});
 
         /// The same for a document in memory, its relative paths read against `base_dir`.
         static std::unique_ptr<ElasticityCase> parse(const std::string              &yaml,

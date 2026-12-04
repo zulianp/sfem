@@ -5,7 +5,8 @@
 // a rotation applies (TorqueControl), the torque summed over the ranks: each rank's share would set
 // a different angle on each. Both are compared with the serial solve, node by node, and the Newton
 // iterations are counted on every rank. Then an observer that fails a step on one rank: every rank
-// stops there.
+// stops there. Last a case file the ranks see differently: it is read on rank 0 and sent, so
+// every rank has the case or none does, and none waits in the set-up's collectives alone.
 
 #include <algorithm>
 #include <cmath>
@@ -247,11 +248,49 @@ int test_observer_failure_on_one_rank() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The case file where only rank 0 can read it, then where only rank 0 cannot (each rank names its
+// own path): every rank gets the case, then no rank does.
+int test_case_file_read_on_rank_zero() {
+    auto              world   = sfem::Communicator::world();
+    const std::string file    = "sfem_parallel_collectives_case_np" + std::to_string(world->size()) + ".yaml";
+    const std::string missing = "sfem_parallel_collectives_missing_np" + std::to_string(world->size()) + ".yaml";
+    int written = 0;
+    if (world->rank() == 0) {
+        FILE *f = fopen(file.c_str(), "w");
+        written = f != nullptr && fputs(LOADED_DISC, f) >= 0;
+        if (f) written = fclose(f) == 0 && written;
+    }
+    world->broadcast(&written, 1, 0);
+    SFEM_TEST_ASSERT(written);
+
+    auto      only_root = sfem::ElasticityCase::read(world, world->rank() == 0 ? file : missing);
+    auto      not_root  = sfem::ElasticityCase::read(world, world->rank() == 0 ? missing : file);
+    const int read = only_root != nullptr, unread = not_root == nullptr;
+    const int all_read = -world->max(-read), all_unread = -world->max(-unread);
+    int       set_up = 0;
+    if (all_read) {
+        auto pg = sfem::Playground::create(world, *only_root);
+        set_up  = pg != nullptr;
+    }
+    const int all_set_up = -world->max(-set_up);
+    if (world->rank() == 0) {
+        printf("  case file on rank 0 only: read on %s rank, set up on %s rank; missing on rank 0: read on %s rank\n",
+               all_read ? "every" : "not every",
+               all_set_up ? "every" : "not every",
+               all_unread ? "no" : "some");
+    }
+    world->barrier();
+    if (world->rank() == 0) std::remove(file.c_str());
+    SFEM_TEST_ASSERT(all_read && all_set_up && all_unread);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_newton_matches_serial);
     SFEM_RUN_TEST(test_torque_control_matches_serial);
     SFEM_RUN_TEST(test_observer_failure_on_one_rank);
+    SFEM_RUN_TEST(test_case_file_read_on_rank_zero);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

@@ -37,7 +37,9 @@ int main(int argc, char *argv[]) {
         return SFEM_FAILURE;
     }
 
-    auto config = sfem::ElasticityCase::read(path, overrides);
+    // Read on rank 0 and sent to every rank: a case that cannot be read fails on all.
+    auto comm   = ctx->communicator();
+    auto config = sfem::ElasticityCase::read(comm, path, overrides);
     if (!config) return SFEM_FAILURE;
     if (dry_run) {
         printf("%s", config->emit().c_str());
@@ -48,7 +50,6 @@ int main(int argc, char *argv[]) {
     // stops on all). The playground is released first, so its output is complete and its writer
     // joined. A failure the ranks do not share stops the whole job: a rank that returned alone
     // would wait in MPI_Finalize while its peers wait for it in a collective.
-    auto comm   = ctx->communicator();
     int  status = SFEM_FAILURE;
     bool set_up = false;
     {
