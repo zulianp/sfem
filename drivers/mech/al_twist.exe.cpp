@@ -15,6 +15,7 @@
 // (0: Anderson depth on the multipliers), AL_EXACT_FIRST (1), AL_TOL (1e-6 E tau L), AL_MAX_HALVINGS (4), AL_GROW (8), AL_LEVEL
 // (0: first substep AL_DT / 2^AL_LEVEL), AL_PCG (-1: by size, 0: CHOLMOD, 1: PCG with 3x3 block Jacobi), AL_PCG_MIN_DOFS
 // (10000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_ATOL (1e-10),
+// AL_PCG_BSR (1: the PCG matrix as 3 x 3 BSR, 0: scalar CRS),
 // AL_PCG_MAX_IT (1000), AL_MAX_STEPS (0: no limit; else stop after this many steps, e.g. to write the trace)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
@@ -141,6 +142,8 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_PCG_RTOL, atof);
     real_t AL_PCG_ATOL = 1e-10;
     SFEM_READ_ENV(AL_PCG_ATOL, atof);
+    int AL_PCG_BSR = 1;
+    SFEM_READ_ENV(AL_PCG_BSR, atoi);
     int AL_PCG_MAX_IT = 1000;
     SFEM_READ_ENV(AL_PCG_MAX_IT, atoi);
     int AL_TRUST_ADAPTIVE = 1;
@@ -189,6 +192,7 @@ int main(int argc, char* argv[]) {
     params.pcg_min_dofs   = AL_PCG_MIN_DOFS;
     params.linear_rtol    = AL_PCG_RTOL;
     params.linear_atol    = AL_PCG_ATOL;
+    params.linear_bsr     = AL_PCG_BSR;
     params.linear_max_it  = AL_PCG_MAX_IT;
     params.trust_adaptive = AL_TRUST_ADAPTIVE != 0;
     params.pair_selection = AL_ALL_PAIRS;

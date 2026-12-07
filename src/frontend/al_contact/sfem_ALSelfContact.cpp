@@ -2,7 +2,9 @@
 
 #include "sfem_CholmodSolver.hpp"
 #include "sfem_al_kernels.hpp"
+#include "sfem_BSR.hpp"
 #include "sfem_CRS.hpp"
+#include "sfem_TeamOperator.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_mask.hpp"
@@ -437,7 +439,8 @@ namespace sfem {
         // Jacobi of the projected tangent
         bool                                                  use_pcg{false};
         std::shared_ptr<ConjugateGradient<real_t>>            cg;
-        std::shared_ptr<CRS<count_t, idx_t, real_t, real_t>>  crs;
+        bool                                                  bsr{false};  // 3 x 3 BSR (PCG only) instead of scalar CRS
+        std::shared_ptr<Operator<real_t>>                     A;           // y += A x on values (team operator)
         std::shared_ptr<ShiftableBlockSymJacobi<real_t>>      jacobi;
         SharedBuffer<real_t>                                  block_diag;  // 6 x n_nodes (symmetric blocks)
         SharedBuffer<mask_t>                                  no_mask;
@@ -780,17 +783,31 @@ namespace sfem {
             std::copy(nrp, nrp + n + 1, node_rowptr->data());
             std::copy(nci, nci + nnz, node_colidx->data());
 
-            rowptr = create_host_buffer<count_t>(3 * n + 1);
-            colidx = create_host_buffer<idx_t>(9 * std::max<count_t>(nnz, 1));
             values = create_host_buffer<real_t>(9 * std::max<count_t>(nnz, 1));
-            smesh::crs_graph_block_to_scalar<idx_t, count_t>(n, 3, nrp, nci, rowptr->data(), colidx->data());
+            if (bsr) {
+                // 3 x 3 blocks on the node graph; sfem's BSR rows kernel as a team operator, y += A x
+                rowptr = node_rowptr;
+                colidx = node_colidx;
+                auto rp = rowptr;
+                auto ci = colidx;
+                auto va = values;
+                A = make_team_lambda_op<real_t>(3 * n, 3 * n, false, [rp, ci, va](const Team& team, const real_t* const x, real_t* const y) {
+                    assert(team.begin % 3 == 0 && team.end % 3 == 0);
+                    const count_t* const r = rp->data();
+                    bsr_spmv_rows(team.begin / 3, team.end / 3, 3, 3, r, r + 1, ci->data(), va->data(), real_t(1), x, y);
+                });
+            } else {
+                rowptr = create_host_buffer<count_t>(3 * n + 1);
+                colidx = create_host_buffer<idx_t>(9 * std::max<count_t>(nnz, 1));
+                smesh::crs_graph_block_to_scalar<idx_t, count_t>(n, 3, nrp, nci, rowptr->data(), colidx->data());
+                // sfem CRS operator, y += A x
+                A = h_crs_spmv<count_t, idx_t, real_t, real_t>(3 * n, 3 * n, rowptr, colidx, values, real_t(1));
+                if (cholmod) cholmod->analyse(3 * n, rowptr, colidx);
+            }
 
-            // sfem CRS operator, y += A x (the curvature test; the PCG operator)
-            crs = h_crs_spmv<count_t, idx_t, real_t, real_t>(3 * n, 3 * n, rowptr, colidx, values, real_t(1));
-            if (cholmod) cholmod->analyse(3 * n, rowptr, colidx);
             if (use_pcg) {
                 if (cg) {
-                    cg->set_op(crs);
+                    cg->set_op(A);
                 } else {
                     create_pcg();
                 }
@@ -800,6 +817,7 @@ namespace sfem {
         /// Position of the scalar entry (i, k) of the node-level entry q of row a
         /// Position of node-level entry q of node a's row, component (i, k), in the scalar CRS (3 x 3 expansion)
         count_t entry(const idx_t a, const count_t q, const int i, const int k) const {
+            if (bsr) return 9 * q + 3 * i + k;
             return rowptr->data()[3 * a + i] + 3 * (q - node_rowptr->data()[a]) + k;
         }
 
@@ -820,7 +838,7 @@ namespace sfem {
             const real_t* const* lw    = lin.w->data();
             idx_t** const        cell  = cells;
 
-            const ptrdiff_t nnz = rp[3 * n];
+            const ptrdiff_t nnz = bsr ? 9 * (ptrdiff_t)nrp[n] : (ptrdiff_t)rp[3 * n];
 #pragma omp parallel for
             for (ptrdiff_t q = 0; q < nnz; ++q) val[q] = 0;
 
@@ -849,7 +867,7 @@ namespace sfem {
                         if (fixed[nodes[b]]) continue;
                         const real_t ww = pair ? lw[a][pc] * lw[b][pc] : 0;
                         for (int i = 0; i < 3; ++i) {
-                            real_t* const row = &val[rp[3 * na + i] + 3 * ks[b]];
+                            real_t* const row = bsr ? &val[9 * (nrp[na] + ks[b]) + 3 * i] : &val[rp[3 * na + i] + 3 * ks[b]];
                             for (int k = 0; k < 3; ++k) {
                                 row[k] += pair ? ww * m3[9 * pc + 3 * i + k] : K[(3 * a + i) * 12 + 3 * b + k];
                             }
@@ -921,7 +939,7 @@ namespace sfem {
         /// sfem CG on the CRS operator (created with the pattern); the block Jacobi joins on the first Newton iteration.
         /// Both are team operators, so the whole solve runs in one parallel region.
         void create_pcg() {
-            cg = create_cg<real_t>(crs, EXECUTION_SPACE_HOST);
+            cg = create_cg<real_t>(A, EXECUTION_SPACE_HOST);
             cg->set_n_dofs(n_dofs());
             cg->set_verbose(params.verbose > 2);
             cg->check_each = 25;
@@ -969,7 +987,7 @@ namespace sfem {
             const ptrdiff_t n = n_dofs();
             real_t* const   q = Ap->data();
             std::fill(q, q + n, real_t(0));
-            crs->apply(p->data(), q);
+            A->apply(p->data(), q);
             return al_dot(n, p->data(), q);
         }
 
@@ -1265,6 +1283,7 @@ namespace sfem {
         if (impl.params.linear_solver < 0) impl.params.linear_solver = 3 * n >= params.pcg_min_dofs ? 1 : 0;
         if (impl.params.linear_solver == 1) {
             impl.use_pcg = true;  // the CG is created with the first pattern
+            impl.bsr     = impl.params.linear_bsr != 0;
         } else {
             impl.cholmod = CholmodSolver::create();
         }

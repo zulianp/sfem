@@ -39,6 +39,7 @@ namespace sfem {
         ptrdiff_t pcg_min_dofs{10000};   ///< linear_solver -1: PCG from this many dofs on, CHOLMOD below
         real_t linear_rtol{1e-6};     ///< PCG: relative residual tolerance
         real_t linear_atol{1e-10};    ///< PCG: absolute residual tolerance
+        int    linear_bsr{1};         ///< PCG: the matrix as 3 x 3 BSR (1) or scalar CRS (0); CHOLMOD always CRS
         int    linear_max_it{1000};   ///< PCG: iterations per solve
         int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration, 3: also the PCG residual
     };
