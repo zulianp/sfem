@@ -2,6 +2,7 @@
 
 #include "sfem_CholmodSolver.hpp"
 #include "sfem_al_kernels.hpp"
+#include "sfem_cg.hpp"
 
 #include "integrations/smesh/sccd_smesh_ccd.hpp"
 #include "smesh_mesh.hpp"
@@ -417,6 +418,11 @@ namespace sfem {
         SharedBuffer<count_t>          diag_map;     // n_nodes
         std::shared_ptr<CholmodSolver> cholmod;
 
+        // PCG (linear_solver 1): CG on values, 3 x 3 block Jacobi of the projected tangent
+        std::shared_ptr<ConjugateGradient<real_t>> cg;
+        SharedBuffer<real_t>                       inv_blocks;  // 9 x n_nodes
+        long                                       linear_its{0};
+
         // Work vectors (3 x n_nodes unless stated)
         SharedBuffer<real_t> Ke, Kp;  // 144 x n_elements
         SharedBuffer<real_t> M3;      // 9 x n_pairs
@@ -825,7 +831,7 @@ namespace sfem {
                 diag_map = create_host_buffer<count_t>(n);
                 for (ptrdiff_t a = 0; a < n; ++a) diag_map->data()[a] = find_entry((idx_t)a, (idx_t)a);
 
-                cholmod->analyse(3 * n, rowptr, colidx);
+                if (cholmod) cholmod->analyse(3 * n, rowptr, colidx);
             }
 
             pair_map          = create_host_buffer<count_t>(16 * std::max<ptrdiff_t>(lin.size, 1));
@@ -903,9 +909,136 @@ namespace sfem {
             }
         }
 
+        /// inv_blocks = inverses of the 3 x 3 diagonal blocks of M / dt^2 + sum_e Kp_e + contact (Kp: the projected
+        /// element tangents, so the blocks are positive definite whichever tangent the system uses); identity on the
+        /// fixed nodes
+        void block_jacobi(const real_t* const SFEM_RESTRICT Kel, const ALLinearisation& lin, const real_t dt) {
+            SFEM_TRACE_SCOPE("ALSelfContact::block_jacobi");
+
+            const ptrdiff_t           n     = n_nodes();
+            const ptrdiff_t           ne    = body->n_elements();
+            const idx_t* const* const ev    = body->elements()->data();
+            const real_t* const       mass  = body->lumped_mass()->data();
+            const int* const          fixed = is_fixed->data();
+            const real_t* const       m3    = M3->data();
+
+            if (!inv_blocks || (ptrdiff_t)inv_blocks->size() != 9 * n) inv_blocks = create_host_buffer<real_t>(9 * n);
+            real_t* const B = inv_blocks->data();
+
+#pragma omp parallel for
+            for (ptrdiff_t a = 0; a < n; ++a) {
+                for (int i = 0; i < 9; ++i) B[9 * a + i] = 0;
+                for (int i = 0; i < 3; ++i) B[9 * a + 4 * i] = fixed[a] ? 1 : mass[a] / (dt * dt);
+            }
+
+            for (ptrdiff_t e = 0; e < ne; ++e) {
+                const real_t* const K = &Kel[144 * e];
+                for (int a = 0; a < 4; ++a) {
+                    const idx_t na = ev[a][e];
+                    if (fixed[na]) continue;
+                    for (int i = 0; i < 3; ++i) {
+                        for (int k = 0; k < 3; ++k) B[9 * na + 3 * i + k] += K[(3 * a + i) * 12 + 3 * a + k];
+                    }
+                }
+            }
+
+            const idx_t* const* const  ln = lin.nodes->data();
+            const real_t* const* const lw = lin.w->data();
+            for (ptrdiff_t q = 0; q < lin.size; ++q) {
+                for (int a = 0; a < 4; ++a) {
+                    const idx_t na = ln[a][q];
+                    if (fixed[na]) continue;
+                    const real_t ww = lw[a][q] * lw[a][q];
+                    for (int i = 0; i < 9; ++i) B[9 * na + i] += ww * m3[9 * q + i];
+                }
+            }
+
+#pragma omp parallel for
+            for (ptrdiff_t a = 0; a < n; ++a) {
+                real_t* const b = &B[9 * a];
+                const real_t  c00 = b[4] * b[8] - b[5] * b[7], c01 = b[2] * b[7] - b[1] * b[8], c02 = b[1] * b[5] - b[2] * b[4];
+                const real_t  c10 = b[5] * b[6] - b[3] * b[8], c11 = b[0] * b[8] - b[2] * b[6], c12 = b[2] * b[3] - b[0] * b[5];
+                const real_t  c20 = b[3] * b[7] - b[4] * b[6], c21 = b[1] * b[6] - b[0] * b[7], c22 = b[0] * b[4] - b[1] * b[3];
+                const real_t  det = b[0] * c00 + b[1] * c10 + b[2] * c20;
+                if (det > 0 && std::isfinite(det)) {
+                    const real_t r = 1 / det;
+                    b[0] = r * c00, b[1] = r * c01, b[2] = r * c02;
+                    b[3] = r * c10, b[4] = r * c11, b[5] = r * c12;
+                    b[6] = r * c20, b[7] = r * c21, b[8] = r * c22;
+                } else {
+                    const real_t d0 = b[0], d1 = b[4], d2 = b[8];
+                    for (int i = 0; i < 9; ++i) b[i] = 0;
+                    b[0] = d0 > 0 ? 1 / d0 : 1, b[4] = d1 > 0 ? 1 / d1 : 1, b[8] = d2 > 0 ? 1 / d2 : 1;
+                }
+            }
+        }
+
+        /// y = A z on the assembled values
+        void multiply(const real_t* const SFEM_RESTRICT z, real_t* const SFEM_RESTRICT y) const {
+            const ptrdiff_t      n  = n_dofs();
+            const count_t* const rp = rowptr->data();
+            const idx_t* const   ci = colidx->data();
+            const real_t* const  va = values->data();
+
+#pragma omp parallel for
+            for (ptrdiff_t r = 0; r < n; ++r) {
+                real_t t = 0;
+                for (count_t q = rp[r]; q < rp[r + 1]; ++q) t += va[q] * z[ci[q]];
+                y[r] = t;
+            }
+        }
+
+        void create_pcg() {
+            const ptrdiff_t n  = n_dofs();
+            auto            op = make_op<real_t>(
+                    n, n, [this](const real_t* const z, real_t* const y) { multiply(z, y); }, EXECUTION_SPACE_HOST);
+            auto prec = make_op<real_t>(
+                    n,
+                    n,
+                    [this](const real_t* const z, real_t* const y) {
+                        const real_t* const B = inv_blocks->data();
+#pragma omp parallel for
+                        for (ptrdiff_t a = 0; a < n_nodes(); ++a) {
+                            const real_t* const b = &B[9 * a];
+                            const real_t* const v = &z[3 * a];
+                            for (int i = 0; i < 3; ++i) y[3 * a + i] = b[3 * i] * v[0] + b[3 * i + 1] * v[1] + b[3 * i + 2] * v[2];
+                        }
+                    },
+                    EXECUTION_SPACE_HOST);
+
+            cg = create_cg<real_t>(op, EXECUTION_SPACE_HOST);
+            cg->set_preconditioner_op(prec);
+            cg->set_n_dofs(n);
+            cg->set_apply_overwrites_output(true);
+            cg->set_verbose(params.verbose > 2);
+            cg->check_each = 25;
+            cg->set_atol(0);
+            cg->set_rtol(params.linear_rtol);
+            cg->set_max_it(params.linear_max_it);
+            cg->set_stop_on_negative_curvature(true);
+        }
+
+        /// Newton direction by PCG from p = 0, stopped at the first direction of non-positive curvature (the iterate
+        /// so far, a descent direction). Returns 1, or 2 if it stopped on negative curvature (an indefinite system).
+        int pcg_direction() {
+            SFEM_TRACE_SCOPE("ALSelfContact::pcg");
+
+            const ptrdiff_t n = n_dofs();
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                rhs->data()[i] = -g->data()[i];
+                p->data()[i]   = 0;
+            }
+
+            cg->apply(rhs->data(), p->data());
+            linear_its += cg->iterations();
+            return cg->negative_curvature() ? 2 : 1;
+        }
+
         /// Newton direction p = -A^-1 g on the assembled values: Cholesky; if that fails and indefinite is
-        /// allowed, LDL^T. Returns 0 (failed), 1 (positive definite) or 2 (indefinite).
+        /// allowed, LDL^T. Returns 0 (failed), 1 (positive definite) or 2 (indefinite). With PCG see pcg_direction.
         int direction(const bool indefinite) {
+            if (cg) return pcg_direction();
+
             int kind = 1;
             if (!cholmod->factorise_cholesky(values->data())) {
                 if (!indefinite || !cholmod->factorise_ldlt(values->data())) return 0;
@@ -1044,6 +1177,7 @@ namespace sfem {
                 if (*gnorm <= tol) return it;
 
                 body->element_tangents(y, xn, dt, projected ? nullptr : Ke->data(), Kp->data());
+                if (cg) block_jacobi(Kp->data(), lin, dt);
 
                 bool   ok    = false;
                 real_t slope = INFINITY;
@@ -1160,7 +1294,6 @@ namespace sfem {
         impl.params      = params;
         impl.fixed_nodes = fixed_nodes;
         impl.pairs       = ALPairs::create(0);
-        impl.cholmod     = CholmodSolver::create();
 
         const ptrdiff_t n = body->n_nodes();
         impl.is_fixed     = create_host_buffer<int>(n);
@@ -1222,6 +1355,13 @@ namespace sfem {
         impl.xa            = create_host_buffer<real_t>(3 * n);
         impl.d             = create_host_buffer<real_t>(3 * n);
         impl.d_prev        = create_host_buffer<real_t>(3 * n);
+        // Direct solves on small systems, PCG on large ones (sparse Cholesky fill grows faster than the dofs)
+        if (impl.params.linear_solver < 0) impl.params.linear_solver = 3 * n >= params.pcg_min_dofs ? 1 : 0;
+        if (impl.params.linear_solver == 1) {
+            impl.create_pcg();
+        } else {
+            impl.cholmod = CholmodSolver::create();
+        }
         return ret;
     }
 
@@ -1234,6 +1374,7 @@ namespace sfem {
     SharedBuffer<idx_t*>     ALSelfContact::surface_edges() const { return impl_->edges; }
     real_t                   ALSelfContact::median_edge_length() const { return impl_->h; }
     real_t                   ALSelfContact::gradient_tolerance() const { return impl_->tol; }
+    int                      ALSelfContact::linear_solver() const { return impl_->params.linear_solver; }
 
     ALStepInfo ALSelfContact::step(const real_t* const SFEM_RESTRICT xn,
                                    const real_t* const SFEM_RESTRICT vn,
@@ -1294,6 +1435,7 @@ namespace sfem {
         }
 
         ALStepInfo info;
+        const long linear_its0 = impl.linear_its;
         real_t     beta = 1, alpha = 0, prev = INFINITY, mu0 = mu, alpha_prev = 0;
         bool       free = false, have_prev = false;
 
@@ -1513,8 +1655,9 @@ namespace sfem {
             info.min_distance = NAN;
         }
 
-        info.mu   = mu;
-        info.beta = beta;
+        info.mu         = mu;
+        info.beta       = beta;
+        info.linear_its = impl.linear_its - linear_its0;
         for (ptrdiff_t i = 0; i < n; ++i) v[i] = (x[i] - xn[i]) / dt;
         return info;
     }

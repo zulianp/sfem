@@ -35,7 +35,11 @@ namespace sfem {
         real_t trust_radius{0};       ///< Full solves stay within trust_radius h of the path x (0: off)
         bool   trust_adaptive{true};  ///< Halve / double the radius on the next CCD (within [delta, h])
         int    anderson{0};           ///< Anderson depth on the multipliers once the path has caught up (0: off, at most 8)
-        int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration
+        int       linear_solver{-1};     ///< Newton systems: 0 CHOLMOD, 1 PCG with 3x3 block Jacobi (of the projected tangent), -1 by size
+        ptrdiff_t pcg_min_dofs{100000};  ///< linear_solver -1: PCG from this many dofs on, CHOLMOD below
+        real_t linear_rtol{1e-6};     ///< PCG: relative residual tolerance
+        int    linear_max_it{1000};   ///< PCG: iterations per solve
+        int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration, 3: also the PCG residual
     };
 
     struct ALStepInfo {
@@ -44,6 +48,7 @@ namespace sfem {
         int       added{0};
         int       accelerated{0};  ///< Outer iterations with an Anderson step
         int       trust_hits{0};   ///< Full solves stopped at the trust region
+        long      linear_its{0};   ///< PCG iterations (0 with CHOLMOD)
         bool      converged{false};
         ptrdiff_t n_pairs{0};
         ptrdiff_t n_active{0};
@@ -120,6 +125,7 @@ namespace sfem {
 
         real_t median_edge_length() const;
         real_t gradient_tolerance() const;
+        int    linear_solver() const;  ///< The solver in use: 0 CHOLMOD, 1 PCG
 
         int write_checkpoint(const char* const                 path,
                              const int                         step,

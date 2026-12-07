@@ -13,7 +13,8 @@
 // Environment: AL_E (1e5), AL_NU (0.3), AL_RHO (20), AL_ETA (1), AL_OMEGA (pi / 3), AL_L (1), AL_TAU (0.01),
 // AL_DT (1 / 60), AL_DELTA (2e-3), AL_MU (0, friction), AL_FRAME_DT (1 / 30: time between frames), AL_VERBOSE (0), AL_ANDERSON
 // (0: Anderson depth on the multipliers), AL_EXACT_FIRST (1), AL_TOL (1e-6 E tau L), AL_MAX_HALVINGS (4), AL_GROW (8), AL_LEVEL
-// (0: first substep AL_DT / 2^AL_LEVEL)
+// (0: first substep AL_DT / 2^AL_LEVEL), AL_PCG (-1: by size, 0: CHOLMOD, 1: PCG with 3x3 block Jacobi), AL_PCG_MIN_DOFS
+// (100000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_MAX_IT (1000)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
 // doubled after AL_GROW accepted substeps in a row (AL_GROW <= 0: back to AL_DT at every step).
@@ -131,6 +132,14 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_CLAMP, atoi);
     real_t AL_TRUST = 0;
     SFEM_READ_ENV(AL_TRUST, atof);
+    int AL_PCG = -1;
+    SFEM_READ_ENV(AL_PCG, atoi);
+    long AL_PCG_MIN_DOFS = 100000;
+    SFEM_READ_ENV(AL_PCG_MIN_DOFS, atol);
+    real_t AL_PCG_RTOL = 1e-6;
+    SFEM_READ_ENV(AL_PCG_RTOL, atof);
+    int AL_PCG_MAX_IT = 1000;
+    SFEM_READ_ENV(AL_PCG_MAX_IT, atoi);
     int AL_TRUST_ADAPTIVE = 1;
     SFEM_READ_ENV(AL_TRUST_ADAPTIVE, atoi);
     int AL_ALL_PAIRS = 0;
@@ -171,6 +180,10 @@ int main(int argc, char* argv[]) {
     params.verbose        = AL_VERBOSE;
     params.anderson       = AL_ANDERSON;
     params.trust_radius   = AL_TRUST;
+    params.linear_solver  = AL_PCG;
+    params.pcg_min_dofs   = AL_PCG_MIN_DOFS;
+    params.linear_rtol    = AL_PCG_RTOL;
+    params.linear_max_it  = AL_PCG_MAX_IT;
     params.trust_adaptive = AL_TRUST_ADAPTIVE != 0;
     params.pair_selection = AL_ALL_PAIRS;
     params.ccd_lookahead  = AL_LOOKAHEAD;
@@ -267,7 +280,7 @@ int main(int argc, char* argv[]) {
     }
 
     printf("al_twist: nodes %ld, tets %ld, surface faces %ld, h %.3f, delta %.1e, t_out %g s, max angle per edge %.2f rad, "
-           "tol %.1e, threads %d\n",
+           "tol %.1e, linear %s, threads %d\n",
            (long)nn,
            (long)body->n_elements(),
            (long)solver->surface()->n_elements(),
@@ -276,6 +289,7 @@ int main(int argc, char* argv[]) {
            t_out,
            angle(t_out),
            solver->gradient_tolerance(),
+           solver->linear_solver() == 1 ? "PCG" : "CHOLMOD",
 #ifdef _OPENMP
            omp_get_max_threads()
 #else
@@ -352,13 +366,14 @@ int main(int argc, char* argv[]) {
 
         FILE* lf = fopen(log_path, "a");
         fprintf(lf,
-                "%s dmin=%g crossings=%ld inverted=%ld aa=%d tr=%d\n",
+                "%s dmin=%g crossings=%ld inverted=%ld aa=%d tr=%d lin=%ld\n",
                 line,
                 info.min_distance,
                 (long)n_crossings,
                 (long)n_inverted,
                 info.accelerated,
-                info.trust_hits);
+                info.trust_hits,
+                info.linear_its);
         fclose(lf);
 
         if (n_crossings || n_inverted) {
