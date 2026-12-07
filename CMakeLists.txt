@@ -139,6 +139,12 @@ if(SFEM_ENABLE_SSDF)
     list(APPEND SFEM_MODULES frontend/distances frontend/contact)
 endif()
 
+# Augmented-Lagrangian self-contact with CCD (tet4, friction): sccd for the times of impact, CHOLMOD
+# for the Newton systems
+if(SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD)
+    list(APPEND SFEM_MODULES frontend/al_contact)
+endif()
+
 if(SFEM_ENABLE_SRESAMPLE)
     list(APPEND SFEM_MODULES frontend/sdf_contact)
 endif()
@@ -397,6 +403,11 @@ if(NOT SFEM_ENABLE_MINIMAL)
     if(NOT SFEM_ENABLE_RYAML)
         # The playground reads its case from YAML.
         list(APPEND SFEM_EXCLUDED_EXEC "playground")
+    endif()
+
+    if(NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD))
+        # The augmented-Lagrangian self-contact drivers need frontend/al_contact.
+        list(APPEND SFEM_EXCLUDED_EXEC "al_twist")
     endif()
 
     if(SFEM_ENABLE_RESAMPLING)
