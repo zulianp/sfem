@@ -1012,7 +1012,7 @@ namespace sfem {
             cg->set_apply_overwrites_output(true);
             cg->set_verbose(params.verbose > 2);
             cg->check_each = 25;
-            cg->set_atol(0);
+            cg->set_atol(params.linear_atol);
             cg->set_rtol(params.linear_rtol);
             cg->set_max_it(params.linear_max_it);
             cg->set_stop_on_negative_curvature(true);
