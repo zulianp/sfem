@@ -14,7 +14,7 @@
 // AL_DT (1 / 60), AL_DELTA (2e-3), AL_MU (0, friction), AL_FRAME_DT (1 / 30: time between frames), AL_VERBOSE (0), AL_ANDERSON
 // (0: Anderson depth on the multipliers), AL_EXACT_FIRST (1), AL_TOL (1e-6 E tau L), AL_MAX_HALVINGS (4), AL_GROW (8), AL_LEVEL
 // (0: first substep AL_DT / 2^AL_LEVEL), AL_PCG (-1: by size, 0: CHOLMOD, 1: PCG with 3x3 block Jacobi), AL_PCG_MIN_DOFS
-// (100000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_MAX_IT (1000)
+// (10000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_MAX_IT (1000)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
 // doubled after AL_GROW accepted substeps in a row (AL_GROW <= 0: back to AL_DT at every step).
@@ -134,7 +134,7 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_TRUST, atof);
     int AL_PCG = -1;
     SFEM_READ_ENV(AL_PCG, atoi);
-    long AL_PCG_MIN_DOFS = 100000;
+    long AL_PCG_MIN_DOFS = 10000;
     SFEM_READ_ENV(AL_PCG_MIN_DOFS, atol);
     real_t AL_PCG_RTOL = 1e-6;
     SFEM_READ_ENV(AL_PCG_RTOL, atof);

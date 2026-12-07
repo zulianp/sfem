@@ -36,7 +36,7 @@ namespace sfem {
         bool   trust_adaptive{true};  ///< Halve / double the radius on the next CCD (within [delta, h])
         int    anderson{0};           ///< Anderson depth on the multipliers once the path has caught up (0: off, at most 8)
         int       linear_solver{-1};     ///< Newton systems: 0 CHOLMOD, 1 PCG with 3x3 block Jacobi (of the projected tangent), -1 by size
-        ptrdiff_t pcg_min_dofs{100000};  ///< linear_solver -1: PCG from this many dofs on, CHOLMOD below
+        ptrdiff_t pcg_min_dofs{10000};   ///< linear_solver -1: PCG from this many dofs on, CHOLMOD below
         real_t linear_rtol{1e-6};     ///< PCG: relative residual tolerance
         int    linear_max_it{1000};   ///< PCG: iterations per solve
         int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration, 3: also the PCG residual
