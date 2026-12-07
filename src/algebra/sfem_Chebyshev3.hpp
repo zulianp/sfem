@@ -86,7 +86,9 @@ namespace sfem {
         }
         int prepare() override {
             team_reduction_buffer(team_sums_, n_dofs);
-            return team_op_ ? team_op_->prepare() : SFEM_SUCCESS;
+            const bool op_ok = !team_op_ || team_op_->prepare() == SFEM_SUCCESS;
+            // Not initialised, or its estimate failed (init): no bounds to iterate with.
+            return op_ok && eig_max > 0 ? SFEM_SUCCESS : SFEM_FAILURE;
         }
         void team_apply(const Team& team, const T* const rhs, T* const x) const override {
             team_solve(team, rhs, x, is_initial_guess_zero);
@@ -136,16 +138,16 @@ namespace sfem {
                     apply_op, eigen_solver_max_it, this->eigen_solver_tol, this->rows(), guess_eigenvector, work);
         }
 
-        void init_with_ones() {
+        int init_with_ones() {
             SFEM_TRACE_SCOPE("Chebyshev3::init_with_ones");
             T*   work      = blas->allocate(this->rows());
             auto blas_impl = blas;
             auto ones      = Buffer<T>::own(this->rows(), work, [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
             this->blas->values(n_dofs, 1, ones->data());
-            init(ones->data());
+            return init(ones->data());
         }
 
-        void init_with_random() {
+        int init_with_random() {
             SFEM_TRACE_SCOPE("Chebyshev3::init_with_random");
             T*   work          = blas->allocate(this->rows());
             auto blas_impl     = blas;
@@ -157,10 +159,12 @@ namespace sfem {
                 v[i] = -0.5 + rand() * 1.0 / RAND_MAX;
             }
 
-            init(random_vector->data());
+            return init(random_vector->data());
         }
 
-        void init(const T* const guess_eigenvector) {
+        /// SFEM_FAILURE, with apply failing until an init succeeds, when the estimate is not finite
+        /// (every rank's: its norms are summed over the ranks).
+        int init(const T* const guess_eigenvector) {
             // The products' vectors: a distributed operator's allocation, zero beyond the rows.
             const ptrdiff_t n           = span_.size(this->rows());
             T*              eigenvector = blas->allocate(n);
@@ -174,11 +178,17 @@ namespace sfem {
             auto blas_impl = blas;
             p_             = Buffer<T>::own(n, work, [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
             temp_          = Buffer<T>::own(n, eigenvector, [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
+            if (!std::isfinite(eig_max)) {
+                if (span_.root()) fprintf(stderr, "Chebyshev3: the power method's estimate is not finite\n");
+                eig_max = 0;
+                return SFEM_FAILURE;
+            }
+            return SFEM_SUCCESS;
         }
 
         int apply(const T* const b, T* const x) override {
             SFEM_TRACE_SCOPE("Chebyshev3::apply");
-            if (!good()) return SFEM_FAILURE;
+            if (!good() || !(eig_max > 0)) return SFEM_FAILURE;
             if (team_capable()) return team_region_apply<T>(*this, b, x);
             BlasExec<T> e(*blas, n_dofs, span_.allocation, span_.ranks());
             run(e, *op_, b, x, p_->data(), temp_->data(), is_initial_guess_zero);

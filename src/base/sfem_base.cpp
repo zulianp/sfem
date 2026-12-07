@@ -11,8 +11,9 @@ void sfem_abort(){
 	// flushes them.
 	fflush(nullptr);
 	// The whole job, where MPI runs: a rank leaving alone strands its peers in their collectives.
-	// MPI_Initialized and MPI_Finalized may be called from any thread; nothing else is asked here
-	// (an error may be raised off the main thread under MPI_THREAD_FUNNELED).
+	// MPI_Initialized and MPI_Finalized may be called from any thread. MPI_Abort may then be called
+	// from a thread other than the main one under MPI_THREAD_FUNNELED (an error raised in a parallel
+	// region): the accepted exception, as smesh's set-up thread makes, since the job ends anyway.
 	int initialized = 0, finalized = 0;
 	MPI_Initialized(&initialized);
 	MPI_Finalized(&finalized);

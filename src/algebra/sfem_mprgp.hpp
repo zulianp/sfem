@@ -629,6 +629,13 @@ namespace sfem {
                             apply_op, 10000, this->eigen_solver_tol, n_dofs, p, g);
 
                     printf("[MPRGP] max_eig: %g\n", max_eig_);
+                    // A non-finite estimate (every rank's: its norms are summed over the ranks)
+                    // fails the solve and is not kept: the next solve estimates again.
+                    if (!std::isfinite(max_eig_)) {
+                        if (!comm_ || comm_->rank() == 0) fprintf(stderr, "MPRGP: the power method's estimate is not finite\n");
+                        max_eig_ = 0;
+                        return SFEM_FAILURE;
+                    }
                 }
                 alpha_bar = 1.95 / max_eig_;
             } else {
