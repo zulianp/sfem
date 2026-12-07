@@ -86,9 +86,14 @@ namespace sfem {
         int prepare() override {
             ensure_workspace();
             team_reduction_buffer(team_sums_, n_dofs);
-            if (auto A = team_op(); A && A->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
-            auto P = team_prec();
-            return P ? P->prepare() : SFEM_SUCCESS;
+            // Both, whatever the other gave (a prepare may gather over the ranks); a failed one
+            // stops the job.
+            auto       A    = team_op();
+            auto       P    = team_prec();
+            const bool A_ok = !A || A->prepare() == SFEM_SUCCESS;
+            const bool P_ok = !P || P->prepare() == SFEM_SUCCESS;
+            if (!A_ok || !P_ok) SFEM_ERROR("Stationary: the %s failed its checks\n", !A_ok ? "operator" : "preconditioner");
+            return SFEM_SUCCESS;
         }
         void team_apply(const Team& team, const T* const b, T* const x) const override {
             team_solve(team, b, x, use_arg_as_first_residual);

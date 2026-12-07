@@ -166,7 +166,7 @@ cuda_allocate_xyz_tet4_device_managed(xyz_tet4_device* xyz_device,  //
                 cudaGetErrorString(err0),
                 cudaGetErrorString(err1),
                 cudaGetErrorString(err2));
-        exit(EXIT_FAILURE);
+        sfem_abort();
     }
 }
 

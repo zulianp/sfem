@@ -45,6 +45,9 @@ namespace sfem {
         /// The solver's stream (its context's): the run is captured from it and launched on it,
         /// so it is ordered with the solver's other work.
         void* stream{nullptr};
+        /// The run's loop built (at a solve's first run), nothing launched: `ran` says whether
+        /// runs can be taken, so that ranks agree on it before any is.
+        bool build_only{false};
     };
 
     /// How a run ended: before a proportioning step (the chopped gradient grew), at a CG decision

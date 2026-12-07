@@ -1,5 +1,7 @@
 #include "sfem_BSRTangent.hpp"
 
+#include <limits>
+
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_blas_factory.hpp"
 #ifdef SFEM_ENABLE_CUDA
@@ -181,7 +183,9 @@ namespace sfem {
                             // All of it on the tangent's stream, the exchange's copies included.
                             void *const main = context.stream();
                             side->fork(main);
-                            if (space->synchronize_begin(xs, context) != SFEM_SUCCESS) return;
+                            if (space->synchronize_begin(xs, context) != SFEM_SUCCESS) {
+                                SFEM_ERROR("BSRTangent: the gather of x did not start\n");
+                            }
                             d_bsr_spmv_ranges<count_t, idx_t, V, real_t>(rows, bs, rp, sp, ci, v, scale_output, x, y, side->stream());
                             space->synchronize_end(context);
                             side->join(main);
@@ -294,13 +298,13 @@ namespace sfem {
         });
     }
 
-    real_t BSRTangent::max_abs_row_sum(const real_t *const scale) const {
+    real_t BSRTangent::max_abs_row_sum(const real_t *const scale, const bool valid) const {
         SFEM_TRACE_SCOPE("BSRTangent::max_abs_row_sum");
 
         auto &impl = *impl_;
         // Over the owned rows, then the ranks, when distributed.
         const ptrdiff_t rows  = impl.distributed ? impl.owned_rows : block_rows();
-        const real_t    local = impl.visit([&](const auto &values) -> real_t {
+        const real_t    local = !valid ? std::numeric_limits<real_t>::infinity() : impl.visit([&](const auto &values) -> real_t {
             using V = std::remove_pointer_t<decltype(values->data())>;
 #ifdef SFEM_ENABLE_CUDA
             if (impl.context.space() == EXECUTION_SPACE_DEVICE) {

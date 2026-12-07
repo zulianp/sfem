@@ -59,7 +59,7 @@ namespace sfem {
 
             int diagonal(real_t *const out) override { return tangent->diagonal(out); }
 
-            real_t max_eig(const real_t *const scale) const override { return tangent->max_abs_row_sum(scale); }
+            real_t max_eig(const real_t *const scale, const bool valid) const override { return tangent->max_abs_row_sum(scale, valid); }
 
             std::shared_ptr<Operator<real_t>>             op() const override { return product; }
             std::shared_ptr<TeamOperator<real_t>> team() const override { return team_product; }
@@ -142,7 +142,7 @@ namespace sfem {
                 return SFEM_SUCCESS;
             }
 
-            real_t max_eig(const real_t *const) const override { return 0; }
+            real_t max_eig(const real_t *const, const bool) const override { return 0; }
 
             std::shared_ptr<Operator<real_t>> op() const override { return product; }
             std::shared_ptr<TeamOperator<real_t>> team() const override { return team_product; }

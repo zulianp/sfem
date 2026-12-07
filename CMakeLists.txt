@@ -642,6 +642,37 @@ if(SFEM_ENABLE_TESTING)
             set_tests_properties(sfem_ParallelObstacleTest PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 300)
             list(APPEND SFEM_TARGETS sfem_ParallelObstacleTest)
         endif()
+
+        if(SFEM_ENABLE_RYAML)
+            # Decisions all ranks take alike: a regression hangs, so each run has a timeout.
+            add_executable(sfem_ParallelCollectivesTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelCollectivesTest.cpp)
+            target_link_libraries(sfem_ParallelCollectivesTest PRIVATE sfem)
+            foreach(np 2 4)
+                add_test(
+                    NAME sfem_ParallelCollectivesTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelCollectivesTest>)
+                set_tests_properties(sfem_ParallelCollectivesTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
+            list(APPEND SFEM_TARGETS sfem_ParallelCollectivesTest)
+        endif()
+
+        # A team prepare that fails on one rank stops the job at once, with the solver's message:
+        # the test passes on that message; a hang fails it at the timeout.
+        add_executable(sfem_ParallelTeamPrepareAbortTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelTeamPrepareAbortTest.cpp)
+        target_link_libraries(sfem_ParallelTeamPrepareAbortTest PRIVATE sfem)
+        set(sfem_abort_test_message_cg "ConjugateGradient: the operator failed its checks")
+        set(sfem_abort_test_message_bcgs "BiCGStab: the operator failed its checks")
+        foreach(solver cg bcgs)
+            foreach(np 2 4)
+                add_test(
+                    NAME sfem_ParallelTeamPrepareAbortTest_${solver}_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelTeamPrepareAbortTest> ${solver})
+                set_tests_properties(sfem_ParallelTeamPrepareAbortTest_${solver}_np${np} PROPERTIES
+                    ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np}
+                    PASS_REGULAR_EXPRESSION "${sfem_abort_test_message_${solver}}")
+            endforeach()
+        endforeach()
+        list(APPEND SFEM_TARGETS sfem_ParallelTeamPrepareAbortTest)
     endif()
 endif()
 

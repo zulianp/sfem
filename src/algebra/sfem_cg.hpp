@@ -234,9 +234,13 @@ namespace sfem {
         std::shared_ptr<TeamOperator<T>> team_op() const { return std::dynamic_pointer_cast<TeamOperator<T>>(apply_op); }
         std::shared_ptr<TeamOperator<T>> team_prec() const { return std::dynamic_pointer_cast<TeamOperator<T>>(preconditioner_op); }
 
+        // A failed check stops the job: across ranks it cannot be told to the others, who go on to
+        // the run's sums, and on one rank no other run applies these operators. Both are prepared
+        // whatever the other gave (a prepare may gather over the ranks).
         int prepare_team(const ptrdiff_t n) {
-            if (team_op()->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
-            if (preconditioner_op && team_prec()->prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
+            const bool op_ok   = team_op()->prepare() == SFEM_SUCCESS;
+            const bool prec_ok = !preconditioner_op || team_prec()->prepare() == SFEM_SUCCESS;
+            if (!op_ok || !prec_ok) SFEM_ERROR("ConjugateGradient: the %s failed its checks\n", !op_ok ? "operator" : "preconditioner");
             team_reduction_buffer(team_sums_, n);
             return SFEM_SUCCESS;
         }

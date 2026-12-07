@@ -184,7 +184,8 @@ namespace sfem {
     real_t NodeObstacleContact::kkt_residual(const real_t *const r,
                                              const real_t *const k,  // per dof
                                              real_t *const       projected,
-                                             real_t *const       penetration) {
+                                             real_t *const       penetration,
+                                             const bool          valid) {
         SFEM_TRACE_SCOPE("NodeObstacleContact::kkt_residual");
 
         auto blas = sfem::blas<real_t>(context_);
@@ -195,6 +196,7 @@ namespace sfem {
         real_t local[2] = {blas->dot(owned_dofs_, projected, projected) +
                                    blas->dot(size(), complementarity_->data(), complementarity_->data()),
                            max_or_zero(context_, size(), penetration_->data())};
+        if (!valid) local[0] = std::numeric_limits<real_t>::infinity();
         if (comm_->size() > 1) {
             comm_->sum(&local[0], 1, smesh::TypeToEnum<real_t>::value());
             local[1] = comm_->max(local[1]);

@@ -26,6 +26,11 @@
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_BLAS_cuda.hpp"
 #include "sfem_prony_buffers.hpp"
+#ifdef SFEM_ENABLE_HIP
+// The HIP runtime (base/hip/compat), which does not compile without a platform macro: on chipStar
+// __HIP_PLATFORM_SPIRV__, tested below, which hip::host defines.
+#include <cuda_runtime.h>
+#endif
 #endif
 
 namespace sfem {
@@ -118,6 +123,13 @@ namespace sfem {
 
         const char *name(const size_t k) const { return k == 0 ? "disp" : fields[k - 1].name.c_str(); }
 
+        /// What failed in the output. Gathered, rank 0 writes alone and the other ranks cannot be
+        /// told: the whole job stops.
+        int failed_to(const char *const what) const {
+            if (gathered) SFEM_ERROR("FieldExport: failed to %s\n", what);
+            return SFEM_FAILURE;
+        }
+
         void run() {
 #ifdef __linux__
             // Not on the core of the thread that started it, which OMP_PROC_BIND binds to one.
@@ -195,18 +207,25 @@ namespace sfem {
         int write(const StepRecord &record) {
             SFEM_TRACE_SCOPE("FieldExport::write");
             const ExecutionSpace es = f->execution_space();
-            if (output && acquire(staged) != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (output && acquire(staged) != SFEM_SUCCESS) return failed_to("write an earlier export");
 
             stage(es, record.x, output ? staged[0]->data() : nullptr);
+            // Every rank stages every field, through the same gathers: one it could not fill goes
+            // as zeros, and its failure to the observers' outcome (Stepper, over all ranks).
+            bool filled = true;
             for (size_t k = 0; k < fields.size(); ++k) {
                 if (fields[k].fill(record, scratch->data()) != SFEM_SUCCESS) {
-                    if (output) {
-                        std::lock_guard<std::mutex> lock(mutex);
-                        idle.push_back(std::move(staged));
-                    }
-                    return SFEM_FAILURE;
+                    filled = false;
+                    sfem::blas<real_t>(es)->zeros(f->space()->n_dofs(), scratch->data());
                 }
                 stage(es, scratch->data(), output ? staged[k + 1]->data() : nullptr);
+            }
+            if (!filled) {
+                if (output) {
+                    std::lock_guard<std::mutex> lock(mutex);
+                    idle.push_back(std::move(staged));
+                }
+                return SFEM_FAILURE;
             }
 
             if (output) {
@@ -219,7 +238,8 @@ namespace sfem {
                 if (!writer.joinable()) writer = std::thread([this] { run(); });
             }
             index++;
-            return record.last ? drain() : SFEM_SUCCESS;
+            if (record.last && drain() != SFEM_SUCCESS) return failed_to("write the output");
+            return SFEM_SUCCESS;
         }
     };
 
@@ -311,7 +331,7 @@ namespace sfem {
         if (impl.gathered) {
             if (impl.serial_mesh) {
                 smesh::create_directory(impl.path);
-                if (impl.serial_mesh->write(impl.path / "mesh") != SFEM_SUCCESS) return SFEM_FAILURE;
+                if (impl.serial_mesh->write(impl.path / "mesh") != SFEM_SUCCESS) return impl.failed_to("write the mesh");
                 impl.output = std::make_shared<Output>(FunctionSpace::create(impl.serial_mesh, fs->block_size()));
                 impl.output->set_output_dir(impl.path / "out");
                 impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
@@ -337,7 +357,7 @@ namespace sfem {
         return impl_->write(record);
     }
 
-    int FieldExport::failed(const StepRecord &) { return impl_->drain(); }
+    int FieldExport::failed(const StepRecord &) { return impl_->drain() == SFEM_SUCCESS ? SFEM_SUCCESS : impl_->failed_to("write the output"); }
 
     // ---------------------------------------------------------------------------------------------
 
@@ -706,7 +726,13 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
                 device_now   = real_t(d_memory_in_use());
                 device_peak_ = std::max(device_peak_, device_now);
+#if defined(__HIP_PLATFORM_SPIRV__)
+                // No memory pools under chipStar (base/hip/sfem_gpu_runtime_spirv.hpp): no high-water
+                // mark to read, which is not a zero one.
+                pool_peak = std::numeric_limits<real_t>::quiet_NaN();
+#else
                 pool_peak    = real_t(d_memory_pool_peak() + cu_prony_work_pool_peak());
+#endif
 #endif
                 sums_.assign({rss, device_peak_, device_now, pool_peak});
                 if (account_) {
@@ -857,12 +883,15 @@ namespace sfem {
                            record.report.reference > 0 ? (double)(record.report.final_measure / record.report.reference) : 0.0);
             }
             // Every rank samples (a probe may reduce over the ranks); the one with the file writes.
+            // A probe that fails does not stop the later ones, whose sums the other ranks take.
             std::vector<real_t> sampled;
+            bool                failed = false;
             for (auto &p : probes) {
                 values.assign(p->columns().size(), 0);
-                if (p->sample(record, values.data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+                failed |= p->sample(record, values.data()) != SFEM_SUCCESS;
                 sampled.insert(sampled.end(), values.begin(), values.end());
             }
+            if (failed) return SFEM_FAILURE;
             if (!csv) return SFEM_SUCCESS;
 
             fprintf(csv,
@@ -925,10 +954,10 @@ namespace sfem {
     }
 
     int StepHistory::converged(const StepRecord &record) {
-        for (auto &p : impl_->probes) {
-            if (p->converged(record) != SFEM_SUCCESS) return SFEM_FAILURE;
-        }
-        return SFEM_SUCCESS;
+        // Every probe, whatever another returned: a probe may reduce over the ranks.
+        bool failed = false;
+        for (auto &p : impl_->probes) failed |= p->converged(record) != SFEM_SUCCESS;
+        return failed ? SFEM_FAILURE : SFEM_SUCCESS;
     }
 
     int StepHistory::committed(const StepRecord &record) { return impl_->row(record, to_string(record.report.status)); }
