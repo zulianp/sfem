@@ -2,7 +2,13 @@
 
 #include "sfem_CholmodSolver.hpp"
 #include "sfem_al_kernels.hpp"
+#include "sfem_CRS.hpp"
+#include "sfem_ShiftableJacobi.hpp"
 #include "sfem_cg.hpp"
+#include "sfem_mask.hpp"
+#include "ops/generated/owner_computes.hpp"
+#include "smesh_graph.hpp"
+#include "tet4_inline_cpu.hpp"
 
 #include "integrations/smesh/sccd_smesh_ccd.hpp"
 #include "smesh_mesh.hpp"
@@ -90,6 +96,7 @@ namespace sfem {
 
             /// Normal and friction terms of the Lagrangian, multipliers fixed
             real_t energy(const real_t* const SFEM_RESTRICT xh, const real_t mu) const {
+                SFEM_TRACE_SCOPE("ALLinearisation::energy");
                 const real_t* const        lam = lambda->data();
                 const real_t* const* const lt  = lambda_t->data();
                 const real_t* const        gam = gamma->data();
@@ -413,15 +420,29 @@ namespace sfem {
         SharedBuffer<count_t>          rowptr;
         SharedBuffer<idx_t>            colidx;
         SharedBuffer<real_t>           values;
-        SharedBuffer<count_t>          element_map;  // 16 x n_elements: node-level entries
-        SharedBuffer<count_t>          pair_map;     // 16 x n_pairs
-        SharedBuffer<count_t>          diag_map;     // n_nodes
         std::shared_ptr<CholmodSolver> cholmod;
 
-        // PCG (linear_solver 1): CG on values, 3 x 3 block Jacobi of the projected tangent
-        std::shared_ptr<ConjugateGradient<real_t>> cg;
-        SharedBuffer<real_t>                       inv_blocks;  // 9 x n_nodes
-        long                                       linear_its{0};
+        // Cells of the system: the tets, then the contact pairs (4 nodes each), SoA; their node-to-cell map (smesh,
+        // sorted) for owner-computes assembly
+        struct Free {
+            void operator()(void* const q) const { SMESH_FREE(q); }
+        };
+        std::vector<idx_t>                         cell_nodes;
+        idx_t*                                     cells[4]{};
+        ptrdiff_t                                  n_cells{0};
+        std::unique_ptr<count_t[], Free>           n2c_ptr;
+        std::unique_ptr<element_idx_t[], Free>     n2c_idx;
+
+        // PCG (linear_solver 1): sfem CG (team path) on the sfem CRS operator, preconditioned by sfem's 3 x 3 block
+        // Jacobi of the projected tangent
+        bool                                                  use_pcg{false};
+        std::shared_ptr<ConjugateGradient<real_t>>            cg;
+        std::shared_ptr<CRS<count_t, idx_t, real_t, real_t>>  crs;
+        std::shared_ptr<ShiftableBlockSymJacobi<real_t>>      jacobi;
+        SharedBuffer<real_t>                                  block_diag;  // 6 x n_nodes (symmetric blocks)
+        SharedBuffer<mask_t>                                  no_mask;
+        SharedBuffer<real_t>                                  Ap;
+        long                                                  linear_its{0};
 
         // Work vectors (3 x n_nodes unless stated)
         SharedBuffer<real_t> Ke, Kp;  // 144 x n_elements
@@ -718,298 +739,190 @@ namespace sfem {
 
         // ------------------------------------------------------------------------------------ linear system
 
-        count_t find_entry(const idx_t row, const idx_t col) const {
-            const count_t* const rp    = node_rowptr->data();
-            const idx_t* const   ci    = node_colidx->data();
-            const idx_t* const   begin = &ci[rp[row]];
-            const idx_t* const   end   = &ci[rp[row + 1]];
-            const idx_t* const   it    = std::lower_bound(begin, end, col);
-            return (it != end && *it == col) ? (count_t)(it - ci) : -1;
-        }
-
-        /// Node graph of the mesh plus the couplings of the pairs of lin (free nodes); a new pattern is ordered
-        /// by CHOLMOD, an unchanged one is kept.
+        /// Cells (tets, then pairs), their node-to-cell map, the node graph and its 3 x 3 expansion (smesh). The
+        /// pattern and the operators are rebuilt only if the graph changed.
         void build_pattern(const ALLinearisation& lin) {
             SFEM_TRACE_SCOPE("ALSelfContact::build_pattern");
 
-            const ptrdiff_t           n     = n_nodes();
-            auto                      graph = body->mesh()->node_to_node_graph();
-            const count_t* const      brp   = graph->rowptr()->data();
-            const idx_t* const        bci   = graph->colidx()->data();
-            const int* const          fixed = is_fixed->data();
-            const idx_t* const* const ln    = lin.nodes->data();
+            const ptrdiff_t           n  = n_nodes();
+            const ptrdiff_t           ne = body->n_elements();
+            const idx_t* const* const ev = body->elements()->data();
+            const idx_t* const* const ln = lin.nodes->data();
 
-            // Rows: mesh graph + self + pair couplings, then sorted and unique
-            auto           count = create_host_buffer<count_t>(n + 1);
-            count_t* const cp    = count->data();
-            cp[0]                = 0;
-            for (ptrdiff_t a = 0; a < n; ++a) cp[a + 1] = brp[a + 1] - brp[a] + 1;
-            for (ptrdiff_t i = 0; i < lin.size; ++i) {
-                for (int j = 0; j < 4; ++j) {
-                    const idx_t a = ln[j][i];
-                    if (fixed[a]) continue;
-                    for (int k = 0; k < 4; ++k) cp[a + 1] += !fixed[ln[k][i]];
-                }
+            n_cells = ne + lin.size;
+            cell_nodes.resize(4 * n_cells);
+            for (int a = 0; a < 4; ++a) {
+                cells[a] = &cell_nodes[a * n_cells];
+                std::copy(ev[a], ev[a] + ne, cells[a]);
+                std::copy(ln[a], ln[a] + lin.size, cells[a] + ne);
             }
 
-            for (ptrdiff_t a = 0; a < n; ++a) cp[a + 1] += cp[a];
+            count_t*       n2p = nullptr;
+            element_idx_t* n2i = nullptr;
+            smesh::create_n2e<idx_t, count_t, element_idx_t>(n_cells, n, 4, cells, &n2p, &n2i);
+            smesh::sort_n2e<count_t, element_idx_t>(n, n2p, n2i);
+            n2c_ptr.reset(n2p);
+            n2c_idx.reset(n2i);
 
-            auto           cols   = create_host_buffer<idx_t>(std::max<count_t>(cp[n], 1));
-            auto           cursor = create_host_buffer<count_t>(n);
-            idx_t* const   cc     = cols->data();
-            count_t* const cur    = cursor->data();
-            for (ptrdiff_t a = 0; a < n; ++a) {
-                cur[a] = cp[a];
-                for (count_t q = brp[a]; q < brp[a + 1]; ++q) cc[cur[a]++] = bci[q];
-                cc[cur[a]++] = (idx_t)a;
-            }
-
-            for (ptrdiff_t i = 0; i < lin.size; ++i) {
-                for (int j = 0; j < 4; ++j) {
-                    const idx_t a = ln[j][i];
-                    if (fixed[a]) continue;
-                    for (int k = 0; k < 4; ++k) {
-                        const idx_t b = ln[k][i];
-                        if (!fixed[b]) cc[cur[a]++] = b;
-                    }
-                }
-            }
-
-            auto           new_rowptr = create_host_buffer<count_t>(n + 1);
-            count_t* const nrp        = new_rowptr->data();
-            nrp[0]                    = 0;
-            for (ptrdiff_t a = 0; a < n; ++a) {
-                std::sort(&cc[cp[a]], &cc[cp[a + 1]]);
-                nrp[a + 1] = nrp[a] + (count_t)(std::unique(&cc[cp[a]], &cc[cp[a + 1]]) - &cc[cp[a]]);
-            }
-
-            auto         new_colidx = create_host_buffer<idx_t>(std::max<count_t>(nrp[n], 1));
-            idx_t* const nci        = new_colidx->data();
-            for (ptrdiff_t a = 0; a < n; ++a) {
-                std::copy(&cc[cp[a]], &cc[cp[a]] + (nrp[a + 1] - nrp[a]), &nci[nrp[a]]);
-            }
+            count_t* nrp = nullptr;
+            idx_t*   nci = nullptr;
+            smesh::create_n2n_from_n2e<idx_t, count_t, element_idx_t>(n_cells, n, 4, cells, n2p, n2i, &nrp, &nci);
+            std::unique_ptr<count_t[], Free> nrp_owner(nrp);
+            std::unique_ptr<idx_t[], Free>   nci_owner(nci);
 
             const bool same = node_rowptr && std::memcmp(node_rowptr->data(), nrp, (n + 1) * sizeof(count_t)) == 0 &&
                               std::memcmp(node_colidx->data(), nci, nrp[n] * sizeof(idx_t)) == 0;
+            if (same) return;
 
-            if (!same) {
-                node_rowptr = new_rowptr;
-                node_colidx = new_colidx;
+            const count_t nnz = nrp[n];
+            node_rowptr       = create_host_buffer<count_t>(n + 1);
+            node_colidx       = create_host_buffer<idx_t>(std::max<count_t>(nnz, 1));
+            std::copy(nrp, nrp + n + 1, node_rowptr->data());
+            std::copy(nci, nci + nnz, node_colidx->data());
 
-                // Scalar CRS (3 x 3 blocks expanded)
-                const count_t nnz = nrp[n];
-                rowptr            = create_host_buffer<count_t>(3 * n + 1);
-                colidx            = create_host_buffer<idx_t>(9 * nnz);
-                values            = create_host_buffer<real_t>(9 * nnz);
+            rowptr = create_host_buffer<count_t>(3 * n + 1);
+            colidx = create_host_buffer<idx_t>(9 * std::max<count_t>(nnz, 1));
+            values = create_host_buffer<real_t>(9 * std::max<count_t>(nnz, 1));
+            smesh::crs_graph_block_to_scalar<idx_t, count_t>(n, 3, nrp, nci, rowptr->data(), colidx->data());
 
-                count_t* const rp = rowptr->data();
-                idx_t* const   ci = colidx->data();
-                rp[0]             = 0;
-                for (ptrdiff_t a = 0; a < n; ++a) {
-                    for (int i = 0; i < 3; ++i) {
-                        count_t pos = rp[3 * a + i];
-                        for (count_t q = nrp[a]; q < nrp[a + 1]; ++q) {
-                            for (int k = 0; k < 3; ++k) ci[pos++] = 3 * nci[q] + k;
-                        }
-                        rp[3 * a + i + 1] = pos;
-                    }
-                }
-
-                const ptrdiff_t           ne = body->n_elements();
-                const idx_t* const* const ev = body->elements()->data();
-                element_map                  = create_host_buffer<count_t>(16 * ne);
-                count_t* const em            = element_map->data();
-#pragma omp parallel for
-                for (ptrdiff_t e = 0; e < ne; ++e) {
-                    for (int a = 0; a < 4; ++a) {
-                        for (int b = 0; b < 4; ++b) {
-                            em[16 * e + 4 * a + b] = find_entry(ev[a][e], ev[b][e]);
-                        }
-                    }
-                }
-
-                diag_map = create_host_buffer<count_t>(n);
-                for (ptrdiff_t a = 0; a < n; ++a) diag_map->data()[a] = find_entry((idx_t)a, (idx_t)a);
-
-                if (cholmod) cholmod->analyse(3 * n, rowptr, colidx);
-            }
-
-            pair_map          = create_host_buffer<count_t>(16 * std::max<ptrdiff_t>(lin.size, 1));
-            count_t* const pm = pair_map->data();
-            for (ptrdiff_t i = 0; i < lin.size; ++i) {
-                for (int a = 0; a < 4; ++a) {
-                    for (int b = 0; b < 4; ++b) {
-                        const idx_t na = ln[a][i], nb = ln[b][i];
-                        pm[16 * i + 4 * a + b] = (fixed[na] || fixed[nb]) ? -1 : find_entry(na, nb);
-                    }
+            // sfem CRS operator, y += A x (the curvature test; the PCG operator)
+            crs = h_crs_spmv<count_t, idx_t, real_t, real_t>(3 * n, 3 * n, rowptr, colidx, values, real_t(1));
+            if (cholmod) cholmod->analyse(3 * n, rowptr, colidx);
+            if (use_pcg) {
+                if (cg) {
+                    cg->set_op(crs);
+                } else {
+                    create_pcg();
                 }
             }
         }
 
         /// Position of the scalar entry (i, k) of the node-level entry q of row a
+        /// Position of node-level entry q of node a's row, component (i, k), in the scalar CRS (3 x 3 expansion)
         count_t entry(const idx_t a, const count_t q, const int i, const int k) const {
             return rowptr->data()[3 * a + i] + 3 * (q - node_rowptr->data()[a]) + k;
         }
 
-        /// values = M / dt^2 + sum_e K_e + contact, identity on the fixed dofs
+        /// values = M / dt^2 + sum_e K_e + contact, identity on the fixed dofs. Owner computes (sfem): each thread
+        /// adds the cells' blocks into its own rows only, so no atomics and a fixed summation order.
         void assemble(const real_t* const SFEM_RESTRICT Kel, const ALLinearisation& lin, const real_t dt) {
             SFEM_TRACE_SCOPE("ALSelfContact::assemble");
 
-            const ptrdiff_t           n     = n_nodes();
-            const ptrdiff_t           ne    = body->n_elements();
-            const idx_t* const* const ev    = body->elements()->data();
-            const real_t* const       mass  = body->lumped_mass()->data();
-            const int* const          fixed = is_fixed->data();
-            const count_t* const      em    = element_map->data();
-            const count_t* const      pm    = pair_map->data();
-            const count_t* const      dm    = diag_map->data();
-            real_t* const             val   = values->data();
-            const real_t* const       m3    = M3->data();
+            const ptrdiff_t      n     = n_nodes();
+            const ptrdiff_t      ne    = body->n_elements();
+            const real_t* const  mass  = body->lumped_mass()->data();
+            const int* const     fixed = is_fixed->data();
+            const count_t* const nrp   = node_rowptr->data();
+            const idx_t* const   nci   = node_colidx->data();
+            const count_t* const rp    = rowptr->data();
+            real_t* const        val   = values->data();
+            const real_t* const  m3    = M3->data();
+            const real_t* const* lw    = lin.w->data();
+            idx_t** const        cell  = cells;
 
-            std::fill(val, val + rowptr->data()[3 * n], real_t(0));
+            const ptrdiff_t nnz = rp[3 * n];
+#pragma omp parallel for
+            for (ptrdiff_t q = 0; q < nnz; ++q) val[q] = 0;
 
+#pragma omp parallel for
             for (ptrdiff_t a = 0; a < n; ++a) {
-                for (int i = 0; i < 3; ++i) {
-                    val[entry(a, dm[a], i, i)] = fixed[a] ? 1 : mass[a] / (dt * dt);
-                }
+                const count_t q = (count_t)(std::lower_bound(&nci[nrp[a]], &nci[nrp[a + 1]], (idx_t)a) - nci);
+                for (int i = 0; i < 3; ++i) val[entry((idx_t)a, q, i, i)] = fixed[a] ? 1 : mass[a] / (dt * dt);
             }
 
-            for (ptrdiff_t e = 0; e < ne; ++e) {
-                const real_t* const K = &Kel[144 * e];
+            codegen::owner_computes<4>(n, cell, nrp, n2c_ptr.get(), n2c_idx.get(), [&](const ptrdiff_t c, const uint64_t owned) {
+                idx_t nodes[4];
+                for (int a = 0; a < 4; ++a) nodes[a] = cell[a][c];
+
+                const bool          pair = c >= ne;
+                const real_t* const K    = pair ? nullptr : &Kel[144 * c];
+                const ptrdiff_t     pc   = c - ne;
                 for (int a = 0; a < 4; ++a) {
-                    const idx_t na = ev[a][e];
-                    if (fixed[na]) continue;
+                    if (!((owned >> a) & 1) || fixed[nodes[a]]) continue;
+
+                    const idx_t na  = nodes[a];
+                    const int   len = (int)(nrp[na + 1] - nrp[na]);
+                    idx_t       ks[4];
+                    tet4_find_cols(nodes, &nci[nrp[na]], len, ks);
+
                     for (int b = 0; b < 4; ++b) {
-                        if (fixed[ev[b][e]]) continue;
-                        const count_t q = em[16 * e + 4 * a + b];
+                        if (fixed[nodes[b]]) continue;
+                        const real_t ww = pair ? lw[a][pc] * lw[b][pc] : 0;
                         for (int i = 0; i < 3; ++i) {
+                            real_t* const row = &val[rp[3 * na + i] + 3 * ks[b]];
                             for (int k = 0; k < 3; ++k) {
-                                val[entry(na, q, i, k)] += K[(3 * a + i) * 12 + 3 * b + k];
+                                row[k] += pair ? ww * m3[9 * pc + 3 * i + k] : K[(3 * a + i) * 12 + 3 * b + k];
                             }
                         }
                     }
                 }
-            }
-
-            const idx_t* const* const  ln = lin.nodes->data();
-            const real_t* const* const lw = lin.w->data();
-            for (ptrdiff_t p = 0; p < lin.size; ++p) {
-                for (int a = 0; a < 4; ++a) {
-                    for (int b = 0; b < 4; ++b) {
-                        const count_t q = pm[16 * p + 4 * a + b];
-                        if (q < 0) continue;
-                        const real_t ww = lw[a][p] * lw[b][p];
-                        for (int i = 0; i < 3; ++i) {
-                            for (int k = 0; k < 3; ++k) {
-                                val[entry(ln[a][p], q, i, k)] += ww * m3[9 * p + 3 * i + k];
-                            }
-                        }
-                    }
-                }
-            }
+            });
         }
 
         /// inv_blocks = inverses of the 3 x 3 diagonal blocks of M / dt^2 + sum_e Kp_e + contact (Kp: the projected
         /// element tangents, so the blocks are positive definite whichever tangent the system uses); identity on the
         /// fixed nodes
+        /// Diagonal 3 x 3 blocks of the projected tangent (M / dt^2 + K_p + contact; identity on the fixed nodes),
+        /// gathered per node over its cells (n2c), into sfem's block Jacobi, which inverts them
         void block_jacobi(const real_t* const SFEM_RESTRICT Kel, const ALLinearisation& lin, const real_t dt) {
             SFEM_TRACE_SCOPE("ALSelfContact::block_jacobi");
 
-            const ptrdiff_t           n     = n_nodes();
-            const ptrdiff_t           ne    = body->n_elements();
-            const idx_t* const* const ev    = body->elements()->data();
-            const real_t* const       mass  = body->lumped_mass()->data();
-            const int* const          fixed = is_fixed->data();
-            const real_t* const       m3    = M3->data();
+            const ptrdiff_t      n     = n_nodes();
+            const ptrdiff_t      ne    = body->n_elements();
+            const real_t* const  mass  = body->lumped_mass()->data();
+            const int* const     fixed = is_fixed->data();
+            const real_t* const  m3    = M3->data();
+            const real_t* const* lw    = lin.w->data();
+            const count_t* const n2p   = n2c_ptr.get();
+            const element_idx_t* n2i   = n2c_idx.get();
 
-            if (!inv_blocks || (ptrdiff_t)inv_blocks->size() != 9 * n) inv_blocks = create_host_buffer<real_t>(9 * n);
-            real_t* const B = inv_blocks->data();
+            if (!block_diag || (ptrdiff_t)block_diag->size() != 6 * n) block_diag = create_host_buffer<real_t>(6 * n);
+            real_t* const D = block_diag->data();
 
+            static const int sym[6][2] = {{0, 0}, {0, 1}, {0, 2}, {1, 1}, {1, 2}, {2, 2}};
 #pragma omp parallel for
             for (ptrdiff_t a = 0; a < n; ++a) {
-                for (int i = 0; i < 9; ++i) B[9 * a + i] = 0;
-                for (int i = 0; i < 3; ++i) B[9 * a + 4 * i] = fixed[a] ? 1 : mass[a] / (dt * dt);
-            }
-
-            for (ptrdiff_t e = 0; e < ne; ++e) {
-                const real_t* const K = &Kel[144 * e];
-                for (int a = 0; a < 4; ++a) {
-                    const idx_t na = ev[a][e];
-                    if (fixed[na]) continue;
-                    for (int i = 0; i < 3; ++i) {
-                        for (int k = 0; k < 3; ++k) B[9 * na + 3 * i + k] += K[(3 * a + i) * 12 + 3 * a + k];
+                real_t B[9] = {0};
+                if (fixed[a]) {
+                    B[0] = B[4] = B[8] = 1;
+                } else {
+                    B[0] = B[4] = B[8] = mass[a] / (dt * dt);
+                    for (count_t q = n2p[a]; q < n2p[a + 1]; ++q) {
+                        const ptrdiff_t c = n2i[q];
+                        for (int l = 0; l < 4; ++l) {
+                            if (cells[l][c] != (idx_t)a) continue;
+                            if (c < ne) {
+                                const real_t* const K = &Kel[144 * c];
+                                for (int i = 0; i < 3; ++i) {
+                                    for (int k = 0; k < 3; ++k) B[3 * i + k] += K[(3 * l + i) * 12 + 3 * l + k];
+                                }
+                            } else {
+                                const ptrdiff_t pc = c - ne;
+                                const real_t    ww = lw[l][pc] * lw[l][pc];
+                                for (int i = 0; i < 9; ++i) B[i] += ww * m3[9 * pc + i];
+                            }
+                        }
                     }
                 }
+                for (int s = 0; s < 6; ++s) D[6 * a + s] = B[3 * sym[s][0] + sym[s][1]];
             }
 
-            const idx_t* const* const  ln = lin.nodes->data();
-            const real_t* const* const lw = lin.w->data();
-            for (ptrdiff_t q = 0; q < lin.size; ++q) {
-                for (int a = 0; a < 4; ++a) {
-                    const idx_t na = ln[a][q];
-                    if (fixed[na]) continue;
-                    const real_t ww = lw[a][q] * lw[a][q];
-                    for (int i = 0; i < 9; ++i) B[9 * na + i] += ww * m3[9 * q + i];
-                }
-            }
-
-#pragma omp parallel for
-            for (ptrdiff_t a = 0; a < n; ++a) {
-                real_t* const b = &B[9 * a];
-                const real_t  c00 = b[4] * b[8] - b[5] * b[7], c01 = b[2] * b[7] - b[1] * b[8], c02 = b[1] * b[5] - b[2] * b[4];
-                const real_t  c10 = b[5] * b[6] - b[3] * b[8], c11 = b[0] * b[8] - b[2] * b[6], c12 = b[2] * b[3] - b[0] * b[5];
-                const real_t  c20 = b[3] * b[7] - b[4] * b[6], c21 = b[1] * b[6] - b[0] * b[7], c22 = b[0] * b[4] - b[1] * b[3];
-                const real_t  det = b[0] * c00 + b[1] * c10 + b[2] * c20;
-                if (det > 0 && std::isfinite(det)) {
-                    const real_t r = 1 / det;
-                    b[0] = r * c00, b[1] = r * c01, b[2] = r * c02;
-                    b[3] = r * c10, b[4] = r * c11, b[5] = r * c12;
-                    b[6] = r * c20, b[7] = r * c21, b[8] = r * c22;
-                } else {
-                    const real_t d0 = b[0], d1 = b[4], d2 = b[8];
-                    for (int i = 0; i < 9; ++i) b[i] = 0;
-                    b[0] = d0 > 0 ? 1 / d0 : 1, b[4] = d1 > 0 ? 1 / d1 : 1, b[8] = d2 > 0 ? 1 / d2 : 1;
-                }
+            if (!jacobi) {
+                no_mask = create_host_buffer<mask_t>(mask_count(3 * n));
+                std::fill(no_mask->data(), no_mask->data() + no_mask->size(), mask_t(0));
+                jacobi = h_shiftable_block_sym_jacobi<real_t>(block_diag, no_mask);
+                jacobi->set_relaxation_parameter(1);
+                cg->set_preconditioner_op(jacobi);
+            } else {
+                jacobi->set_diag(block_diag);
             }
         }
 
-        /// y = A z on the assembled values
-        void multiply(const real_t* const SFEM_RESTRICT z, real_t* const SFEM_RESTRICT y) const {
-            const ptrdiff_t      n  = n_dofs();
-            const count_t* const rp = rowptr->data();
-            const idx_t* const   ci = colidx->data();
-            const real_t* const  va = values->data();
-
-#pragma omp parallel for
-            for (ptrdiff_t r = 0; r < n; ++r) {
-                real_t t = 0;
-                for (count_t q = rp[r]; q < rp[r + 1]; ++q) t += va[q] * z[ci[q]];
-                y[r] = t;
-            }
-        }
-
+        /// sfem CG on the CRS operator (created with the pattern); the block Jacobi joins on the first Newton iteration.
+        /// Both are team operators, so the whole solve runs in one parallel region.
         void create_pcg() {
-            const ptrdiff_t n  = n_dofs();
-            auto            op = make_op<real_t>(
-                    n, n, [this](const real_t* const z, real_t* const y) { multiply(z, y); }, EXECUTION_SPACE_HOST);
-            auto prec = make_op<real_t>(
-                    n,
-                    n,
-                    [this](const real_t* const z, real_t* const y) {
-                        const real_t* const B = inv_blocks->data();
-#pragma omp parallel for
-                        for (ptrdiff_t a = 0; a < n_nodes(); ++a) {
-                            const real_t* const b = &B[9 * a];
-                            const real_t* const v = &z[3 * a];
-                            for (int i = 0; i < 3; ++i) y[3 * a + i] = b[3 * i] * v[0] + b[3 * i + 1] * v[1] + b[3 * i + 2] * v[2];
-                        }
-                    },
-                    EXECUTION_SPACE_HOST);
-
-            cg = create_cg<real_t>(op, EXECUTION_SPACE_HOST);
-            cg->set_preconditioner_op(prec);
-            cg->set_n_dofs(n);
-            cg->set_apply_overwrites_output(true);
+            cg = create_cg<real_t>(crs, EXECUTION_SPACE_HOST);
+            cg->set_n_dofs(n_dofs());
             cg->set_verbose(params.verbose > 2);
             cg->check_each = 25;
             cg->set_atol(params.linear_atol);
@@ -1037,7 +950,7 @@ namespace sfem {
         /// Newton direction p = -A^-1 g on the assembled values: Cholesky; if that fails and indefinite is
         /// allowed, LDL^T. Returns 0 (failed), 1 (positive definite) or 2 (indefinite). With PCG see pcg_direction.
         int direction(const bool indefinite) {
-            if (cg) return pcg_direction();
+            if (use_pcg) return pcg_direction();
 
             int kind = 1;
             if (!cholmod->factorise_cholesky(values->data())) {
@@ -1053,21 +966,11 @@ namespace sfem {
 
         /// p^T A p on the assembled values
         real_t curvature() const {
-            const ptrdiff_t      n  = n_dofs();
-            const count_t* const rp = rowptr->data();
-            const idx_t* const   ci = colidx->data();
-            const real_t* const  va = values->data();
-            const real_t* const  pp = p->data();
-
-            real_t s = 0;
-#pragma omp parallel for reduction(+ : s)
-            for (ptrdiff_t r = 0; r < n; ++r) {
-                real_t t = 0;
-                for (count_t q = rp[r]; q < rp[r + 1]; ++q) t += va[q] * pp[ci[q]];
-                s += pp[r] * t;
-            }
-
-            return s;
+            const ptrdiff_t n = n_dofs();
+            real_t* const   q = Ap->data();
+            std::fill(q, q + n, real_t(0));
+            crs->apply(p->data(), q);
+            return al_dot(n, p->data(), q);
         }
 
         // ------------------------------------------------------------------------------------ Lagrangian
@@ -1101,6 +1004,7 @@ namespace sfem {
                         const real_t                      mu,
                         const bool                        all_pairs,
                         const bool                        kernels) {
+            SFEM_TRACE_SCOPE("ALSelfContact::gradient");
             const ptrdiff_t     n    = n_nodes();
             const real_t* const mass = body->lumped_mass()->data();
             const real_t* const fext = body->external_force()->data();
@@ -1177,7 +1081,7 @@ namespace sfem {
                 if (*gnorm <= tol) return it;
 
                 body->element_tangents(y, xn, dt, projected ? nullptr : Ke->data(), Kp->data());
-                if (cg) block_jacobi(Kp->data(), lin, dt);
+                if (use_pcg) block_jacobi(Kp->data(), lin, dt);
 
                 bool   ok    = false;
                 real_t slope = INFINITY;
@@ -1205,6 +1109,7 @@ namespace sfem {
                 }
 
                 real_t r = 1, E1 = INFINITY;
+                SFEM_TRACE_SCOPE("ALSelfContact::line_search");
                 for (int ls = 0; ls < 40; ++ls) {
                     for (ptrdiff_t i = 0; i < n; ++i) xs[i] = y[i] + r * pp[i];
                     E1 = L(xs);
@@ -1355,10 +1260,11 @@ namespace sfem {
         impl.xa            = create_host_buffer<real_t>(3 * n);
         impl.d             = create_host_buffer<real_t>(3 * n);
         impl.d_prev        = create_host_buffer<real_t>(3 * n);
+        impl.Ap            = create_host_buffer<real_t>(3 * n);
         // Direct solves on small systems, PCG on large ones (sparse Cholesky fill grows faster than the dofs)
         if (impl.params.linear_solver < 0) impl.params.linear_solver = 3 * n >= params.pcg_min_dofs ? 1 : 0;
         if (impl.params.linear_solver == 1) {
-            impl.create_pcg();
+            impl.use_pcg = true;  // the CG is created with the first pattern
         } else {
             impl.cholmod = CholmodSolver::create();
         }

@@ -15,7 +15,7 @@
 // (0: Anderson depth on the multipliers), AL_EXACT_FIRST (1), AL_TOL (1e-6 E tau L), AL_MAX_HALVINGS (4), AL_GROW (8), AL_LEVEL
 // (0: first substep AL_DT / 2^AL_LEVEL), AL_PCG (-1: by size, 0: CHOLMOD, 1: PCG with 3x3 block Jacobi), AL_PCG_MIN_DOFS
 // (10000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_ATOL (1e-10),
-// AL_PCG_MAX_IT (1000)
+// AL_PCG_MAX_IT (1000), AL_MAX_STEPS (0: no limit; else stop after this many steps, e.g. to write the trace)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
 // doubled after AL_GROW accepted substeps in a row (AL_GROW <= 0: back to AL_DT at every step).
@@ -149,6 +149,8 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_ALL_PAIRS, atoi);
     real_t AL_LOOKAHEAD = 1;
     SFEM_READ_ENV(AL_LOOKAHEAD, atof);
+    int AL_MAX_STEPS = 0;
+    SFEM_READ_ENV(AL_MAX_STEPS, atoi);
     int AL_EXACT_FIRST = 1;
     SFEM_READ_ENV(AL_EXACT_FIRST, atoi);
     real_t AL_TOL = 1e-6 * AL_E * AL_TAU * AL_L;
@@ -310,7 +312,8 @@ int main(int argc, char* argv[]) {
     int level = std::clamp(AL_LEVEL, 0, AL_MAX_HALVINGS), streak = 0;
 
     const int n_steps = (int)std::lround((2 * t_out - t) / AL_DT);
-    for (int k = k0; k < k0 + n_steps; ++k) {
+    const int k_end = AL_MAX_STEPS > 0 ? std::min(k0 + n_steps, k0 + AL_MAX_STEPS) : k0 + n_steps;
+    for (int k = k0; k < k_end; ++k) {
         const auto tick = std::chrono::steady_clock::now();
 
         if (AL_GROW <= 0) level = 0;
