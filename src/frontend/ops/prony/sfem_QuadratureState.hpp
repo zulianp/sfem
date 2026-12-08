@@ -186,6 +186,9 @@ namespace sfem {
             std::shared_ptr<Buffer<uint32_t>> offset;
         };
         std::vector<Packed> packed_;
+        //! A packed store on the device: the codes its packs found outside their blocks' planned
+        //! range (one unsigned int, cu_prony_packed_pack), checked by every plan.
+        std::shared_ptr<Buffer<uint8_t>> out_of_range_;
         //! The store's stream, shared with its persistent buffers' deleters (set_stream).
         std::shared_ptr<void *> stream_;
         void                reset_packed(const int t, void *const stream);

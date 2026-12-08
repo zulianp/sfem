@@ -456,7 +456,10 @@ namespace sfem {
         }
 
         /// The codes of each block, as the plan rounded them, ORed into the zeroed code area: a
-        /// code of w <= 32 bits spans at most two 32-bit words, and blocks start on 8 bytes.
+        /// code of w <= 32 bits spans at most two 32-bit words, and blocks start on 8 bytes.  A
+        /// code outside the plan's [base, base + 2^w) would decode wrong and, ORed in, spill into
+        /// its neighbours: it is not written but counted in `out_of_range`, which the next plan
+        /// reports.
         template <typename S_t>
         __global__ void packed_pack_kernel(const prony::PackedTensor old,
                                            const PackedUpdate        u,
@@ -470,14 +473,20 @@ namespace sfem {
                                            const int32_t *const      base,
                                            const uint8_t *const      width,
                                            const uint32_t *const     offset,
-                                           uint8_t *const            codes) {
+                                           uint8_t *const            codes,
+                                           unsigned int *const       out_of_range) {
             const ptrdiff_t nb = old.n_blocks();
             for (ptrdiff_t h = blockIdx.x; h < old.rows * nb; h += gridDim.x) {
                 const ptrdiff_t r = h / nb, e = (h - r * nb) * prony::PACKED_BLOCK + threadIdx.x;
                 const int       w = width[h];
-                if (w == 0 || e >= old.n) continue;
+                if (e >= old.n) continue;
                 const long long q    = prony::grid_code(packed_new(old, u, S_n, S_new, ref, r, e), inv, stochastic, seed, k0 + r * old.n + e);
                 const uint64_t  code = (uint64_t)(q - base[h]);
+                if (q < (long long)base[h] || (code >> w) != 0) {
+                    atomicAdd(out_of_range, 1u);
+                    continue;
+                }
+                if (w == 0) continue;
                 const uint64_t  bit  = (uint64_t)threadIdx.x * w;
                 uint32_t *const word = reinterpret_cast<uint32_t *>(codes + (uint64_t)offset[h] * 8) + bit / 32;
                 const int       sh   = (int)(bit % 32);
@@ -838,6 +847,7 @@ namespace sfem {
                              int32_t *const             base,
                              uint8_t *const             width,
                              uint32_t *const            offset,
+                             const unsigned int *const  out_of_range,
                              PackedPlan *const          plan,
                              void *const                stream) {
         SFEM_DEBUG_SYNCHRONIZE(stream);
@@ -871,9 +881,12 @@ namespace sfem {
             status = launched();
         }
         // The one wait of a write: the host allocates the code area from its size.
-        DevicePlan host{};
-        if (status == SFEM_SUCCESS && (cudaMemcpyAsync(&host, d_plan, sizeof(host), cudaMemcpyDeviceToHost, s) != cudaSuccess ||
-                                       cudaStreamSynchronize(s) != cudaSuccess)) {
+        DevicePlan   host{};
+        unsigned int bad = 0;
+        if (status == SFEM_SUCCESS &&
+            (cudaMemcpyAsync(&host, d_plan, sizeof(host), cudaMemcpyDeviceToHost, s) != cudaSuccess ||
+             (out_of_range && cudaMemcpyAsync(&bad, out_of_range, sizeof(bad), cudaMemcpyDeviceToHost, s) != cudaSuccess) ||
+             cudaStreamSynchronize(s) != cudaSuccess)) {
             status = SFEM_FAILURE;
         }
         cu_prony_pool_release(sizes, stream);
@@ -881,7 +894,8 @@ namespace sfem {
         if (status != SFEM_SUCCESS) return status;
         plan->max_abs = host.max_abs;
         plan->step    = host.step;
-        plan->units   = host.units;
+        plan->units        = host.units;
+        plan->out_of_range = bad;
         SFEM_DEBUG_SYNCHRONIZE(stream);
         return SFEM_SUCCESS;
     }
@@ -900,24 +914,26 @@ namespace sfem {
                              const uint8_t *const       width,
                              const uint32_t *const      offset,
                              uint8_t *const             codes,
+                             unsigned int *const        out_of_range,
                              void *const                stream) {
         SFEM_DEBUG_SYNCHRONIZE(stream);
         const ptrdiff_t headers = old.rows * old.n_blocks();
         const int       ret     = dispatch_stress(stress_bytes, [&](auto stress) {
             using S_t = std::remove_const_t<std::remove_pointer_t<decltype(stress)>>;
             packed_pack_kernel<S_t><<<grid_for(headers, 1), PACK_THREADS, 0, (cudaStream_t)stream>>>(old,
-                                                                                                      u,
-                                                                                                      (const S_t *)S_n,
-                                                                                                      (const S_t *)S_new,
-                                                                                                      (const S_t *)ref,
-                                                                                                      1 / step,
-                                                                                                      stochastic != 0,
-                                                                                                      seed,
-                                                                                                      k0,
-                                                                                                      base,
-                                                                                                      width,
-                                                                                                      offset,
-                                                                                                      codes);
+                                                                                                     u,
+                                                                                                     (const S_t *)S_n,
+                                                                                                     (const S_t *)S_new,
+                                                                                                     (const S_t *)ref,
+                                                                                                     1 / step,
+                                                                                                     stochastic != 0,
+                                                                                                     seed,
+                                                                                                     k0,
+                                                                                                     base,
+                                                                                                     width,
+                                                                                                     offset,
+                                                                                                     codes,
+                                                                                                     out_of_range);
             return launched();
         });
         SFEM_DEBUG_SYNCHRONIZE(stream);

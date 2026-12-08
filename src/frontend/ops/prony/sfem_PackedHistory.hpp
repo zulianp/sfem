@@ -135,7 +135,9 @@ namespace sfem {
         }
 
         /// Pass two of a host write: the codes of z, as pass one rounded them, packed into
-        /// `codes` (layout.bytes zeroed bytes).
+        /// `codes` (layout.bytes zeroed bytes).  Both passes round the same numbers, so every
+        /// code lies in its block's [base, base + 2^width); one that does not is an error, as on
+        /// the device (cu_prony_packed_pack).
         template <class Z>
         void pack_packed(const ptrdiff_t      rows,
                          const ptrdiff_t      n,
@@ -148,17 +150,20 @@ namespace sfem {
                          uint8_t *const       codes) {
             const ptrdiff_t nb  = (n + PACKED_BLOCK - 1) / PACKED_BLOCK;
             const real_t    inv = 1 / step;
-#pragma omp parallel for collapse(2)
+            ptrdiff_t       out = 0;
+#pragma omp parallel for collapse(2) reduction(+ : out)
             for (ptrdiff_t r = 0; r < rows; r++) {
                 for (ptrdiff_t b = 0; b < nb; b++) {
                     const ptrdiff_t h  = r * nb + b;
                     const int       w  = layout.width[h];
-                    if (w == 0) continue;
                     const ptrdiff_t e0 = b * PACKED_BLOCK, e1 = std::min(n, e0 + PACKED_BLOCK);
                     uint64_t        v[PACKED_BLOCK];
                     for (ptrdiff_t e = e0; e < e1; e++) {
-                        v[e - e0] = static_cast<uint64_t>(grid_code(z(r, e), inv, stochastic, seed, k0 + r * n + e) - layout.base[h]);
+                        const int64_t q = grid_code(z(r, e), inv, stochastic, seed, k0 + r * n + e);
+                        v[e - e0]       = static_cast<uint64_t>(q - layout.base[h]);
+                        if (q < layout.base[h] || (v[e - e0] >> w) != 0) out++;
                     }
+                    if (w == 0) continue;
                     // bp_pack writes whole 64-bit words, which reach past a block's end into the
                     // next one: packed here, and only the block's own bytes copied, so blocks
                     // packed by other threads are not touched.
@@ -168,6 +173,7 @@ namespace sfem {
                     std::memcpy(codes + static_cast<std::size_t>(layout.offset[h]) * 8, local, bytes);
                 }
             }
+            if (out != 0) SFEM_ERROR("pack_packed: %td codes outside their blocks' planned range\n", out);
         }
 
         /// prony::frozen_history over packed tensors: out = sum_s alpha_s H_s - b_sum S_n, H_s read
