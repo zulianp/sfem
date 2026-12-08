@@ -339,6 +339,14 @@ namespace sfem {
         }
     }
 
+    void RelaxationGroups::set_default_error_horizon(const real_t t_end) {
+        for (auto &entry : blocks_) {
+            for (auto &group : entry.second.groups) {
+                if (group->options().history_error_horizon < 0) group->set_error_horizon(t_end);
+            }
+        }
+    }
+
     namespace {
         /// `n` values of `src`, in `es`, as real_t on the host.
         template <typename T>
@@ -511,7 +519,7 @@ namespace sfem {
 
         static const char *const keys[] = {
                 "prony", "integrator", "wlf", "temperature", "history_storage", "history_elements_per_mean", "stress_storage",
-                "remainder_horizon", "history_tolerance", "history_rounding"};
+                "remainder_horizon", "history_tolerance", "history_rounding", "history_error_budget", "history_error_horizon"};
 
         for (auto group_node : node["relaxation"].children()) {
             const auto        key   = group_node.key();
@@ -526,7 +534,7 @@ namespace sfem {
                 if (!known) {
                     SFEM_ERROR("relaxation.%s: unknown key \"%s\" (expected prony, integrator, wlf, temperature, "
                                "history_storage, history_elements_per_mean, stress_storage, remainder_horizon, "
-                               "history_tolerance, history_rounding)\n",
+                               "history_tolerance, history_rounding, history_error_budget, history_error_horizon)\n",
                                group.c_str(),
                                name.c_str());
                 }
@@ -578,6 +586,12 @@ namespace sfem {
                 }
                 if (group_node.has_child("history_rounding")) {
                     options.history_rounding = history_rounding_from_string(read_string(group_node["history_rounding"]));
+                }
+                if (group_node.has_child("history_error_budget")) {
+                    options.history_error_budget = read_real(group_node, "history_error_budget");
+                }
+                if (group_node.has_child("history_error_horizon")) {
+                    options.history_error_horizon = read_real(group_node, "history_error_horizon");
                 }
                 if (group_node.has_child("history_elements_per_mean")) {
                     options.history_elements_per_mean = static_cast<int>(read_real(group_node, "history_elements_per_mean"));

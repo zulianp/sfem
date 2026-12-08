@@ -54,7 +54,7 @@ namespace sfem {
             // The step is the largest power of two at most tolerance x max, so a code is at most
             // 2 / tolerance: within int32 (the grid's codes, the packed blocks' bases) from 2^-30 on.
             // Checked here, once, for the host and the device kernels alike.
-            if (tolerance < std::ldexp(1.0, -30)) {
+            if (tolerance < prony::MIN_GRID_TOLERANCE) {
                 SFEM_ERROR("QuadratureState: %s's tolerance %g is below 2^-30; its codes would overflow 32 bits\n",
                            to_string(storage),
                            (double)tolerance);
@@ -66,6 +66,8 @@ namespace sfem {
         if (is_packed(storage)) {
             const ptrdiff_t headers = values_per_tensor() * ((n_elements + prony::PACKED_BLOCK - 1) / prony::PACKED_BLOCK);
             packed_.resize(n_tensors);
+            requested_.assign(n_tensors, 0);
+            variance_.assign(n_tensors, 0);
             for (auto &p : packed_) {
                 p.base   = prony::persistent_buffer<int32_t>(headers, es, stream_);
                 p.width  = prony::persistent_buffer<uint8_t>(headers, es, stream_);
@@ -220,6 +222,7 @@ namespace sfem {
                                  ref,
                                  static_cast<real_t>(scales_->data()[2 * t + 1]),
                                  tolerance_,
+                                 requested_[t],
                                  rounding == HistoryRounding::STOCHASTIC,
                                  seed,
                                  k0,
@@ -267,11 +270,22 @@ namespace sfem {
         p.offset                   = offset;
         scales_->data()[2 * t]     = static_cast<scaling_t>(plan.step);
         scales_->data()[2 * t + 1] = prony::grid_max(plan.max_abs);
+        variance_[t]               = rounding == HistoryRounding::STOCHASTIC ? plan.variance : real_t(0);
 #else
         (void)t, (void)alpha, (void)b, (void)beta, (void)stress_bytes, (void)S_n, (void)S_new, (void)ref, (void)rounding, (void)seed,
                 (void)k0, (void)stream;
         SFEM_ERROR("QuadratureState::write_packed_device: a build without CUDA\n");
 #endif
+    }
+
+    void QuadratureState::request_step(const int t, const real_t step) {
+        if (!is_packed(storage_) || t < 0 || t >= n_tensors_) {
+            SFEM_ERROR("QuadratureState::request_step: tensor %d of a packed store only\n", t);
+        }
+        if (!(step >= 0) || (step > 0 && step != std::ldexp(real_t(1), std::ilogb(step)))) {
+            SFEM_ERROR("QuadratureState::request_step: %g is not a power of two\n", (double)step);
+        }
+        requested_[t] = step;
     }
 
     prony::Means QuadratureState::means_view() const {

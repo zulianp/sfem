@@ -365,13 +365,29 @@ namespace sfem {
             real_t             max_abs;
             real_t             step;
             unsigned long long units;
+            double             variance_sum;  ///< sum over the values of prony::rounding_variance
         };
 
         /// The running maximum and the step, as QuadratureState computes them on the host.
-        __global__ void packed_step_kernel(DevicePlan *const plan, const real_t running_max, const real_t tolerance) {
+        __global__ void packed_step_kernel(DevicePlan *const plan, const real_t running_max, const real_t tolerance, const real_t requested) {
             const real_t m = fmax((real_t)__longlong_as_double((long long)plan->max_bits), running_max);
             plan->max_abs  = m;
-            plan->step     = prony::grid_step(m, tolerance);
+            plan->step     = prony::write_step(m, tolerance, requested);
+        }
+
+        /// The sum of the blocks' rounding variances, in one thread block and a fixed order, so a
+        /// write's sum does not depend on the order its blocks ran in.
+        __global__ void packed_variance_kernel(const double *const parts, const ptrdiff_t headers, DevicePlan *const plan) {
+            __shared__ double part[NORM_BLOCK];
+            double            v = 0;
+            for (ptrdiff_t h = threadIdx.x; h < headers; h += blockDim.x) v += parts[h];
+            part[threadIdx.x] = v;
+            __syncthreads();
+            for (int half = NORM_BLOCK / 2; half > 0; half /= 2) {
+                if ((int)threadIdx.x < half) part[threadIdx.x] += part[threadIdx.x + half];
+                __syncthreads();
+            }
+            if (threadIdx.x == 0) plan->variance_sum = part[0];
         }
 
         /// The code area's size: the last block's offset and size.
@@ -407,7 +423,8 @@ namespace sfem {
         }
 
         /// One thread block per (row, block of elements), one thread per element: the block's
-        /// least code and width, and its size in 8-byte units.
+        /// least code and width, and its size in 8-byte units; with `parts`, the sum of its
+        /// values' rounding variances.
         template <typename S_t>
         __global__ void packed_plan_kernel(const prony::PackedTensor old,
                                            const PackedUpdate        u,
@@ -420,29 +437,37 @@ namespace sfem {
                                            const uint64_t            k0,
                                            int32_t *const            base,
                                            uint8_t *const            width,
-                                           uint32_t *const           sizes) {
+                                           uint32_t *const           sizes,
+                                           double *const             parts) {
             __shared__ long long lo[PACK_THREADS], hi[PACK_THREADS];
+            __shared__ double    fv[PACK_THREADS];
             const ptrdiff_t      nb  = old.n_blocks();
             const real_t         inv = 1 / plan->step;
             for (ptrdiff_t h = blockIdx.x; h < old.rows * nb; h += gridDim.x) {
                 const ptrdiff_t r = h / nb, e0 = (h - r * nb) * prony::PACKED_BLOCK;
                 const ptrdiff_t e = e0 + threadIdx.x;
                 long long       q_lo = LLONG_MAX, q_hi = LLONG_MIN;
+                double          v    = 0;
                 if (e < old.n) {
-                    const long long q = prony::grid_code(packed_new(old, u, S_n, S_new, ref, r, e), inv, stochastic, seed, k0 + r * old.n + e);
+                    const real_t    x = packed_new(old, u, S_n, S_new, ref, r, e);
+                    const long long q = prony::grid_code(x, inv, stochastic, seed, k0 + r * old.n + e);
                     q_lo = q_hi = q;
+                    if (parts) v = prony::rounding_variance(x * inv);
                 }
                 lo[threadIdx.x] = q_lo;
                 hi[threadIdx.x] = q_hi;
+                fv[threadIdx.x] = v;
                 __syncthreads();
                 for (int half = PACK_THREADS / 2; half > 0; half /= 2) {
                     if ((int)threadIdx.x < half) {
                         lo[threadIdx.x] = min(lo[threadIdx.x], lo[threadIdx.x + half]);
                         hi[threadIdx.x] = max(hi[threadIdx.x], hi[threadIdx.x + half]);
+                        fv[threadIdx.x] += fv[threadIdx.x + half];
                     }
                     __syncthreads();
                 }
                 if (threadIdx.x == 0) {
+                    if (parts) parts[h] = fv[0];
                     const ptrdiff_t count = min((ptrdiff_t)prony::PACKED_BLOCK, old.n - e0);
                     // Beyond 32 bits the width saturates and the codes are wrong: refused on the
                     // host before (plan_packed) and checked by the tests; here kept in bounds.
@@ -841,6 +866,7 @@ namespace sfem {
                              const void *const          ref,
                              const real_t               running_max,
                              const real_t               tolerance,
+                             const real_t               requested_step,
                              const int                  stochastic,
                              const uint64_t             seed,
                              const uint64_t             k0,
@@ -855,13 +881,16 @@ namespace sfem {
         const ptrdiff_t    headers = old.rows * old.n_blocks();
         auto *const        d_plan  = static_cast<DevicePlan *>(cu_prony_pool_allocate(sizeof(DevicePlan), stream, false));
         auto *const        sizes   = static_cast<uint32_t *>(cu_prony_pool_allocate(headers * sizeof(uint32_t), stream, false));
-        const int          ret     = dispatch_stress(stress_bytes, [&](auto stress) {
+        // Stochastic rounding: each block's sum of its values' rounding variances.
+        auto *const parts = stochastic ? static_cast<double *>(cu_prony_pool_allocate(headers * sizeof(double), stream, false)) : nullptr;
+        const int   ret   = dispatch_stress(stress_bytes, [&](auto stress) {
             using S_t = std::remove_const_t<std::remove_pointer_t<decltype(stress)>>;
             packed_max_kernel<S_t><<<grid_for(old.rows * old.n, NORM_BLOCK), NORM_BLOCK, 0, s>>>(
                     old, u, (const S_t *)S_n, (const S_t *)S_new, (const S_t *)ref, &d_plan->max_bits);
-            packed_step_kernel<<<1, 1, 0, s>>>(d_plan, running_max, tolerance);
+            packed_step_kernel<<<1, 1, 0, s>>>(d_plan, running_max, tolerance, requested_step);
             packed_plan_kernel<S_t><<<grid_for(headers, 1), PACK_THREADS, 0, s>>>(
-                    old, u, (const S_t *)S_n, (const S_t *)S_new, (const S_t *)ref, d_plan, stochastic != 0, seed, k0, base, width, sizes);
+                    old, u, (const S_t *)S_n, (const S_t *)S_new, (const S_t *)ref, d_plan, stochastic != 0, seed, k0, base, width, sizes, parts);
+            if (parts) packed_variance_kernel<<<1, NORM_BLOCK, 0, s>>>(parts, headers, d_plan);
             return launched();
         });
         // The offsets: an exclusive sum of the sizes, on the device.
@@ -890,12 +919,15 @@ namespace sfem {
             status = SFEM_FAILURE;
         }
         cu_prony_pool_release(sizes, stream);
+        if (parts) cu_prony_pool_release(parts, stream);
         cu_prony_pool_release(d_plan, stream);
         if (status != SFEM_SUCCESS) return status;
-        plan->max_abs = host.max_abs;
-        plan->step    = host.step;
+        plan->max_abs      = host.max_abs;
+        plan->step         = host.step;
         plan->units        = host.units;
         plan->out_of_range = bad;
+        const double n     = static_cast<double>(old.rows) * static_cast<double>(old.n);
+        plan->variance = n > 0 ? static_cast<real_t>(static_cast<double>(host.step) * host.step * host.variance_sum / n) : real_t(0);
         SFEM_DEBUG_SYNCHRONIZE(stream);
         return SFEM_SUCCESS;
     }
