@@ -87,9 +87,22 @@ namespace sfem {
             std::size_t           bytes{0};  ///< the code area, kSlack included
         };
 
+        /// f(1 - f), f the fractional part of x: the variance, in units of the step squared, that
+        /// stochastic rounding adds to a value x steps from zero.
+        SFEM_DEVICE_INLINE double rounding_variance(const real_t x) {
+#ifdef __CUDA_ARCH__
+            const double f = (double)x - floor((double)x);
+#else
+            const double f = (double)x - std::floor((double)x);
+#endif
+            return f * (1 - f);
+        }
+
         /// Pass one of a host write: every value z(r, e) rounded on the grid of `step`, each
         /// block's least code and width, and the offsets they give.  `k0` is the tensor's first
-        /// value's position in the stochastic rounding's numbering.
+        /// value's position in the stochastic rounding's numbering.  With `variance`, also the
+        /// sum over the values of rounding_variance(z / step), in a fixed order whatever the
+        /// threads.
         template <class Z>
         PackedLayout plan_packed(const ptrdiff_t rows,
                                  const ptrdiff_t n,
@@ -97,7 +110,8 @@ namespace sfem {
                                  Z             &&z,
                                  const bool      stochastic,
                                  const uint64_t  seed,
-                                 const uint64_t  k0) {
+                                 const uint64_t  k0,
+                                 double *const   variance = nullptr) {
             const ptrdiff_t nb  = (n + PACKED_BLOCK - 1) / PACKED_BLOCK;
             const real_t    inv = 1 / step;
             PackedLayout    layout;
@@ -105,16 +119,21 @@ namespace sfem {
             layout.width.resize(rows * nb);
             layout.offset.resize(rows * nb);
             std::vector<std::size_t> sizes(rows * nb);
+            std::vector<double>      parts(variance ? rows * nb : 0);
 #pragma omp parallel for collapse(2)
             for (ptrdiff_t r = 0; r < rows; r++) {
                 for (ptrdiff_t b = 0; b < nb; b++) {
                     const ptrdiff_t e0 = b * PACKED_BLOCK, e1 = std::min(n, e0 + PACKED_BLOCK);
                     int64_t         lo = INT64_MAX, hi = INT64_MIN;
+                    double          v  = 0;
                     for (ptrdiff_t e = e0; e < e1; e++) {
-                        const int64_t q = grid_code(z(r, e), inv, stochastic, seed, k0 + r * n + e);
+                        const real_t  x = z(r, e);
+                        const int64_t q = grid_code(x, inv, stochastic, seed, k0 + r * n + e);
                         lo              = std::min(lo, q);
                         hi              = std::max(hi, q);
+                        if (variance) v += rounding_variance(x * inv);
                     }
+                    if (variance) parts[r * nb + b] = v;
                     if (lo < INT32_MIN || hi > INT32_MAX || hi - lo > INT64_C(0xffffffff)) {
                         SFEM_ERROR("plan_packed: codes beyond 32 bits; the history's tolerance is too fine for its range\n");
                     }
@@ -131,6 +150,10 @@ namespace sfem {
                 at += sizes[h];
             }
             layout.bytes = at + smesh::compression::kSlack;
+            if (variance) {
+                *variance = 0;
+                for (const double v : parts) *variance += v;
+            }
             return layout;
         }
 

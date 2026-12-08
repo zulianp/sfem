@@ -67,7 +67,8 @@ namespace sfem {
     // remainder form with beta and R; it takes two steps, because the new code area's size is
     // known only once every block's width is:
     //   cu_prony_packed_plan   on the device: the largest |new value|, the running maximum and
-    //                          the grid's step from it, every block's least code and width into
+    //                          the grid's step from it (prony::write_step: the tolerance's, or
+    //                          `requested_step` if positive), every block's least code and width into
     //                          base and width, and the blocks' offsets in 8-byte units (an
     //                          exclusive sum of their sizes) into `offset`; then the step, the
     //                          maximum and the code area's size to the host, the write's one wait
@@ -82,6 +83,7 @@ namespace sfem {
         real_t   max_abs{0};  ///< the running maximum after this write
         real_t   step{1};     ///< the grid's step for this write
         uint64_t units{0};    ///< the code area, in 8-byte units, kSlack not included
+        real_t   variance{0}; ///< stochastic rounding: the variance it added, averaged over the values
     };
 
     /// The weights of one tensor's write.
@@ -99,6 +101,7 @@ namespace sfem {
                              const void *const          ref,
                              const real_t               running_max,
                              const real_t               tolerance,
+                             const real_t               requested_step,
                              const int                  stochastic,
                              const uint64_t             seed,
                              const uint64_t             k0,

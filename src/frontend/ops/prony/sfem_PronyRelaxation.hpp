@@ -73,6 +73,28 @@ namespace sfem {
     /// that must stay below the remainder: in int8 it costs most of the gain, in
     /// float32 nothing measurable.
     ///
+    /// Error budget.  A packed store with stochastic rounding can take each stored term's step from
+    /// a budget E on the error its rounding adds to the stress, instead of from a tolerance
+    /// relative to the term's largest value (`Options::history_error_budget`).  Stochastic
+    /// rounding is unbiased, and a value f steps above a grid point of step h gains a variance of
+    /// h^2 f (1 - f).  A term's error e_i follows e_i <- alpha_i e_i + (this write's rounding), so
+    /// its variance V_i, averaged over the points, is known as the run goes:
+    ///
+    ///     V_i <- alpha_i^2 V_i + h_i^2 mean f (1 - f),
+    ///
+    /// and the stress reads alpha_i H_i, so the term adds alpha_i^2 V_i to the stress's mean
+    /// squared error.  Before each write, term i takes the coarsest power of two h_i that keeps its
+    /// projected variance at the horizon t_end (`Options::history_error_horizon`), r steps of
+    /// this length on, within an equal share of E^2 over the K stored terms:
+    ///
+    ///     alpha_i^(2(r+1)) V_i + h_i^2 / 6 (1 - alpha_i^(2(r+1))) / (1 - alpha_i^2) <= E^2 / (K alpha_i^2),
+    ///
+    /// 1/6 being the mean of f (1 - f) over a uniform f.  A slow term (alpha_i near one) keeps
+    /// what it rounds, so it gets a fine step; a fast one forgets it, so it gets a coarse one, and
+    /// a slow term's step coarsens as the horizon nears.  No step is finer than
+    /// prony::MIN_GRID_TOLERANCE of the term's running maximum (32-bit codes).  With no horizon the
+    /// projection is the stationary one, r infinite.
+    ///
     /// Arrays are laid out [component][qp][element] like `QuadratureState`;
     /// the integration-point order is the kernels' and is never interpreted
     /// here.
@@ -97,6 +119,15 @@ namespace sfem {
             real_t history_tolerance{1e-5};
             //! How integer codes are rounded when H_i is written (`HistoryRounding`).
             HistoryRounding history_rounding{HistoryRounding::NEAREST};
+            //! The error budget E (see the class's "Error budget"): the root mean square, over the
+            //! points, of the error the store's rounding may add to the stress by
+            //! `history_error_horizon`, in the stress's units. 0: none, the steps follow
+            //! `history_tolerance`. Needs QUANT_BLOCK and stochastic rounding.
+            real_t history_error_budget{0};
+            //! The time the budget is to hold at, the end of the run. Negative: not set (no
+            //! horizon here, the stationary projection; `RelaxationGroups::set_default_error_horizon`
+            //! sets it).
+            real_t history_error_horizon{-1};
             ExecutionSpace                        execution_space{EXECUTION_SPACE_HOST};  ///< where the state lives
             void                                 *stream{nullptr};  ///< the device loops' stream
         };
@@ -112,6 +143,8 @@ namespace sfem {
         void   set_temperature(const real_t temperature);
         /// Takes effect at the next `begin_step`.
         void   set_remainder_horizon(const real_t horizon) { options_.remainder_horizon = horizon; }
+        /// Takes effect at the next `begin_step`.
+        void   set_error_horizon(const real_t t_end) { options_.history_error_horizon = t_end; }
         real_t temperature() const { return temperature_; }
 
         /// Open a step of length `dt`: compute the weights for the reduced step
@@ -204,6 +237,12 @@ namespace sfem {
         /// How many terms hold a stored tensor.
         int n_stored_terms() const { return n_live_; }
 
+        /// With an error budget: the variance V_i the store's rounding has added to stored term
+        /// `i` so far, averaged over the points (0 for a term not stored), and the root mean square
+        /// of the stress error it adds, sqrt(sum_i alpha_i^2 V_i) at the last step's weights.
+        real_t rounding_variance(const int i) const;
+        real_t stress_error_estimate() const;
+
         /// Whether term `i` holds a stored tensor (the open or last step's choice).
         bool stored(const int i) const { return slot_[i] >= 0; }
 
@@ -230,7 +269,7 @@ namespace sfem {
 
     private:
         template <typename S_t>
-        void begin_step_typed(const real_t dt, const S_t *const relaxed_stress_n, const S_t *const relaxed_stress_prev);
+        void begin_step_typed(const real_t t, const real_t dt, const S_t *const relaxed_stress_n, const S_t *const relaxed_stress_prev);
         template <typename S_t>
         void advance_typed(const S_t *const relaxed_stress_n, const S_t *const relaxed_stress);
 
@@ -239,6 +278,10 @@ namespace sfem {
         template <typename S_t>
         void store(const int i, const S_t *const relaxed_stress_n, const S_t *const relaxed_stress_prev);
         void unstore(const int i);
+
+        /// The error budget's step for slot `s`'s next write (a power of two), from its variance
+        /// and the open step's weights; 0 without a budget.
+        real_t budget_step(const int s) const;
 
         /// `prony::advance` (or its device version) on slots [first, first + count).
         template <typename S_t>
@@ -298,6 +341,12 @@ namespace sfem {
         bool                             step_open_{false};
         //! Writes of H_i so far: the seed of stochastic rounding, saved with the state.
         uint64_t                         writes_{0};
+        //! The error budget's state: per slot, the variance its rounding has added (saved with
+        //! the state); for the open step, the steps left to the horizon after it (negative: no
+        //! horizon) and the terms that share the budget.
+        std::vector<real_t>              slot_variance_;
+        double                           steps_left_{-1};
+        int                              budget_terms_{0};
     };
 
 }  // namespace sfem
