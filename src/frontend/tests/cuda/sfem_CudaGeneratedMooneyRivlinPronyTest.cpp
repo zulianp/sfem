@@ -22,11 +22,15 @@
 #include "sfem_test.hpp"
 
 #include "sfem_API.hpp"
+#include "sfem_BLAS_cuda.hpp"
 #include "sfem_GeneratedMooneyRivlinProny.hpp"
 #include "sfem_GeneratedMooneyRivlinProny_cuda.hpp"
 #include "sfem_HistoryDependent.hpp"
 #include "sfem_PronyRelaxation.hpp"
-#include "sfem_BLAS_cuda.hpp"
+#include "sfem_prony_kernels_cuda.hpp"
+#include "smesh_codec_bits.hpp"
+
+#include <cuda_runtime.h>
 
 using namespace sfem;
 
@@ -381,6 +385,152 @@ int test_device_squared_norms_match_the_decoded_history() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A pack that meets a code outside its block's planned range (here: packing other values than
+// the plan saw) does not write it, so its neighbours keep their codes, and the next plan reports
+// it.  One row of 256 values (two blocks) written into an empty tensor: new = S_new - S_n, S_n = 0.
+int test_device_pack_refuses_codes_outside_the_plan() {
+    const ptrdiff_t     n = 256, nb = n / prony::PACKED_BLOCK;
+    std::vector<real_t> planned(n), packed(n);
+    for (ptrdiff_t e = 0; e < n; e++) planned[e] = packed[e] = real_t(0.25) * real_t(e % 100);
+    const ptrdiff_t bad = 5;  // block 0, between neighbours that share its 32-bit words
+    packed[bad] += 1000;
+
+    auto device = [](const std::size_t bytes) {
+        void *p = nullptr;
+        if (cudaMalloc(&p, bytes) != cudaSuccess || cudaMemset(p, 0, bytes) != cudaSuccess) return (void *)nullptr;
+        return p;
+    };
+    real_t *const       S_n      = static_cast<real_t *>(device(n * sizeof(real_t)));
+    real_t *const       S_plan   = static_cast<real_t *>(device(n * sizeof(real_t)));
+    real_t *const       S_pack   = static_cast<real_t *>(device(n * sizeof(real_t)));
+    uint8_t *const      empty    = static_cast<uint8_t *>(device(smesh::compression::kSlack));
+    int32_t *const      old_base = static_cast<int32_t *>(device(nb * sizeof(int32_t)));
+    uint8_t *const      old_w    = static_cast<uint8_t *>(device(nb));
+    uint32_t *const     old_off  = static_cast<uint32_t *>(device(nb * sizeof(uint32_t)));
+    int32_t *const      base     = static_cast<int32_t *>(device(nb * sizeof(int32_t)));
+    uint8_t *const      width    = static_cast<uint8_t *>(device(nb));
+    uint32_t *const     offset   = static_cast<uint32_t *>(device(nb * sizeof(uint32_t)));
+    unsigned int *const counter  = static_cast<unsigned int *>(device(sizeof(unsigned int)));
+    SFEM_TEST_ASSERT(S_n && S_plan && S_pack && empty && old_base && old_w && old_off && base && width && offset && counter);
+    SFEM_TEST_ASSERT(cudaMemcpy(S_plan, planned.data(), n * sizeof(real_t), cudaMemcpyHostToDevice) == cudaSuccess);
+    SFEM_TEST_ASSERT(cudaMemcpy(S_pack, packed.data(), n * sizeof(real_t), cudaMemcpyHostToDevice) == cudaSuccess);
+
+    prony::PackedTensor old;
+    old.codes  = empty;
+    old.base   = old_base;
+    old.width  = old_w;
+    old.offset = old_off;
+    old.rows   = 1;
+    old.n      = n;
+    old.step   = 1;
+    const PackedUpdate u{1, 1, 0};
+    PackedPlan         plan;
+    SFEM_TEST_ASSERT(cu_prony_packed_plan(old,
+                                          u,
+                                          sizeof(real_t),
+                                          S_n,
+                                          S_plan,
+                                          nullptr,
+                                          0,
+                                          real_t(1e-3),
+                                          0,
+                                          0,
+                                          0,
+                                          base,
+                                          width,
+                                          offset,
+                                          counter,
+                                          &plan,
+                                          nullptr) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(plan.out_of_range == 0);
+    const std::size_t code_bytes = plan.units * 8 + smesh::compression::kSlack;
+    uint8_t *const    codes      = static_cast<uint8_t *>(device(code_bytes));
+    SFEM_TEST_ASSERT(codes != nullptr);
+    SFEM_TEST_ASSERT(cu_prony_packed_pack(old,
+                                          u,
+                                          sizeof(real_t),
+                                          S_n,
+                                          S_pack,
+                                          nullptr,
+                                          plan.step,
+                                          0,
+                                          0,
+                                          0,
+                                          base,
+                                          width,
+                                          offset,
+                                          codes,
+                                          counter,
+                                          nullptr) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+
+    // The next plan (of any tensor of the store) reports the one code the pack did not write.
+    PackedPlan next;
+    SFEM_TEST_ASSERT(cu_prony_packed_plan(old,
+                                          u,
+                                          sizeof(real_t),
+                                          S_n,
+                                          S_plan,
+                                          nullptr,
+                                          0,
+                                          real_t(1e-3),
+                                          0,
+                                          0,
+                                          0,
+                                          base,
+                                          width,
+                                          offset,
+                                          counter,
+                                          &next,
+                                          nullptr) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(next.out_of_range == 1);
+
+    // Every other value decodes to its own code: nothing spilled into the neighbours.  (The
+    // second plan rewrote the same headers from the same values.)
+    std::vector<uint8_t>  h_codes(code_bytes), h_width(nb);
+    std::vector<int32_t>  h_base(nb);
+    std::vector<uint32_t> h_offset(nb);
+    SFEM_TEST_ASSERT(cudaMemcpy(h_codes.data(), codes, code_bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
+    SFEM_TEST_ASSERT(cudaMemcpy(h_base.data(), base, nb * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess);
+    SFEM_TEST_ASSERT(cudaMemcpy(h_width.data(), width, nb, cudaMemcpyDeviceToHost) == cudaSuccess);
+    SFEM_TEST_ASSERT(cudaMemcpy(h_offset.data(), offset, nb * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess);
+    prony::PackedTensor h;
+    h.codes   = h_codes.data();
+    h.base    = h_base.data();
+    h.width   = h_width.data();
+    h.offset  = h_offset.data();
+    h.rows    = 1;
+    h.n       = n;
+    h.step    = plan.step;
+    int wrong = 0;
+    for (ptrdiff_t e = 0; e < n; e++) {
+        const int64_t expected = e == bad ? h_base[0] : (int64_t)std::nearbyint(packed[e] / plan.step);
+        if (h.code(0, e) != expected) wrong++;
+    }
+    printf("  pack outside the plan: %u code refused, %d values decoded wrong (step %g, block widths %d %d)\n",
+           next.out_of_range,
+           wrong,
+           (double)plan.step,
+           (int)h_width[0],
+           (int)h_width[1]);
+    SFEM_TEST_ASSERT(wrong == 0);
+    for (void *p : {(void *)S_n,
+                    (void *)S_plan,
+                    (void *)S_pack,
+                    (void *)empty,
+                    (void *)old_base,
+                    (void *)old_w,
+                    (void *)old_off,
+                    (void *)base,
+                    (void *)width,
+                    (void *)offset,
+                    (void *)counter,
+                    (void *)codes}) {
+        cudaFree(p);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_existing_hex8_material_runs_on_the_device);
@@ -396,6 +546,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_device_matches_host_stochastic_rounding);
     SFEM_RUN_TEST(test_device_matches_host_packed);
     SFEM_RUN_TEST(test_device_squared_norms_match_the_decoded_history);
+    SFEM_RUN_TEST(test_device_pack_refuses_codes_outside_the_plan);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }
