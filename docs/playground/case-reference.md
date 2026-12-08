@@ -102,6 +102,10 @@ material:
                                     # | quant_block (quant_grid's codes packed per block of 128 elements)
       history_tolerance: 1e-5       # quant_grid, quant_block: rounding error at most this times each term's running max
       history_rounding: nearest     # integer formats: nearest | stochastic (unbiased; hashed, repeatable)
+      history_error_budget: 0       # quant_block with stochastic rounding: the RMS stress error (stress units)
+                                    # the store may add by the horizon; each term's step is then chosen from it
+                                    # and the variance its rounding has added so far, not from history_tolerance
+      history_error_horizon: 0.08   # the time that budget holds at; default the run's end
       history_elements_per_mean: 16 # *_md on one-point elements: the elements a mean is taken over (power of two, <= 64)
       stress_storage: full          # the relaxed stresses (evaluated at each step's ends, not kept) and R: full | float32
       remainder_horizon: 0.18       # reduced history_storage: the terms with tau a_T above it (s) are stored

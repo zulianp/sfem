@@ -381,6 +381,68 @@ int test_device_squared_norms_match_the_decoded_history() {
     return SFEM_TEST_SUCCESS;
 }
 
+// An error budget on the device: the same stresses into a host and a device packed store with
+// stochastic rounding, which draw the same numbers.  Their rounding variances, from which each
+// write's steps are chosen, agree but for the order of their sums, so they choose the same steps,
+// and the stores keep the same estimate of the stress error and agree within it.
+int test_device_error_budget_matches_host() {
+    const PronySeries   fast({real_t(0.3), real_t(0.25), real_t(0.15)}, {real_t(1e-3), real_t(1), real_t(10)});
+    const int           n_components = 6, n_qp = 4, steps = 20;
+    const ptrdiff_t     n_elements = 3001;
+    const ptrdiff_t     n          = n_components * n_qp * n_elements;
+    const real_t        E          = real_t(1e-3);
+    std::vector<real_t> a(n);
+    fill_pseudo_random(n, real_t(2), a.data(), 0x2545f4914f6cdd1dull);
+    auto stress = [&](const real_t t) {
+        auto S = create_host_buffer<real_t>(n);
+        for (ptrdiff_t k = 0; k < n; k++) S->data()[k] = a[k] * (std::min(t / 5, real_t(1)) + real_t(0.3) * std::sin(real_t(2.1) * t));
+        return S;
+    };
+    for (int r = 0; r < 2; r++) {
+        PronyRelaxation::Options options;
+        options.history_storage       = HistoryStorage::QUANT_BLOCK;
+        options.history_rounding      = HistoryRounding::STOCHASTIC;
+        options.history_error_budget  = E;
+        options.history_error_horizon = steps;
+        options.remainder_horizon     = r ? real_t(5) : real_t(0);
+        PronyRelaxation host(fast, n_components, n_qp, n_elements, options);
+        options.execution_space = EXECUTION_SPACE_DEVICE;
+        PronyRelaxation device(fast, n_components, n_qp, n_elements, options);
+        std::shared_ptr<Buffer<real_t>> Sp_h, Sn_h, Sp_d;
+        for (int step = 1; step <= steps; step++) {
+            Sn_h      = stress(step - 1);
+            auto S_h  = stress(step);
+            auto Sn_d = smesh::to_device(Sn_h);
+            auto S_d  = smesh::to_device(S_h);
+            host.begin_step(step, 1, Sn_h->data(), Sp_h ? Sp_h->data() : nullptr);
+            host.advance(Sn_h->data(), S_h->data());
+            device.begin_step(step, 1, Sn_d->data(), Sp_d ? Sp_d->data() : nullptr);
+            device.advance(Sn_d->data(), S_d->data());
+            Sp_h = Sn_h;
+            Sp_d = Sn_d;
+            Sn_h = S_h;
+        }
+        const real_t eh = host.stress_error_estimate(), ed = device.stress_error_estimate();
+        std::vector<real_t> Hh(n), Hd(n);
+        double              sq = 0;
+        for (int i = 0; i < fast.n_terms(); i++) {
+            const real_t vh = host.rounding_variance(i), vd = device.rounding_variance(i);
+            if (!(std::abs(vd - vh) <= real_t(1e-9) * vh)) {
+                printf("  budget%s term %d: rounding variance host %.17g, device %.17g\n", r ? " remainder" : "", i, (double)vh, (double)vd);
+                return SFEM_TEST_FAILURE;
+            }
+            host.decode_history(i, Hh.data(), Sn_h->data(), Sp_h->data());
+            device.decode_history(i, Hd.data(), Sn_h->data(), Sp_h->data());
+            for (ptrdiff_t k = 0; k < n; k++) sq += double(Hd[k] - Hh[k]) * double(Hd[k] - Hh[k]);
+        }
+        const double rms = std::sqrt(sq / n);
+        printf("  budget%s: estimate host %.6e, device %.6e; history difference %.3e (RMS)\n", r ? " remainder" : "", (double)eh, (double)ed, rms);
+        SFEM_TEST_ASSERT(eh <= E && std::abs(ed - eh) <= real_t(1e-9) * eh);
+        SFEM_TEST_ASSERT(rms <= E);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_existing_hex8_material_runs_on_the_device);
@@ -396,6 +458,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_device_matches_host_stochastic_rounding);
     SFEM_RUN_TEST(test_device_matches_host_packed);
     SFEM_RUN_TEST(test_device_squared_norms_match_the_decoded_history);
+    SFEM_RUN_TEST(test_device_error_budget_matches_host);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }
