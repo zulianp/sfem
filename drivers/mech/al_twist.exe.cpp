@@ -16,7 +16,8 @@
 // (0: first substep AL_DT / 2^AL_LEVEL), AL_PCG (-1: by size, 0: CHOLMOD, 1: PCG with 3x3 block Jacobi), AL_PCG_MIN_DOFS
 // (10000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_ATOL (1e-10),
 // AL_PCG_BSR (1: the PCG matrix as 3 x 3 BSR, 0: scalar CRS),
-// AL_PCG_MAX_IT (1000), AL_MAX_STEPS (0: no limit; else stop after this many steps, e.g. to write the trace)
+// AL_PCG_MAX_IT (1000), AL_MAX_STEPS (0: no limit; else stop after this many steps, e.g. to write the trace),
+// AL_ENERGY (0; 1: energy balance per step in OUT/energy.txt)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
 // doubled after AL_GROW accepted substeps in a row (AL_GROW <= 0: back to AL_DT at every step).
@@ -33,6 +34,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -154,6 +156,8 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_LOOKAHEAD, atof);
     int AL_MAX_STEPS = 0;
     SFEM_READ_ENV(AL_MAX_STEPS, atoi);
+    int AL_ENERGY = 0;
+    SFEM_READ_ENV(AL_ENERGY, atoi);
     int AL_EXACT_FIRST = 1;
     SFEM_READ_ENV(AL_EXACT_FIRST, atoi);
     real_t AL_TOL = 1e-6 * AL_E * AL_TAU * AL_L;
@@ -198,6 +202,7 @@ int main(int argc, char* argv[]) {
     params.pair_selection = AL_ALL_PAIRS;
     params.ccd_lookahead  = AL_LOOKAHEAD;
     params.tol            = AL_TOL;
+    params.energy_diagnostics = AL_ENERGY != 0;
 
     auto solver = sfem::ALSelfContact::create(body, fixed, params);
 
@@ -245,6 +250,63 @@ int main(int argc, char* argv[]) {
     auto v  = sfem::create_host_buffer<real_t>(n);
     auto xs = sfem::create_host_buffer<real_t>(n);
     auto vs = sfem::create_host_buffer<real_t>(n);
+
+    // Energy balance (AL_ENERGY): with r = m (v1 - v0) / h + g(x1; x0, h) the residual force of an accepted
+    // substep (g the internal force, elastic plus viscous), sum_i r_i . (x1 - x0)_i is the work of the drive
+    // over the fixed nodes and of everything else (contact, inexact solves, path lagging the solver
+    // iterate) over the free nodes. Exactly:
+    //   KE1 - KE0 + E1 - E0 = W_drive + W_other - D_visc - D_kin - D_el
+    // D_visc = (g - g_el) . dx the Kelvin-Voigt dissipation, D_kin = m |v1 - v0|^2 / 2 and
+    // D_el = g_el(x1) . dx - (E1 - E0) the numerical dissipation of backward Euler.
+    auto gb = sfem::create_host_buffer<real_t>(n);
+    auto ge = sfem::create_host_buffer<real_t>(n);
+    std::vector<char> is_fixed(nn, 0);
+    for (ptrdiff_t j = 0; j < nf; ++j) is_fixed[fx[j]] = 1;
+    const real_t* const mass = body->lumped_mass()->data();
+
+    const auto kinetic = [=](const real_t* const vv) {
+        double s = 0;
+#pragma omp parallel for reduction(+ : s)
+        for (ptrdiff_t i = 0; i < n; ++i) s += 0.5 * mass[i / 3] * vv[i] * vv[i];
+        return s;
+    };
+
+    struct Balance {
+        double W_drive{0}, W_other{0}, D_visc{0}, D_kin{0}, D_el{0}, W_other_max{0};
+        double W_contact{0}, W_comp{0}, W_offset{0}, W_curv{0};
+        long   inside{0};
+    };
+
+    const auto balance = [&](const real_t* const x0, const real_t* const v0, const real_t* const x1, const real_t* const v1,
+                             const real_t h, Balance& b) {
+        real_t* const g  = gb->data();
+        real_t* const g1 = ge->data();
+#pragma omp parallel for
+        for (ptrdiff_t i = 0; i < n; ++i) g[i] = g1[i] = 0;
+        body->gradient(x1, x0, h, g);   // elastic + viscous
+        body->gradient(x1, x1, h, g1);  // elastic only (zero strain rate)
+
+        const double E0 = body->value(x0, x0, h), E1 = body->value(x1, x1, h);
+        double       wd = 0, wo = 0, dv = 0, dk = 0, de = 0;
+#pragma omp parallel for reduction(+ : wd, wo, dv, dk, de)
+        for (ptrdiff_t i = 0; i < n; ++i) {
+            const double dx = x1[i] - x0[i], dvv = v1[i] - v0[i], m = mass[i / 3];
+            const double r = m * dvv / h + g[i];
+            if (is_fixed[i / 3])
+                wd += r * dx;
+            else
+                wo += r * dx;
+            dv += (g[i] - g1[i]) * dx;
+            dk += 0.5 * m * dvv * dvv;
+            de += g1[i] * dx;
+        }
+        b.W_drive += wd;
+        b.W_other += wo;
+        b.W_other_max = std::max(b.W_other_max, wo);
+        b.D_visc += dv;
+        b.D_kin += dk;
+        b.D_el += de - (E1 - E0);
+    };
 
     int    k0 = 0;
     real_t t  = 0;
@@ -326,10 +388,19 @@ int main(int argc, char* argv[]) {
         real_t           done   = 0;
         auto             saved  = solver->pairs()->clone();
         sfem::ALStepInfo info;
+        Balance          bal;
         while (done < AL_DT - 1e-12) {
             const real_t hh = std::min(AL_DT / (1 << level), AL_DT - done);
             info            = solver->step(x->data(), v->data(), hh, t + done, xs->data(), vs->data());
             if (info.converged) {
+                if (AL_ENERGY) {
+                    balance(x->data(), v->data(), xs->data(), vs->data(), hh, bal);
+                    bal.W_contact += info.work_contact;
+                    bal.W_comp += info.work_complementarity;
+                    bal.W_offset += info.work_offset;
+                    bal.W_curv += info.work_curvature;
+                    bal.inside += info.n_start_inside;
+                }
                 std::swap(x, xs);
                 std::swap(v, vs);
                 done += hh;
@@ -386,6 +457,33 @@ int main(int argc, char* argv[]) {
                 info.trust_hits,
                 info.linear_its);
         fclose(lf);
+
+        if (AL_ENERGY) {
+            char energy_path[4096 + 16];
+            snprintf(energy_path, sizeof(energy_path), "%s/energy.txt", output);
+            FILE* ef = fopen(energy_path, "a");
+            fprintf(ef,
+                    "%d %.6f KE %.6e E %.6e W_drive %.6e W_other %.6e W_other_max %.6e D_visc %.6e D_kin %.6e D_el %.6e "
+                    "W_contact %.6e W_comp %.6e W_offset %.6e W_curv %.6e inside %ld halvings %d failed %d\n",
+                    k + 1,
+                    t,
+                    kinetic(v->data()),
+                    body->value(x->data(), x->data(), AL_DT),
+                    bal.W_drive,
+                    bal.W_other,
+                    bal.W_other_max,
+                    bal.D_visc,
+                    bal.D_kin,
+                    bal.D_el,
+                    bal.W_contact,
+                    bal.W_comp,
+                    bal.W_offset,
+                    bal.W_curv,
+                    bal.inside,
+                    halvings,
+                    failed);
+            fclose(ef);
+        }
 
         if (n_crossings || n_inverted) {
             fprintf(stderr,

@@ -1580,6 +1580,37 @@ namespace sfem {
             info.min_distance = NAN;
         }
 
+        if (params.energy_diagnostics && impl.pairs->size) {
+            const auto                 l1  = impl.linearise(x, x);
+            const auto                 l0  = impl.linearise(xn, xn);
+            const real_t* const        lam = impl.pairs->lambda->data();
+            const idx_t* const* const  nd  = l1->nodes->data();
+            const real_t* const* const ww  = l1->w->data();
+            const real_t* const* const fr  = l1->frame->data();
+
+            real_t wc = 0, wo = 0, wk = 0;
+            ptrdiff_t inside = 0;
+            for (ptrdiff_t i = 0; i < impl.pairs->size; ++i) {
+                if (!(lam[i] > 0)) continue;
+                real_t dc = 0;
+                for (int j = 0; j < 4; ++j) {
+                    const idx_t vj = nd[j][i];
+                    for (int dd = 0; dd < 3; ++dd) dc += ww[j][i] * fr[dd][i] * (xn[3 * vj + dd] - x[3 * vj + dd]);
+                }
+                const real_t c1 = l1->c0->data()[i], c0_lin = c1 + dc, c0 = l0->c0->data()[i];
+                wc += lam[i] * c1;
+                wo -= lam[i] * c0;
+                wk += lam[i] * (c0 - c0_lin);
+                inside += c0 < 0;
+            }
+
+            info.work_complementarity = wc;
+            info.work_offset          = wo;
+            info.work_curvature       = wk;
+            info.work_contact         = wc + wo + wk;
+            info.n_start_inside       = inside;
+        }
+
         info.mu         = mu;
         info.beta       = beta;
         info.linear_its = impl.linear_its - linear_its0;

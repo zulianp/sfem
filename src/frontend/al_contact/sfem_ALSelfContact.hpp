@@ -42,6 +42,7 @@ namespace sfem {
         int    linear_bsr{1};         ///< PCG: the matrix as 3 x 3 BSR (1) or scalar CRS (0); CHOLMOD always CRS
         int    linear_max_it{1000};   ///< PCG: iterations per solve
         int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration, 3: also the PCG residual
+        bool   energy_diagnostics{false};  ///< Split the work of the normal multipliers over the step (ALStepInfo::work_*)
     };
 
     struct ALStepInfo {
@@ -57,6 +58,18 @@ namespace sfem {
         real_t    min_distance{0};
         real_t    mu{0};
         real_t    beta{1};
+
+        /// energy_diagnostics: work of the normal multiplier forces lambda_i w_ij n_i (pair frames at the end x)
+        /// over the step xn -> x, W = sum_i lambda_i (c_i(x) - c_i^lin(xn)) with c^lin linearised at x, split as
+        ///   W = work_complementarity + work_offset + work_curvature:
+        ///   work_complementarity = sum lambda_i c_i(x)                 (gap left at the end)
+        ///   work_offset          = -sum lambda_i c_i(xn)               (pairs starting inside the offset)
+        ///   work_curvature       = sum lambda_i (c_i(xn) - c_i^lin(xn)) (the true gap at xn above its linearisation at x)
+        real_t    work_contact{0};
+        real_t    work_complementarity{0};
+        real_t    work_offset{0};
+        real_t    work_curvature{0};
+        ptrdiff_t n_start_inside{0};  ///< Pairs with lambda > 0 and c(xn) < 0
     };
 
     /// The active set: primitive pairs of the surface sorted by (kind, first, second), with their normal
