@@ -25,8 +25,9 @@
 // The width of a block changes from one write to the next, so a write lays the code area out
 // anew: pass one rounds every value and takes each block's least and largest code, the widths
 // give the offsets, and pass two packs the codes into a fresh area, which then replaces the old
-// one.  Rounding is the grid's (nearest, or stochastic from prony::uniform), and both passes
-// round with the same numbers, so they agree on every code.
+// one.  Rounding is the grid's (nearest, or stochastic from prony::uniform).  The two passes
+// must agree on every code, so they round the same numbers to the bit: each pass computes a new
+// value with packed_new_value, which leaves the compiler no choice in how it rounds.
 
 namespace sfem {
     namespace prony {
@@ -76,6 +77,68 @@ namespace sfem {
             return static_cast<int64_t>(stochastic ? floor(x + uniform(seed, k)) : nearbyint(x));
 #else
             return static_cast<int64_t>(stochastic ? std::floor(x + uniform(seed, k)) : std::nearbyint(x));
+#endif
+        }
+
+        /// A packed write's new value from the old one, old_code steps of `step`: alpha old +
+        /// b (sn - sp) without a reference (beta = 0), else alpha old + (alpha beta - b)(sp - R)
+        /// + (b - beta)(sn - R).  Pass one and pass two of a write each compute it, and a value
+        /// one bit apart can round to a neighbouring code, outside its block's planned range.  A
+        /// compiler is free to fuse a product into a sum (nvcc -use_fast_math, -ffp-contract=fast)
+        /// and fuses differently in different kernels: nvcc did so in the plan and the pack
+        /// kernels of the beta = 0 update.  On the device, hence, every operation is rounded
+        /// explicitly (these intrinsics are never fused); on the host, one out-of-line function
+        /// computes the value for both passes.
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+        namespace detail {
+            __device__ inline double rn_mul(const double a, const double b) { return __dmul_rn(a, b); }
+            __device__ inline float  rn_mul(const float a, const float b) { return __fmul_rn(a, b); }
+            __device__ inline double rn_sub(const double a, const double b) { return __dsub_rn(a, b); }
+            __device__ inline float  rn_sub(const float a, const float b) { return __fsub_rn(a, b); }
+            __device__ inline double rn_fma(const double a, const double b, const double c) { return __fma_rn(a, b, c); }
+            __device__ inline float  rn_fma(const float a, const float b, const float c) { return __fmaf_rn(a, b, c); }
+        }  // namespace detail
+#else
+        namespace detail {
+            // Out of line and never cloned, so both passes run the same instructions.
+#if defined(__GNUC__) && !defined(__clang__)
+            __attribute__((noipa))
+#elif defined(__GNUC__) || defined(__clang__)
+            __attribute__((noinline))
+#endif
+            inline real_t packed_new_value_host(const int64_t old_code,
+                                                const real_t  step,
+                                                const real_t  alpha,
+                                                const real_t  b,
+                                                const real_t  beta,
+                                                const real_t  sp,
+                                                const real_t  sn,
+                                                const real_t  R) {
+                const real_t inc = beta == 0 ? b * (sn - sp) : (alpha * beta - b) * (sp - R) + (b - beta) * (sn - R);
+                return alpha * (static_cast<real_t>(old_code) * step) + inc;
+            }
+        }  // namespace detail
+#endif
+
+        /// See above; R is read only when beta != 0.
+        SFEM_DEVICE_INLINE real_t packed_new_value(const int64_t old_code,
+                                                   const real_t  step,
+                                                   const real_t  alpha,
+                                                   const real_t  b,
+                                                   const real_t  beta,
+                                                   const real_t  sp,
+                                                   const real_t  sn,
+                                                   const real_t  R) {
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+            using detail::rn_fma;
+            using detail::rn_mul;
+            using detail::rn_sub;
+            const real_t old = rn_mul(static_cast<real_t>(old_code), step);
+            const real_t inc = beta == 0 ? rn_mul(b, rn_sub(sn, sp))
+                                         : rn_fma(rn_fma(alpha, beta, -b), rn_sub(sp, R), rn_mul(rn_sub(b, beta), rn_sub(sn, R)));
+            return rn_fma(alpha, old, inc);
+#else
+            return detail::packed_new_value_host(old_code, step, alpha, b, beta, sp, sn, R);
 #endif
         }
 
@@ -135,9 +198,10 @@ namespace sfem {
         }
 
         /// Pass two of a host write: the codes of z, as pass one rounded them, packed into
-        /// `codes` (layout.bytes zeroed bytes).  Both passes round the same numbers, so every
-        /// code lies in its block's [base, base + 2^width); one that does not is an error, as on
-        /// the device (cu_prony_packed_pack).
+        /// `codes` (layout.bytes zeroed bytes).  Both passes round the same numbers (z computes
+        /// them with packed_new_value, or reads them), so every code lies in its block's
+        /// [base, base + 2^width); one that does not is an error, as on the device
+        /// (cu_prony_packed_pack).
         template <class Z>
         void pack_packed(const ptrdiff_t      rows,
                          const ptrdiff_t      n,

@@ -166,12 +166,12 @@ namespace sfem {
                 H_->write_packed(
                         s,
                         [&](const ptrdiff_t r, const ptrdiff_t e) {
+                            // Both passes of the write call this and must get the same bits
+                            // (prony::packed_new_value).
                             const ptrdiff_t k  = r * n + e;
                             const real_t    sp = static_cast<real_t>(S_n[k]), sn = static_cast<real_t>(S_new[k]);
-                            const real_t    inc =
-                                    be == 0 ? bj * (sn - sp)
-                                            : (a * be - bj) * (sp - static_cast<real_t>(R[k])) + (bj - be) * (sn - static_cast<real_t>(R[k]));
-                            return a * H.value(r, e) + inc;
+                            const real_t    Rk = be == 0 ? real_t(0) : static_cast<real_t>(R[k]);
+                            return prony::packed_new_value(H.code(r, e), H.step, a, bj, be, sp, sn, Rk);
                         },
                         options_.history_rounding,
                         sd,
