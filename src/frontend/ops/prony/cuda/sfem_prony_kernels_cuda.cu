@@ -343,16 +343,12 @@ namespace sfem {
                                             const S_t *const           ref,
                                             const ptrdiff_t            r,
                                             const ptrdiff_t            e) {
+            // The plan and the pack kernels both call this and must get the same bits
+            // (prony::packed_new_value).
             const ptrdiff_t k  = r * old.n + e;
             const real_t    sp = static_cast<real_t>(S_n[k]), sn = static_cast<real_t>(S_new[k]);
-            real_t          inc;
-            if (u.beta == 0) {
-                inc = u.b * (sn - sp);
-            } else {
-                const real_t R = static_cast<real_t>(ref[k]);
-                inc            = (u.alpha * u.beta - u.b) * (sp - R) + (u.b - u.beta) * (sn - R);
-            }
-            return u.alpha * old.value(r, e) + inc;
+            const real_t    R  = u.beta == 0 ? real_t(0) : static_cast<real_t>(ref[k]);
+            return prony::packed_new_value(old.code(r, e), old.step, u.alpha, u.b, u.beta, sp, sn, R);
         }
 
         constexpr int PACK_THREADS = (int)prony::PACKED_BLOCK;
