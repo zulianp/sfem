@@ -529,6 +529,10 @@ int test_device_pack_refuses_codes_outside_the_plan() {
                     (void *)counter,
                     (void *)codes}) {
         cudaFree(p);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // An error budget on the device: the same stresses into a host and a device packed store with
 // stochastic rounding, which draw the same numbers.  Their rounding variances, from which each
 // write's steps are chosen, agree but for the order of their sums, so they choose the same steps,
