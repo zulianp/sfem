@@ -577,6 +577,8 @@ ABI_TRAVERSAL_UNIT = {
 #: the tree publishes today.
 ABI_VERBS = (
     "quadrature_output",
+    # The block diagonal on the projected tangent, the twin of `hessian_bsr_psd`.
+    "hessian_block_diag_sym_psd",
     "hessian_block_diag_sym",
     "objective_steps",
     "merit",

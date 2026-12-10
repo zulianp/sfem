@@ -51,6 +51,12 @@ namespace sfem {
         ~BDF2Scheme() override;
 
         void set_density(real_t density);
+        /// The highest order used (1 or 2, default 2). At 1 every step is the
+        /// startup step, backward Euler on the second-order system: v = (u -
+        /// u_n)/dt, a = (v - v_n)/dt, so a = (u - u_n - dt v_n)/dt^2 -- the
+        /// elastodynamic backward Euler, which `BackwardEulerScheme` (first
+        /// order, no inertia) is not.
+        void set_max_order(int order);
         /// The inertia with the consistent mass instead of the lumped one (before initialize).
         void set_consistent_mass(bool consistent);
 
@@ -67,6 +73,9 @@ namespace sfem {
         /// u_n, u_{n-1}, v_n, v_{n-1}, the last step's length and whether the first step is taken.
         int           write_state(const std::string &dir) const override;
         int           read_state(const std::string &dir) override;
+        /// The same, into a stream (a checkpoint that is one file)
+        int           write_state(std::ostream &out) const override;
+        int           read_state(std::istream &in) override;
 
         std::shared_ptr<Op> inertia_op() const override;
 
@@ -82,7 +91,15 @@ namespace sfem {
         /// contact nodes change state within the solve than from u_n (FF200's pump strokes, BDF2,
         /// 30 ms: 6 failed attempts against 117, the QP in 21 s against 41).
         void start(real_t *const x) const override;
+
+        /// The history z = c1 u_n + c2 u_nm1 (one term, -u_n / dt, on a backward Euler step).
+        int           multistep_terms() const override;
+        real_t        multistep_coefficient(const int k) const override;
+        const real_t *multistep_state(const int k) const override;
+
         void carried_state(real_t *const velocity, real_t *const acceleration) const override;
+        /// u_n = u, v_n = velocity; the next step is a startup (backward Euler) step.
+        int  set_carried_state(const real_t *const u, const real_t *const velocity, const real_t *const acceleration) override;
 
         /// Both halves of the method are reported, so the exported
         /// acceleration is the one `inertia_op` assembles.

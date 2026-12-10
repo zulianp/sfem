@@ -388,6 +388,16 @@ if(SFEM_ENABLE_BLAS)
     endif()
 endif()
 
+if(SFEM_ENABLE_CHOLMOD)
+    # SuiteSparse (e.g. brew install suite-sparse, apt install libsuitesparse-dev): headers in include/suitesparse
+    find_path(CHOLMOD_INCLUDE_DIR cholmod.h PATH_SUFFIXES suitesparse REQUIRED)
+    find_library(CHOLMOD_LIBRARY cholmod REQUIRED)
+    find_library(SUITESPARSE_CONFIG_LIBRARY suitesparseconfig REQUIRED)
+    include_directories(${CHOLMOD_INCLUDE_DIR})
+    list(APPEND SFEM_DEP_LIBRARIES ${CHOLMOD_LIBRARY} ${SUITESPARSE_CONFIG_LIBRARY})
+    message(STATUS "CHOLMOD: ${CHOLMOD_LIBRARY} (${CHOLMOD_INCLUDE_DIR})")
+endif()
+
 if(SFEM_ENABLE_LAPACK)
     find_package(LAPACK REQUIRED)
     list(APPEND SFEM_DEP_LIBRARIES  LAPACK::LAPACK)

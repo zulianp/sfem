@@ -91,6 +91,7 @@ from codegen.framework.symbolic.relaxation import (
     PronyRelaxation,
     RelaxationDeclaration,
     is_relaxation_gamma,
+    is_relaxation_history,
     relaxation_gamma_name,
 )
 from codegen.framework.symbolic.core import (

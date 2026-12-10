@@ -31,6 +31,9 @@ namespace sfem {
         real_t dt_n{0};
         real_t shift{0};
         real_t alpha_a{0};
+        // The history's coefficients on u_n and u_nm1 (c2 = 0 on a backward Euler step)
+        real_t c1{0}, c2{0};
+        int    max_order{2};
 
         // BDF2 needs two steps of history, so the first step is taken with
         // backward Euler.  Counted rather than passed in, because which formula
@@ -49,6 +52,11 @@ namespace sfem {
     BDF2Scheme::~BDF2Scheme() = default;
 
     void BDF2Scheme::set_density(const real_t density) { impl_->inertia->set_density(density); }
+    void BDF2Scheme::set_max_order(const int order) {
+        if (order != 1 && order != 2) SFEM_ERROR("BDF2Scheme::set_max_order: order %d is not 1 or 2\n", order);
+        impl_->max_order = order;
+    }
+
     void BDF2Scheme::set_consistent_mass(const bool consistent) { impl_->inertia->set_consistent_mass(consistent); }
 
     int BDF2Scheme::initialize(const std::vector<std::string> &block_names) {
@@ -73,7 +81,7 @@ namespace sfem {
         if (!std::strcmp(name, "dt")) return impl_->dt;
         if (!std::strcmp(name, "shift")) return impl_->shift;
         if (!std::strcmp(name, "alpha_a")) return impl_->alpha_a;
-        if (!std::strcmp(name, "order")) return impl_->started ? real_t(2) : real_t(1);
+        if (!std::strcmp(name, "order")) return impl_->started && impl_->max_order > 1 ? real_t(2) : real_t(1);
         SFEM_ERROR("BDF2Scheme has no weight named \"%s\"\n", name);
         return 0;
     }
@@ -89,10 +97,12 @@ namespace sfem {
         // of the last step and never from the current iterate -- which is what
         // lets a line search re-assemble the residual at several trial step
         // lengths and compare merits that mean the same thing.
-        if (!impl_->started) {
+        if (!impl_->started || impl_->max_order < 2) {
             // Backward Euler startup: v = (u - u_n)/dt, a = (v - v_n)/dt.
             impl_->shift   = 1 / dt;
             impl_->alpha_a = 1 / (dt * dt);
+            impl_->c1      = -impl_->shift;
+            impl_->c2      = 0;
 
             blas->zaxpby(ndofs, 1, impl_->u_n->data(), dt, impl_->v_n->data(), impl_->u_hat->data());
             blas->zaxpby(ndofs, -impl_->shift, impl_->u_n->data(), 0, impl_->u_n->data(), impl_->z->data());
@@ -108,6 +118,8 @@ namespace sfem {
             const real_t c2 = w * w / ((1 + w) * dt);
             impl_->shift    = c0;
             impl_->alpha_a  = c0 * c0;
+            impl_->c1       = c1;
+            impl_->c2       = c2;
 
             blas->zaxpby(ndofs, -c1 / c0, impl_->u_n->data(), -c2 / c0, impl_->u_nm1->data(), impl_->u_hat->data());
             blas->axpy(ndofs, -c1 / (c0 * c0), impl_->v_n->data(), impl_->u_hat->data());
@@ -173,6 +185,40 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    int BDF2Scheme::write_state(std::ostream &out) const {
+        auto &impl = *impl_;
+        if (write_state_numbers(out,
+                                {{"dt_n", (double)impl.dt_n}, {"started", impl.started ? 1.0 : 0.0}, {"real_bytes", (double)sizeof(real_t)}})) {
+            return SFEM_FAILURE;
+        }
+        if (write_state_buffer(out, impl.u_n) || write_state_buffer(out, impl.u_nm1) || write_state_buffer(out, impl.v_n) ||
+            write_state_buffer(out, impl.v_nm1)) {
+            return SFEM_FAILURE;
+        }
+        return SFEM_SUCCESS;
+    }
+
+    int BDF2Scheme::read_state(std::istream &in) {
+        auto                         &impl = *impl_;
+        std::map<std::string, double> numbers;
+        double                        dt_n = 0, started = 0, real_bytes = 0;
+        if (read_state_numbers(in, numbers) || state_number(numbers, "dt_n", &dt_n) || state_number(numbers, "started", &started) ||
+            state_number(numbers, "real_bytes", &real_bytes)) {
+            return SFEM_FAILURE;
+        }
+        if (real_bytes != (double)sizeof(real_t)) {
+            fprintf(stderr, "BDF2Scheme::read_state: saved with %g-byte reals, this build has %zu\n", real_bytes, sizeof(real_t));
+            return SFEM_FAILURE;
+        }
+        if (read_state_buffer(in, impl.u_n) || read_state_buffer(in, impl.u_nm1) || read_state_buffer(in, impl.v_n) ||
+            read_state_buffer(in, impl.v_nm1)) {
+            return SFEM_FAILURE;
+        }
+        impl.dt_n    = (real_t)dt_n;
+        impl.started = started != 0;
+        return SFEM_SUCCESS;
+    }
+
     void BDF2Scheme::advance(const real_t *const x) {
         SFEM_TRACE_SCOPE("BDF2Scheme::advance");
 
@@ -193,6 +239,14 @@ namespace sfem {
         impl_->started = true;
     }
 
+    int BDF2Scheme::multistep_terms() const { return impl_->c2 != 0 ? 2 : 1; }
+
+    real_t BDF2Scheme::multistep_coefficient(const int k) const { return k == 0 ? impl_->c1 : k == 1 ? impl_->c2 : 0; }
+
+    const real_t *BDF2Scheme::multistep_state(const int k) const {
+        return k == 0 ? impl_->u_n->data() : k == 1 ? impl_->u_nm1->data() : nullptr;
+    }
+
     void BDF2Scheme::start(real_t *const x) const {
         impl_->blas->zaxpby(impl_->space->n_dofs(), 1, impl_->u_n->data(), impl_->dt, impl_->v_n->data(), x);
     }
@@ -207,6 +261,18 @@ namespace sfem {
         }
         // Not carried: the step's acceleration at its solution, which `advance` left in u_n.
         impl_->blas->zaxpby(ndofs, impl_->alpha_a, impl_->u_n->data(), -impl_->alpha_a, impl_->u_hat->data(), acceleration);
+    }
+
+    int BDF2Scheme::set_carried_state(const real_t *const u, const real_t *const velocity, const real_t *const) {
+        const ptrdiff_t ndofs = impl_->space->n_dofs();
+        impl_->blas->copy(ndofs, u, impl_->u_n->data());
+        if (velocity) {
+            impl_->blas->copy(ndofs, velocity, impl_->v_n->data());
+        } else {
+            impl_->blas->zeros(ndofs, impl_->v_n->data());
+        }
+        impl_->started = false;
+        return SFEM_SUCCESS;
     }
 
     std::shared_ptr<Op> BDF2Scheme::inertia_op() const { return impl_->inertia; }
