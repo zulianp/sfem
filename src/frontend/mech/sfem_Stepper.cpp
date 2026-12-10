@@ -24,6 +24,7 @@ namespace sfem {
         std::shared_ptr<TimeScheme>                     scheme;
         std::vector<std::shared_ptr<HistoryDependent>>  histories;
         std::vector<std::function<int(const real_t)>>   time_dependent;
+        std::vector<std::function<int(const StepContext &)>> step_starts;
         std::vector<Release>                            releases;
         std::vector<std::shared_ptr<StepObserver>>      observers;
         Predictor                                       predictor;
@@ -108,6 +109,7 @@ namespace sfem {
 
     void Stepper::set_time_scheme(const std::shared_ptr<TimeScheme> &scheme) { impl_->scheme = scheme; }
     void Stepper::add_history(const std::shared_ptr<HistoryDependent> &history) { impl_->histories.push_back(history); }
+    void Stepper::add_step_start(const std::function<int(const StepContext &)> &start) { impl_->step_starts.push_back(start); }
     void Stepper::add_time_dependent(const std::function<int(const real_t)> &set_time) {
         impl_->time_dependent.push_back(set_time);
     }
@@ -248,6 +250,9 @@ namespace sfem {
                     for (auto &h : impl.histories) h->begin_step(t_new, dt, x_n->data());
 
                     const StepContext context{t, dt, impl.scheme};
+                    for (auto &start : impl.step_starts) {
+                        if (impl.agree(start(context) == SFEM_SUCCESS, "the step could not be opened") != SFEM_SUCCESS) return SFEM_FAILURE;
+                    }
 
                     // The predictor's or the scheme's start, and the last state if the start cannot be
                     // evaluated: right after an impact the predicted start can invert elements the

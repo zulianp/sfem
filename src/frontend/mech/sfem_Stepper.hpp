@@ -100,6 +100,9 @@ namespace sfem {
         /// The scheme the material holds (TimeSteppable::set_time_scheme); none without inertia.
         void set_time_scheme(const std::shared_ptr<TimeScheme> &scheme);
         void add_history(const std::shared_ptr<HistoryDependent> &history);
+        /// Called at every step attempt once the scheme and the histories opened it, before the
+        /// predictor: what the step reads from the scheme (a material's multistep strain rate).
+        void add_step_start(const std::function<int(const StepContext &)> &start);
         /// Called with the end time of every step attempt: Dirichlet and Neumann `set_time`.
         void add_time_dependent(const std::function<int(const real_t)> &set_time);
         /// The constraint is removed from the function at the first step ending at or after t.
