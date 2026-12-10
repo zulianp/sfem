@@ -1,6 +1,7 @@
 #include "sfem_ALSelfContact.hpp"
 
 #include "sfem_BDF2Scheme.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_CholmodSolver.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_InertiaPotential.hpp"
@@ -25,7 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
+#include <map>
 #include <type_traits>
 #include <cstdint>
 #include <vector>
@@ -2225,8 +2226,8 @@ namespace sfem {
 
     // ---------------------------------------------------------------------------------------- checkpoints
 
-    // Binary layout (version 2): int version, int step, real_t t, int n_dofs, x[n_dofs], v[n_dofs], int K,
-    // kind[K], first[K], second[K] (int32), lambda[K], lambda_t[3][K], gamma[K] (real_t)
+    // Version 2 ckpt.bin (al_twist_io.py), little endian: int version, int step, real_t t, int n_dofs, x[n_dofs],
+    // v[n_dofs], int K, kind[K], first[K], second[K] (int32), lambda[K], lambda_t[3][K], gamma[K] (real_t)
 
     int ALSelfContact::write_checkpoint(const char* const                 path,
                                         const int                         step,
@@ -2235,47 +2236,30 @@ namespace sfem {
                                         const real_t* const SFEM_RESTRICT v) const {
         const auto&    impl = *impl_;
         const ALPairs& P    = *impl.pairs;
+        const size_t   n    = (size_t)impl.n_dofs(), K = (size_t)P.size;
 
-        // One file, written aside and renamed: a job killed while writing keeps the previous checkpoint whole
-        const std::string tmp = std::string(path) + ".tmp";
-        std::ofstream     f(tmp, std::ios::binary | std::ios::trunc);
-        if (!f) {
-            SFEM_ERROR("ALSelfContact: cannot write %s\n", tmp.c_str());
+        CheckpointOptions o;
+        o.path  = smesh::Path(path);
+        o.keep  = 2;
+        o.async = false;
+        auto c  = Checkpoint::create(Communicator::self(), o, step, t);
+        if (!c) return SFEM_FAILURE;
+        const auto host = MEMORY_SPACE_HOST;
+        int        err  = c->put_numbers("al", {{"n_dofs", (double)n}, {"n_pairs", (double)K}});
+        err             = err || c->put_bytes("x", x, n * sizeof(real_t), host) || c->put_bytes("v", v, n * sizeof(real_t), host);
+        err             = err || c->put_bytes("al.kind", P.kind->data(), K * sizeof(int), host);
+        err             = err || c->put_bytes("al.first", P.first->data(), K * sizeof(idx_t), host);
+        err             = err || c->put_bytes("al.second", P.second->data(), K * sizeof(idx_t), host);
+        err             = err || c->put_bytes("al.lambda", P.lambda->data(), K * sizeof(real_t), host);
+        for (int d = 0; d < 3; ++d) {
+            err = err || c->put_bytes("al.lambda_t" + std::to_string(d), P.lambda_t->data()[d], K * sizeof(real_t), host);
         }
-
-        auto put = [&f](const void* const data, const size_t bytes) { f.write(static_cast<const char*>(data), (std::streamsize)bytes); };
-
-        const int version = 3, n = (int)impl.n_dofs(), K = (int)P.size;
-        put(&version, sizeof(int));
-        put(&step, sizeof(int));
-        put(&t, sizeof(real_t));
-        put(&n, sizeof(int));
-        put(x, n * sizeof(real_t));
-        put(v, n * sizeof(real_t));
-        put(&K, sizeof(int));
-        put(P.kind->data(), K * sizeof(int));
-        put(P.first->data(), K * sizeof(idx_t));
-        put(P.second->data(), K * sizeof(idx_t));
-        put(P.lambda->data(), K * sizeof(real_t));
-        for (int d = 0; d < 3; ++d) put(P.lambda_t->data()[d], K * sizeof(real_t));
-        put(P.gamma->data(), K * sizeof(real_t));
-
-        // The scheme's state (older solutions and velocities of a multistep method), if it can save one
-        const std::streampos at_flag = f.tellp();
-        int                  scheme  = 1;
-        put(&scheme, sizeof(int));
-        if (impl.scheme->write_state(f) != SFEM_SUCCESS) {
-            f.clear();
-            f.seekp(at_flag);
-            scheme = 0;
-            put(&scheme, sizeof(int));
-        }
-        f.close();
-        if (!f) {
-            SFEM_ERROR("ALSelfContact: cannot write %s\n", tmp.c_str());
-        }
-
-        return rename(tmp.c_str(), path) == 0 ? SFEM_SUCCESS : SFEM_FAILURE;
+        err = err || c->put_bytes("al.gamma", P.gamma->data(), K * sizeof(real_t), host);
+        // The scheme's state (older solutions and velocities of a multistep method), if it saves one
+        const bool scheme = !err && impl.scheme->write_state(*c) == SFEM_SUCCESS;
+        if (!scheme && !err) fprintf(stderr, "ALSelfContact: the time scheme saves no state; a restart restarts it from (x, v)\n");
+        if (err || c->write() != SFEM_SUCCESS) return SFEM_FAILURE;
+        return c->finish();
     }
 
     int ALSelfContact::read_checkpoint(const char* const path,
@@ -2283,49 +2267,64 @@ namespace sfem {
                                        real_t* const     t,
                                        real_t* const     x,
                                        real_t* const     v) {
-        auto& impl = *impl_;
+        auto&     impl = *impl_;
+        const int n    = (int)impl.n_dofs();
+        int       K    = 0;
+        std::shared_ptr<ALPairs> P;
+        bool                     restored = false;
 
-        std::ifstream f(path, std::ios::binary);
-        if (!f) {
-            SFEM_ERROR("ALSelfContact: cannot read %s\n", path);
+        FILE* legacy = smesh::Path(path).is_dir() ? nullptr : fopen(path, "rb");
+        int   version = 0;
+        if (legacy && (fread(&version, sizeof(int), 1, legacy) != 1 || version != 2)) {
+            fclose(legacy);
+            legacy = nullptr;
         }
-        auto get = [&f](void* const data, const size_t bytes) { return (bool)f.read(static_cast<char*>(data), (std::streamsize)bytes); };
-
-        // Version 2: without the scheme's state (older runs, al_twist_io.py); version 3: with it
-        int  version = 0, n = 0, K = 0;
-        bool ok = get(&version, sizeof(int)) && (version == 2 || version == 3);
-        ok      = ok && get(step, sizeof(int)) && get(t, sizeof(real_t));
-        ok      = ok && get(&n, sizeof(int)) && n == (int)impl.n_dofs();
-        ok      = ok && get(x, n * sizeof(real_t)) && get(v, n * sizeof(real_t));
-        ok      = ok && get(&K, sizeof(int));
-        if (!ok) {
-            SFEM_ERROR("ALSelfContact: %s is not a version 2 or 3 checkpoint of this mesh\n", path);
-        }
-
-        auto P = ALPairs::create(K);
-        ok     = get(P->kind->data(), K * sizeof(int));
-        ok     = ok && get(P->first->data(), K * sizeof(idx_t));
-        ok     = ok && get(P->second->data(), K * sizeof(idx_t));
-        ok     = ok && get(P->lambda->data(), K * sizeof(real_t));
-        for (int d = 0; d < 3; ++d) ok = ok && get(P->lambda_t->data()[d], K * sizeof(real_t));
-        ok = ok && get(P->gamma->data(), K * sizeof(real_t));
-        if (!ok) {
-            SFEM_ERROR("ALSelfContact: truncated checkpoint %s\n", path);
-        }
-
-        // The scheme's state if saved, else the scheme restarts from (x, v)
-        int scheme = 0;
-        if (version == 3 && !get(&scheme, sizeof(int))) {
-            SFEM_ERROR("ALSelfContact: truncated checkpoint %s\n", path);
-        }
-        bool restored = false;
-        if (scheme) {
-            if (impl.scheme->read_state(f) != SFEM_SUCCESS) {
-                SFEM_ERROR("ALSelfContact: the time scheme's state in %s does not fit this run\n", path);
+        if (legacy) {
+            // Version 2: without the scheme's state
+            auto get = [legacy](void* const data, const size_t bytes) { return bytes == 0 || fread(data, 1, bytes, legacy) == bytes; };
+            int  nn  = 0;
+            bool ok  = get(step, sizeof(int)) && get(t, sizeof(real_t)) && get(&nn, sizeof(int)) && nn == n;
+            ok       = ok && get(x, n * sizeof(real_t)) && get(v, n * sizeof(real_t)) && get(&K, sizeof(int));
+            if (ok) {
+                P  = ALPairs::create(K);
+                ok = get(P->kind->data(), K * sizeof(int)) && get(P->first->data(), K * sizeof(idx_t)) &&
+                     get(P->second->data(), K * sizeof(idx_t)) && get(P->lambda->data(), K * sizeof(real_t));
+                for (int d = 0; d < 3; ++d) ok = ok && get(P->lambda_t->data()[d], K * sizeof(real_t));
+                ok = ok && get(P->gamma->data(), K * sizeof(real_t));
             }
-            restored = true;
+            fclose(legacy);
+            if (!ok) SFEM_ERROR("ALSelfContact: %s is not a version 2 checkpoint of this mesh\n", path);
+        } else {
+            auto c = Checkpoint::open(Communicator::self(), smesh::Path(path));
+            if (!c) SFEM_ERROR("ALSelfContact: no checkpoint in %s\n", path);
+            std::map<std::string, double> numbers;
+            double                        nd = 0, np = 0;
+            if (c->get_numbers("al", numbers) || checkpoint_number(numbers, "n_dofs", &nd) || checkpoint_number(numbers, "n_pairs", &np) ||
+                (int)nd != n) {
+                SFEM_ERROR("ALSelfContact: %s is not a checkpoint of this mesh\n", c->file().c_str());
+            }
+            K               = (int)np;
+            P               = ALPairs::create(K);
+            const auto host = MEMORY_SPACE_HOST;
+            int        err  = c->get_bytes("x", x, n * sizeof(real_t), host) || c->get_bytes("v", v, n * sizeof(real_t), host);
+            err             = err || c->get_bytes("al.kind", P->kind->data(), K * sizeof(int), host);
+            err             = err || c->get_bytes("al.first", P->first->data(), K * sizeof(idx_t), host);
+            err             = err || c->get_bytes("al.second", P->second->data(), K * sizeof(idx_t), host);
+            err             = err || c->get_bytes("al.lambda", P->lambda->data(), K * sizeof(real_t), host);
+            for (int d = 0; d < 3; ++d) {
+                err = err || c->get_bytes("al.lambda_t" + std::to_string(d), P->lambda_t->data()[d], K * sizeof(real_t), host);
+            }
+            err = err || c->get_bytes("al.gamma", P->gamma->data(), K * sizeof(real_t), host);
+            if (err) SFEM_ERROR("ALSelfContact: cannot read %s\n", c->file().c_str());
+            if (c->has("bdf2") || c->has("newmark.u_n") || c->has("backward_euler")) {
+                if (impl.scheme->read_state(*c) != SFEM_SUCCESS) {
+                    SFEM_ERROR("ALSelfContact: the time scheme's state in %s does not fit this run\n", c->file().c_str());
+                }
+                restored = true;
+            }
+            *step = (int)c->step();
+            *t    = c->t();
         }
-        f.close();
 
         // The writer keeps the pairs sorted; a converted checkpoint may not
         auto order = create_host_buffer<idx_t>(std::max(K, 1));

@@ -1,12 +1,14 @@
 #ifndef SFEM_NONLINEAR_SOLVER_HPP
 #define SFEM_NONLINEAR_SOLVER_HPP
 
+#include <cstdio>
 #include <memory>
 
 #include "sfem_TimeScheme.hpp"
 #include "sfem_base.hpp"
 
 namespace sfem {
+    class Checkpoint;
 
     /// The step a nonlinear solve belongs to: it ends at t + dt. `scheme` is the time scheme the
     /// material holds, or null without inertia.
@@ -69,6 +71,17 @@ namespace sfem {
 
         /// The step's solution x is accepted.
         virtual int commit(const real_t *const x) = 0;
+
+        /// What it carries from one step to the next (its step's state, a control's estimate) into a
+        /// checkpoint and back (Playground's checkpoints). A solver that does not say fails.
+        virtual int write_state(Checkpoint &) const { return unsupported_state(); }
+        virtual int read_state(const Checkpoint &) { return unsupported_state(); }
+
+    protected:
+        static int unsupported_state() {
+            fprintf(stderr, "this nonlinear solver cannot save its state in a checkpoint\n");
+            return SFEM_FAILURE;
+        }
     };
 
 }  // namespace sfem

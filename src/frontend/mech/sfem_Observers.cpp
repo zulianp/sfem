@@ -16,6 +16,7 @@
 #include <sched.h>
 #endif
 
+#include "sfem_Checkpoint.hpp"
 #include "sfem_MemoryLedger.hpp"
 #include "smesh_write.hpp"
 #include "sfem_Function.hpp"
@@ -61,6 +62,40 @@ namespace sfem {
 #endif
             std::copy(values, values + n, out);
         }
+        /// The file `path` cut to its first `bytes` bytes, open for appending: a restarted run's log
+        /// goes on from where its checkpoint was written. Null when the file is shorter.
+        FILE *append_after(const smesh::Path &path, const long bytes) {
+            std::vector<char> head(size_t(std::max(0L, bytes)));
+            FILE             *in = fopen(path.c_str(), "rb");
+            if (!in) return nullptr;
+            const size_t got = head.empty() ? 0 : fread(head.data(), 1, head.size(), in);
+            fclose(in);
+            if (got != head.size()) return nullptr;
+            FILE *out = fopen(path.c_str(), "wb");
+            if (!out) return nullptr;
+            const bool ok = head.empty() || fwrite(head.data(), 1, head.size(), out) == head.size();
+            if (fclose(out) != 0 || !ok) return nullptr;
+            return fopen(path.c_str(), "a");
+        }
+
+        /// The length of `file` so far (0 when there is none).
+        long written_bytes(FILE *const file) {
+            if (!file) return 0;
+            fflush(file);
+            return ftell(file);
+        }
+
+        int put_length(Checkpoint &c, const char *const name, FILE *const file) {
+            return c.put_numbers(name, {{"bytes", (double)written_bytes(file)}});
+        }
+
+        int get_length(const Checkpoint &c, const char *const name, long *const bytes) {
+            std::map<std::string, double> numbers;
+            double                        b = 0;
+            if (c.get_numbers(name, numbers) || checkpoint_number(numbers, "bytes", &b)) return SFEM_FAILURE;
+            *bytes = (long)b;
+            return SFEM_SUCCESS;
+        }
     }  // namespace
 
     // ---------------------------------------------------------------------------------------------
@@ -79,6 +114,7 @@ namespace sfem {
         std::vector<Field>        fields;
         SharedBuffer<real_t>      scratch;
         size_t                    index{0};
+        bool                      restarted{false};  ///< read_state: the files up to `index` are there
 
         // gather_to: the serial mesh (rank 0), each rank's owned values per gathered node, and
         // where each gathered node goes in the serial numbering (rank 0).
@@ -328,28 +364,48 @@ namespace sfem {
     int FieldExport::initial(const StepRecord &record) {
         auto &impl = *impl_;
         auto  fs   = impl.f->space();
+        // A restarted run finds the mesh and the exports up to its checkpoint written: it goes on
+        // after them, and time.txt with them.
+        const bool restarted = impl.restarted && record.restarted;
         if (impl.gathered) {
             if (impl.serial_mesh) {
                 smesh::create_directory(impl.path);
-                if (impl.serial_mesh->write(impl.path / "mesh") != SFEM_SUCCESS) return impl.failed_to("write the mesh");
+                if (!restarted && impl.serial_mesh->write(impl.path / "mesh") != SFEM_SUCCESS) return impl.failed_to("write the mesh");
                 impl.output = std::make_shared<Output>(FunctionSpace::create(impl.serial_mesh, fs->block_size()));
                 impl.output->set_output_dir(impl.path / "out");
                 impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
+                if (restarted && impl.output->continue_time_log(impl.index) != SFEM_SUCCESS) return impl.failed_to("continue time.txt");
             }
-            return impl.write(record);
+            return restarted ? SFEM_SUCCESS : impl.write(record);
         }
 
         smesh::create_directory(impl.path);
-        if (fs->has_semi_structured_mesh()) {
-            smesh::semistructured_export_as_standard(fs->mesh(), impl.path / "mesh");
-        } else {
-            fs->mesh()->write(impl.path / "mesh");
+        if (!restarted) {
+            if (fs->has_semi_structured_mesh()) {
+                smesh::semistructured_export_as_standard(fs->mesh(), impl.path / "mesh");
+            } else {
+                fs->mesh()->write(impl.path / "mesh");
+            }
         }
 
         impl.output = impl.f->output();
         impl.output->set_output_dir(impl.path / "out");
         impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
+        if (restarted) {
+            return impl.output->continue_time_log(impl.index) == SFEM_SUCCESS ? SFEM_SUCCESS : impl.failed_to("continue time.txt");
+        }
         return impl.write(record);
+    }
+
+    int FieldExport::write_state(Checkpoint &c) const { return c.put_numbers("field_export", {{"index", (double)impl_->index}}); }
+
+    int FieldExport::read_state(const Checkpoint &c) {
+        std::map<std::string, double> numbers;
+        double                        index = 0;
+        if (c.get_numbers("field_export", numbers) || checkpoint_number(numbers, "index", &index)) return SFEM_FAILURE;
+        impl_->index     = (size_t)index;
+        impl_->restarted = true;
+        return SFEM_SUCCESS;
     }
 
     int FieldExport::committed(const StepRecord &record) {
@@ -368,6 +424,7 @@ namespace sfem {
         std::shared_ptr<DirichletConditions> dirichlet;
         smesh::Path                          path;
         FILE                                *file{nullptr};
+        long                                 restart_bytes{-1};  ///< read_state: the file's length then
         SharedBuffer<real_t>                 reaction;
         std::vector<mask_t>                  mask;
 
@@ -390,15 +447,17 @@ namespace sfem {
 
     Quantities::~Quantities() = default;
 
-    int Quantities::initial(const StepRecord &) {
+    int Quantities::initial(const StepRecord &record) {
         auto &impl = *impl_;
         smesh::create_directory(impl.path);
-        impl.file = fopen((impl.path / "quantities.yaml").c_str(), "w");
+        const bool restarted = record.restarted && impl.restart_bytes >= 0;
+        impl.file            = restarted ? append_after(impl.path / "quantities.yaml", impl.restart_bytes)
+                                         : fopen((impl.path / "quantities.yaml").c_str(), "w");
         if (!impl.file) {
-            fprintf(stderr, "Quantities: unable to write %s\n", (impl.path / "quantities.yaml").c_str());
+            fprintf(stderr, "Quantities: unable to %s %s\n", restarted ? "continue" : "write", (impl.path / "quantities.yaml").c_str());
             return SFEM_FAILURE;
         }
-        fprintf(impl.file, "material_objective_history:\n");
+        if (!restarted) fprintf(impl.file, "material_objective_history:\n");
         fflush(impl.file);
 
         const ptrdiff_t ndofs = impl.f->space()->n_dofs();
@@ -406,6 +465,9 @@ namespace sfem {
         if (impl.dirichlet) impl.dirichlet->mask(impl.mask.data());
         return SFEM_SUCCESS;
     }
+
+    int Quantities::write_state(Checkpoint &c) const { return put_length(c, "quantities", impl_->file); }
+    int Quantities::read_state(const Checkpoint &c) { return get_length(c, "quantities", &impl_->restart_bytes); }
 
     int Quantities::committed(const StepRecord &record) {
         SFEM_TRACE_SCOPE("Quantities::committed");
@@ -858,6 +920,8 @@ namespace sfem {
 
     class StepHistory::Impl {
     public:
+        std::string                         csv_path;
+        long                                restart_bytes{-1};  ///< read_state: the file's length then
         FILE                               *csv{nullptr};
         bool                                verbose{true};
         std::vector<std::shared_ptr<Probe>> probes;
@@ -920,21 +984,32 @@ namespace sfem {
     };
 
     StepHistory::StepHistory(const std::string &csv_path, const bool verbose) : impl_(std::make_unique<Impl>()) {
-        impl_->verbose = verbose;
-        if (!csv_path.empty()) {
-            const smesh::Path path(csv_path);
-            if (!path.parent().to_string().empty()) smesh::create_directory(path.parent());
-            impl_->csv = fopen(csv_path.c_str(), "w");
-            if (!impl_->csv) SFEM_ERROR("StepHistory: unable to open %s\n", csv_path.c_str());
-        }
+        impl_->verbose  = verbose;
+        impl_->csv_path = csv_path;
     }
 
     StepHistory::~StepHistory() = default;
 
     void StepHistory::add_probe(const std::shared_ptr<Probe> &probe) { impl_->probes.push_back(probe); }
 
+    int StepHistory::write_state(Checkpoint &c) const { return put_length(c, "step_history", impl_->csv); }
+    int StepHistory::read_state(const Checkpoint &c) { return get_length(c, "step_history", &impl_->restart_bytes); }
+
     int StepHistory::initial(const StepRecord &record) {
         auto &impl = *impl_;
+        // Opened here rather than at construction, so a restarted run keeps the rows up to its
+        // checkpoint (read_state) and appends.
+        const bool restarted = record.restarted && impl.restart_bytes >= 0;
+        if (!impl.csv_path.empty()) {
+            const smesh::Path path(impl.csv_path);
+            if (!path.parent().to_string().empty()) smesh::create_directory(path.parent());
+            impl.csv = restarted ? append_after(path, impl.restart_bytes) : fopen(impl.csv_path.c_str(), "w");
+            if (!impl.csv) {
+                fprintf(stderr, "StepHistory: unable to %s %s\n", restarted ? "continue" : "write", impl.csv_path.c_str());
+                return SFEM_FAILURE;
+            }
+        }
+        if (restarted) return SFEM_SUCCESS;
         if (impl.csv) {
             fprintf(impl.csv, "step,t,dt,status,attempts,newton,linear,capped,reference,final,min_alpha,projections,curvature_caps,shifted,max_shift,linearized_references");
             for (auto &p : impl.probes) {

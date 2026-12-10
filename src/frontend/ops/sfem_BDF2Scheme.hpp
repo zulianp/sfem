@@ -71,11 +71,8 @@ namespace sfem {
         void          advance(const real_t *const x) override;
         void          account(MemoryLedger &ledger) const override;
         /// u_n, u_{n-1}, v_n, v_{n-1}, the last step's length and whether the first step is taken.
-        int           write_state(const std::string &dir) const override;
-        int           read_state(const std::string &dir) override;
-        /// The same, into a stream (a checkpoint that is one file)
-        int           write_state(std::ostream &out) const override;
-        int           read_state(std::istream &in) override;
+        int           write_state(Checkpoint &checkpoint) const override;
+        int           read_state(const Checkpoint &checkpoint) override;
 
         std::shared_ptr<Op> inertia_op() const override;
 

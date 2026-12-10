@@ -39,6 +39,9 @@ namespace sfem {
         real_t        weight(const char *name) const override;
         void          begin_step(real_t t, real_t dt) override;
         void          advance(const real_t *const x) override;
+        /// u_n and whether a step was taken, into a checkpoint and back.
+        int           write_state(Checkpoint &checkpoint) const override;
+        int           read_state(const Checkpoint &checkpoint) override;
 
         /// The velocity `u_dot = (u - u_n)/dt`, which is `shift * x + z` like
         /// every other scheme's.  There is no acceleration: a first-order

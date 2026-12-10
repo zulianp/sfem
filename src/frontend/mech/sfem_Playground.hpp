@@ -3,6 +3,8 @@
 
 #include <memory>
 
+#include "smesh_path.hpp"
+
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_NewtonSolver.hpp"
 #include "sfem_Stepper.hpp"
@@ -28,16 +30,17 @@ namespace sfem {
         static std::unique_ptr<Playground> create(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config);
         ~Playground();
 
-        /// Every step of the case. SFEM_FAILURE when a step could not be solved.
-        /// On more than one rank SFEM_FAILURE is every rank's (cut-backs, the observers); a failure
-        /// one rank alone meets stops the job.
+        /// Every step of the case. SFEM_FAILURE when a step could not be solved, and
+        /// SFEM_STOPPED_FOR_RESTART when output.checkpoint.wall_limit or SIGTERM stopped it after
+        /// a checkpoint. On more than one rank the status is every rank's (cut-backs, the
+        /// observers); a failure one rank alone meets stops the job.
         int run();
 
-        /// The state a run carries between steps, after a committed step at time `t` (step
-        /// `step`), into the folder `dir` (created): the solution, the time scheme's state, the
-        /// material's history. A case with `restart: <dir>` starts from it at `t` and runs on to
-        /// its t_end (the observers write afresh where the case says).
-        int write_state(const std::string &dir, const real_t t, const int step) const;
+        /// A checkpoint of the state the run is in (before `run`, or after it), written now into the
+        /// folder `dir`: the solution, the time scheme's state, the material's history, the
+        /// stepper's position and the observers' (sfem_Checkpoint.hpp). A case with
+        /// `restart: <dir>` goes on from it to its t_end. Collective.
+        int write_checkpoint(const smesh::Path &dir) const;
 
         std::shared_ptr<Function>   function() const;
         std::shared_ptr<Op>         material() const;
