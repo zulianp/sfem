@@ -52,6 +52,13 @@ namespace sfem {
         /// The same on every rank.
         virtual void set_carries_increment(const bool /*on*/) {}
 
+        /// The update Newton is about to take, x + alpha dx, after its line search. A step with a
+        /// region of its own (a trust region about its linearisation point) moves x to where the
+        /// update leaves it (or onto its boundary, if x is outside already) and returns true: Newton
+        /// ends with BOUNDED. False leaves x as it is, and Newton takes the update. The same on
+        /// every rank.
+        virtual bool bound(const real_t *const /*dx*/, const real_t /*alpha*/, real_t *const /*x*/) { return false; }
+
         /// A merit of its own, or null for the function's (energy or residual).
         virtual std::shared_ptr<Merit> merit() { return nullptr; }
 
