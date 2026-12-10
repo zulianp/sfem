@@ -26,6 +26,7 @@ namespace sfem {
         std::vector<std::function<int(const real_t)>>   time_dependent;
         std::vector<Release>                            releases;
         std::vector<std::shared_ptr<StepObserver>>      observers;
+        Predictor                                       predictor;
 
         /// The run's position: the time and count of the last committed step, the grid interval
         /// it is in, the last step's length (0: dt).
@@ -114,6 +115,7 @@ namespace sfem {
         impl_->releases.push_back({constraint, t, false});
     }
     void Stepper::add_observer(const std::shared_ptr<StepObserver> &observer) { impl_->observers.push_back(observer); }
+    void Stepper::set_predictor(const Predictor &predictor) { impl_->predictor = predictor; }
 
     const StepperOptions &Stepper::options() const { return impl_->options; }
 
@@ -247,10 +249,15 @@ namespace sfem {
 
                     const StepContext context{t, dt, impl.scheme};
 
-                    // The scheme's start, and the last state if the start cannot be evaluated: right
-                    // after an impact the predicted start can invert elements the last state does not.
-                    const bool predicted = impl.scheme != nullptr;
-                    if (predicted) {
+                    // The predictor's or the scheme's start, and the last state if the start cannot be
+                    // evaluated: right after an impact the predicted start can invert elements the
+                    // last state does not.
+                    const bool predicted = impl.scheme != nullptr || impl.predictor;
+                    if (impl.predictor) {
+                        if (impl.agree(impl.predictor(context, x_n->data(), x) == SFEM_SUCCESS, "the predictor failed") != SFEM_SUCCESS) {
+                            return SFEM_FAILURE;
+                        }
+                    } else if (predicted) {
                         impl.scheme->start(x);
                     } else {
                         blas->copy(ndofs, x_n->data(), x);

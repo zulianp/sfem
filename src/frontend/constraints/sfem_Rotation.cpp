@@ -70,6 +70,10 @@ namespace sfem {
 
     real_t Rotation::angle() const { return impl_->prescribed; }
 
+    int                 Rotation::axis() const { return 3 - impl_->a0 - impl_->a1; }
+    const real_t       *Rotation::center() const { return impl_->center; }
+    SharedBuffer<idx_t> Rotation::nodes() const { return impl_->nodeset; }
+
     std::shared_ptr<DirichletConditions> Rotation::conditions() const { return impl_->conditions; }
 
     int Rotation::set_angle(const real_t angle) {

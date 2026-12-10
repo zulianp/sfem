@@ -36,6 +36,11 @@ namespace sfem {
         /// The angle prescribed last.
         real_t angle() const;
 
+        /// What it rotates: about `axis` (0, 1, 2) through `center`, the nodes of its sidesets.
+        int                  axis() const;
+        const real_t        *center() const;
+        SharedBuffer<idx_t>  nodes() const;
+
         /// The Dirichlet conditions the rotation prescribes through (the values `set_angle` writes).
         std::shared_ptr<DirichletConditions> conditions() const;
 

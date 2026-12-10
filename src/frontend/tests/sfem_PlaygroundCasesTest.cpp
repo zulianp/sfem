@@ -1129,6 +1129,56 @@ solver: {newton: {verbose: false, rtol: 1e-11}}
 }
 #endif
 
+// time.predictor constraint_blend: a bar twisted from both ends, -0.2 and 0.2 rad in four steps.
+// Started from the twist blended along the bar, Newton ends where it ends from the last state (to
+// its tolerance) in fewer iterations. One rotation, or an unknown predictor, is refused.
+int test_constraint_blend_predictor() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [12, 3, 3], min: [-1, -0.25, -0.25], max: [1, 0.25, 0.25]}
+  sidesets:
+    - {name: left, plane: {axis: x, at: min}}
+    - {name: right, plane: {axis: x, at: max}}
+material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+constraints:
+  - {type: rotation, sideset: left, axis: x, center: [0, 0, 0], angle: -0.2, hold_axial: true,
+     profile: {type: linear_ramp, start_time: 0, end_time: 4, start_value: 0, end_value: 1}}
+  - {type: rotation, sideset: right, axis: x, center: [0, 0, 0], angle: 0.2, hold_axial: true,
+     profile: {type: linear_ramp, start_time: 0, end_time: 4, start_value: 0, end_value: 1}}
+regime: quasi_static
+time: {dt: 1, steps: 4}
+solver: {newton: {verbose: false, rtol: 1e-12}, linear: {rtol: 1e-10}}
+)";
+    std::vector<real_t> u[2];
+    double              newton[2] = {0, 0};
+    for (int blend = 0; blend < 2; ++blend) {
+        const std::string csv = std::string("test_constraint_blend_") + (blend ? "blend" : "last") + ".csv";
+        auto pg = assemble(yaml, {std::string("time.predictor=") + (blend ? "constraint_blend" : "scheme"), "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto x = pg->solution();
+        u[blend].assign(x->data(), x->data() + x->size());
+        for (auto &row : sfem::test::read_history(csv)) newton[blend] += row["newton"];
+        std::remove(csv.c_str());
+    }
+    real_t diff = 0, scale = 0;
+    for (size_t i = 0; i < u[0].size(); ++i) {
+        diff  = std::max(diff, std::abs(u[1][i] - u[0][i]));
+        scale = std::max(scale, std::abs(u[0][i]));
+    }
+    printf("  Newton iterations: from the last state %g, from the blend %g; max |du| %.3e of %.3e\n", newton[0], newton[1], (double)diff, (double)scale);
+    SFEM_TEST_ASSERT(newton[1] < newton[0]);
+    SFEM_TEST_ASSERT(diff <= 1e-8 * scale);
+
+    SFEM_TEST_ASSERT(assemble(yaml, {"time.predictor=extrapolate"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml,
+                              {"time.predictor=constraint_blend",
+                               "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0, 0], angle: 0.2}]",
+                               "dirichlet_conditions=[{type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}]"}) ==
+                     nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
@@ -1156,6 +1206,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_history_snapshots);
     SFEM_RUN_TEST(test_boundary_increment_is_carried);
     SFEM_RUN_TEST(test_large_increment_in_fractions);
+    SFEM_RUN_TEST(test_constraint_blend_predictor);
 #ifdef SFEM_ENABLE_CHOLMOD
     SFEM_RUN_TEST(test_cholmod_matches_cg);
 #endif

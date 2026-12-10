@@ -105,6 +105,7 @@ namespace sfem {
                 "time.steps",
                 "time.max_cutbacks",
                 "time.grow_after",
+                "time.predictor",
                 "dynamics.scheme",
                 "dynamics.density",
                 "dynamics.mass",

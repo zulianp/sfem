@@ -106,6 +106,12 @@ namespace sfem {
         void add_release(const std::shared_ptr<Constraint> &constraint, const real_t t);
         void add_observer(const std::shared_ptr<StepObserver> &observer);
 
+        /// The start of each step's solve, x from the last state x_n, in place of the scheme's start
+        /// (time.predictor). Called after the conditions moved to the step's end; a start that
+        /// cannot be evaluated is followed, as the scheme's, by a solve from x_n.
+        using Predictor = std::function<int(const StepContext &context, const real_t *const x_n, real_t *const x)>;
+        void set_predictor(const Predictor &predictor);
+
         /// Runs every step from the state in x, which it leaves at the last solution.
         /// SFEM_FAILURE when a step could not be solved, SFEM_STOPPED_FOR_RESTART when an observer
         /// stopped the run after a checkpoint.
