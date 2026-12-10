@@ -4,7 +4,8 @@
 //
 // Per rank `MiB` of state in `sections` equal arrays (host memory). Times, best of the repetitions,
 // over all ranks (the slowest rank's), with the aggregate bandwidth:
-//   raw     one ParallelFile::write_at_all of each rank's bytes at its offset, then sync
+//   raw     one ParallelFile::write_at_all of each rank's bytes at its offset (collective MPI-IO), sync
+//   posix   ParallelFile::iwrite_at_all awaited at once (each rank's POSIX writes and fsync)
 //   sync    Checkpoint create, put, write, finish (async off): the run waits for all of it
 //   async   Checkpoint write with async on: what the run waits for (the copy and the request's
 //           start), then finish after as long as the sync write took (a run's steps meanwhile)
@@ -50,7 +51,7 @@ int main(int argc, char *argv[]) {
     comm->barrier();
 
     auto slowest = [&](const double t) { return comm->size() > 1 ? comm->max(t) : t; };
-    double raw = 1e30, sync = 1e30, async_wait = 1e30, async_total = 1e30, read = 1e30;
+    double raw = 1e30, posix = 1e30, sync = 1e30, async_wait = 1e30, async_total = 1e30, read = 1e30;
 
     for (int r = 0; r < reps; ++r) {
         // raw
@@ -72,6 +73,16 @@ int main(int argc, char *argv[]) {
             raw = std::min(raw, slowest(now() - t0));
             comm->barrier();
             if (comm->rank() == 0) (dir / "raw.bin").remove();
+            comm->barrier();
+            const double t1 = now();
+            f               = smesh::ParallelFile::open(comm, dir / "posix.bin", smesh::ParallelFile::WRITE);
+            if (!f || f->iwrite_at_all(offset, slices.data(), int(slices.size())) || f->wait() || f->close()) {
+                if (comm->rank() == 0) fprintf(stderr, "posix write failed\n");
+                return SFEM_FAILURE;
+            }
+            posix = std::min(posix, slowest(now() - t1));
+            comm->barrier();
+            if (comm->rank() == 0) (dir / "posix.bin").remove();
         }
         // sync and async
         for (const bool async : {false, true}) {
@@ -125,6 +136,7 @@ int main(int argc, char *argv[]) {
         printf("ranks %d, %.0f MiB per rank in %d sections, %.2f GB in all, best of %d\n", comm->size(), mib, sections, gb, reps);
         printf("%-12s %10s %10s\n", "", "seconds", "GB/s");
         printf("%-12s %10.3f %10.2f\n", "raw", raw, gb / raw);
+        printf("%-12s %10.3f %10.2f\n", "posix", posix, gb / posix);
         printf("%-12s %10.3f %10.2f\n", "sync", sync, gb / sync);
         printf("%-12s %10.3f %10.2f   (the run waits; %.3f s in all, %.3f s of it overlapped)\n", "async wait", async_wait,
                gb / async_wait, async_total, async_total - async_wait);

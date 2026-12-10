@@ -362,7 +362,7 @@ See [outputs](outputs.md) for the files.
 | `every_seconds` | `0` | A checkpoint at the first committed step this many wall-clock seconds after the last (0: not by time). |
 | `keep` | `2` | The newest this many are kept; older ones are removed once a new one is complete. |
 | `wall_limit` | `0` | After this many wall-clock seconds, a checkpoint at the next committed step and the run stops with exit status 3 (0: no limit). SIGTERM (a job's time limit, `scancel`) does the same. |
-| `async` | `true` | The file is written while the run goes on, from one copy of the state, and completed at the next checkpoint or at the end. |
+| `async` | `true` | The file is written while the run goes on, from one copy of the state (as much memory again as the checkpoint), by a thread of each rank; completed at the next checkpoint or at the end. |
 
 A checkpoint is also written at the last step. It holds every rank's state in one file: the
 solution, the time scheme's state, the material's history, the solver's carried state (the

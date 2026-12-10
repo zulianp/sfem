@@ -17,13 +17,16 @@
 // the machine that wrote it):
 //
 //   [0, header_bytes)  rank 0: FileHeader, then n_ranks × SegmentEntry (offset, bytes), zeros to
-//                      a multiple of 64
-//   segment of rank r  at its entry's offset (a multiple of 64): SegmentHead, n_sections ×
+//                      a multiple of PAGE (4096)
+//   segment of rank r  at its entry's offset (a multiple of PAGE): SegmentHead, n_sections ×
 //                      SectionEntry each followed by its name and zeros to a multiple of 8, zeros to
-//                      a multiple of 64; then the sections' bytes, each from a multiple of 64
+//                      a multiple of 64; then the sections' bytes, each from a multiple of 64; zeros
+//                      to a multiple of PAGE
 //
-// A segment is written by its rank in one collective request over its pieces in place (no
-// packing copy), rank 0's header in the same request as its segment.
+// A segment is written by its rank from its pieces in place (no packing copy), rank 0's header with
+// its segment: collective MPI-IO in rounds of at most 1 GiB per rank; with async, one copy written
+// by a thread of the rank. Segments and the header fill whole pages (PAGE), so no two ranks write
+// into one page.
 
 namespace sfem {
 
@@ -67,7 +70,11 @@ namespace sfem {
 
         int64_t align_up(const int64_t n, const int64_t a) { return (n + a - 1) / a * a; }
 
-        const char ZEROS[ALIGN] = {0};
+        /// Each rank's segment (and rank 0's header) starts on its own page: ranks on different
+        /// nodes never write into one page (NFS writes pages; Lustre locks extents).
+        constexpr int64_t PAGE = 4096;
+
+        const char ZEROS[PAGE] = {0};
 
         /// A 64-bit hash of `bytes` bytes, to tell a damaged section from its copy (4 lanes of
         /// 8-byte words: a few GB/s, well above the file system's bandwidth per rank).
@@ -291,7 +298,7 @@ namespace sfem {
             s.hash   = hash_bytes(s.data, s.bytes);
             position = align_up(position + int64_t(s.bytes), ALIGN);
         }
-        const int64_t segment_bytes = position;
+        const int64_t segment_bytes = align_up(position, PAGE);
 
         std::vector<char> index(size_t(index_bytes), 0);
         {
@@ -311,7 +318,7 @@ namespace sfem {
         // The segments' places: one allgather of their sizes.
         std::vector<int64_t> sizes(size_t(size), 0);
         comm.allgather(&segment_bytes, sizes.data(), 1);
-        const int64_t header_bytes = align_up(int64_t(sizeof(FileHeader) + size * sizeof(SegmentEntry)), ALIGN);
+        const int64_t header_bytes = align_up(int64_t(sizeof(FileHeader) + size * sizeof(SegmentEntry)), PAGE);
         std::vector<SegmentEntry> table(static_cast<size_t>(size));
         int64_t                   o = header_bytes;
         for (int r = 0; r < size; ++r) {
@@ -336,8 +343,10 @@ namespace sfem {
         if (rank == 0) {
             slices.push_back({&header, int64_t(sizeof(header))});
             slices.push_back({table.data(), int64_t(table.size() * sizeof(SegmentEntry))});
-            const int64_t pad = header_bytes - int64_t(sizeof(header) + table.size() * sizeof(SegmentEntry));
-            if (pad) slices.push_back({const_cast<char *>(ZEROS), pad});
+            for (int64_t pad = header_bytes - int64_t(sizeof(header) + table.size() * sizeof(SegmentEntry)); pad > 0;
+                 pad -= PAGE) {
+                slices.push_back({const_cast<char *>(ZEROS), std::min(pad, PAGE)});
+            }
         }
         slices.push_back({index.data(), index_bytes});
         int64_t at = index_bytes;
@@ -348,6 +357,7 @@ namespace sfem {
             if (pad) slices.push_back({const_cast<char *>(ZEROS), pad});
             at += pad;
         }
+        if (segment_bytes > at) slices.push_back({const_cast<char *>(ZEROS), segment_bytes - at});
 
         impl.pf = smesh::ParallelFile::open(impl.comm, with_suffix(impl.file, ".tmp"), smesh::ParallelFile::WRITE);
         if (!impl.pf) {

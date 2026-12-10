@@ -41,8 +41,9 @@ namespace sfem {
     /// and reads its own sections (TimeScheme::write_state, HistoryDependent::write_history, ...).
     ///
     /// The file: rank 0's header (step, t, the ranks' segments), then one segment per rank, its
-    /// section index and its payload. A rank's segment goes in one collective request (no packing
-    /// copy: smesh::ParallelFile, MPI-IO, POSIX I/O in a build without MPI); the file is written
+    /// section index and its payload, each on its own pages. A rank writes its segment from its arrays
+    /// in place (smesh::ParallelFile: collective MPI-IO, POSIX I/O without MPI), or from one copy by
+    /// a writer thread of its own (async); the file is written
     /// as step_<step>.ckpt.tmp and renamed once complete, so a checkpoint either exists whole or not
     /// at all. A restart reads it on as many ranks, each its own segment.
     class Checkpoint final {
@@ -68,8 +69,9 @@ namespace sfem {
         /// Named numbers, exact.
         int put_numbers(const std::string &name, const std::vector<std::pair<std::string, double>> &numbers);
 
-        /// Writes the sections of every rank (collective). With options.async the host sections are
-        /// copied aside and the write goes on in the background until finish().
+        /// Writes the sections of every rank (collective). With options.async the sections are copied
+        /// into one buffer and a thread of this rank writes it (POSIX I/O, no MPI) while the run goes
+        /// on; finish() waits for it.
         int write();
 
         /// Waits for the write, then the file is complete: renamed, `latest` names it, and all but the
