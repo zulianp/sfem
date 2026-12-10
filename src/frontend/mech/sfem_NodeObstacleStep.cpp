@@ -298,9 +298,14 @@ namespace sfem {
         // only scales, so it is assembled again only when the step's length or the scheme's shift
         // changes: a material with a history is as stiff as its relaxation over the step leaves it,
         // glassy before its first step, and the inertia follows the shift (BDF2's with the ratio
-        // of the step to the last, and its backward-Euler start).
-        const real_t shift = context.scheme ? context.scheme->shift() : real_t(0);
-        if (context.dt != impl.k_ref_dt || shift != impl.k_ref_shift) {
+        // of the step to the last, and its backward-Euler start). A change in the last bits (a
+        // length computed as a difference of times, a shift from the ratio of two such lengths)
+        // leaves the scale as it is: the two are compared to a relative 1e-12.
+        const real_t shift   = context.scheme ? context.scheme->shift() : real_t(0);
+        auto         changed = [](const real_t a, const real_t b) {
+            return std::fabs(a - b) > real_t(1e-12) * std::max(std::fabs(a), std::fabs(b));
+        };
+        if (changed(context.dt, impl.k_ref_dt) || changed(shift, impl.k_ref_shift)) {
             auto       reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
             // A failure on one rank reaches every rank through k_max's max, as +inf.
             const bool assembled = impl.tangent->assemble(reference->data()) == SFEM_SUCCESS &&
