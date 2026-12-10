@@ -274,6 +274,51 @@ int test_cutbacks_leave_no_sliver() {
 
 // A released constraint leaves the function at the first step ending at or after its time: the
 // pulled face is constrained in steps 1 (t = 1) and not in steps 2 and 3.
+// grow_after 2: two failures take the level to 2 (steps of 0.25), kept over the next steps; two
+// accepted steps lower it to 1 (0.5), two more to 0, whose first step ends on the grid (t = 2, 0.5
+// long), and the last is whole: t = 0.25, 0.5, 1, 1.5, 2, 3. More failures than max_cutbacks end
+// the run.
+int test_grow_after() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    Log  log;
+
+    sfem::StepperOptions options;
+    options.dt           = 1;
+    options.steps        = 3;
+    options.max_cutbacks = 3;
+    options.grow_after   = 2;
+    sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(log, std::vector<int>{1, 2}), options);
+    stepper.add_observer(std::make_shared<RecordingObserver>(log));
+
+    SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+    Log converged;
+    for (auto &entry : log) {
+        if (entry.rfind("converged", 0) == 0 || entry.rfind("solve", 0) == 0) converged.push_back(entry);
+    }
+    SFEM_TEST_ASSERT(same(converged,
+                          {"solve(0,1)",
+                           "solve(0,0.5)",
+                           "solve(0,0.25)",
+                           "converged(0.25,1)",
+                           "solve(0.25,0.25)",
+                           "converged(0.5,2)",
+                           "solve(0.5,0.5)",
+                           "converged(1,3)",
+                           "solve(1,0.5)",
+                           "converged(1.5,4)",
+                           "solve(1.5,0.5)",
+                           "converged(2,5)",
+                           "solve(2,1)",
+                           "converged(3,6)"}));
+
+    Log                  log2;
+    sfem::StepperOptions strict = options;
+    strict.max_cutbacks         = 1;
+    sfem::Stepper failing(p.f, std::make_shared<RecordingSolver>(log2, std::vector<int>{1, 2}), strict);
+    SFEM_TEST_ASSERT(failing.run(p.x->data()) == SFEM_FAILURE);
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_release() {
     auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0.1));
 
@@ -354,6 +399,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_cutback);
     SFEM_RUN_TEST(test_cutback_returns_to_the_grid);
     SFEM_RUN_TEST(test_cutbacks_leave_no_sliver);
+    SFEM_RUN_TEST(test_grow_after);
     SFEM_RUN_TEST(test_release);
     SFEM_RUN_TEST(test_newmark_carried_state);
     SFEM_RUN_TEST(test_bdf2_carried_state);

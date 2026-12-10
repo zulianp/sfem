@@ -843,6 +843,10 @@ namespace sfem {
             const bool consistent = mass == "consistent";
             consistent_mass       = consistent;
             // Backward Euler carries no inertia (a contact backend refuses the consistent mass).
+            if (has(dynamics, "max_order") && type != "bdf2") {
+                fprintf(stderr, "Playground: dynamics.max_order is BDF2's (dynamics.scheme bdf2)\n");
+                return SFEM_FAILURE;
+            }
             if (consistent && type == "backward_euler") {
                 fprintf(stderr, "Playground: the consistent mass needs Newmark or BDF2\n");
                 return SFEM_FAILURE;
@@ -871,7 +875,14 @@ namespace sfem {
                 scheme        = newmark;
                 this->newmark = newmark;
             } else if (type == "bdf2") {
+                // max_order 1: every step BDF2's startup step, the elastodynamic backward Euler.
+                const int order = read<int>(dynamics, "max_order", 2);
+                if (order != 1 && order != 2) {
+                    fprintf(stderr, "Playground: dynamics.max_order is 1 or 2\n");
+                    return SFEM_FAILURE;
+                }
                 auto bdf2 = std::make_shared<BDF2Scheme>(fs, es);
+                bdf2->set_max_order(order);
                 bdf2->set_density(density);
                 bdf2->set_consistent_mass(consistent);
                 if (bdf2->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -1072,6 +1083,93 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
+        /// time.predictor: each step's start. `scheme` (default) the time scheme's, the last state
+        /// without one; `last` the last state; `constraint_blend` the two rotations' increments
+        /// blended along their axis.
+        int build_predictor(const ElasticityCase &config) {
+            const auto type = read_string(child(config.root(), "time"), "predictor", "scheme");
+            if (type == "scheme") return SFEM_SUCCESS;
+            const ptrdiff_t ndofs = fs->n_dofs();
+            auto            blas  = sfem::blas<real_t>(es);
+            if (type == "last") {
+                stepper->set_predictor([blas, ndofs](const StepContext &, const real_t *const x_n, real_t *const x) {
+                    blas->copy(ndofs, x_n, x);
+                    return SFEM_SUCCESS;
+                });
+                return SFEM_SUCCESS;
+            }
+            if (type != "constraint_blend") {
+                fprintf(stderr, "Playground: unknown time.predictor \"%s\" (scheme, last, constraint_blend)\n", type.c_str());
+                return SFEM_FAILURE;
+            }
+            return build_constraint_blend();
+        }
+
+        /// The start of a twist between two faces: every node of the last state turned about the
+        /// rotations' common axis by their angles' increments over the step, blended linearly
+        /// along the axis between the two faces (constant beyond them), the constrained values
+        /// then set. For a twisted bar it is the step's rigid part, and Newton (or an outer
+        /// loop's subproblem) starts from the deformation the twist imposes rather than from
+        /// the faces alone (al_twist's guess).
+        int build_constraint_blend() {
+            if (rotations.size() != 2 || torque_controlled || es != EXECUTION_SPACE_HOST) {
+                fprintf(stderr,
+                        "Playground: time.predictor constraint_blend needs two rotation constraints, neither torque "
+                        "controlled, on the host\n");
+                return SFEM_FAILURE;
+            }
+            auto &a = rotations[0];
+            auto &b = rotations[1];
+            bool  same = a->axis() == b->axis();
+            for (int d = 0; d < 3; ++d) same = same && std::abs(a->center()[d] - b->center()[d]) <= 1e-12;
+            if (!same) {
+                fprintf(stderr, "Playground: time.predictor constraint_blend needs the two rotations about one axis and center\n");
+                return SFEM_FAILURE;
+            }
+            const int     axis = a->axis();
+            const int     a0   = axis == 0 ? 1 : 0;
+            const int     a1   = axis == 2 ? 1 : 2;
+            auto          xyz  = mesh->points()->data();
+            // Each face's position along the axis: the mean over its nodes and every rank.
+            real_t at[2];
+            for (int k = 0; k < 2; ++k) {
+                auto   nodes  = rotations[k]->nodes();
+                real_t sum[2] = {0, (real_t)nodes->size()};
+                for (ptrdiff_t i = 0; i < nodes->size(); ++i) sum[0] += xyz[axis][nodes->data()[i]];
+                if (mesh->comm()->size() > 1) mesh->comm()->sum(sum, 2, smesh::TypeToEnum<real_t>::value());
+                at[k] = sum[1] > 0 ? sum[0] / sum[1] : real_t(0);
+            }
+            if (!(std::abs(at[1] - at[0]) > 0)) {
+                fprintf(stderr, "Playground: time.predictor constraint_blend needs the two rotated faces apart along the axis\n");
+                return SFEM_FAILURE;
+            }
+            const ptrdiff_t n_nodes = mesh->n_nodes();
+            const real_t    c0 = a->center()[a0], c1 = a->center()[a1];
+            auto            rot = rotations;
+            auto            fn  = f;
+            stepper->set_predictor([=](const StepContext &context, const real_t *const x_n, real_t *const x) {
+                const real_t t1 = context.t + context.dt;
+                const real_t da = rot[0]->angle_at(t1) - rot[0]->angle_at(context.t);
+                const real_t db = rot[1]->angle_at(t1) - rot[1]->angle_at(context.t);
+#pragma omp parallel for
+                for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+                    const real_t w     = std::clamp((xyz[axis][i] - at[0]) / (at[1] - at[0]), real_t(0), real_t(1));
+                    const real_t angle = (1 - w) * da + w * db;
+                    const real_t c = std::cos(angle), s = std::sin(angle);
+                    const real_t q0 = xyz[a0][i] + x_n[3 * i + a0] - c0;
+                    const real_t q1 = xyz[a1][i] + x_n[3 * i + a1] - c1;
+                    x[3 * i + a0]   = c * q0 - s * q1 + c0 - xyz[a0][i];
+                    x[3 * i + a1]   = s * q0 + c * q1 + c1 - xyz[a1][i];
+                    x[3 * i + axis] = x_n[3 * i + axis];
+                }
+                // The faces are where the blend put them to rounding: their prescribed values, so
+                // Newton does not carry a rounding-sized increment.
+                fn->apply_constraints(x);
+                return SFEM_SUCCESS;
+            });
+            return SFEM_SUCCESS;
+        }
+
         int build_stepper(const ElasticityCase &config, const std::string &regime) {
             auto           time = child(config.root(), "time");
             StepperOptions options;
@@ -1098,6 +1196,13 @@ namespace sfem {
                 // step the steps grow back twofold at most.
                 options.max_cutbacks = read<int>(time, "max_cutbacks", 4);
                 if (std::dynamic_pointer_cast<BDF2Scheme>(scheme)) options.max_growth = 2;
+                // Halvings kept from step to step, undone one at a time after grow_after accepted
+                // steps (StepperOptions::grow_after).
+                options.grow_after = read<int>(time, "grow_after", 0);
+                if (options.grow_after < 0) {
+                    fprintf(stderr, "Playground: time.grow_after is a count of steps, 0 (off) or more\n");
+                    return SFEM_FAILURE;
+                }
             }
 
             // A restart (restart: <checkpoint>) goes on from the checkpoint's step to the case's
@@ -1150,11 +1255,20 @@ namespace sfem {
             }
             for (auto &set : time_dependent) stepper->add_time_dependent(set);
             for (auto &release : releases) stepper->add_release(release.first, release.second);
+            if (build_predictor(config) != SFEM_SUCCESS) return SFEM_FAILURE;
 
             auto output = child(config.root(), "output");
             if (has(output, "path")) {
                 const smesh::Path path(config.resolve(read_string(output, "path", "")));
                 auto              fields = std::make_shared<FieldExport>(f, path, read<int>(output, "export_freq", 1));
+                if (has(output, "export_dt")) {
+                    const real_t export_dt = read<real_t>(output, "export_dt", 0);
+                    if (!(export_dt > 0) || has(output, "export_freq")) {
+                        fprintf(stderr, "Playground: output.export_dt is a positive time, in place of output.export_freq\n");
+                        return SFEM_FAILURE;
+                    }
+                    fields->set_export_dt(export_dt);
+                }
                 if (mesh->comm()->size() > 1) {
                     // Written by rank 0 in the numbering of the mesh read there alone, as a serial run
                     // writes it.

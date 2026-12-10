@@ -13,7 +13,10 @@ namespace sfem {
     class Function;
 
     struct LinearSolverOptions {
-        /// "cg" or "bcgs".
+        /// "cg", "bcgs", or "cholmod": the sparse direct solver (SFEM_ENABLE_CHOLMOD), on format BSR
+        /// stored in real_t, host, one rank. It factorises each linearisation (supernodal LL^T; an
+        /// indefinite tangent is reported as negative curvature and solved by LDL^T if it can be),
+        /// so `preconditioner`, `rtol`, `atol` and `max_it` do not apply.
         std::string type{"cg"};
         /// An `op_type`: "BSR" assembles into one `BSRTangent`, "MF" applies the function,
         /// "INEXACT" applies the stored tangent `Function::inexact_update` builds, and the other

@@ -27,6 +27,11 @@ namespace sfem {
         FieldExport(const std::shared_ptr<Function> &f, const smesh::Path &path, const int export_freq);
         ~FieldExport() override;
 
+        /// Exports at every step that passes a multiple of `dt` in time (and the last), in place of
+        /// every export_freq-th step: frames evenly spaced in time whatever the step lengths (cut
+        /// back, grown).
+        void set_export_dt(const real_t dt);
+
         /// A field filled at each export, n_dofs entries in the function's execution space.
         void add_field(const std::string &name, const std::function<int(const StepRecord &, real_t *const)> &fill);
 

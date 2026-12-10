@@ -110,6 +110,7 @@ namespace sfem {
         std::shared_ptr<Function> f;
         smesh::Path               path;
         int                       export_freq{1};
+        real_t                    export_dt{0};
         std::shared_ptr<Output>   output;  // null on the ranks that do not write
         std::vector<Field>        fields;
         SharedBuffer<real_t>      scratch;
@@ -408,8 +409,18 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    void FieldExport::set_export_dt(const real_t dt) { impl_->export_dt = dt; }
+
     int FieldExport::committed(const StepRecord &record) {
-        if (record.step % impl_->export_freq != 0 && !record.last) return SFEM_SUCCESS;
+        bool due = record.last;
+        if (impl_->export_dt > 0) {
+            // A multiple of export_dt in (t - dt, t], to a millionth of export_dt.
+            const real_t F = impl_->export_dt;
+            due = due || std::floor(record.t / F + real_t(1e-6)) > std::floor((record.t - record.dt) / F + real_t(1e-6));
+        } else {
+            due = due || record.step % impl_->export_freq == 0;
+        }
+        if (!due) return SFEM_SUCCESS;
         return impl_->write(record);
     }
 

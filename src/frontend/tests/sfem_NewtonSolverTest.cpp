@@ -600,6 +600,110 @@ int test_increment_announced() {
     return SFEM_TEST_SUCCESS;
 }
 
+// stop_after_full_step: the solve ends at the first iterate the line search reached with a full
+// step, FULL_STEP, at the iterate the same Newton without the rule reaches there. Stretched by 0.8
+// the cube's first two steps are shortened, and the third is the first full one.
+int test_stop_after_full_step() {
+    sfem::test::SerialScope serial;
+    std::vector<std::vector<real_t>> xs;
+    std::vector<real_t>              alphas;
+    sfem::NonlinearReport            report[2];
+    std::vector<real_t>              last;
+    for (int stop = 0; stop < 2; ++stop) {
+        auto p    = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.8));
+        auto step = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST);
+        sfem::NewtonOptions options;
+        options.rtol                 = 1e-12;
+        options.stop_after_full_step = stop;
+        sfem::NewtonSolver newton(p.f, step, options);
+        const ptrdiff_t    n = p.fs->n_dofs();
+        if (!stop) {
+            newton.add_monitor([&](const sfem::NewtonIteration &it) {
+                xs.emplace_back(it.x, it.x + n);
+                alphas.push_back(it.line_search.alpha);
+            });
+        }
+        report[stop] = newton.solve(sfem::StepContext(), p.x->data());
+        if (stop) last.assign(p.x->data(), p.x->data() + n);
+    }
+    // The first iterate (after the start) that a full step reached.
+    size_t k = 1;
+    while (k < alphas.size() && alphas[k] != 1) ++k;
+    printf("  without the rule: %s after %d; the first full step reaches iterate %zu; with it: %s after %d\n",
+           sfem::to_string(report[0].status),
+           report[0].iterations,
+           k,
+           sfem::to_string(report[1].status),
+           report[1].iterations);
+    SFEM_TEST_ASSERT(report[0].status == sfem::NonlinearReport::Status::CONVERGED);
+    SFEM_TEST_ASSERT(k < alphas.size());
+    SFEM_TEST_ASSERT(report[1].status == sfem::NonlinearReport::Status::FULL_STEP);
+    SFEM_TEST_ASSERT(report[1].stopped_by_rule() && !report[1].accepted());
+    SFEM_TEST_ASSERT(report[1].iterations == (int)k);
+    SFEM_TEST_ASSERT(last == xs[k]);
+    return SFEM_TEST_SUCCESS;
+}
+
+namespace {
+    /// The unconstrained step with a trust region of its own: the largest change of a dof from the
+    /// solve's start stays at most `radius`.
+    class BoundedStep final : public sfem::LinearizedStep {
+    public:
+        BoundedStep(const std::shared_ptr<sfem::UnconstrainedStep> &inner, const ptrdiff_t n, const real_t radius)
+            : inner_(inner), x0_(n), radius_(radius) {}
+        const char       *name() const override { return "bounded"; }
+        sfem::StepMeasure measure(const real_t *const x, const real_t *const r) override { return inner_->measure(x, r); }
+        int               linearize(const real_t *const x, const real_t *const r) override {
+            if (!started_) x0_.assign(x, x + x0_.size());
+            started_ = true;
+            return inner_->linearize(x, r);
+        }
+        int  solve(const real_t *const x, const real_t *const r, real_t *const dx) override { return inner_->solve(x, r, dx); }
+        int  iterations() const override { return inner_->iterations(); }
+        bool bound(const real_t *const dx, const real_t alpha, real_t *const x) override {
+            // The largest s <= 1 with |x + s alpha dx - x0| <= radius in every entry.
+            real_t s = 1;
+            for (size_t i = 0; i < x0_.size(); ++i) {
+                const real_t d = alpha * dx[i];
+                if (d == 0) continue;
+                const real_t room = (d > 0 ? radius_ : -radius_) - (x[i] - x0_[i]);
+                s                 = std::min(s, std::max(real_t(0), room / d));
+            }
+            if (s == 1) return false;
+            for (size_t i = 0; i < x0_.size(); ++i) x[i] += s * alpha * dx[i];
+            return true;
+        }
+
+    private:
+        std::shared_ptr<sfem::UnconstrainedStep> inner_;
+        std::vector<real_t>                      x0_;
+        real_t                                   radius_;
+        bool                                     started_{false};
+    };
+}  // namespace
+
+// LinearizedStep::bound: a step whose update leaves the step's region ends the solve on its
+// boundary, BOUNDED, after the iteration that met it; the iterations before it are Newton's own.
+int test_bounded_step() {
+    sfem::test::SerialScope serial;
+    auto            p      = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    const ptrdiff_t n      = p.fs->n_dofs();
+    const real_t    radius = 0.02;
+    std::vector<real_t> x0(p.x->data(), p.x->data() + n);
+    auto step = std::make_shared<BoundedStep>(sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST), n, radius);
+    sfem::NewtonOptions options;
+    options.rtol = 1e-12;
+    sfem::NewtonSolver newton(p.f, step, options);
+    auto               report = newton.solve(sfem::StepContext(), p.x->data());
+    real_t             moved  = 0;
+    for (ptrdiff_t i = 0; i < n; ++i) moved = std::max(moved, std::abs(p.x->data()[i] - x0[i]));
+    printf("  %s after %d iterations, max |x - x0| %.17g\n", sfem::to_string(report.status), report.iterations, (double)moved);
+    SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::BOUNDED);
+    SFEM_TEST_ASSERT(report.stopped_by_rule());
+    SFEM_TEST_ASSERT(std::abs(moved - radius) <= 1e-14);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_one_iteration);
@@ -612,6 +716,8 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_discarded_step_keeps_window);
     SFEM_RUN_TEST(test_no_decrease_keeps_window);
     SFEM_RUN_TEST(test_increment_announced);
+    SFEM_RUN_TEST(test_stop_after_full_step);
+    SFEM_RUN_TEST(test_bounded_step);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

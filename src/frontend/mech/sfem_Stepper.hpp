@@ -29,6 +29,13 @@ namespace sfem {
         /// After a shortened step each step is at most this many times the last one's length, up
         /// to dt: a multistep scheme stays stable only for a bounded ratio (BDF2, 1 + sqrt(2)).
         real_t max_growth{std::numeric_limits<real_t>::infinity()};
+        /// > 0: steps of dt / 2^level, the level kept from step to step. A failed step raises it
+        /// (at most max_cutbacks), and grow_after steps in a row accepted at a level lower it by
+        /// one; the step that would pass the grid ends on it. A run that cannot get past a hard
+        /// stretch takes it at the level it needed, rather than halving each interval anew and
+        /// growing back within it (contact: a run of impacts). max_growth does not apply: the
+        /// lengths at most double.
+        int grow_after{0};
     };
 
     /// A step as an observer sees it.
@@ -99,6 +106,12 @@ namespace sfem {
         void add_release(const std::shared_ptr<Constraint> &constraint, const real_t t);
         void add_observer(const std::shared_ptr<StepObserver> &observer);
 
+        /// The start of each step's solve, x from the last state x_n, in place of the scheme's start
+        /// (time.predictor). Called after the conditions moved to the step's end; a start that
+        /// cannot be evaluated is followed, as the scheme's, by a solve from x_n.
+        using Predictor = std::function<int(const StepContext &context, const real_t *const x_n, real_t *const x)>;
+        void set_predictor(const Predictor &predictor);
+
         /// Runs every step from the state in x, which it leaves at the last solution.
         /// SFEM_FAILURE when a step could not be solved, SFEM_STOPPED_FOR_RESTART when an observer
         /// stopped the run after a checkpoint.
@@ -109,7 +122,8 @@ namespace sfem {
         real_t t() const;
         int    step() const;
 
-        /// The position in the run (time, step count, the grid interval, the last step's length)
+        /// The position in the run (time, step count, the grid interval, the last step's length,
+        /// grow_after's level and run of accepted steps)
         /// into a checkpoint and back: a run that reads it goes on from there, on the grid of
         /// t0 + k dt, as the run that wrote it would have.
         int write_state(Checkpoint &checkpoint) const;
