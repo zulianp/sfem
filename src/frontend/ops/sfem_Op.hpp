@@ -112,8 +112,8 @@ namespace sfem {
          * @brief The assembled tangents that follow projected to positive semidefinite, per
          * quadrature point (`project_abs_symmetric`), or not
          *
-         * The assembled (BSR) and stored (inexact) tangents are projected; the applies are the
-         * function's own.
+         * The assembled (BSR, and the symmetric block diagonal where it is generated) and stored
+         * (inexact) tangents are projected; the applies are the function's own.
          */
         virtual void set_tangent_projection(const bool /*on*/) {}
 

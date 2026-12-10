@@ -74,6 +74,14 @@ namespace sfem {
         impl_->stepped = true;
     }
 
+    int BackwardEulerScheme::set_carried_state(const real_t *const u, const real_t *const, const real_t *const) {
+        impl_->blas->copy(impl_->space->n_dofs(), u, impl_->u_n->data());
+        return SFEM_SUCCESS;
+    }
+
+    real_t        BackwardEulerScheme::multistep_coefficient(const int k) const { return k == 0 ? -impl_->shift : 0; }
+    const real_t *BackwardEulerScheme::multistep_state(const int k) const { return k == 0 ? impl_->u_n->data() : nullptr; }
+
     void BackwardEulerScheme::start(real_t *const x) const {
         impl_->blas->copy(impl_->space->n_dofs(), impl_->u_n->data(), x);
     }

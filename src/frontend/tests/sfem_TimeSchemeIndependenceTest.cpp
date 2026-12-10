@@ -24,6 +24,7 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
+#include <sstream>
 #include <vector>
 
 namespace {
@@ -1252,6 +1253,56 @@ int test_contact_stabilisation_carries_the_material_acceleration() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The state written into a stream (a checkpoint that is one file) restores a scheme that takes the next step
+// as the one it was written from: the same shift, history and start, after a step of a new length.
+int test_bdf2_state_round_trips_through_a_stream() {
+    auto            fixture = make_fixture();
+    const ptrdiff_t n       = fixture.ndofs;
+    const real_t    dt      = real_t(0.05);
+
+    auto first = std::make_shared<sfem::BDF2Scheme>(fixture.space);
+    SFEM_TEST_ASSERT(first->initialize() == SFEM_SUCCESS);
+    seed_state(n, 0, first->state()->data());
+    seed_state(n, 1, first->velocity()->data());
+    auto x = sfem::create_host_buffer<real_t>(n);
+    for (int k = 0; k < 2; ++k) {
+        first->begin_step((k + 1) * dt, dt);
+        seed_state(n, 3 + k, x->data());
+        first->advance(x->data());
+    }
+
+    std::stringstream stream;
+    SFEM_TEST_ASSERT(first->write_state(stream) == SFEM_SUCCESS);
+
+    auto second = std::make_shared<sfem::BDF2Scheme>(fixture.space);
+    SFEM_TEST_ASSERT(second->initialize() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(second->read_state(stream) == SFEM_SUCCESS);
+
+    const real_t h = dt / 2;
+    first->begin_step(2 * dt + h, h);
+    second->begin_step(2 * dt + h, h);
+    SFEM_TEST_ASSERT(first->shift() == second->shift());
+    SFEM_TEST_ASSERT(first->multistep_terms() == 2 && second->multistep_terms() == 2);
+    auto s1 = sfem::create_host_buffer<real_t>(n);
+    auto s2 = sfem::create_host_buffer<real_t>(n);
+    first->start(s1->data());
+    second->start(s2->data());
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        SFEM_TEST_ASSERT(first->history()[i] == second->history()[i]);
+        SFEM_TEST_ASSERT(s1->data()[i] == s2->data()[i]);
+    }
+
+    // A stream cut short is refused
+    std::stringstream whole;
+    SFEM_TEST_ASSERT(first->write_state(whole) == SFEM_SUCCESS);
+    const std::string bytes = whole.str();
+    std::stringstream cut(bytes.substr(0, bytes.size() / 2));
+    auto              third = std::make_shared<sfem::BDF2Scheme>(fixture.space);
+    SFEM_TEST_ASSERT(third->initialize() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(third->read_state(cut) != SFEM_SUCCESS);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_the_material_reads_the_scheme_it_was_handed);
@@ -1261,6 +1312,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_a_first_order_scheme_runs_the_same_material);
     SFEM_RUN_TEST(test_bdf2_matches_the_hand_written_algebra);
     SFEM_RUN_TEST(test_bdf2_takes_steps_of_varying_length);
+    SFEM_RUN_TEST(test_bdf2_state_round_trips_through_a_stream);
     SFEM_RUN_TEST(test_the_schemes_have_the_order_they_claim);
     SFEM_RUN_TEST(test_the_diagnostic_matches_the_scheme);
     SFEM_RUN_TEST(test_the_schemes_potential_differentiates_to_its_residual);

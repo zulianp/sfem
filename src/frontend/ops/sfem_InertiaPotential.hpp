@@ -91,6 +91,8 @@ namespace sfem {
 
         std::shared_ptr<Buffer<real_t>> mass() const;
         std::shared_ptr<Buffer<real_t>> u_hat() const;
+        /// The weight of the potential: the acceleration is alpha (x - u_hat).
+        real_t                          alpha() const;
 
     private:
         class Impl;
