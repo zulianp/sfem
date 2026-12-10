@@ -11,6 +11,7 @@
 #include <memory>
 
 #include "sfem_MatrixFreeLinearSolver.hpp"
+#include "sfem_ParallelOperator.hpp"
 #include "sfem_ShiftedPenaltyKernels_openmp.hpp"
 #include "sfem_BLAS_openmp.hpp"
 #include "sfem_operator_factory.hpp"
@@ -59,6 +60,11 @@ namespace sfem {
         void enable_steepest_descent(const bool val) { enable_steepest_descent_ = val; }
 
         void set_op(const std::shared_ptr<Operator<T>>& op) override {
+            // Its norms and decisions are this rank's alone: on more ranks each would take its own.
+            if (auto parallel = std::dynamic_pointer_cast<ParallelOperator<T>>(op); parallel && parallel->comm() && parallel->comm()->size() > 1) {
+                SFEM_ERROR("ShiftedPenalty: single-level, on one process only; on %d use ShiftedPenaltyMultigrid (SFEM_USE_SPMG=1)\n",
+                           parallel->comm()->size());
+            }
             this->apply_op = op;
             n_dofs         = op->rows();
         }

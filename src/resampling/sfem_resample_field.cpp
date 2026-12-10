@@ -1585,7 +1585,7 @@ resample_field_mesh_tet10(const int                            mpi_size,  // MPI
         weighted_field = g;  // for the cases where the exchange was not made in the kernel
 #else
         fprintf(stderr, "SFEM_TET10_CUDA is OFF,  %s:%d\n", __FILE__, __LINE__);
-        exit(EXIT_FAILURE);
+        sfem_abort();
 #endif
     }  // end if info->use_accelerator == Accelerator::CUDA && SFEM_TET10_CUDA
 

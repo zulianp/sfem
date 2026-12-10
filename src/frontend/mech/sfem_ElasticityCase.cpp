@@ -2,11 +2,15 @@
 
 #ifdef SFEM_ENABLE_RYAML
 
+#include <climits>
+#include <cstdint>
 #include <cstdio>
+#include <exception>
 #include <fstream>
 #include <list>
 #include <sstream>
 
+#include "smesh_communicator.hpp"
 #include "smesh_path.hpp"
 
 namespace sfem {
@@ -91,6 +95,7 @@ namespace sfem {
                 "obstacle.qp.max_it",
                 "obstacle.qp.rtol",
                 "obstacle.qp.accept_capped",
+                "obstacle.qp.capped_projects",
                 "obstacle.ssmgc.*",
                 "regime",
                 "time.dt",
@@ -109,6 +114,7 @@ namespace sfem {
                 "solver.newton.divergence_factor",
                 "solver.newton.merit",
                 "solver.newton.tangent_projection",
+                "solver.newton.project_below_alpha",
                 "solver.newton.verbose",
                 "solver.newton.line_search.enabled",
                 "solver.newton.line_search.steps",
@@ -283,18 +289,63 @@ namespace sfem {
         }
     }  // namespace
 
+    // The directory relative paths in the case file are read against.
+    static std::string case_dir(const std::string &path) {
+        const auto slash = path.find_last_of('/');
+        return slash == std::string::npos ? std::string(".") : path.substr(0, slash);
+    }
+
+    // The file's contents; false, with the reason on stderr, when it cannot be read.
+    // A read that stops part way, or throws (an allocation), is a failure too: across ranks rank 0
+    // must reach the size's broadcast whatever happened here.
+    static bool read_file(const std::string &path, std::string &contents) {
+        try {
+            std::ifstream is(path);
+            if (!is.good()) {
+                fprintf(stderr, "ElasticityCase: unable to read %s\n", path.c_str());
+                return false;
+            }
+            std::stringstream ss;
+            // An empty file inserts nothing, which would mark the copy failed.
+            if (is.peek() != std::ifstream::traits_type::eof()) ss << is.rdbuf();
+            if (is.bad() || ss.fail()) {
+                fprintf(stderr, "ElasticityCase: %s could not be read whole\n", path.c_str());
+                return false;
+            }
+            contents = ss.str();
+            return true;
+        } catch (const std::exception &e) {
+            fprintf(stderr, "ElasticityCase: reading %s failed: %s\n", path.c_str(), e.what());
+            return false;
+        }
+    }
+
     std::unique_ptr<ElasticityCase> ElasticityCase::read(const std::string &path, const std::vector<std::string> &overrides) {
-        std::ifstream is(path);
-        if (!is.good()) {
-            fprintf(stderr, "ElasticityCase: unable to read %s\n", path.c_str());
+        std::string contents;
+        if (!read_file(path, contents)) return nullptr;
+        return parse(contents, case_dir(path), overrides);
+    }
+
+    std::unique_ptr<ElasticityCase> ElasticityCase::read(const std::shared_ptr<smesh::Communicator> &comm,
+                                                         const std::string                          &path,
+                                                         const std::vector<std::string>             &overrides) {
+        if (!comm || comm->size() == 1) return read(path, overrides);
+
+        // Its size first, -1 for a file rank 0 could not read; then the contents.
+        std::string contents;
+        int64_t     size = -1;
+        if (comm->rank() == 0 && read_file(path, contents)) size = (int64_t)contents.size();
+        comm->broadcast(&size, 1, 0);
+        if (size < 0) return nullptr;
+        // One message carries at most INT_MAX bytes; the same size, so the same answer, on every rank.
+        if (size > (int64_t)INT_MAX) {
+            if (comm->rank() == 0) fprintf(stderr, "ElasticityCase: %s is too large to send (%lld bytes)\n", path.c_str(), (long long)size);
             return nullptr;
         }
-        std::stringstream contents;
-        contents << is.rdbuf();
+        contents.resize(size);
+        if (size > 0) comm->broadcast(contents.data(), (int)size, 0);
 
-        const auto  slash    = path.find_last_of('/');
-        std::string base_dir = slash == std::string::npos ? std::string(".") : path.substr(0, slash);
-        return parse(contents.str(), base_dir, overrides);
+        return parse(contents, case_dir(path), overrides);
     }
 
     std::unique_ptr<ElasticityCase> ElasticityCase::parse(const std::string              &yaml,

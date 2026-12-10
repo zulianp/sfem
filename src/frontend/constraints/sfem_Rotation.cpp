@@ -1,6 +1,7 @@
 #include "sfem_Rotation.hpp"
 
 #include <cmath>
+#include <limits>
 
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
@@ -96,7 +97,7 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    real_t Rotation::torque(const real_t *const x, const real_t *const force) const {
+    real_t Rotation::torque(const real_t *const x, const real_t *const force, const bool valid) const {
         auto           &impl  = *impl_;
         auto            xyz   = impl.space->points()->data();
         const idx_t    *nodes = impl.nodeset->data();
@@ -104,17 +105,23 @@ namespace sfem {
         const int       bs    = impl.space->block_size();
         const int       a0    = impl.a0;
         const int       a1    = impl.a1;
+        auto            comm  = impl.space->mesh()->comm();
+        const bool      split = comm->size() > 1 && impl.space->mesh()->is_distributed();
+        // The owned nodes come first; a ghost's force is its owner's to count.
+        const ptrdiff_t owned = impl.space->n_dofs_owned() / bs;
 
         real_t moment = 0;
 #pragma omp parallel for reduction(+ : moment)
         for (ptrdiff_t i = 0; i < n; ++i) {
             const ptrdiff_t node = nodes[i];
+            if (node >= owned) continue;
             const ptrdiff_t dof  = node * bs;
             const real_t    q0   = (real_t)xyz[a0][node] + x[dof + a0] - impl.center[a0];
             const real_t    q1   = (real_t)xyz[a1][node] + x[dof + a1] - impl.center[a1];
             moment += q0 * force[dof + a1] - q1 * force[dof + a0];
         }
-        return moment;
+        if (!valid) moment = std::numeric_limits<real_t>::quiet_NaN();
+        return split ? real_t(comm->sum(moment)) : moment;
     }
 
     int Rotation::apply(real_t *const x) { return impl_->conditions->apply(x); }

@@ -1,4 +1,5 @@
 #include "sfem_resample_field.hpp"
+#include "sfem_base.hpp"
 #include "sfem_resample_field_tet4_math.hpp"
 
 #include "mass.hpp"
@@ -472,7 +473,7 @@ tet4_resample_field_local_v2(const ptrdiff_t                      start_element,
                         n[0],
                         n[1],
                         n[2]);
-                exit(1);
+                sfem_abort();
             }
 
             // Get the reminder [0, 1]

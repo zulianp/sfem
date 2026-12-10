@@ -188,6 +188,13 @@ namespace sfem {
                                                                    const std::shared_ptr<ContactConditions> contact_conds,
 
                                                                    const std::shared_ptr<Input> & /*in*/) {
+        // Whatever operator format it is given: its norms and decisions are this rank's alone.
+        if (f->space()->mesh()->comm()->size() > 1) {
+            SFEM_ERROR("create_shifted_penalty: single-level ShiftedPenalty runs on one process only; on %d use "
+                       "ShiftedPenaltyMultigrid (create_ssmgc, SFEM_USE_SPMG=1)\n",
+                       f->space()->mesh()->comm()->size());
+            return nullptr;
+        }
         const enum ExecutionSpace es          = f->execution_space();
         auto                      fs          = f->space();
         const int                 block_size  = fs->block_size();

@@ -1,6 +1,7 @@
 #ifndef SFEM_POWER_METHOD_HPP
 #define SFEM_POWER_METHOD_HPP
 
+#include <cmath>
 #include <cstddef>
 #include <functional>
 
@@ -38,7 +39,9 @@ namespace sfem {
                 op(ev, w);
 
                 lambda = norm2(n, w);
-                assert(lambda == lambda);
+                // A non-finite norm stays so: it is returned for the caller to decide on (every
+                // rank's where norm2 is taken over the ranks), not iterated on to max_it.
+                if (!std::isfinite(lambda)) break;
                 scal(n, 1 / lambda, w);
 
                 if (std::abs(lambda - lambda_old) <= stol && k % 2 == 0) {

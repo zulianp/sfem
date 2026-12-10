@@ -43,7 +43,10 @@ namespace sfem {
         /// arms in the configuration displaced by `x`: sum_n (p_a0 f_a1 - p_a1 f_a0). With the
         /// residual of the equilibrium as `force`, it is the torque the rotation applies, signed
         /// as the angle.
-        real_t torque(const real_t *const x, const real_t *const force) const;
+        /// Distributed, the sum over every rank's owned nodes, each node once whatever the
+        /// partition. `valid` false: this rank could not evaluate `force`, and the torque is NaN on
+        /// every rank, decided by the same sum.
+        real_t torque(const real_t *const x, const real_t *const force, const bool valid = true) const;
 
         int apply(real_t *const x) override;
         int apply_value(const real_t value, real_t *const x) override;

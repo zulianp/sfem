@@ -23,7 +23,7 @@
 #define HANDLE_CUDA_ERROR(err)                                 \
     if (err != cudaSuccess) {                                  \
         fprintf(stderr, "Error: %s:%d\n", __FILE__, __LINE__); \
-        exit(EXIT_FAILURE);                                    \
+        sfem_abort();                                          \
     }
 
 double get_time_tet4(struct timespec start,  //

@@ -17,6 +17,8 @@ namespace sfem {
     /// The moment about the rotation's axis of the material's force at x, the scheme's inertia
     /// included when the material holds one: the torque the rotation applies at equilibrium.
     /// `scratch` holds n_dofs values on the host.
+    /// Distributed, the torque over all ranks, and its failure (a gradient not evaluated, a
+    /// torque not finite) on every rank alike.
     int material_torque(Op                         &material,
                         const Rotation             &rotation,
                         const real_t *const         x,

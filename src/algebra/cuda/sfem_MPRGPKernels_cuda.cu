@@ -3,6 +3,7 @@
 #include "sfem_aliases.hpp"
 
 #include "sfem_cuda_base.hpp"
+#include "sfem_device_thread_scratch.hpp"
 #include "sfem_mprgp_bounds.hpp"
 #include "sfem_mprgp_control.hpp"
 
@@ -391,14 +392,34 @@ namespace sfem {
         // The record's pinned copy on the host, one per thread: a write to the device is then
         // asynchronous, ordered before the passes that read it. The next write follows a read,
         // which waits for the previous one.
+        // It owns the pinned record (device_thread_scratch), allocated at the thread's first use.
+        template <typename T>
+        struct Staging {
+            MPRGPControl<T>* pinned{nullptr};
+            Staging()                          = default;
+            Staging(const Staging&)            = delete;
+            Staging& operator=(const Staging&) = delete;
+            Staging& operator=(Staging&& other) noexcept {
+                if (this != &other) {
+                    if (pinned) cudaFreeHost(pinned);
+                    pinned       = other.pinned;
+                    other.pinned = nullptr;
+                }
+                return *this;
+            }
+            ~Staging() {
+                if (pinned) cudaFreeHost(pinned);
+            }
+        };
+
         template <typename T>
         MPRGPControl<T>* staging() {
-            static thread_local MPRGPControl<T>* pinned = [] {
-                MPRGPControl<T>* p = nullptr;
-                SFEM_CUDA_CHECK(cudaMallocHost(&p, sizeof(MPRGPControl<T>)));
-                return p;
-            }();
-            return pinned;
+            Staging<T>& owned = device_thread_scratch<Staging<T>>();
+            if (!owned.pinned) {
+                SFEM_CUDA_CHECK(cudaMallocHost(&owned.pinned, sizeof(MPRGPControl<T>)));
+                device_thread_scratch_allocated<Staging<T>>("MPRGP staging");
+            }
+            return owned.pinned;
         }
 
         template <typename T>
@@ -548,7 +569,12 @@ namespace sfem {
                 SFEM_TRACE_SCOPE("MPRGPRunGraph::build");
                 stream = static_cast<cudaStream_t>(r.stream);
                 SFEM_CUDA_CHECK(cudaMallocHost(&host, 4 * sizeof(T)));
-#if defined(SFEM_ENABLE_HIP)
+#if defined(__HIP_PLATFORM_SPIRV__)
+                // chipStar does not capture the per-thread default stream, the solver's
+                // (base/hip/sfem_gpu_runtime_spirv.hpp), and a graph of its would only replay the
+                // calls: cg_run issues the iteration's launches themselves.
+                return true;
+#elif defined(SFEM_ENABLE_HIP)
                 SFEM_CUDA_CHECK(cudaStreamBeginCapture(stream, cudaStreamCaptureModeThreadLocal));
                 iteration(r);
                 run_decide_kernel<T><<<1, 1, 0, stream>>>(r.control, r.work + LOOP, r.gamma, r.atol, r.rtol, r.norm_gp0, r.max_it);
@@ -577,6 +603,7 @@ namespace sfem {
                 // said once.
                 const cudaError_t ended = cudaStreamEndCapture(stream, &captured);
 #endif
+#if !defined(__HIP_PLATFORM_SPIRV__)
                 const cudaError_t instantiated = ended == cudaSuccess && captured ? cudaGraphInstantiate(&exec, graph, 0) : ended;
                 if (instantiated != cudaSuccess || !captured) {
                     static bool said = false;
@@ -589,6 +616,7 @@ namespace sfem {
                     return false;
                 }
                 return true;
+#endif
             }
         };
 
@@ -602,10 +630,22 @@ namespace sfem {
             }
             MPRGPRunResult result;
             if (run->failed) return result;
+            if (r.build_only) {
+                result.ran = true;
+                return result;
+            }
 
             T* const loop = r.work + LOOP;
             run_start_kernel<T><<<1, 1, 0, run->stream>>>(loop, T(iterations));
-#if defined(SFEM_ENABLE_HIP)
+#if defined(__HIP_PLATFORM_SPIRV__)
+            // The iteration while the run goes on, as HIP's graph below: its state read back after each.
+            do {
+                run->iteration(r);
+                run_decide_kernel<T><<<1, 1, 0, run->stream>>>(r.control, loop, r.gamma, r.atol, r.rtol, r.norm_gp0, r.max_it);
+                SFEM_CUDA_CHECK(cudaMemcpyAsync(run->host, loop, 4 * sizeof(T), cudaMemcpyDeviceToHost, run->stream));
+                SFEM_CUDA_CHECK(cudaStreamSynchronize(run->stream));
+            } while (run->host[2] == T(0));
+#elif defined(SFEM_ENABLE_HIP)
             // The iteration graph while the run goes on: its state read back after each.
             do {
                 SFEM_CUDA_CHECK(cudaGraphLaunch(run->exec, run->stream));
