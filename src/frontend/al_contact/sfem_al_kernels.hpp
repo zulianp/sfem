@@ -1,14 +1,10 @@
 #ifndef SFEM_AL_KERNELS_HPP
 #define SFEM_AL_KERNELS_HPP
 
-// Point kernels of the augmented-Lagrangian self-contact solver (sfem_ALSelfContact.hpp):
-// - the tet4 element: compressible neo-Hookean plus a variational Kelvin-Voigt dissipation potential,
-//   with its first Piola stress and dP/dF (row-major F, A[(i J), (k L)] = dP_iJ / dF_kL);
-// - the vertex-triangle and edge-edge closest points, the tangent frame of a contact normal and the
-//   exact segment-triangle crossing test.
-// The element energy density per unit reference volume is
-//   psi(F) + dt phi(Ed),  psi = mu / 2 (I_C - 3) - mu log J + lambda / 2 log^2 J,
-//   phi = eta_s |Ed|^2 + (eta_b - 2 eta_s / 3) / 2 tr(Ed)^2,  Ed = (F^T F - Fn^T Fn) / (2 dt).
+// Point kernels of the augmented-Lagrangian self-contact solver (sfem_ALSelfContact.hpp): 3 x 3 determinant
+// and inverse, the vertex-triangle and edge-edge closest points, the tangent frame of a contact normal and the
+// exact segment-triangle crossing test. The body's material is the generated operator
+// GeneratedNeoHookeanKelvinVoigt (sfem_ALBody.hpp).
 
 #include "sfem_base.hpp"
 
@@ -44,147 +40,6 @@ namespace sfem {
         B[6]            = (A[3] * A[7] - A[4] * A[6]) * id;
         B[7]            = (A[1] * A[6] - A[0] * A[7]) * id;
         B[8]            = (A[0] * A[4] - A[1] * A[3]) * id;
-    }
-
-    /// Shape-function gradients of a tet4 from the inverse reference edge matrix (row k of Dinv for node k + 1).
-    static SFEM_INLINE void al_tet4_gradients(const real_t* const SFEM_RESTRICT Dinv, real_t gN[4][3]) {
-        for (int j = 0; j < 3; ++j) {
-            gN[1][j] = Dinv[0 * 3 + j];
-            gN[2][j] = Dinv[1 * 3 + j];
-            gN[3][j] = Dinv[2 * 3 + j];
-            gN[0][j] = -(gN[1][j] + gN[2][j] + gN[3][j]);
-        }
-    }
-
-    /// Strain rate Ed = (F^T F - Fn^T Fn) / (2 dt) and viscous stress Sv = 2 eta_s Ed + (eta_b - 2 eta_s / 3) tr(Ed) I.
-    static SFEM_INLINE void al_kv_strain_rate(const real_t                      eta_s,
-                                              const real_t                      eta_b,
-                                              const real_t* const SFEM_RESTRICT F,
-                                              const real_t* const SFEM_RESTRICT Fn,
-                                              const real_t                      dt,
-                                              real_t* const SFEM_RESTRICT       Ed,
-                                              real_t* const SFEM_RESTRICT       Sv) {
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                real_t a = 0, b = 0;
-                for (int k = 0; k < 3; ++k) {
-                    a += F[k * 3 + i] * F[k * 3 + j];
-                    b += Fn[k * 3 + i] * Fn[k * 3 + j];
-                }
-                Ed[i * 3 + j] = (a - b) / (2 * dt);
-            }
-        }
-
-        const real_t c  = eta_b - 2 * eta_s / 3;
-        const real_t tr = Ed[0] + Ed[4] + Ed[8];
-        for (int i = 0; i < 9; ++i) Sv[i] = 2 * eta_s * Ed[i];
-        Sv[0] += c * tr;
-        Sv[4] += c * tr;
-        Sv[8] += c * tr;
-    }
-
-    /// Energy density psi(F) + dt phi(Ed); +inf if J <= 0.
-    static SFEM_INLINE real_t al_nhkv_energy(const real_t                      mu,
-                                             const real_t                      lambda,
-                                             const real_t                      eta_s,
-                                             const real_t                      eta_b,
-                                             const real_t* const SFEM_RESTRICT F,
-                                             const real_t* const SFEM_RESTRICT Fn,
-                                             const real_t                      dt) {
-        const real_t J = al_det3(F);
-        if (!(J > 0)) return INFINITY;
-
-        const real_t logJ = std::log(J);
-        real_t       IC   = 0;
-        for (int i = 0; i < 9; ++i) IC += F[i] * F[i];
-
-        real_t Ed[9], Sv[9];
-        al_kv_strain_rate(eta_s, eta_b, F, Fn, dt, Ed, Sv);
-        real_t EE = 0;
-        for (int i = 0; i < 9; ++i) EE += Ed[i] * Ed[i];
-        const real_t tr = Ed[0] + Ed[4] + Ed[8];
-
-        const real_t psi = mu / 2 * (IC - 3) - mu * logJ + lambda / 2 * logJ * logJ;
-        const real_t phi = eta_s * EE + (eta_b - 2 * eta_s / 3) / 2 * tr * tr;
-        return psi + dt * phi;
-    }
-
-    /// First Piola stress P = mu (F - F^-T) + lambda log J F^-T + F Sv.
-    static SFEM_INLINE void al_nhkv_piola(const real_t                      mu,
-                                          const real_t                      lambda,
-                                          const real_t                      eta_s,
-                                          const real_t                      eta_b,
-                                          const real_t* const SFEM_RESTRICT F,
-                                          const real_t* const SFEM_RESTRICT Fn,
-                                          const real_t                      dt,
-                                          real_t* const SFEM_RESTRICT       P) {
-        real_t Fi[9], Ed[9], Sv[9];
-        al_inv3(F, Fi);
-        const real_t logJ = std::log(al_det3(F));
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                const real_t FiT = Fi[j * 3 + i];
-                P[i * 3 + j]     = mu * (F[i * 3 + j] - FiT) + lambda * logJ * FiT;
-            }
-        }
-
-        al_kv_strain_rate(eta_s, eta_b, F, Fn, dt, Ed, Sv);
-        for (int i = 0; i < 3; ++i) {
-            for (int j = 0; j < 3; ++j) {
-                real_t s = 0;
-                for (int k = 0; k < 3; ++k) s += F[i * 3 + k] * Sv[k * 3 + j];
-                P[i * 3 + j] += s;
-            }
-        }
-    }
-
-    /// A[(i J), (k L)] = dP_iJ / dF_kL (9 x 9, symmetric: P derives from an energy).
-    static SFEM_INLINE void al_nhkv_dpdf(const real_t                      mu,
-                                         const real_t                      lambda,
-                                         const real_t                      eta_s,
-                                         const real_t                      eta_b,
-                                         const real_t* const SFEM_RESTRICT F,
-                                         const real_t* const SFEM_RESTRICT Fn,
-                                         const real_t                      dt,
-                                         real_t* const SFEM_RESTRICT       A) {
-        real_t Fi[9], Ed[9], Sv[9];
-        al_inv3(F, Fi);
-        const real_t logJ = std::log(al_det3(F));
-        al_kv_strain_rate(eta_s, eta_b, F, Fn, dt, Ed, Sv);
-
-        const real_t c = eta_b - 2 * eta_s / 3;
-        const real_t a = mu - lambda * logJ;
-        for (int i = 0; i < 3; ++i) {
-            for (int J = 0; J < 3; ++J) {
-                for (int k = 0; k < 3; ++k) {
-                    for (int L = 0; L < 3; ++L) {
-                        real_t v = 0;
-                        if (i == k && J == L) v += mu;
-                        v += a * Fi[J * 3 + k] * Fi[L * 3 + i];       // F^-T dF^T F^-T
-                        v += lambda * Fi[J * 3 + i] * Fi[L * 3 + k];  // tr(F^-1 dF) F^-T
-                        if (i == k) v += Sv[L * 3 + J];               // dF Sv
-
-                        // F dSv: dEd_MJ / dF_kL = (d_ML F_kJ + F_kM d_JL) / (2 dt), dtr(Ed) / dF_kL = F_kL / dt
-                        for (int M = 0; M < 3; ++M) {
-                            const real_t dE = ((M == L ? F[k * 3 + J] : 0) + (J == L ? F[k * 3 + M] : 0)) / (2 * dt);
-                            const real_t dS = 2 * eta_s * dE + (M == J ? c * F[k * 3 + L] / dt : 0);
-                            v += F[i * 3 + M] * dS;
-                        }
-
-                        A[(i * 3 + J) * 9 + k * 3 + L] = v;
-                    }
-                }
-            }
-        }
-
-        // Symmetric part (A is symmetric up to roundoff)
-        for (int i = 0; i < 9; ++i) {
-            for (int j = 0; j < i; ++j) {
-                const real_t s = (A[i * 9 + j] + A[j * 9 + i]) / 2;
-                A[i * 9 + j]   = s;
-                A[j * 9 + i]   = s;
-            }
-        }
     }
 
     /// Barycentric coordinates of the point of triangle ABC closest to P (Ericson, Real-Time Collision

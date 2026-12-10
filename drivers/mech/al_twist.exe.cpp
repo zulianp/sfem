@@ -12,12 +12,24 @@
 //
 // Environment: AL_E (1e5), AL_NU (0.3), AL_RHO (20), AL_ETA (1), AL_OMEGA (pi / 3), AL_L (1), AL_TAU (0.01),
 // AL_DT (1 / 60), AL_DELTA (2e-3), AL_MU (0, friction), AL_FRAME_DT (1 / 30: time between frames), AL_VERBOSE (0), AL_ANDERSON
-// (0: Anderson depth on the multipliers), AL_EXACT_FIRST (1), AL_TOL (1e-6 E tau L), AL_MAX_HALVINGS (4), AL_GROW (8), AL_LEVEL
+// (0: Anderson depth on the multipliers), AL_MU_STALL (5: outer iterations with the damping on its floor after which
+// mu is scaled by AL_MU_STALL_FACTOR; 0: off), AL_MU_STALL_FACTOR (2: stiffer, past its cap; < 1: softer, down to
+// AL_MU_BALANCE_MIN, and no slow-progress doubling after it), AL_MU_STALL_MAX (1024: the cap, times the initial mu),
+// AL_PAIR_GROWTH (0: off; g > 0: a step attempt whose pairs exceed g max(pairs at its start, 1e4) is given up and
+// halved), AL_MU_BALANCE (0: off;
+// eta > 0: residual balancing of mu between multiplier change / mu and the move of the subproblem's solution, in
+// place of the slow-progress doubling), AL_MU_BALANCE_MIN (1/16: its lower bound, times the initial mu),
+// AL_EXACT_FIRST (1), AL_TOL (1e-6 E tau L), AL_MAX_HALVINGS (4), AL_GROW (8), AL_LEVEL
 // (0: first substep AL_DT / 2^AL_LEVEL), AL_PCG (-1: by size, 0: CHOLMOD, 1: PCG with 3x3 block Jacobi), AL_PCG_MIN_DOFS
 // (10000: PCG from this many dofs on, with AL_PCG=-1), AL_PCG_RTOL (1e-6), AL_PCG_ATOL (1e-10),
-// AL_PCG_BSR (1: the PCG matrix as 3 x 3 BSR, 0: scalar CRS),
+// AL_PCG_BSR (1: the PCG matrix as 3 x 3 BSR, 0: scalar CRS), AL_PCG_F32 (0; 1: the BSR held and applied in single
+// precision, assembled so), AL_PCG_QBSR (0; 16, 8 or 32: the BSR as sfem's quantized BSR, f16, i8 or f32 codes),
+// AL_PCG_FUSED (0; 1: the PCG's vector work fused into two passes per iteration, BSR or quantized BSR),
 // AL_PCG_MAX_IT (1000), AL_MAX_STEPS (0: no limit; else stop after this many steps, e.g. to write the trace),
-// AL_ENERGY (0; 1: energy balance per step in OUT/energy.txt)
+// AL_MAX_WALL (0: no limit; else seconds: stop after the first step that ends later, its checkpoint written, and exit
+// with 3, so that a job ends before its time limit with the trace written and the run resumes from the checkpoint),
+// AL_ENERGY (0; 1: energy balance per step in OUT/energy.txt), AL_SCHEME (be: backward Euler, bdf2: BDF2 with a
+// backward Euler first step; the time scheme's state is checkpointed in ckpt.bin, version 3)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
 // doubled after AL_GROW accepted substeps in a row (AL_GROW <= 0: back to AL_DT at every step).
@@ -25,6 +37,7 @@
 #include "sfem_ALBody.hpp"
 #include "sfem_ALSelfContact.hpp"
 #include "sfem_API.hpp"
+#include "sfem_BDF2Scheme.hpp"
 
 #include "smesh_glob.hpp"
 
@@ -34,6 +47,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 #ifdef _OPENMP
@@ -132,8 +146,18 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_VERBOSE, atoi);
     int AL_ANDERSON = 0;
     SFEM_READ_ENV(AL_ANDERSON, atoi);
-    int AL_CLAMP = 0;
-    SFEM_READ_ENV(AL_CLAMP, atoi);
+    int AL_MU_STALL = 5;
+    SFEM_READ_ENV(AL_MU_STALL, atoi);
+    real_t AL_MU_STALL_FACTOR = 2;
+    SFEM_READ_ENV(AL_MU_STALL_FACTOR, atof);
+    real_t AL_PAIR_GROWTH = 0;
+    SFEM_READ_ENV(AL_PAIR_GROWTH, atof);
+    real_t AL_MU_STALL_MAX = 1024;
+    SFEM_READ_ENV(AL_MU_STALL_MAX, atof);
+    real_t AL_MU_BALANCE = 0;
+    SFEM_READ_ENV(AL_MU_BALANCE, atof);
+    real_t AL_MU_BALANCE_MIN = 0.0625;
+    SFEM_READ_ENV(AL_MU_BALANCE_MIN, atof);
     real_t AL_TRUST = 0;
     SFEM_READ_ENV(AL_TRUST, atof);
     int AL_PCG = -1;
@@ -146,6 +170,12 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_PCG_ATOL, atof);
     int AL_PCG_BSR = 1;
     SFEM_READ_ENV(AL_PCG_BSR, atoi);
+    int AL_PCG_F32 = 0;
+    SFEM_READ_ENV(AL_PCG_F32, atoi);
+    int AL_PCG_QBSR = 0;
+    SFEM_READ_ENV(AL_PCG_QBSR, atoi);
+    int AL_PCG_FUSED = 0;
+    SFEM_READ_ENV(AL_PCG_FUSED, atoi);
     int AL_PCG_MAX_IT = 1000;
     SFEM_READ_ENV(AL_PCG_MAX_IT, atoi);
     int AL_TRUST_ADAPTIVE = 1;
@@ -156,8 +186,12 @@ int main(int argc, char* argv[]) {
     SFEM_READ_ENV(AL_LOOKAHEAD, atof);
     int AL_MAX_STEPS = 0;
     SFEM_READ_ENV(AL_MAX_STEPS, atoi);
+    double AL_MAX_WALL = 0;
+    SFEM_READ_ENV(AL_MAX_WALL, atof);
     int AL_ENERGY = 0;
     SFEM_READ_ENV(AL_ENERGY, atoi);
+    const char* AL_SCHEME = "be";
+    SFEM_READ_ENV(AL_SCHEME, );
     int AL_EXACT_FIRST = 1;
     SFEM_READ_ENV(AL_EXACT_FIRST, atoi);
     real_t AL_TOL = 1e-6 * AL_E * AL_TAU * AL_L;
@@ -183,7 +217,6 @@ int main(int argc, char* argv[]) {
 
     // eta_b = 5/3 eta: as proto9.twist (bulk viscosity eta + 2/3 eta)
     auto body = sfem::ALBody::create(mesh, AL_E, AL_NU, AL_ETA, AL_ETA * 5 / 3, AL_RHO, 0);
-    if (AL_CLAMP) body->set_projection(sfem::ALBody::CLAMP);
 
     sfem::ALSelfContactParameters params;
     params.delta          = AL_DELTA;
@@ -191,12 +224,21 @@ int main(int argc, char* argv[]) {
     params.exact_first    = AL_EXACT_FIRST != 0;
     params.verbose        = AL_VERBOSE;
     params.anderson       = AL_ANDERSON;
+    params.mu_stall       = AL_MU_STALL;
+    params.mu_stall_max   = AL_MU_STALL_MAX;
+    params.mu_stall_factor = AL_MU_STALL_FACTOR;
+    params.pair_growth    = AL_PAIR_GROWTH;
+    params.mu_balance     = AL_MU_BALANCE;
+    params.mu_balance_min = AL_MU_BALANCE_MIN;
     params.trust_radius   = AL_TRUST;
     params.linear_solver  = AL_PCG;
     params.pcg_min_dofs   = AL_PCG_MIN_DOFS;
     params.linear_rtol    = AL_PCG_RTOL;
     params.linear_atol    = AL_PCG_ATOL;
     params.linear_bsr     = AL_PCG_BSR;
+    params.linear_f32     = AL_PCG_F32;
+    params.linear_qbsr    = AL_PCG_QBSR;
+    params.linear_fused   = AL_PCG_FUSED;
     params.linear_max_it  = AL_PCG_MAX_IT;
     params.trust_adaptive = AL_TRUST_ADAPTIVE != 0;
     params.pair_selection = AL_ALL_PAIRS;
@@ -205,6 +247,18 @@ int main(int argc, char* argv[]) {
     params.energy_diagnostics = AL_ENERGY != 0;
 
     auto solver = sfem::ALSelfContact::create(body, fixed, params);
+
+    // Time scheme: BDF2Scheme of order 1 (backward Euler on the second-order system) or 2, at rest in the
+    // reference configuration (a restart replaces the state)
+    {
+        const bool bdf2 = !strcmp(AL_SCHEME, "bdf2");
+        if (!bdf2 && strcmp(AL_SCHEME, "be")) SFEM_ERROR("al_twist: AL_SCHEME=%s is not be or bdf2\n", AL_SCHEME);
+        auto scheme = std::make_shared<sfem::BDF2Scheme>(sfem::FunctionSpace::create(mesh, 3));
+        scheme->set_max_order(bdf2 ? 2 : 1);
+        scheme->initialize();
+        scheme->set_carried_state(body->reference_positions()->data(), nullptr, nullptr);
+        solver->set_time_scheme(scheme);
+    }
 
     const ptrdiff_t     nn = body->n_nodes();
     const ptrdiff_t     n  = 3 * nn;
@@ -251,15 +305,18 @@ int main(int argc, char* argv[]) {
     auto xs = sfem::create_host_buffer<real_t>(n);
     auto vs = sfem::create_host_buffer<real_t>(n);
 
-    // Energy balance (AL_ENERGY): with r = m (v1 - v0) / h + g(x1; x0, h) the residual force of an accepted
-    // substep (g the internal force, elastic plus viscous), sum_i r_i . (x1 - x0)_i is the work of the drive
-    // over the fixed nodes and of everything else (contact, inexact solves, path lagging the solver
-    // iterate) over the free nodes. Exactly:
+    // Energy balance (AL_ENERGY): with r = m a1 + g(x1) the residual force of an accepted substep (a1 the
+    // scheme's acceleration, g the internal force of the step, elastic plus viscous), sum_i r_i . (x1 - x0)_i
+    // is the work of the drive over the fixed nodes and of everything else (contact, inexact solves, path
+    // lagging the solver iterate) over the free nodes. Exactly:
     //   KE1 - KE0 + E1 - E0 = W_drive + W_other - D_visc - D_kin - D_el
-    // D_visc = (g - g_el) . dx the Kelvin-Voigt dissipation, D_kin = m |v1 - v0|^2 / 2 and
-    // D_el = g_el(x1) . dx - (E1 - E0) the numerical dissipation of backward Euler.
+    // D_visc = (g - g_el) . dx the Kelvin-Voigt dissipation, D_kin = m a1 . dx - (KE1 - KE0) and
+    // D_el = g_el(x1) . dx - (E1 - E0) the numerical dissipation of the time scheme (backward Euler: D_kin =
+    // m |v1 - v0|^2 / 2).
+    auto xs_scratch = sfem::create_host_buffer<real_t>(n);
     auto gb = sfem::create_host_buffer<real_t>(n);
     auto ge = sfem::create_host_buffer<real_t>(n);
+    auto ab = sfem::create_host_buffer<real_t>(n);
     std::vector<char> is_fixed(nn, 0);
     for (ptrdiff_t j = 0; j < nf; ++j) is_fixed[fx[j]] = 1;
     const real_t* const mass = body->lumped_mass()->data();
@@ -281,30 +338,33 @@ int main(int argc, char* argv[]) {
                              const real_t h, Balance& b) {
         real_t* const g  = gb->data();
         real_t* const g1 = ge->data();
+        real_t* const a1 = ab->data();
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < n; ++i) g[i] = g1[i] = 0;
-        body->gradient(x1, x0, h, g);   // elastic + viscous
-        body->gradient(x1, x1, h, g1);  // elastic only (zero strain rate)
+        body->gradient(x1, g);          // elastic + viscous, of the step just taken
+        body->elastic_gradient(x1, g1);  // elastic only
+        // The step's acceleration: carried out of the advance (v1 too)
+        solver->time_scheme()->carried_state(xs_scratch->data(), a1);
 
-        const double E0 = body->value(x0, x0, h), E1 = body->value(x1, x1, h);
-        double       wd = 0, wo = 0, dv = 0, dk = 0, de = 0;
-#pragma omp parallel for reduction(+ : wd, wo, dv, dk, de)
+        const double E0 = body->elastic_value(x0), E1 = body->elastic_value(x1);
+        double       wd = 0, wo = 0, dv = 0, ma = 0, de = 0;
+#pragma omp parallel for reduction(+ : wd, wo, dv, ma, de)
         for (ptrdiff_t i = 0; i < n; ++i) {
-            const double dx = x1[i] - x0[i], dvv = v1[i] - v0[i], m = mass[i / 3];
-            const double r = m * dvv / h + g[i];
+            const double dx = x1[i] - x0[i], m = mass[i / 3];
+            const double r = m * a1[i] + g[i];
             if (is_fixed[i / 3])
                 wd += r * dx;
             else
                 wo += r * dx;
             dv += (g[i] - g1[i]) * dx;
-            dk += 0.5 * m * dvv * dvv;
+            ma += m * a1[i] * dx;
             de += g1[i] * dx;
         }
         b.W_drive += wd;
         b.W_other += wo;
         b.W_other_max = std::max(b.W_other_max, wo);
         b.D_visc += dv;
-        b.D_kin += dk;
+        b.D_kin += ma - (kinetic(v1) - kinetic(v0));
         b.D_el += de - (E1 - E0);
     };
 
@@ -361,7 +421,7 @@ int main(int argc, char* argv[]) {
            t_out,
            angle(t_out),
            solver->gradient_tolerance(),
-           solver->linear_solver() == 1 ? "PCG" : "CHOLMOD",
+           solver->linear_solver() != 1 ? "CHOLMOD" : !AL_PCG_BSR ? "PCG (CRS)" : AL_PCG_QBSR == 16 ? "PCG (quantized BSR, f16)" : AL_PCG_QBSR == 8 ? "PCG (quantized BSR, i8)" : AL_PCG_QBSR == 32 ? "PCG (quantized BSR, f32)" : AL_PCG_F32 ? "PCG (BSR, f32 values)" : "PCG (BSR)",
 #ifdef _OPENMP
            omp_get_max_threads()
 #else
@@ -379,19 +439,21 @@ int main(int argc, char* argv[]) {
 
     const int n_steps = (int)std::lround((2 * t_out - t) / AL_DT);
     const int k_end = AL_MAX_STEPS > 0 ? std::min(k0 + n_steps, k0 + AL_MAX_STEPS) : k0 + n_steps;
+    const auto wall0  = std::chrono::steady_clock::now();
+    bool       paused = false;
     for (int k = k0; k < k_end; ++k) {
         const auto tick = std::chrono::steady_clock::now();
 
         if (AL_GROW <= 0) level = 0;
 
-        int              failed = 0;
+        int              failed = 0, blowups = 0;
         real_t           done   = 0;
         auto             saved  = solver->pairs()->clone();
         sfem::ALStepInfo info;
         Balance          bal;
         while (done < AL_DT - 1e-12) {
             const real_t hh = std::min(AL_DT / (1 << level), AL_DT - done);
-            info            = solver->step(x->data(), v->data(), hh, t + done, xs->data(), vs->data());
+            info            = solver->step(x->data(), hh, t + done, xs->data(), vs->data());
             if (info.converged) {
                 if (AL_ENERGY) {
                     balance(x->data(), v->data(), xs->data(), vs->data(), hh, bal);
@@ -413,6 +475,7 @@ int main(int argc, char* argv[]) {
             } else {
                 solver->set_pairs(saved->clone());
                 failed++;
+                blowups += info.pair_blowup;
                 streak = 0;
                 if (++level > AL_MAX_HALVINGS) {
                     fprintf(stderr, "step %d: no termination after %d halvings\n", k + 1, AL_MAX_HALVINGS);
@@ -448,14 +511,17 @@ int main(int argc, char* argv[]) {
 
         FILE* lf = fopen(log_path, "a");
         fprintf(lf,
-                "%s dmin=%g crossings=%ld inverted=%ld aa=%d tr=%d lin=%ld\n",
+                "%s dmin=%g crossings=%ld inverted=%ld aa=%d tr=%d lin=%ld stall=%d bal=%d blowup=%d\n",
                 line,
                 info.min_distance,
                 (long)n_crossings,
                 (long)n_inverted,
                 info.accelerated,
                 info.trust_hits,
-                info.linear_its);
+                info.linear_its,
+                info.mu_stalls,
+                info.mu_balanced,
+                blowups);
         fclose(lf);
 
         if (AL_ENERGY) {
@@ -468,7 +534,7 @@ int main(int argc, char* argv[]) {
                     k + 1,
                     t,
                     kinetic(v->data()),
-                    body->value(x->data(), x->data(), AL_DT),
+                    body->elastic_value(x->data()),
                     bal.W_drive,
                     bal.W_other,
                     bal.W_other_max,
@@ -506,14 +572,18 @@ int main(int argc, char* argv[]) {
             fclose(f);
         }
 
-        // Written aside and renamed: a job killed while writing keeps the previous checkpoint
-        char tmp_path[4096 + 8];
-        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", ckpt_path);
-        solver->write_checkpoint(tmp_path, k + 1, t, x->data(), v->data());
-        if (rename(tmp_path, ckpt_path) != 0) {
-            SFEM_ERROR("al_twist: cannot rename %s\n", tmp_path);
+        // Written aside and renamed (by write_checkpoint): a job killed while writing keeps the previous one
+        if (solver->write_checkpoint(ckpt_path, k + 1, t, x->data(), v->data()) != SFEM_SUCCESS) {
+            SFEM_ERROR("al_twist: cannot write %s\n", ckpt_path);
+        }
+
+        if (AL_MAX_WALL > 0 && k + 1 < k_end &&
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - wall0).count() > AL_MAX_WALL) {
+            printf("paused after step %d (AL_MAX_WALL %g s)\n", k + 1, AL_MAX_WALL);
+            paused = true;
+            break;
         }
     }
 
-    return EXIT_SUCCESS;
+    return paused ? 3 : EXIT_SUCCESS;
 }

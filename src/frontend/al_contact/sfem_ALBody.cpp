@@ -1,50 +1,53 @@
 #include "sfem_ALBody.hpp"
 
-#include "sfem_TangentProjection.hpp"
+#include "sfem_FunctionSpace.hpp"
+#include "sfem_Op.hpp"
+#include "sfem_OpFactory.hpp"
+#include "sfem_PointFields.hpp"
+#include "sfem_TimeScheme.hpp"
 #include "sfem_al_kernels.hpp"
 
 #include <cmath>
 
 namespace sfem {
 
-    /// A (9 x 9) with its negative eigenvalues set to 0: A - sum_{lambda_k < 0} lambda_k q_k q_k^T
-    static void al_project_clamp_9(real_t* const A) {
-        if (tangent_projection::positive_definite<real_t, 9>(A)) return;
-
-        real_t scale = 0;
-        for (int i = 0; i < 81; ++i) scale = std::max(scale, std::abs(A[i]));
-        if (scale == 0) return;
-
-        real_t V[81], d[9];
-        for (int i = 0; i < 81; ++i) V[i] = A[i] / scale;
-        if (!tangent_projection::symmetric_eigensystem<real_t, 9>(V, d)) {
-            for (int i = 0; i < 81; ++i) A[i] = NAN;
-            return;
-        }
-
-        for (int k = 0; k < 9; ++k) {
-            if (!(d[k] < 0)) continue;
-            const real_t w = -d[k] * scale;
-            for (int i = 0; i < 9; ++i) {
-                for (int j = 0; j < 9; ++j) A[i * 9 + j] += w * V[i * 9 + k] * V[j * 9 + k];
-            }
-        }
-    }
-
     class ALBody::Impl {
     public:
         std::shared_ptr<Mesh> mesh;
         ptrdiff_t             n_nodes{0};
         ptrdiff_t             n_elements{0};
-        real_t                mu{0}, lambda{0}, eta_s{0}, eta_b{0};
-        Projection            projection{ABS};
 
-        SharedBuffer<idx_t*> elements;  // 4 x n_elements, oriented
+        SharedBuffer<idx_t*> elements;  // 4 x n_elements
         SharedBuffer<real_t> X;         // 3 x n_nodes (AoS)
-        SharedBuffer<real_t> volume;    // n_elements
         SharedBuffer<real_t> Dinv;      // 9 x n_elements, inverse reference edge matrices
         SharedBuffer<real_t> mass;      // n_nodes
         SharedBuffer<real_t> fext;      // 3 x n_nodes (AoS)
+
+        // The generated material (the step's energy) and its elastic part, on the displacement u = x - X
+        std::shared_ptr<Op>  material;
+        std::shared_ptr<Op>  elastic;
+        PointFields::View    rate_offset;  // the material's H, 6 x n_qp x n_elements
+        SharedBuffer<real_t> u;
+        bool                 open{false};
+
+        void check_step() const {
+            if (!open) SFEM_ERROR("ALBody: no step open (begin_step)\n");
+        }
+
+        const real_t* displacement(const real_t* const SFEM_RESTRICT x) const {
+            real_t* const       uu = u->data();
+            const real_t* const XX = X->data();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < 3 * n_nodes; ++i) uu[i] = x[i] - XX[i];
+            return uu;
+        }
+
+        /// The value of `op` at x, +inf where it is not finite (an inverted tet: log J)
+        real_t value(Op& op, const real_t* const SFEM_RESTRICT x) const {
+            real_t v = 0;
+            if (op.value(displacement(x), &v) != SFEM_SUCCESS) SFEM_ERROR("ALBody: material value failed\n");
+            return std::isfinite(v) ? v : INFINITY;
+        }
 
         /// Deformation gradient of element e at x
         void deformation_gradient(const real_t* const SFEM_RESTRICT x, const ptrdiff_t e, real_t* const SFEM_RESTRICT F) const {
@@ -95,10 +98,7 @@ namespace sfem {
         impl.mesh       = mesh;
         impl.n_nodes    = n_nodes;
         impl.n_elements = n_elements;
-        impl.mu         = youngs_modulus / (2 * (1 + poisson_ratio));
-        impl.lambda     = youngs_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
-        impl.eta_s      = eta_shear;
-        impl.eta_b      = eta_bulk;
+        impl.elements   = mesh->elements(0);
 
         impl.X = create_host_buffer<real_t>(3 * n_nodes);
         {
@@ -109,49 +109,57 @@ namespace sfem {
             }
         }
 
-        impl.elements = create_host_buffer<idx_t>(4, n_elements);
-        impl.volume   = create_host_buffer<real_t>(n_elements);
-        impl.Dinv     = create_host_buffer<real_t>(9 * n_elements);
-        impl.mass     = create_host_buffer<real_t>(n_nodes);
-        impl.fext     = create_host_buffer<real_t>(3 * n_nodes);
+        impl.Dinv = create_host_buffer<real_t>(9 * n_elements);
+        impl.mass = create_host_buffer<real_t>(n_nodes);
+        impl.fext = create_host_buffer<real_t>(3 * n_nodes);
+        impl.u    = create_host_buffer<real_t>(3 * n_nodes);
 
-        const idx_t* const* const in   = mesh->elements(0)->data();
-        idx_t** const             ev   = impl.elements->data();
+        const idx_t* const* const ev   = impl.elements->data();
         const real_t* const       X    = impl.X->data();
-        real_t* const             vol  = impl.volume->data();
         real_t* const             Dinv = impl.Dinv->data();
         real_t* const             mass = impl.mass->data();
         real_t* const             fext = impl.fext->data();
 
         for (ptrdiff_t e = 0; e < n_elements; ++e) {
-            idx_t c[4] = {in[0][e], in[1][e], in[2][e], in[3][e]};
-
-            real_t     Dm[9];
-            const auto edge_matrix = [&]() {
-                for (int k = 0; k < 3; ++k) {
-                    for (int d = 0; d < 3; ++d) {
-                        Dm[d * 3 + k] = X[3 * c[k + 1] + d] - X[3 * c[0] + d];
-                    }
+            real_t Dm[9];
+            for (int k = 0; k < 3; ++k) {
+                for (int d = 0; d < 3; ++d) {
+                    Dm[d * 3 + k] = X[3 * ev[k + 1][e] + d] - X[3 * ev[0][e] + d];
                 }
-            };
-
-            edge_matrix();
-            if (al_det3(Dm) < 0) {
-                const idx_t tmp = c[0];
-                c[0]            = c[1];
-                c[1]            = tmp;
-                edge_matrix();
             }
 
-            for (int k = 0; k < 4; ++k) ev[k][e] = c[k];
-            vol[e] = std::abs(al_det3(Dm)) / 6;
+            const real_t det = al_det3(Dm);
+            if (!(det > 0)) SFEM_ERROR("ALBody: element %ld is not positively oriented\n", (long)e);
             al_inv3(Dm, &Dinv[9 * e]);
 
-            for (int k = 0; k < 4; ++k) mass[c[k]] += density * vol[e] / 4;
+            for (int k = 0; k < 4; ++k) mass[ev[k][e]] += density * det / 24;
         }
 
         for (ptrdiff_t i = 0; i < n_nodes; ++i) {
             fext[3 * i + 2] = -mass[i] * gravity;
+        }
+
+        // The generated material and its elastic part
+        const real_t      mu     = youngs_modulus / (2 * (1 + poisson_ratio));
+        const real_t      lambda = youngs_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
+        auto              space  = FunctionSpace::create(mesh, 3);
+        const std::string block  = mesh->block(0)->name();
+
+        impl.material = OpFactory::create(space, "GeneratedNeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
+        impl.elastic  = OpFactory::create(space, "GeneratedNeoHookeanOgden", EXECUTION_SPACE_HOST);
+        if (!impl.material || !impl.elastic) SFEM_ERROR("ALBody: the generated materials are not available\n");
+
+        for (auto& op : {impl.material, impl.elastic}) {
+            op->set_value_in_block(block, "mu", mu);
+            op->set_value_in_block(block, "lmbda", lambda);
+        }
+        impl.material->set_value_in_block(block, "eta_s", eta_shear);
+        impl.material->set_value_in_block(block, "eta_b", eta_bulk);
+
+        auto fields = std::dynamic_pointer_cast<PointFields>(impl.material);
+        if (!fields || fields->point_field("kv_rate_offset", block, impl.rate_offset) != SFEM_SUCCESS ||
+            impl.rate_offset.n_components != 6 || impl.rate_offset.n_elements != n_elements) {
+            SFEM_ERROR("ALBody: the material has no integration-point field kv_rate_offset\n");
         }
 
         return ret;
@@ -165,116 +173,97 @@ namespace sfem {
     const SharedBuffer<real_t>& ALBody::lumped_mass() const { return impl_->mass; }
     const SharedBuffer<real_t>& ALBody::external_force() const { return impl_->fext; }
 
-    real_t ALBody::value(const real_t* const SFEM_RESTRICT x, const real_t* const SFEM_RESTRICT xn, const real_t dt) const {
-        SFEM_TRACE_SCOPE("ALBody::value");
+    void ALBody::begin_step(const TimeScheme& scheme) {
+        SFEM_TRACE_SCOPE("ALBody::begin_step");
 
-        const auto&         impl = *impl_;
-        const real_t* const vol  = impl.volume->data();
+        auto&     impl  = *impl_;
+        const int terms = scheme.multistep_terms();
+        if (terms < 1) SFEM_ERROR("ALBody: the time scheme's history is not a multistep combination\n");
 
-        real_t total    = 0;
-        int    inverted = 0;
-#pragma omp parallel for reduction(+ : total) reduction(| : inverted)
-        for (ptrdiff_t e = 0; e < impl.n_elements; ++e) {
-            real_t F[9], Fn[9];
-            impl.deformation_gradient(x, e, F);
-            impl.deformation_gradient(xn, e, Fn);
-            const real_t w = al_nhkv_energy(impl.mu, impl.lambda, impl.eta_s, impl.eta_b, F, Fn, dt);
-            if (std::isfinite(w)) {
-                total += vol[e] * w;
-            } else {
-                inverted |= 1;
-            }
-        }
+        impl.material->set_value_in_block(impl.mesh->block(0)->name(), "kv_shift", scheme.shift());
 
-        return inverted ? INFINITY : total;
-    }
-
-    int ALBody::gradient(const real_t* const SFEM_RESTRICT x,
-                         const real_t* const SFEM_RESTRICT xn,
-                         const real_t                      dt,
-                         real_t* const SFEM_RESTRICT       out) const {
-        SFEM_TRACE_SCOPE("ALBody::gradient");
-
-        const auto&               impl = *impl_;
-        const idx_t* const* const ev   = impl.elements->data();
-        const real_t* const       vol  = impl.volume->data();
-        const real_t* const       Dinv = impl.Dinv->data();
-
+        // H = sum_k c_k C(x_k) per element, into the material's field at each of its points (F is constant on a
+        // tet), as a symmetric tensor: xx, yy, zz, xy, xz, yz
+        static const int    sym[6][2] = {{0, 0}, {1, 1}, {2, 2}, {0, 1}, {0, 2}, {1, 2}};
+        const PointFields::View H     = impl.rate_offset;
 #pragma omp parallel for
         for (ptrdiff_t e = 0; e < impl.n_elements; ++e) {
-            real_t F[9], Fn[9], P[9], gN[4][3];
-            impl.deformation_gradient(x, e, F);
-            impl.deformation_gradient(xn, e, Fn);
-            al_nhkv_piola(impl.mu, impl.lambda, impl.eta_s, impl.eta_b, F, Fn, dt, P);
-            al_tet4_gradients(&Dinv[9 * e], gN);
-
-            for (int a = 0; a < 4; ++a) {
-                const idx_t node = ev[a][e];
+            real_t h[9] = {0};
+            for (int k = 0; k < terms; ++k) {
+                real_t F[9];
+                impl.deformation_gradient(scheme.multistep_state(k), e, F);
+                const real_t c = scheme.multistep_coefficient(k);
                 for (int i = 0; i < 3; ++i) {
-                    real_t s = 0;
-                    for (int j = 0; j < 3; ++j) s += P[i * 3 + j] * gN[a][j];
-#pragma omp atomic update
-                    out[3 * node + i] += vol[e] * s;
-                }
-            }
-        }
-
-        return SFEM_SUCCESS;
-    }
-
-    int ALBody::element_tangents(const real_t* const SFEM_RESTRICT x,
-                                 const real_t* const SFEM_RESTRICT xn,
-                                 const real_t                      dt,
-                                 real_t* const SFEM_RESTRICT       Ke,
-                                 real_t* const SFEM_RESTRICT       Kp) const {
-        SFEM_TRACE_SCOPE("ALBody::element_tangents");
-
-        const auto&         impl = *impl_;
-        const real_t* const vol  = impl.volume->data();
-        const real_t* const Dinv = impl.Dinv->data();
-
-#pragma omp parallel for
-        for (ptrdiff_t e = 0; e < impl.n_elements; ++e) {
-            real_t F[9], Fn[9], A[81], gN[4][3];
-            impl.deformation_gradient(x, e, F);
-            impl.deformation_gradient(xn, e, Fn);
-            al_nhkv_dpdf(impl.mu, impl.lambda, impl.eta_s, impl.eta_b, F, Fn, dt, A);
-            al_tet4_gradients(&Dinv[9 * e], gN);
-
-            // K[(a i), (b k)] = V_e sum_{J, L} gN[a][J] A[(i J), (k L)] gN[b][L]
-            const auto element_matrix = [&](const real_t* const SFEM_RESTRICT AA, real_t* const SFEM_RESTRICT K) {
-                for (int a = 0; a < 4; ++a) {
-                    for (int i = 0; i < 3; ++i) {
-                        for (int b = 0; b < 4; ++b) {
-                            for (int k = 0; k < 3; ++k) {
-                                real_t s = 0;
-                                for (int J = 0; J < 3; ++J) {
-                                    real_t t = 0;
-                                    for (int L = 0; L < 3; ++L) t += AA[(i * 3 + J) * 9 + k * 3 + L] * gN[b][L];
-                                    s += gN[a][J] * t;
-                                }
-                                K[(3 * a + i) * 12 + 3 * b + k] = vol[e] * s;
-                            }
-                        }
+                    for (int j = 0; j < 3; ++j) {
+                        real_t a = 0;
+                        for (int l = 0; l < 3; ++l) a += F[l * 3 + i] * F[l * 3 + j];
+                        h[i * 3 + j] += c * a;
                     }
                 }
-            };
-
-            if (Ke) element_matrix(A, &Ke[144 * e]);
-            if (Kp) {
-                if (impl.projection == CLAMP) {
-                    al_project_clamp_9(A);
-                } else {
-                    project_abs_symmetric<real_t, 9>(A);
-                }
-                element_matrix(A, &Kp[144 * e]);
+            }
+            for (int c = 0; c < 6; ++c) {
+                for (int q = 0; q < H.n_qp; ++q) H.data[(c * H.n_qp + q) * H.n_elements + e] = h[3 * sym[c][0] + sym[c][1]];
             }
         }
 
-        return SFEM_SUCCESS;
+        impl.open = true;
     }
 
-    void ALBody::set_projection(const Projection projection) { impl_->projection = projection; }
+    real_t ALBody::value(const real_t* const SFEM_RESTRICT x) const {
+        SFEM_TRACE_SCOPE("ALBody::value");
+        impl_->check_step();
+        return impl_->value(*impl_->material, x);
+    }
+
+    int ALBody::gradient(const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT out) const {
+        SFEM_TRACE_SCOPE("ALBody::gradient");
+        impl_->check_step();
+        return impl_->material->gradient(impl_->displacement(x), out);
+    }
+
+    int ALBody::hessian_bsr(const real_t* const SFEM_RESTRICT  x,
+                            const bool                         projected,
+                            const count_t* const SFEM_RESTRICT rowptr,
+                            const idx_t* const SFEM_RESTRICT   colidx,
+                            real_t* const SFEM_RESTRICT        values) const {
+        SFEM_TRACE_SCOPE("ALBody::hessian_bsr");
+        impl_->check_step();
+        auto& op = *impl_->material;
+        op.set_tangent_projection(projected);
+        const int err = op.hessian_bsr(impl_->displacement(x), rowptr, colidx, values);
+        op.set_tangent_projection(false);
+        return err;
+    }
+
+    int ALBody::hessian_bsr(const real_t* const SFEM_RESTRICT  x,
+                            const bool                         projected,
+                            const count_t* const SFEM_RESTRICT rowptr,
+                            const idx_t* const SFEM_RESTRICT   colidx,
+                            float* const SFEM_RESTRICT         values) const {
+        SFEM_TRACE_SCOPE("ALBody::hessian_bsr");
+        impl_->check_step();
+        auto& op = *impl_->material;
+        op.set_tangent_projection(projected);
+        const int err = op.hessian_bsr_typed(impl_->displacement(x), rowptr, colidx, smesh::SMESH_FLOAT32, values);
+        op.set_tangent_projection(false);
+        return err;
+    }
+
+    int ALBody::hessian_block_diag(const real_t* const SFEM_RESTRICT x, const bool projected, real_t* const SFEM_RESTRICT D) const {
+        SFEM_TRACE_SCOPE("ALBody::hessian_block_diag");
+        impl_->check_step();
+        auto& op = *impl_->material;
+        op.set_tangent_projection(projected);
+        const int err = op.hessian_block_diag_sym(impl_->displacement(x), D);
+        op.set_tangent_projection(false);
+        return err;
+    }
+
+    real_t ALBody::elastic_value(const real_t* const SFEM_RESTRICT x) const { return impl_->value(*impl_->elastic, x); }
+
+    int ALBody::elastic_gradient(const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT out) const {
+        return impl_->elastic->gradient(impl_->displacement(x), out);
+    }
 
     real_t ALBody::min_jacobian(const real_t* const SFEM_RESTRICT x) const {
         const auto& impl = *impl_;

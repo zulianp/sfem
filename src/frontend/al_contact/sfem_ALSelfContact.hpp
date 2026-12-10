@@ -10,6 +10,8 @@
 
 namespace sfem {
 
+    class TimeScheme;
+
     /// Parameters of ALSelfContact (defaults as prototype2/proto9.Problem9)
     struct ALSelfContactParameters {
         real_t delta{1e-3};           ///< Contact offset (absolute length)
@@ -25,6 +27,18 @@ namespace sfem {
         int    max_newton{30};        ///< Newton iterations per subproblem
         real_t mu_slow{0.5};          ///< Double mu when the multiplier change shrinks by less than this factor
         real_t mu_grow{32};           ///< ... up to mu_grow times its initial value
+        int    mu_stall{5};           ///< A cycling outer map (damping on its floor this many iterations in a row)
+                                      ///< scales mu by mu_stall_factor (0: off) ...
+        real_t mu_stall_factor{2};    ///< ... > 1: stiffer, past mu_grow, up to mu_stall_max times its initial value;
+                                      ///< < 1: softer, down to mu_balance_min times it, no more slow-progress doubling
+        real_t mu_stall_max{1024};
+        real_t pair_growth{0};        ///< Give a step up (not converged) once its pairs exceed pair_growth times
+                                      ///< max(pairs at its start, 1e4) (0: off)
+        real_t mu_balance{0};         ///< Residual balancing of mu, factor eta (0: off; in place of the mu_slow rule):
+                                      ///< double mu when the multiplier change / mu exceeds eta times the move of the
+                                      ///< subproblem's solution, halve it in the opposite case ...
+        real_t mu_balance_min{0.0625};  ///< ... within [mu_balance_min, mu_grow] times its initial value (also the
+                                        ///< lower bound of a softening mu_stall_factor)
         real_t tol_len_rel{1e-2};     ///< Caught-up path and complementarity: tol_len_rel delta
         bool   exact_first{true};     ///< Exact elastic tangent first, projected on failure (else projected only)
         real_t tol{-1};               ///< Gradient tolerance; < 0: 1e-6 max(1, |f_ext|)
@@ -40,7 +54,15 @@ namespace sfem {
         real_t linear_rtol{1e-6};     ///< PCG: relative residual tolerance
         real_t linear_atol{1e-10};    ///< PCG: absolute residual tolerance
         int    linear_bsr{1};         ///< PCG: the matrix as 3 x 3 BSR (1) or scalar CRS (0); CHOLMOD always CRS
+        int    linear_f32{0};         ///< PCG on BSR: the matrix held and applied in single precision (1), the material's
+                                      ///< tangent assembled so by the generated operator; vectors and preconditioner in double
+        int    linear_qbsr{0};        ///< PCG on BSR: the matrix as sfem's quantized BSR (inexact::create_bsr_store, SELL-16,
+                                      ///< upper difference form) for the material's tangent alone: 16 (f16 codes), 8 (i8, a
+                                      ///< scale per block), 32 (f32); 0 off. Mass and fixed-row identity in its diagonal
+                                      ///< pass; the contact applied beside it in double. Takes precedence over f32
         int    linear_max_it{1000};   ///< PCG: iterations per solve
+        int    linear_fused{0};       ///< PCG on BSR or quantized BSR: the iteration's vector work fused (1): two passes and the
+                                      ///< product with p . Ap taken in it, instead of sfem's CG's six; the same recurrences
         int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration, 3: also the PCG residual
         bool   energy_diagnostics{false};  ///< Split the work of the normal multipliers over the step (ALStepInfo::work_*)
     };
@@ -51,8 +73,11 @@ namespace sfem {
         int       added{0};
         int       accelerated{0};  ///< Outer iterations with an Anderson step
         int       trust_hits{0};   ///< Full solves stopped at the trust region
+        int       mu_stalls{0};    ///< Doublings of mu on a cycling outer map (mu_stall)
+        int       mu_balanced{0};  ///< Changes of mu by residual balancing (mu_balance)
         long      linear_its{0};   ///< PCG iterations (0 with CHOLMOD)
         bool      converged{false};
+        bool      pair_blowup{false};  ///< Given up: the pairs outgrew pair_growth
         ptrdiff_t n_pairs{0};
         ptrdiff_t n_active{0};
         real_t    min_distance{0};
@@ -119,9 +144,17 @@ namespace sfem {
         void set_drive(const Drive& drive);
         void set_guess(const Guess& guess);
 
-        /// One step of length dt from (xn, vn) at time t0: x, v at t0 + dt (not converged if info.converged is false)
+        /// The time integration: a TimeScheme carrying an inertia (InertiaPotential, the step's alpha m (x -
+        /// u_hat)) whose history is a multistep combination of past solutions (TimeScheme::multistep_*, for the
+        /// strain rate of the dissipation): BDF2Scheme, of order 1 (backward Euler) or 2. Default: BDF2Scheme of
+        /// order 1, at rest in the reference configuration. The solver advances it.
+        void                        set_time_scheme(const std::shared_ptr<TimeScheme>& scheme);
+        std::shared_ptr<TimeScheme> time_scheme() const;
+
+        /// One step of length dt at time t0 from xn, the solution the time scheme carries (its last advance or
+        /// carried state): x at t0 + dt and the scheme's velocity there. A converged step (info.converged)
+        /// advances the scheme to x; otherwise it is left as it was, for a retry (e.g. with a shorter dt).
         ALStepInfo step(const real_t* const SFEM_RESTRICT xn,
-                        const real_t* const SFEM_RESTRICT vn,
                         const real_t                      dt,
                         const real_t                      t0,
                         real_t* const SFEM_RESTRICT       x,
@@ -142,6 +175,10 @@ namespace sfem {
         real_t gradient_tolerance() const;
         int    linear_solver() const;  ///< The solver in use: 0 CHOLMOD, 1 PCG
 
+        /// One file (version 3), written aside and renamed: the step, t, x, v, the pairs and their multipliers,
+        /// then the time scheme's state (TimeScheme::write_state into the stream). read_checkpoint also reads
+        /// version 2, without the scheme's state, and then restarts the scheme from (x, v)
+        /// (TimeScheme::set_carried_state: a multistep method restarts as on its first step).
         int write_checkpoint(const char* const                 path,
                              const int                         step,
                              const real_t                      t,

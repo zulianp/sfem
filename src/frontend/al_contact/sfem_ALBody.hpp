@@ -8,19 +8,25 @@
 
 namespace sfem {
 
-    /// Tet4 body of the augmented-Lagrangian self-contact solver (ALSelfContact): compressible neo-Hookean
-    /// elasticity with a variational Kelvin-Voigt dissipation potential (sfem_al_kernels.hpp), lumped mass
-    /// and gravity along -z. States are positions, AoS (3 per node).
+    class TimeScheme;
+
+    /// Tet4 body of the augmented-Lagrangian self-contact solver (ALSelfContact): lumped mass, gravity along
+    /// -z, and its material, compressible neo-Hookean elasticity with a variational Kelvin-Voigt dissipation
+    /// potential. States are positions, AoS (3 per node).
     ///
-    /// The tangents come from one dP/dF per element: the exact K_e = V_e G_e^T A G_e and the projected
-    /// K_e^+ = V_e G_e^T |A| G_e, |A| = Q |Lambda| Q^T (project_abs_symmetric, sfem_TangentProjection.hpp).
+    /// The material is the generated operator `GeneratedNeoHookeanKelvinVoigt` (codegen material
+    /// `neohookean_kelvin_voigt`), evaluated at the displacement x - X: per step the energy
+    /// psi(F) + phi(Ed) / s with Ed = (s C + H) / 2, where s is the time scheme's shift and
+    /// H = sum_k c_k C(x_k) its history applied to C (TimeScheme::multistep_*), set by begin_step into the
+    /// operator's integration-point field. Its tangents are assembled by the operator, exact or projected to
+    /// positive semidefinite per quadrature point (Op::set_tangent_projection). The elastic part alone, for
+    /// the energy balance, is `GeneratedNeoHookeanOgden` (codegen material `neohookean_ogden`).
     class ALBody {
     public:
         ALBody();
         ~ALBody();
 
-        /// Elements with a negative reference volume are reoriented (first two nodes swapped) in an internal
-        /// copy of the connectivity; the mesh is not modified.
+        /// The reference elements must be positively oriented.
         static std::shared_ptr<ALBody> create(const std::shared_ptr<Mesh>& mesh,
                                               const real_t                 youngs_modulus,
                                               const real_t                 poisson_ratio,
@@ -33,7 +39,7 @@ namespace sfem {
         ptrdiff_t             n_nodes() const;
         ptrdiff_t             n_elements() const;
 
-        /// Oriented connectivity (4 x n_elements)
+        /// Connectivity (4 x n_elements)
         const SharedBuffer<idx_t*>& elements() const;
         /// Reference positions (AoS, 3 x n_nodes)
         const SharedBuffer<real_t>& reference_positions() const;
@@ -41,29 +47,41 @@ namespace sfem {
         /// Gravity load (AoS, 3 x n_nodes)
         const SharedBuffer<real_t>& external_force() const;
 
-        /// Elastic energy plus dt times the dissipation potential over the step from xn; +inf if a tet inverts.
-        real_t value(const real_t* const SFEM_RESTRICT x, const real_t* const SFEM_RESTRICT xn, const real_t dt) const;
+        /// Open a step of the scheme (after its begin_step): its shift, and its history applied to C per
+        /// element. The scheme's history must be a multistep combination of past solutions (BDF, backward Euler).
+        void begin_step(const TimeScheme& scheme);
+
+        /// Elastic energy plus the dissipation potential phi(Ed) / s of the step opened by begin_step; +inf if
+        /// a tet inverts.
+        real_t value(const real_t* const SFEM_RESTRICT x) const;
 
         /// out += internal force (gradient of value with respect to x)
-        int gradient(const real_t* const SFEM_RESTRICT x,
-                     const real_t* const SFEM_RESTRICT xn,
-                     const real_t                      dt,
-                     real_t* const SFEM_RESTRICT       out) const;
+        int gradient(const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT out) const;
 
-        /// Element tangents, 144 per element (row-major, rows 3 a + i): exact into Ke, projected into Kp
-        /// (either may be null).
-        int element_tangents(const real_t* const SFEM_RESTRICT x,
-                             const real_t* const SFEM_RESTRICT xn,
-                             const real_t                      dt,
-                             real_t* const SFEM_RESTRICT       Ke,
-                             real_t* const SFEM_RESTRICT       Kp) const;
+        /// values += the tangent at x, exact or projected, as 3 x 3 blocks on a node graph (rowptr, colidx): any
+        /// sorted pattern containing the mesh's.
+        int hessian_bsr(const real_t* const SFEM_RESTRICT  x,
+                        const bool                         projected,
+                        const count_t* const SFEM_RESTRICT rowptr,
+                        const idx_t* const SFEM_RESTRICT   colidx,
+                        real_t* const SFEM_RESTRICT        values) const;
+        /// The same in single precision, assembled so by the generated operator (Op::hessian_bsr_typed)
+        int hessian_bsr(const real_t* const SFEM_RESTRICT  x,
+                        const bool                         projected,
+                        const count_t* const SFEM_RESTRICT rowptr,
+                        const idx_t* const SFEM_RESTRICT   colidx,
+                        float* const SFEM_RESTRICT         values) const;
+
+        /// D += the diagonal 3 x 3 blocks of the tangent at x, exact or projected, 6 per node (00, 01, 02, 11,
+        /// 12, 22)
+        int hessian_block_diag(const real_t* const SFEM_RESTRICT x, const bool projected, real_t* const SFEM_RESTRICT D) const;
+
+        /// The elastic energy alone (no dissipation, no open step needed); +inf if a tet inverts.
+        real_t elastic_value(const real_t* const SFEM_RESTRICT x) const;
+        /// out += the elastic internal force alone
+        int    elastic_gradient(const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT out) const;
 
         /// Smallest det F over the elements
-        /// Projection of dP/dF in element_tangents' Kp: ABS (|A| = Q |L| Q^T, default) or CLAMP (negative
-        /// eigenvalues set to 0)
-        enum Projection : int { ABS = 0, CLAMP = 1 };
-        void set_projection(const Projection projection);
-
         real_t min_jacobian(const real_t* const SFEM_RESTRICT x) const;
 
         /// Elements with det F <= 0
