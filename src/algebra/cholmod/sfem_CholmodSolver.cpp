@@ -85,12 +85,23 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    real_t* CholmodSolver::values() { return impl_->A ? (real_t*)impl_->A->x : nullptr; }
+
     bool CholmodSolver::factorise_cholesky(const real_t* const SFEM_RESTRICT values) {
+        impl_->set_values(values);
+        return factorise_cholesky();
+    }
+
+    bool CholmodSolver::factorise_ldlt(const real_t* const SFEM_RESTRICT values) {
+        impl_->set_values(values);
+        return factorise_ldlt();
+    }
+
+    bool CholmodSolver::factorise_cholesky() {
         SFEM_TRACE_SCOPE("CholmodSolver::factorise_cholesky");
 
         auto& impl = *impl_;
-        impl.set_values(values);
-        impl.last = nullptr;
+        impl.last  = nullptr;
 
         const int ok = cholmod_factorize(impl.A, impl.LL, &impl.common);
         if (!ok || impl.common.status != CHOLMOD_OK || impl.LL->minor != (size_t)impl.n) return false;
@@ -99,12 +110,11 @@ namespace sfem {
         return true;
     }
 
-    bool CholmodSolver::factorise_ldlt(const real_t* const SFEM_RESTRICT values) {
+    bool CholmodSolver::factorise_ldlt() {
         SFEM_TRACE_SCOPE("CholmodSolver::factorise_ldlt");
 
         auto& impl = *impl_;
-        impl.set_values(values);
-        impl.last = nullptr;
+        impl.last  = nullptr;
 
         impl.common.supernodal                 = CHOLMOD_SIMPLICIAL;
         impl.common.final_ll                   = 0;

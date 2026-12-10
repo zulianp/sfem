@@ -1032,6 +1032,62 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+#ifdef SFEM_ENABLE_CHOLMOD
+// solver.linear.type cholmod: the twisted bar of test_rotation_constraint, each step carrying the
+// face's increment (the eliminated columns of the constrained dofs), solved by the factorisation and
+// by CG to 1e-12: the same Newton iterations and solution. Formats it does not take are refused.
+int test_cholmod_matches_cg() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [4, 2, 2], min: [0, 0, 0], max: [2, 1, 1]}
+  sidesets:
+    - {name: left, plane: {axis: x, at: min}}
+    - {name: right, plane: {axis: x, at: max}}
+material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
+constraints:
+  - type: rotation
+    sideset: right
+    axis: x
+    center: [0, 0.5, 0.5]
+    angle: 0.3
+    profile: {type: linear_ramp, start_time: 0, end_time: 2, start_value: 0, end_value: 1}
+regime: quasi_static
+time: {dt: 1, steps: 2}
+solver: {newton: {verbose: false, rtol: 1e-11}}
+)";
+    std::vector<real_t>              u[2];
+    std::vector<double>              newton[2];
+    const std::vector<std::string>   linear[2] = {{"solver.linear={rtol: 1e-12, max_it: 10000}"}, {"solver.linear={type: cholmod}"}};
+    for (int c = 0; c < 2; ++c) {
+        const std::string csv = std::string("test_cholmod_matches_cg_") + (c ? "cholmod" : "cg") + ".csv";
+        auto overrides = linear[c];
+        overrides.push_back("output.history_csv=" + csv);
+        auto pg = assemble(yaml, overrides);
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto x = pg->solution();
+        u[c].assign(x->data(), x->data() + x->size());
+        for (auto &row : sfem::test::read_history(csv)) newton[c].push_back(row["newton"]);
+        std::remove(csv.c_str());
+    }
+    real_t diff = 0, scale = 0;
+    for (size_t i = 0; i < u[0].size(); ++i) {
+        diff  = std::max(diff, std::abs(u[1][i] - u[0][i]));
+        scale = std::max(scale, std::abs(u[0][i]));
+    }
+    printf("  cholmod against cg: max |du| %.3e of max |u| %.3e, newton %g %g\n", diff, scale, newton[1][0], newton[1][1]);
+    SFEM_TEST_ASSERT(newton[0] == newton[1]);
+    SFEM_TEST_ASSERT(diff <= 1e-9 * scale);
+
+    // BSR stored in real_t on the host only.
+    SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, format: MF}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, storage_bytes: 4}"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+#endif
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
@@ -1058,6 +1114,9 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_history_snapshots);
     SFEM_RUN_TEST(test_boundary_increment_is_carried);
     SFEM_RUN_TEST(test_large_increment_in_fractions);
+#ifdef SFEM_ENABLE_CHOLMOD
+    SFEM_RUN_TEST(test_cholmod_matches_cg);
+#endif
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }
