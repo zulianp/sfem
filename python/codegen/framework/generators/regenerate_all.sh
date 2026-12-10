@@ -103,6 +103,7 @@ generate_materials() {
     run_generator codegen.framework.generators.linear_elasticity "$@"
     run_generator codegen.framework.generators.laplace "$@"
     run_generator codegen.framework.generators.neohookean_ogden "$@"
+    run_generator codegen.framework.generators.neohookean_kelvin_voigt "$@"
     run_generator codegen.framework.generators.mooney_rivlin_kelvin_voigt "$@"
     run_generator codegen.framework.generators.linear_kelvin_voigt "$@"
     run_generator codegen.framework.generators.vector_mass "$@"

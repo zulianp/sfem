@@ -103,11 +103,16 @@ namespace sfem {
 
             /// The quantized product, each row's correction and diagonal added by the thread that
             /// completed it.
-            void team_apply(const Team &team, const real_t *const x, real_t *const y) const override {
+            void team_apply(const Team &team, const real_t *const x, real_t *const y) const override { team_apply(team, x, y, false, nullptr); }
+
+            /// The same, y overwritten with `overwrite`, and with `dot` the thread's share of x . y taken where
+            /// it completes its rows.
+            void team_apply(const Team &team, const real_t *const x, real_t *const y, const bool overwrite, real_t *const dot) const override {
                 const idx_t *const  rows = rows_.data();
                 const ptrdiff_t     n    = (ptrdiff_t)rows_.size();
                 const real_t *const d    = diagonal_;
-                quant_.template team_apply<float, true>(team, x, y, [=](const ptrdiff_t b, const ptrdiff_t e) {
+                real_t              acc  = 0;
+                const auto          done = [&](const ptrdiff_t b, const ptrdiff_t e) {
                     if (d)
                         for (ptrdiff_t k = b * 3; k < e * 3; ++k) y[k] += d[k] * x[k];
                     // The corrected rows are in row order.
@@ -119,7 +124,15 @@ namespace sfem {
                         const real_t *const xi = &x[i * 3];
                         for (int a = 0; a < 3; ++a) y[i * 3 + a] += R[a * 3 + 0] * xi[0] + R[a * 3 + 1] * xi[1] + R[a * 3 + 2] * xi[2];
                     }
-                });
+                    if (dot)
+                        for (ptrdiff_t k = b * 3; k < e * 3; ++k) acc += x[k] * y[k];
+                };
+                if (overwrite) {
+                    quant_.template team_apply<float, false>(team, x, y, done);
+                } else {
+                    quant_.template team_apply<float, true>(team, x, y, done);
+                }
+                if (dot) *dot += acc;
             }
 
             /// What the store holds: its structure and records, the corrections and the window graph's row

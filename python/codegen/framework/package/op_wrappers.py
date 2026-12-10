@@ -30,7 +30,11 @@ from codegen.framework.emitters.kernel_prologue import (
 )
 from codegen.framework.forms.equations import quadrature_output_dependencies, total_residual_collection
 from codegen.framework.symbolic.fields import is_time_rate_shift
-from codegen.framework.symbolic.relaxation import is_relaxation_gamma, relaxation_group_of_gamma
+from codegen.framework.symbolic.relaxation import (
+    is_relaxation_gamma,
+    is_relaxation_history,
+    relaxation_group_of_gamma,
+)
 from codegen.framework.plans.quadrature_fields import quadrature_read_streams
 from codegen.framework.plans.form_transformations import (
     symmetric_metric_component_count,
@@ -823,7 +827,8 @@ def _tangent_is_constant(form_collections):
 
 def _header(material, residual, publishes_value_steps=None, node_wise=False,
             holds_time_scheme=None, relaxes=False, state_independent=False, linear=False,
-            publishes_inexact=False, team=False, projects_tangent=False, caches_geometry=False):
+            publishes_inexact=False, team=False, projects_tangent=False, caches_geometry=False,
+            point_fields=False):
     """The Op's declared interface.
 
     ``publishes_value_steps`` says whether this Op offers the Newton
@@ -904,9 +909,9 @@ def _header(material, residual, publishes_value_steps=None, node_wise=False,
 
 #include "sfem_Op.hpp"
 #include "sfem_NeumannConditions.hpp"
-%(time_scheme_include)s%(relaxation_include)s
+%(time_scheme_include)s%(relaxation_include)s%(point_fields_include)s
 namespace sfem {
-  class %(op)s final : public Op%(time_scheme_base)s%(relaxation_base)s {
+  class %(op)s final : public Op%(time_scheme_base)s%(relaxation_base)s%(point_fields_base)s {
   public:
     static std::unique_ptr<Op> create(const std::shared_ptr<FunctionSpace> &space);
 
@@ -938,7 +943,7 @@ namespace sfem {
     int apply(const real_t *const x,
                   const real_t *const h,
                   real_t *const out) override;%(team_methods)s
-    int value(const real_t *x, real_t *const out) override;%(value_steps)s%(inexact_methods)s%(tangent_projection_methods)s%(relaxation_declarations)s
+    int value(const real_t *x, real_t *const out) override;%(value_steps)s%(inexact_methods)s%(tangent_projection_methods)s%(relaxation_declarations)s%(point_fields_declarations)s
     int hessian_crs(const real_t *const x,
             const count_t *const rowptr,
             const idx_t *const colidx,
@@ -988,6 +993,9 @@ namespace sfem {
         "relaxation_include": _HEADER_RELAXATION_INCLUDE[bool(relaxes)],
         "relaxation_base": _HEADER_RELAXATION_BASE[bool(relaxes)],
         "relaxation_declarations": _HEADER_RELAXATION_DECLARATIONS[bool(relaxes)],
+        "point_fields_include": _HEADER_POINT_FIELDS_INCLUDE[bool(point_fields)],
+        "point_fields_base": _HEADER_POINT_FIELDS_BASE[bool(point_fields)],
+        "point_fields_declarations": _HEADER_POINT_FIELDS_DECLARATIONS[bool(point_fields)],
     }
 
 
@@ -1172,9 +1180,7 @@ def _inexact_definitions(
             "      input.quadrature_stride = domain.block->n_elements();\n"
             % (
                 len(fields),
-                ", ".join(
-                    'impl_->relaxation->history(domain.block->name(), "%s")' % name for name, _c in fields
-                ),
+                ", ".join(_quadrature_stream_source(name) for name, _c in fields),
             )
         )
 
@@ -2408,6 +2414,11 @@ namespace sfem {
         form_collections,
         n_field_components_by_dim,
     )
+    point_fields = _point_fields_by_dim(form_collections, relaxation)
+    relaxation_fragments = _merge_fragments(
+        relaxation_fragments,
+        _point_field_fragments(material, elements, point_fields, quadrature_points),
+    )
     # The product is published for a team when its kernels have `_team` twins: the same
     # dispatch, the twins called (`_team_product`).
     apply_dispatch_bodies = tuple(
@@ -2597,6 +2608,7 @@ namespace sfem {
             ("values",),
             indent="      ",
             n_field_components_by_dim=n_field_components_by_dim,
+            projected=bool(projected_elements),
         ),
         "hessian_block_diag_sym_current_parameter": _hyperelastic_hessian_current_parameter(
             {dim: deps[2] for dim, deps in dependencies_by_dim.items()},
@@ -2651,6 +2663,7 @@ namespace sfem {
             False,
             holds_time_scheme=True,
             relaxes=bool(relaxation),
+            point_fields=bool(point_fields),
             linear=_tangent_is_constant(form_collections),
             publishes_inexact=bool(_inexact_units(kernel_sources)),
             team=team,
@@ -6840,6 +6853,18 @@ _HEADER_RELAXATION_DECLARATIONS = {
 }
 
 
+#: A material that reads an integration-point field no relaxation evolves -- the
+#: history of a rate written on C, say -- leaves it to the caller to set, so its
+#: operator is `PointFields` and holds the field per block.
+_HEADER_POINT_FIELDS_INCLUDE = {False: "", True: '#include "sfem_PointFields.hpp"\n'}
+_HEADER_POINT_FIELDS_BASE = {False: "", True: ", public PointFields"}
+_HEADER_POINT_FIELDS_DECLARATIONS = {
+    False: "",
+    True: """
+    int point_field(const std::string &name, const std::string &block, PointFields::View &out) override;""",
+}
+
+
 def _op_stream_member():
     """The stream this Op hands every kernel, where the target has one.
 
@@ -7283,6 +7308,145 @@ def _relaxation_fragments(
     }
 
 
+def _point_fields_by_dim(form_collections, relaxation):
+    """{dim: ((name, n_components), ...)}: the integration-point fields the caller sets.
+
+    Every field an energy's forms read that is not a relaxation group's history.
+    A field spelled like a history that no group declares is refused: the
+    wrapper would route it to a relaxation that does not hold it.
+    """
+    histories = {
+        declaration.history
+        for declarations in relaxation.values()
+        for declaration in declarations
+    }
+    ret = {}
+    for dim, collection in sorted(form_collections.items()):
+        extents = {}
+        for order in (_form_order_zero(), _form_order_one(), _form_order_two()):
+            dependencies = collection.form_metadata(order).dependencies
+            for stream in quadrature_read_streams(dependencies):
+                extents[stream.name] = max(extents.get(stream.name, 0), stream.n_components)
+        fields = []
+        for name in sorted(extents):
+            if is_relaxation_history(name):
+                if name not in histories:
+                    raise ValueError(
+                        "integration-point field '%s' is spelled like a relaxation "
+                        "history but no relaxation group declares it; rename it" % name
+                    )
+                continue
+            fields.append((name, extents[name]))
+        if fields:
+            ret[dim] = tuple(fields)
+    return ret
+
+
+def _merge_fragments(first, second):
+    """Two sets of template fragments, slot by slot, the first's text first."""
+    return {slot: first.get(slot, "") + second.get(slot, "") for slot in sorted(set(first) | set(second))}
+
+
+def _point_field_fragments(material, elements, point_fields, quadrature_points):
+    """The C++ an operator with caller-set integration-point fields adds.
+
+    Keyed by the relaxation's template slots, so the template is unchanged:
+    the storage beside the relaxation's, allocated where the relaxation's is,
+    and the `PointFields` accessor beside its methods.
+    """
+    if not point_fields:
+        return {}
+    op = _op_class_name(material)
+    declaration_cases = "".join(
+        "        case %d:\n          return {%s};\n"
+        % (dim, ", ".join('{"%s", %d}' % (name, n_components) for name, n_components in fields))
+        for dim, fields in sorted(point_fields.items())
+    )
+    point_cases = "".join(
+        "        case smesh::%s:\n          return %d;\n" % (element, n_qp)
+        for element, n_qp in _relaxation_point_counts(elements, quadrature_points)
+    )
+    helpers = """
+    //! The integration-point fields the caller sets, per spatial dimension:
+    //! (name, components).
+    std::vector<std::pair<std::string, int>> point_field_declarations(const int dim) {
+      switch (dim) {
+%(declaration_cases)s        default:
+          break;
+      }
+      return {};
+    }
+
+    //! The points of the rule an element's kernels integrate with, where the
+    //! caller-set fields live.
+    int point_field_points(const smesh::ElemType element_type) {
+      switch (element_type) {
+%(point_cases)s        default:
+          break;
+      }
+      SFEM_ERROR("%(op)s has no integration-point fields for this element type\\n");
+      return 0;
+    }
+""" % {"declaration_cases": declaration_cases, "point_cases": point_cases, "op": op}
+    field = """    struct PointField {
+      SharedBuffer<real_t> data;
+      int n_components{0};
+      int n_qp{0};
+      ptrdiff_t n_elements{0};
+    };
+    //! The caller-set integration-point fields, by block and then by name.
+    std::map<std::string, std::map<std::string, PointField>> point_fields;
+    const real_t *point_field_data(const std::string &block, const std::string &name) const {
+      return point_fields.at(block).at(name).data->data();
+    }
+"""
+    setup = """    impl_->point_fields.clear();
+    for (auto &entry : impl_->domains->domains()) {
+      const int n_qp = point_field_points(entry.second.element_type);
+      const ptrdiff_t n_elements = entry.second.block->n_elements();
+      auto &fields = impl_->point_fields[entry.second.block->name()];
+      for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {
+        auto &f = fields[declaration.first];
+        f.n_components = declaration.second;
+        f.n_qp = n_qp;
+        f.n_elements = n_elements;
+        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(declaration.second) * n_qp * n_elements,
+                                       %(execution_space)s);
+      }
+    }
+""" % {"execution_space": current_target().execution_space()}
+    methods = """
+  int %(op)s::point_field(const std::string &name, const std::string &block, PointFields::View &out) {
+    auto it = impl_->point_fields.end();
+    if (block.empty()) {
+      if (impl_->point_fields.size() != 1) {
+        SFEM_ERROR("%(op)s::point_field: name the block, the operator has %%d\\n",
+                   (int)impl_->point_fields.size());
+        return SFEM_FAILURE;
+      }
+      it = impl_->point_fields.begin();
+    } else {
+      it = impl_->point_fields.find(block);
+    }
+    if (it == impl_->point_fields.end()) return SFEM_FAILURE;
+    auto field = it->second.find(name);
+    if (field == it->second.end()) return SFEM_FAILURE;
+    out.data = field->second.data->data();
+    out.n_components = field->second.n_components;
+    out.n_qp = field->second.n_qp;
+    out.n_elements = field->second.n_elements;
+    return SFEM_SUCCESS;
+  }
+""" % {"op": op}
+    return {
+        "relaxation_include": "#include <map>\n",
+        "relaxation_helpers": helpers,
+        "relaxation_field": field,
+        "relaxation_setup": setup,
+        "relaxation_methods": methods,
+    }
+
+
 def _relaxation_point_counts(elements, quadrature_points):
     """(element, points) for every element whose kernels read history.
 
@@ -7395,14 +7559,24 @@ def _domain_parameter_value(parameter):
     return 'domain.parameters->require_real_value("%s")' % parameter
 
 
+def _quadrature_stream_source(name):
+    """Where the operator finds the integration-point field `name` for a domain.
+
+    A relaxation group's frozen history is the relaxation's; any other field is
+    one the caller sets (`PointFields`), held by the operator per block.
+    """
+    if is_relaxation_history(name):
+        return 'impl_->relaxation->history(domain.block->name(), "%s")' % name
+    return 'impl_->point_field_data(domain.block->name(), "%s")' % name
+
+
 def _domain_quadrature_stream_args(dependencies):
     """The integration-point fields a kernel reads, after its parameters.
 
-    In the order the kernels declare them (`plans.quadrature_fields`).  Every
-    field the generated operators read is a relaxation group's frozen history.
+    In the order the kernels declare them (`plans.quadrature_fields`).
     """
     return tuple(
-        'impl_->relaxation->history(domain.block->name(), "%s")' % stream.name
+        _quadrature_stream_source(stream.name)
         for stream in quadrature_read_streams(dependencies)
     )
 
@@ -9477,6 +9651,7 @@ def _is_replaced_tensor_product_source(path, kernel_sources):
 
 _RUNTIME_OPERATION_MARKERS = (
     ("jacobian_action", "_jacobian_action_"),
+    ("hessian_block_diag_sym_psd", "_hessian_block_diag_sym_psd_"),
     ("hessian_block_diag_sym", "_hessian_block_diag_sym_"),
     ("hessian_bsr_psd", "_hessian_bsr_psd_"),
     ("hessian_bsr", "_hessian_bsr_"),

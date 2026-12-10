@@ -49,7 +49,14 @@ namespace sfem {
                          real_t *const       acceleration) const override;
 
         void start(real_t *const x) const override;
+
+        /// z = -u_n / dt: one term.
+        int           multistep_terms() const override { return 1; }
+        real_t        multistep_coefficient(const int k) const override;
+        const real_t *multistep_state(const int k) const override;
         void carried_state(real_t *const velocity, real_t *const acceleration) const override;
+        /// u_n = u (the velocity is not carried).
+        int  set_carried_state(const real_t *const u, const real_t *const velocity, const real_t *const acceleration) override;
 
         /// The state carried between steps.  Writable, because the initial
         /// condition is the caller's to set.
