@@ -37,19 +37,21 @@ mesh:
 material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
-obstacle:
+contact:
   backend: node_sdf
-  direction: z
-  shape: {type: plane, plane: 0.1}
-  curvature: false
+  obstacle:
+    direction: z
+    shape: {type: plane, plane: 0.1}
+  node_sdf:
+    curvature: false
 regime: steady
 solver: {newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search: {rule: damped, damping: 0.8}}}
 output: {probes: [{type: contact}]}
 )";
 
     const std::vector<std::string> RELEASE = {
-            "obstacle.curvature=true",
-            "obstacle.release={type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}",
+            "contact.node_sdf.curvature=true",
+            "contact.node_sdf.release={type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}",
             "regime=quasi_static",
             "time={dt: 0.25, t_end: 1, max_cutbacks: 4}",
             "solver.newton={verbose: false}"};
@@ -159,7 +161,7 @@ int test_release_matches_serial() {
     return SFEM_TEST_SUCCESS;
 }
 
-// obstacle.qp.capped_projects with tangent_projection: on_failure: the QP, capped at three
+// contact.node_sdf.qp.capped_projects with tangent_projection: on_failure: the QP, capped at three
 // iterations on the tangent itself, counts as negative curvature on every rank alike, and Newton
 // repeats the iteration on the projected tangent, as on one rank. The utopia scheme's box, in
 // GeneratedMooneyRivlinProny (whose tangent can be projected; its history needs a time step: one
@@ -172,7 +174,7 @@ int test_capped_qp_projects_matches_serial() {
                               "regime=quasi_static",
                               "time={dt: 1, t_end: 1}",
                               "solver.newton.tangent_projection=on_failure",
-                              "obstacle.qp={max_it: 3, capped_projects: true}"},
+                              "contact.node_sdf.qp={max_it: 3, capped_projects: true}"},
                              &relative,
                              its,
                              {},
@@ -360,7 +362,7 @@ int test_block_read_and_output_match_serial() {
         {
             auto overrides = base;
             overrides.push_back("output.path=" + out[1] + "_grid");
-            overrides.push_back("obstacle.sdf={file: " + out[0] + "/sdf}");
+            overrides.push_back("contact.obstacle.sdf={file: " + out[0] + "/sdf}");
             SFEM_TEST_ASSERT(assemble(world, overrides) != nullptr);
             world->barrier();
         }
@@ -453,8 +455,8 @@ namespace {
                     "regime=dynamic",
                     "dynamics={scheme: bdf2, density: 1, mass: lumped}",
                     "time={dt: 0.05, t_end: 0.25, max_cutbacks: 4}",
-                    "obstacle.shape={type: plane, plane: -0.02}",
-                    "obstacle.curvature=true",
+                    "contact.obstacle.shape={type: plane, plane: -0.02}",
+                    "contact.node_sdf.curvature=true",
                     // The corner: a disc of the bottom that some ranks hold none of.
                     "loads={neumann: [{type: sideset, format: name, name: bottom, component: 2, value: -1, "
                     "profile: {type: linear_ramp, start_time: 0, end_time: 0.1, start_value: 0, end_value: 1}}, "

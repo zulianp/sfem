@@ -6,7 +6,7 @@
 # micro-element basis: the obstacle is solved by SSMGC (shifted-penalty multigrid on the
 # semi-structured levels). `--set mesh.refine=2` (4,131 dofs) or 8 (212,355) changes it; on Grace at
 # 72 threads SSMGC takes 4.8 s, 21 s and 162 s to t = 0.2 at levels 2, 4 and 8, the nodal-SDF MPRGP
-# (`--set obstacle.backend=node_sdf`) 1.0 s, 1.9 s and 6.6 s, with the same Newton iterations per
+# (`--set contact.backend=node_sdf`) 1.0 s, 1.9 s and 6.6 s, with the same Newton iterations per
 # step (at most 3) and the same impulse to 1e-9. `--set execution_space=device` runs it on the GPU:
 # on one GH200, SSMGC 2.3 s, 14 s and 139 s, with the same Newton iterations and impulse.
 mesh:
@@ -16,11 +16,12 @@ mesh:
 material: {type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}
 loads:
   body_force: {density: 10, g: [0, 0, -9.81]}
-obstacle:
+contact:
   backend: ssmgc
   nodes: skin
-  direction: z
-  shape: {type: hemisphere, plane: 0}
+  obstacle:
+    direction: z
+    shape: {type: hemisphere, plane: 0}
 regime: dynamic
 dynamics: {scheme: newmark, density: 10}
 time: {dt: 0.01, t_end: 0.5}

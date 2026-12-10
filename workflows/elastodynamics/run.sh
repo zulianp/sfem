@@ -24,9 +24,9 @@ Defaults: output-dir workflows/elastodynamics/output
 
 Examples:
   run.sh out mesh.refine=8                             a finer level (8 x 4 x 4 macro elements of 8^3)
-  run.sh out obstacle.backend=node_sdf                 the nodal-SDF obstacle (MPRGP) instead
+  run.sh out contact.backend=node_sdf                 the nodal-SDF obstacle (MPRGP) instead
   run.sh out execution_space=device                    on the GPU
-  run.sh out obstacle.ssmgc.nlsmooth_steps=10          an SSMGC key over the playground's
+  run.sh out contact.ssmgc.solver.nlsmooth_steps=10          an SSMGC key over the playground's
 
 Useful environment:
   SFEM_BUILD_DIR        build directory, default: build64
