@@ -148,6 +148,7 @@ namespace sfem {
                 "output.checkpoint.keep",
                 "output.checkpoint.wall_limit",
                 "output.checkpoint.async",
+                "output.checkpoint.io",
                 "output.history_snapshots.times",
                 "output.history_snapshots.path",
                 "output.fields",

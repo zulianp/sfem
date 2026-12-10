@@ -3,13 +3,13 @@
 //   bench_checkpoint <dir> <MiB per rank> [sections (8)] [repetitions (3)]
 //
 // Per rank `MiB` of state in `sections` equal arrays (host memory). Times, best of the repetitions,
-// over all ranks (the slowest rank's), with the aggregate bandwidth:
-//   raw     one ParallelFile::write_at_all of each rank's bytes at its offset (collective MPI-IO), sync
-//   posix   ParallelFile::iwrite_at_all awaited at once (each rank's POSIX writes and fsync)
+// over all ranks (the slowest rank's), with the aggregate bandwidth, for each way of writing
+// (CheckpointOptions::io: mpiio, collective MPI-IO; posix, each rank with POSIX I/O):
+//   file    ParallelFile alone: each rank's arrays at its offset (write_at_all / write_at), sync
 //   sync    Checkpoint create, put, write, finish (async off): the run waits for all of it
-//   async   Checkpoint write with async on: what the run waits for (the copy and the request's
+//   async   Checkpoint write with async on: what the run waits for (the copy and the write's
 //           start), then finish after as long as the sync write took (a run's steps meanwhile)
-//   read    Checkpoint open and every section read back (hash checked)
+// and read: Checkpoint open and every section read back (hash checked).
 
 #include <algorithm>
 #include <chrono>
@@ -51,82 +51,81 @@ int main(int argc, char *argv[]) {
     comm->barrier();
 
     auto slowest = [&](const double t) { return comm->size() > 1 ? comm->max(t) : t; };
-    double raw = 1e30, posix = 1e30, sync = 1e30, async_wait = 1e30, async_total = 1e30, read = 1e30;
+    auto fail    = [&](const char *what) {
+        if (comm->rank() == 0) fprintf(stderr, "%s failed\n", what);
+        return SFEM_FAILURE;
+    };
+    struct Times {
+        double file{1e30}, sync{1e30}, async_wait{1e30}, async_total{1e30};
+    } times[2];
+    const char *io_names[2] = {"posix", "mpiio"};
+    double      read        = 1e30;
+
+    std::vector<smesh::FileSlice> slices;
+    for (auto &a : arrays) slices.push_back({a->data(), smesh::i64(n * sizeof(real_t))});
+    const smesh::i64        mine = smesh::i64(n * sizeof(real_t)) * sections;
+    std::vector<smesh::i64> all(size_t(comm->size()));
+    comm->allgather(&mine, all.data(), 1);
+    smesh::i64 offset = 0;
+    for (int k = 0; k < comm->rank(); ++k) offset += all[size_t(k)];
 
     for (int r = 0; r < reps; ++r) {
-        // raw
-        {
-            std::vector<smesh::FileSlice> slices;
-            for (auto &a : arrays) slices.push_back({a->data(), smesh::i64(n * sizeof(real_t))});
-            const smesh::i64          mine = smesh::i64(n * sizeof(real_t)) * sections;
-            std::vector<smesh::i64>   all(size_t(comm->size()));
-            comm->allgather(&mine, all.data(), 1);
-            smesh::i64 offset = 0;
-            for (int k = 0; k < comm->rank(); ++k) offset += all[size_t(k)];
-            comm->barrier();
-            const double t0 = now();
-            auto         f  = smesh::ParallelFile::open(comm, dir / "raw.bin", smesh::ParallelFile::WRITE);
-            if (!f || f->write_at_all(offset, slices.data(), int(slices.size())) || f->sync() || f->close()) {
-                if (comm->rank() == 0) fprintf(stderr, "raw write failed\n");
-                return SFEM_FAILURE;
+        for (int io = 0; io < 2; ++io) {
+            auto &T = times[io];
+            // ParallelFile alone
+            {
+                const smesh::Path file = dir / "file.bin";
+                comm->barrier();
+                const double t0 = now();
+                auto         f  = smesh::ParallelFile::open(comm, file, smesh::ParallelFile::WRITE);
+                if (!f) return fail("open");
+                const int n_s = int(slices.size());
+                int       err = io ? f->write_at_all(offset, slices.data(), n_s) : f->write_at(offset, slices.data(), n_s);
+                if (comm->size() > 1) err = comm->max(err);
+                if (err || f->sync() || f->close()) return fail("file write");
+                T.file = std::min(T.file, slowest(now() - t0));
+                comm->barrier();
+                if (comm->rank() == 0) file.remove();
             }
-            raw = std::min(raw, slowest(now() - t0));
-            comm->barrier();
-            if (comm->rank() == 0) (dir / "raw.bin").remove();
-            comm->barrier();
-            const double t1 = now();
-            f               = smesh::ParallelFile::open(comm, dir / "posix.bin", smesh::ParallelFile::WRITE);
-            if (!f || f->iwrite_at_all(offset, slices.data(), int(slices.size())) || f->wait() || f->close()) {
-                if (comm->rank() == 0) fprintf(stderr, "posix write failed\n");
-                return SFEM_FAILURE;
-            }
-            posix = std::min(posix, slowest(now() - t1));
-            comm->barrier();
-            if (comm->rank() == 0) (dir / "posix.bin").remove();
-        }
-        // sync and async
-        for (const bool async : {false, true}) {
-            sfem::CheckpointOptions o;
-            o.path  = dir / (async ? "async" : "sync");
-            o.async = async;
-            o.keep  = 1;
-            comm->barrier();
-            const double t0 = now();
-            auto         c  = sfem::Checkpoint::create(comm, o, r, real_t(r));
-            int          err = !c;
-            for (int s = 0; s < sections && !err; ++s) err = c->put("a" + std::to_string(s), arrays[size_t(s)]);
-            err = err || c->put_numbers("numbers", {{"step", double(r)}});
-            err = err || c->write();
-            const double t1 = now();
-            if (async) std::this_thread::sleep_for(std::chrono::duration<double>(sync));  // the run goes on
-            const double t2 = now();
-            err = err || c->finish();
-            const double t3 = now();
-            if (comm->size() > 1) err = comm->max(err);
-            if (err) {
-                if (comm->rank() == 0) fprintf(stderr, "checkpoint write failed\n");
-                return SFEM_FAILURE;
-            }
-            if (async) {
-                async_wait  = std::min(async_wait, slowest((t1 - t0) + (t3 - t2)));
-                async_total = std::min(async_total, slowest(t3 - t0));
-            } else {
-                sync = std::min(sync, slowest(t3 - t0));
+            // the checkpoint, sync and async
+            for (const bool async : {false, true}) {
+                sfem::CheckpointOptions o;
+                o.path  = dir / (std::string(io_names[io]) + (async ? "_async" : "_sync")).c_str();
+                o.async = async;
+                o.keep  = 1;
+                o.io    = io ? sfem::CheckpointOptions::MPIIO : sfem::CheckpointOptions::POSIX;
+                comm->barrier();
+                const double t0  = now();
+                auto         c   = sfem::Checkpoint::create(comm, o, r, real_t(r));
+                int          err = !c;
+                for (int s = 0; s < sections && !err; ++s) err = c->put("a" + std::to_string(s), arrays[size_t(s)]);
+                err = err || c->put_numbers("numbers", {{"step", double(r)}});
+                err = err || c->write();
+                const double t1 = now();
+                if (async) std::this_thread::sleep_for(std::chrono::duration<double>(T.sync));  // the run goes on
+                const double t2 = now();
+                err = err || c->finish();
+                const double t3 = now();
+                if (comm->size() > 1) err = comm->max(err);
+                if (err) return fail("checkpoint write");
+                if (async) {
+                    T.async_wait  = std::min(T.async_wait, slowest((t1 - t0) + (t3 - t2)));
+                    T.async_total = std::min(T.async_total, slowest(t3 - t0));
+                } else {
+                    T.sync = std::min(T.sync, slowest(t3 - t0));
+                }
             }
         }
         // read
         {
             comm->barrier();
             const double t0  = now();
-            auto         c   = sfem::Checkpoint::open(comm, dir / "sync");
+            auto         c   = sfem::Checkpoint::open(comm, dir / "posix_sync");
             int          err = !c;
             for (int s = 0; s < sections && !err; ++s) err = c->get("a" + std::to_string(s), arrays[size_t(s)]);
             c.reset();
             if (comm->size() > 1) err = comm->max(err);
-            if (err) {
-                if (comm->rank() == 0) fprintf(stderr, "checkpoint read failed\n");
-                return SFEM_FAILURE;
-            }
+            if (err) return fail("checkpoint read");
             read = std::min(read, slowest(now() - t0));
         }
     }
@@ -134,13 +133,15 @@ int main(int argc, char *argv[]) {
     if (comm->rank() == 0) {
         const double gb = bytes / 1e9;
         printf("ranks %d, %.0f MiB per rank in %d sections, %.2f GB in all, best of %d\n", comm->size(), mib, sections, gb, reps);
-        printf("%-12s %10s %10s\n", "", "seconds", "GB/s");
-        printf("%-12s %10.3f %10.2f\n", "raw", raw, gb / raw);
-        printf("%-12s %10.3f %10.2f\n", "posix", posix, gb / posix);
-        printf("%-12s %10.3f %10.2f\n", "sync", sync, gb / sync);
-        printf("%-12s %10.3f %10.2f   (the run waits; %.3f s in all, %.3f s of it overlapped)\n", "async wait", async_wait,
-               gb / async_wait, async_total, async_total - async_wait);
-        printf("%-12s %10.3f %10.2f\n", "read", read, gb / read);
+        printf("%-18s %10s %10s\n", "", "seconds", "GB/s");
+        for (int io = 0; io < 2; ++io) {
+            const auto &T = times[io];
+            printf("%-6s %-11s %10.3f %10.2f\n", io_names[io], "file", T.file, gb / T.file);
+            printf("%-6s %-11s %10.3f %10.2f\n", io_names[io], "sync", T.sync, gb / T.sync);
+            printf("%-6s %-11s %10.3f %10.2f   (the run waits; %.3f s in all, %.3f s of it overlapped)\n", io_names[io],
+                   "async wait", T.async_wait, gb / T.async_wait, T.async_total, T.async_total - T.async_wait);
+        }
+        printf("%-18s %10.3f %10.2f\n", "read", read, gb / read);
     }
     return SFEM_SUCCESS;
 }

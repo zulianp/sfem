@@ -129,12 +129,13 @@ namespace sfem {
     ///                                        # gap and contact_force with an obstacle
     ///   quantities: true                     # path/quantities.yaml: objective and reactions
     ///   checkpoint: {path: checkpoint, every_steps: 100, every_seconds: 0, keep: 2, wall_limit: 0,
-    ///                async: true}            # step_<step>.ckpt files and `latest` in path, every
+    ///                async: true, io: posix} # step_<step>.ckpt files and `latest` in path, every
     ///                                        # every_steps steps or every_seconds of wall time and at
     ///                                        # the end, the newest `keep` kept; after wall_limit
     ///                                        # seconds or on SIGTERM a checkpoint and the run stops
     ///                                        # with status 3 (SFEM_STOPPED_FOR_RESTART); async writes
-    ///                                        # while the run goes on. `restart: <path>` goes on from it
+    ///                                        # while the run goes on; io: posix (each rank) or mpiio
+    ///                                        # (collective). `restart: <path>` goes on from it
     ///   probes: [{type: control_point, at: [1, 0.5, 0.5], rates: true},
     ///            {type: torque, constraint: 0},       # angle, released, torque of constraints[0]
     ///            {type: contact}]                     # the obstacle's force and whether it touched

@@ -339,7 +339,7 @@ solver:
 | `quantities` | `false` | `path/quantities.yaml`: objective and reaction resultants per step; one rank only. |
 | `history_snapshots` | none | `{times: [...], path}`: the Prony history at those step times, per block and group the history the kernels read and each stored term, averaged per element (`<path>/<k>/<block>.<group>.{Shist,H<i>}.float64`, [component][element]; `path` defaults to `path/history`). One rank, a Prony material. |
 | `probes` | `[]` | Columns of the history; see below. |
-| `checkpoint` | none | `{path, every_steps, every_seconds, keep, wall_limit, async}`: checkpoints a run can be restarted from (`restart`); see below. Not with `steady`. |
+| `checkpoint` | none | `{path, every_steps, every_seconds, keep, wall_limit, async, io}`: checkpoints a run can be restarted from (`restart`); see below. Not with `steady`. |
 
 Probes, each with a `type` and an optional `name` that prefixes its columns:
 
@@ -362,7 +362,8 @@ See [outputs](outputs.md) for the files.
 | `every_seconds` | `0` | A checkpoint at the first committed step this many wall-clock seconds after the last (0: not by time). |
 | `keep` | `2` | The newest this many are kept; older ones are removed once a new one is complete. |
 | `wall_limit` | `0` | After this many wall-clock seconds, a checkpoint at the next committed step and the run stops with exit status 3 (0: no limit). SIGTERM (a job's time limit, `scancel`) does the same. |
-| `async` | `true` | The file is written while the run goes on, from one copy of the state (as much memory again as the checkpoint), by a thread of each rank; completed at the next checkpoint or at the end. |
+| `async` | `true` | The file is written while the run goes on, from one copy of the state (as much memory again as the checkpoint); completed at the next checkpoint or at the end. |
+| `io` | `posix` | How each rank writes its part of the file. `posix`: by itself with POSIX I/O; with `async`, a thread of the rank (no MPI calls), which overlaps with any MPI library. `mpiio`: collective MPI-IO; with `async`, a nonblocking collective write, which overlaps only where the MPI library moves it in the background (Open MPI, not MPICH or Cray MPICH, where the run waits for the whole write). Without MPI both are POSIX I/O. |
 
 A checkpoint is also written at the last step. It holds every rank's state in one file: the
 solution, the time scheme's state, the material's history, the solver's carried state (the

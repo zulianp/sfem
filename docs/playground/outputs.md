@@ -50,9 +50,8 @@ The file: rank 0's header (magic `SFEMCKPT`, version, ranks, step, t, the size o
 offset and size of each rank's segment), then one segment per rank on pages of its own, its index
 (name, kind, size, offset and a 64-bit hash of each section) and its sections, each 64-byte
 aligned. A section is raw bytes (`x`, `bdf2.u_n`, ...) or named numbers stored exactly. Each rank
-writes its own segment and reads only its own: with `async` (the default) one copy written by a
-thread of the rank with POSIX I/O, otherwise from its arrays in place with collective MPI-IO (POSIX
-I/O in a build without MPI).
+writes its own segment (`io`: POSIX I/O, or collective MPI-IO) and reads only its own; from its
+arrays in place, or with `async` from one copy while the run goes on.
 
 ## Console
 

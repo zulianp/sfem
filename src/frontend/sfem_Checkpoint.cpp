@@ -23,9 +23,9 @@
 //                      a multiple of 64; then the sections' bytes, each from a multiple of 64; zeros
 //                      to a multiple of PAGE
 //
-// A segment is written by its rank from its pieces in place (no packing copy), rank 0's header with
-// its segment: collective MPI-IO in rounds of at most 1 GiB per rank; with async, one copy written
-// by a thread of the rank. Segments and the header fill whole pages (PAGE), so no two ranks write
+// A segment is written by its rank, rank 0's header with its segment: from its pieces in place (no
+// packing copy), or with async from one copy; by the rank with POSIX I/O (async: a thread of its
+// own) or with collective MPI-IO in rounds of at most 1 GiB per rank (CheckpointOptions::io). Segments and the header fill whole pages (PAGE), so no two ranks write
 // into one page.
 
 namespace sfem {
@@ -365,8 +365,11 @@ namespace sfem {
             return SFEM_FAILURE;
         }
 
+        const bool mpiio = impl.options.io == CheckpointOptions::MPIIO;
         if (!impl.options.async) {
-            const int err = impl.pf->write_at_all(start, slices.data(), int(slices.size()));
+            const int n   = int(slices.size());
+            int       err = mpiio ? impl.pf->write_at_all(start, slices.data(), n) : impl.pf->write_at(start, slices.data(), n);
+            err           = agree(comm, err != SMESH_SUCCESS) == SFEM_SUCCESS ? SMESH_SUCCESS : SMESH_FAILURE;  // write_at is per rank
             if (err != SMESH_SUCCESS && rank == 0) fprintf(stderr, "Checkpoint: writing %s.tmp failed\n", impl.file.c_str());
             return err == SMESH_SUCCESS ? SFEM_SUCCESS : SFEM_FAILURE;
         }
@@ -386,7 +389,8 @@ namespace sfem {
         impl.owned.push_back(std::move(staging));
         for (auto &s : impl.sections) s.data = nullptr;
         smesh::FileSlice one = {impl.owned.back().data(), total};
-        return impl.pf->iwrite_at_all(start, &one, 1) == SMESH_SUCCESS ? SFEM_SUCCESS : SFEM_FAILURE;
+        const int        err = mpiio ? impl.pf->iwrite_at_all(start, &one, 1) : impl.pf->iwrite_at(start, &one, 1);
+        return err == SMESH_SUCCESS ? SFEM_SUCCESS : SFEM_FAILURE;
     }
 
     int Checkpoint::finish() {

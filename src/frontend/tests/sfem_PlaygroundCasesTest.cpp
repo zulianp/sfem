@@ -920,31 +920,37 @@ int test_checkpoint_stops_and_restarts() {
     auto straight = assemble(PRONY_TORSION, with("straight", {}));
     SFEM_TEST_ASSERT(straight != nullptr && straight->run() == SFEM_SUCCESS);
 
-    const std::string ckpt = "output.checkpoint={path: " + dir + "/stopped/ckpt, every_steps: 4, keep: 2, wall_limit: 1e-9}";
-    auto              run  = assemble(PRONY_TORSION, with("stopped", {ckpt}));
-    SFEM_TEST_ASSERT(run != nullptr);
-    int status = run->run(), runs = 1;
-    while (status == sfem::SFEM_STOPPED_FOR_RESTART && runs < 20) {
-        run.reset();
-        run = assemble(PRONY_TORSION, with("stopped", {ckpt, "restart=" + dir + "/stopped/ckpt"}));
-        SFEM_TEST_ASSERT(run != nullptr);
-        status = run->run();
-        runs++;
-    }
-    SFEM_TEST_ASSERT(status == SFEM_SUCCESS && runs == 12);
-
     const ptrdiff_t n = straight->function()->space()->n_dofs();
-    SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), run->solution()->data(), n * sizeof(real_t)) == 0);
-    straight.reset();
-    run.reset();
-    for (const char *file : {"/history.csv", "/fields/out/time.txt"}) {
-        const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/stopped" + file);
-        printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
-        SFEM_TEST_ASSERT(!a.empty() && a == b);
+    // Every way of writing: each rank with POSIX I/O or collective MPI-IO, sync or async.
+    for (const char *how : {"io: posix, async: true", "io: posix, async: false", "io: mpiio, async: true",
+                            "io: mpiio, async: false"}) {
+        printf("  checkpoints with %s\n", how);
+        const std::string out  = std::string("stopped_") + how[4] + how[18];
+        const std::string ckpt = "output.checkpoint={path: " + dir + "/" + out + "/ckpt, every_steps: 4, keep: 2, wall_limit: 1e-9, " +
+                                 how + "}";
+        auto              run  = assemble(PRONY_TORSION, with(out, {ckpt}));
+        SFEM_TEST_ASSERT(run != nullptr);
+        int status = run->run(), runs = 1;
+        while (status == sfem::SFEM_STOPPED_FOR_RESTART && runs < 20) {
+            run.reset();
+            run = assemble(PRONY_TORSION, with(out, {ckpt, "restart=" + dir + "/" + out + "/ckpt"}));
+            SFEM_TEST_ASSERT(run != nullptr);
+            status = run->run();
+            runs++;
+        }
+        SFEM_TEST_ASSERT(status == SFEM_SUCCESS && runs == 12);
+        SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), run->solution()->data(), n * sizeof(real_t)) == 0);
+        run.reset();
+        for (const char *file : {"/history.csv", "/fields/out/time.txt"}) {
+            const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/" + out + file);
+            printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
+            SFEM_TEST_ASSERT(!a.empty() && a == b);
+        }
+        int kept = 0;
+        for (auto &e : std::filesystem::directory_iterator(dir + "/" + out + "/ckpt")) kept += e.path().extension() == ".ckpt";
+        SFEM_TEST_ASSERT(kept == 2);
     }
-    int kept = 0;
-    for (auto &e : std::filesystem::directory_iterator(dir + "/stopped/ckpt")) kept += e.path().extension() == ".ckpt";
-    SFEM_TEST_ASSERT(kept == 2);
+    straight.reset();
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }

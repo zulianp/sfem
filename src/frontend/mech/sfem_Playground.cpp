@@ -1432,6 +1432,12 @@ namespace sfem {
                 o.keep        = read<int>(node, "keep", 2);
                 o.wall_limit  = read<real_t>(node, "wall_limit", 0);
                 o.async       = read<bool>(node, "async", true);
+                const std::string io = read_string(node, "io", "posix");
+                if (io != "posix" && io != "mpiio") {
+                    fprintf(stderr, "Playground: output.checkpoint.io: posix or mpiio, not %s\n", io.c_str());
+                    return SFEM_FAILURE;
+                }
+                o.io = io == "mpiio" ? CheckpointOptions::MPIIO : CheckpointOptions::POSIX;
                 if (o.every_steps < 0 || o.every_seconds < 0 || o.keep < 1 || o.wall_limit < 0) {
                     fprintf(stderr, "Playground: output.checkpoint: every_steps, every_seconds, wall_limit >= 0, keep >= 1\n");
                     return SFEM_FAILURE;

@@ -30,6 +30,12 @@ namespace sfem {
         real_t wall_limit{0};
         /// The file is written while the run goes on (finished at the next checkpoint or at the end).
         bool async{true};
+        /// How each rank writes its segment (smesh::ParallelFile):
+        ///   POSIX  by itself with POSIX I/O; async: a thread of the rank, which overlaps with any MPI
+        ///   MPIIO  collective MPI-IO; async: nonblocking collective, which overlaps only where the MPI
+        ///          library moves it in the background (Open MPI; not ROMIO: MPICH, Cray MPICH)
+        /// Without MPI both are POSIX I/O.
+        enum IO { POSIX = 0, MPIIO = 1 } io{POSIX};
     };
 
     /// The exit status of a run stopped by its wall limit or SIGTERM after its checkpoint: a job
