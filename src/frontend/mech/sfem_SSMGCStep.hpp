@@ -60,6 +60,10 @@ namespace sfem {
 
         const char            *name() const override { return "ssmgc"; }
         int                    begin_step(const StepContext &context) override;
+        /// It carries nothing from one step to the next: begin_step builds its hierarchy from the
+        /// scheme's alpha, its stiffness from the mass.
+        int                    write_state(Checkpoint &) const override { return SFEM_SUCCESS; }
+        int                    read_state(const Checkpoint &) override { return SFEM_SUCCESS; }
         StepMeasure            measure(const real_t *const x, const real_t *const r) override;
         int                    linearize(const real_t *const x, const real_t *const r) override;
         int                    solve(const real_t *const x, const real_t *const r, real_t *const dx) override;

@@ -53,6 +53,12 @@ namespace sfem {
 
         void log_time(const real_t t);
 
+        /// time.txt kept to its first `entries` times and appended to from there: a run restarted
+
+        /// from a checkpoint goes on after the exports the run that wrote it made.
+
+        int  continue_time_log(const size_t entries);
+
     private:
         int write_numbered(const char *name, const real_t *const x, const std::function<size_t()> &next_index);
 

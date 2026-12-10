@@ -29,6 +29,7 @@ in the subtrees marked *passed through* below, which their own readers interpret
 | `execution_space` | `host`, `device` | `host` | `device` runs on the GPU; needs a CUDA build. |
 | `nccl` | bool | `false` | With `device` and more than one rank: the exchange and the contact QP's reductions within a node go through NCCL. Its set-up costs about 3 s once and pays off from about 90,000 QP iterations (measured on Alps). Needs a build with `SFEM_ENABLE_NCCL` that found NCCL. |
 | `regime` | `steady`, `quasi_static`, `dynamic` | `steady` | `steady` is one solve (`dt = 1`, one step). `quasi_static` steps through time without inertia; `dynamic` with it (see [dynamics](#dynamics)). |
+| `restart` | path | none | Go on from a checkpoint (`output.checkpoint`): a checkpoint folder (its newest, named in `latest`) or a `step_<n>.ckpt` file. The run continues from the checkpoint's step on the same time grid to this case's `t_end`, its output and history appended after the checkpoint. Needs the ranks the checkpoint was written on, each holding the same nodes (the same mesh and partition). Not with `steady`. |
 
 ## mesh
 
@@ -338,6 +339,7 @@ solver:
 | `quantities` | `false` | `path/quantities.yaml`: objective and reaction resultants per step; one rank only. |
 | `history_snapshots` | none | `{times: [...], path}`: the Prony history at those step times, per block and group the history the kernels read and each stored term, averaged per element (`<path>/<k>/<block>.<group>.{Shist,H<i>}.float64`, [component][element]; `path` defaults to `path/history`). One rank, a Prony material. |
 | `probes` | `[]` | Columns of the history; see below. |
+| `checkpoint` | none | `{path, every_steps, every_seconds, keep, wall_limit, async}`: checkpoints a run can be restarted from (`restart`); see below. Not with `steady`. |
 
 Probes, each with a `type` and an optional `name` that prefixes its columns:
 
@@ -350,6 +352,33 @@ Probes, each with a `type` and an optional `name` that prefixes its columns:
 | `memory` | | `host_peak_rss, device_used_peak, device_used_now` (bytes over all ranks; the device's total minus free, at step ends), `device_pool_peak` (the stream-ordered pool's high-water mark: buffers an update holds only while it runs), and what the solve keeps between steps by category, `bytes_<category>` on the host and `bytes_<category>_device`: `mesh, geometry, graph, tangent_values, tangent_structure, tangent_work, step, contact, obstacle_grid, scheme, newton` (the Prony state is the `prony` probe's) |
 
 See [outputs](outputs.md) for the files.
+
+### Checkpoints
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | `checkpoint` | Folder of `step_<n>.ckpt` files and `latest`, the names of those kept, newest last. |
+| `every_steps` | `0` | A checkpoint every this many committed steps (0: not by steps). |
+| `every_seconds` | `0` | A checkpoint at the first committed step this many wall-clock seconds after the last (0: not by time). |
+| `keep` | `2` | The newest this many are kept; older ones are removed once a new one is complete. |
+| `wall_limit` | `0` | After this many wall-clock seconds, a checkpoint at the next committed step and the run stops with exit status 3 (0: no limit). SIGTERM (a job's time limit, `scancel`) does the same. |
+| `async` | `true` | The file is written while the run goes on, from one copy of the state, and completed at the next checkpoint or at the end. |
+
+A checkpoint is also written at the last step. It holds every rank's state in one file: the
+solution, the time scheme's state, the material's history, the solver's carried state (the
+obstacle step's reference stiffness, the torque control's estimate), the stepper's position, and
+the lengths of the files the run appends to. It is written as `.tmp` and renamed when complete, so a
+job killed while writing keeps the previous one. A job script that starts from the checkpoint
+when there is one and resubmits itself while the run stops at its limit:
+
+```sh
+restart=""; [ -f checkpoint/latest ] && restart="--set restart=checkpoint"
+srun playground case.yaml $restart
+[ $? -eq 3 ] && sbatch job.sh
+```
+
+A restarted run reproduces the run it continues to the bit on one thread; with OpenMP threads,
+any two runs differ in the last bits (threaded sums).
 
 ## Profiles
 

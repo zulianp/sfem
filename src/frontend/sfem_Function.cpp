@@ -150,6 +150,34 @@ namespace sfem {
         impl_->time_logger.write(t);
     }
 
+    int Output::continue_time_log(const size_t entries) {
+        char path[2048];
+        snprintf(path, sizeof(path), "%s/time.txt", impl_->output_dir.c_str());
+        // The first `entries` lines, written again, then appended to.
+        std::vector<char> kept;
+        if (FILE *in = fopen(path, "rb")) {
+            size_t lines = 0;
+            int    c;
+            while (lines < entries && (c = fgetc(in)) != EOF) {
+                kept.push_back(char(c));
+                lines += c == '\n';
+            }
+            fclose(in);
+            if (lines < entries) {
+                fprintf(stderr, "Output: %s holds fewer than %zu times\n", path, entries);
+                return SFEM_FAILURE;
+            }
+        } else if (entries > 0) {
+            fprintf(stderr, "Output: cannot read %s\n", path);
+            return SFEM_FAILURE;
+        }
+        FILE *out = fopen(path, "wb");
+        if (!out) return SFEM_FAILURE;
+        const bool ok = kept.empty() || fwrite(kept.data(), 1, kept.size(), out) == kept.size();
+        if (fclose(out) != 0 || !ok) return SFEM_FAILURE;
+        return impl_->time_logger.open_file(path, "a");
+    }
+
     int Output::write_time_step(const char *name, const real_t /*t*/, const real_t *const x) {
         SFEM_TRACE_SCOPE("Output::write_time_step");
         return write_numbered(name, x, [this]() { return impl_->export_counter++; });

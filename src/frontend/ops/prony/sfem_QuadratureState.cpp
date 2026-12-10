@@ -1,6 +1,6 @@
 #include "sfem_QuadratureState.hpp"
 #include "sfem_prony_buffers.hpp"
-#include "sfem_StateFiles.hpp"
+#include "sfem_Checkpoint.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -486,7 +486,7 @@ namespace sfem {
         return codes + side;
     }
 
-    int QuadratureState::write_state(const std::string &prefix) const {
+    int QuadratureState::write_state(Checkpoint &c, const std::string &prefix) const {
         if (is_packed(storage_)) {
             // Per tensor its code area, whose size the .packed file records, and its headers.
             std::vector<std::pair<std::string, double>> sizes;
@@ -494,44 +494,44 @@ namespace sfem {
                 const Packed     &p = packed_[t];
                 const std::string k = prefix + ".t" + std::to_string(t);
                 sizes.push_back({"codes_" + std::to_string(t), (double)p.codes->size()});
-                if (write_state_buffer(smesh::Path(k + ".codes"), p.codes) || write_state_buffer(smesh::Path(k + ".base"), p.base) ||
-                    write_state_buffer(smesh::Path(k + ".width"), p.width) || write_state_buffer(smesh::Path(k + ".offset"), p.offset)) {
+                if (c.put(k + ".codes", p.codes) || c.put(k + ".base", p.base) ||
+                    c.put(k + ".width", p.width) || c.put(k + ".offset", p.offset)) {
                     return SFEM_FAILURE;
                 }
             }
-            if (write_state_numbers(smesh::Path(prefix + ".packed"), sizes)) return SFEM_FAILURE;
-            return write_state_buffer(smesh::Path(prefix + ".scales"), scales_);
+            if (c.put_numbers(prefix + ".packed", sizes)) return SFEM_FAILURE;
+            return c.put(prefix + ".scales", scales_);
         }
         // The unscaled formats hold no scales (is_scaled), so they write no .scales file.
-        if (write_state_buffer(smesh::Path(prefix + ".values"), data_) ||
-            (scales_ && write_state_buffer(smesh::Path(prefix + ".scales"), scales_))) {
+        if (c.put(prefix + ".values", data_) ||
+            (scales_ && c.put(prefix + ".scales", scales_))) {
             return SFEM_FAILURE;
         }
-        return means_ ? write_state_buffer(smesh::Path(prefix + ".means"), means_) : SFEM_SUCCESS;
+        return means_ ? c.put(prefix + ".means", means_) : SFEM_SUCCESS;
     }
 
-    int QuadratureState::read_state(const std::string &prefix) {
+    int QuadratureState::read_state(const Checkpoint &c, const std::string &prefix) {
         if (is_packed(storage_)) {
             std::map<std::string, double> sizes;
-            if (read_state_numbers(smesh::Path(prefix + ".packed"), sizes)) return SFEM_FAILURE;
+            if (c.get_numbers(prefix + ".packed", sizes)) return SFEM_FAILURE;
             for (int t = 0; t < n_tensors_; t++) {
                 double bytes = 0;
-                if (state_number(sizes, ("codes_" + std::to_string(t)).c_str(), &bytes)) return SFEM_FAILURE;
+                if (checkpoint_number(sizes, ("codes_" + std::to_string(t)).c_str(), &bytes)) return SFEM_FAILURE;
                 Packed           &p = packed_[t];
                 const std::string k = prefix + ".t" + std::to_string(t);
                 p.codes             = prony::persistent_buffer<uint8_t>(static_cast<ptrdiff_t>(bytes), es_, stream_);
-                if (read_state_buffer(smesh::Path(k + ".codes"), p.codes) || read_state_buffer(smesh::Path(k + ".base"), p.base) ||
-                    read_state_buffer(smesh::Path(k + ".width"), p.width) || read_state_buffer(smesh::Path(k + ".offset"), p.offset)) {
+                if (c.get(k + ".codes", p.codes) || c.get(k + ".base", p.base) ||
+                    c.get(k + ".width", p.width) || c.get(k + ".offset", p.offset)) {
                     return SFEM_FAILURE;
                 }
             }
-            return read_state_buffer(smesh::Path(prefix + ".scales"), scales_);
+            return c.get(prefix + ".scales", scales_);
         }
-        if (read_state_buffer(smesh::Path(prefix + ".values"), data_) ||
-            (scales_ && read_state_buffer(smesh::Path(prefix + ".scales"), scales_))) {
+        if (c.get(prefix + ".values", data_) ||
+            (scales_ && c.get(prefix + ".scales", scales_))) {
             return SFEM_FAILURE;
         }
-        return means_ ? read_state_buffer(smesh::Path(prefix + ".means"), means_) : SFEM_SUCCESS;
+        return means_ ? c.get(prefix + ".means", means_) : SFEM_SUCCESS;
     }
 
 }  // namespace sfem

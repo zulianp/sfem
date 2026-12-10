@@ -3,6 +3,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#include <cstring>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -10,6 +15,7 @@
 #include <string>
 
 #include "sfem_API.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_Playground.hpp"
@@ -820,10 +826,24 @@ int test_prony_starts_relaxed() {
     return SFEM_TEST_SUCCESS;
 }
 
-// A restart takes the next steps as the run it was saved from would: the Prony bar twisted under
-// inertia (BDF2, its history and the Prony terms' all carried), 12 steps straight against 6, the
-// state saved (Playground::write_state), and a new case with `restart` for the other 6.
+namespace {
+    /// One thread while it lives: runs compared to the bit, for threaded reductions and scatters
+    /// do not add in the same order from one run to the next.
+    struct OneThread {
+#ifdef _OPENMP
+        int threads{omp_get_max_threads()};
+        OneThread() { omp_set_num_threads(1); }
+        ~OneThread() { omp_set_num_threads(threads); }
+#endif
+    };
+}  // namespace
+
+// A restart takes the next steps as the run it was saved from would, to the bit: the Prony bar
+// twisted under inertia (BDF2, its history and the Prony terms' all carried), 12 steps straight
+// against 6, a checkpoint (Playground::write_checkpoint), and a new case with `restart` for the
+// other 6.
 int test_restart_matches_straight_run() {
+    OneThread one;
     const auto dir = (std::filesystem::temp_directory_path() /
                       ("sfem_restart_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
                              .string();
@@ -845,12 +865,13 @@ int test_restart_matches_straight_run() {
     auto first = assemble(PRONY_TORSION, with({"time={dt: 0.25, t_end: 1.5}"}));
     SFEM_TEST_ASSERT(first != nullptr);
     SFEM_TEST_ASSERT(first->run() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(first->write_state(dir + "/state", 1.5, 6) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(first->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
 
     auto second = assemble(PRONY_TORSION, with({"time={dt: 0.25, t_end: 3}", "restart=" + dir + "/state"}));
     SFEM_TEST_ASSERT(second != nullptr);
-    SFEM_TEST_ASSERT(second->stepper().options().steps == 6);
+    SFEM_TEST_ASSERT(second->stepper().step() == 6 && second->stepper().t() == real_t(1.5));
     SFEM_TEST_ASSERT(second->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(second->stepper().step() == 12);
 
     const ptrdiff_t n    = straight->function()->space()->n_dofs();
     const real_t   *a    = straight->solution()->data();
@@ -861,7 +882,69 @@ int test_restart_matches_straight_run() {
         scale = std::max(scale, std::abs(a[i]));
     }
     printf("  max |restarted - straight| %g of max |x| %g\n", (double)diff, (double)scale);
-    SFEM_TEST_ASSERT(scale > 0 && diff <= 1e-10 * scale);
+    SFEM_TEST_ASSERT(scale > 0 && diff == 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+namespace {
+    std::string file_bytes(const std::string &path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+}  // namespace
+
+// output.checkpoint: a run stopped at its wall limit (here at once: after every first step) writes a
+// checkpoint and returns SFEM_STOPPED_FOR_RESTART; the case restarted from the checkpoint folder
+// until it ends reaches the straight run's solution to the bit, and its history.csv and time.txt are
+// the straight run's, byte for byte. Two checkpoints are kept.
+int test_checkpoint_stops_and_restarts() {
+    OneThread one;
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_checkpoint_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    const std::vector<std::string> common = {
+            "regime=dynamic",
+            "dynamics={scheme: bdf2, density: 1}",
+            "time={dt: 0.25, t_end: 3}",
+            "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], angle: 0.4, "
+            "profile: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}}]"};
+    auto with = [&](const std::string &out, std::vector<std::string> more) {
+        more.insert(more.begin(), common.begin(), common.end());
+        more.push_back("output.history_csv=" + dir + "/" + out + "/history.csv");
+        more.push_back("output.path=" + dir + "/" + out + "/fields");
+        return more;
+    };
+
+    auto straight = assemble(PRONY_TORSION, with("straight", {}));
+    SFEM_TEST_ASSERT(straight != nullptr && straight->run() == SFEM_SUCCESS);
+
+    const std::string ckpt = "output.checkpoint={path: " + dir + "/stopped/ckpt, every_steps: 4, keep: 2, wall_limit: 1e-9}";
+    auto              run  = assemble(PRONY_TORSION, with("stopped", {ckpt}));
+    SFEM_TEST_ASSERT(run != nullptr);
+    int status = run->run(), runs = 1;
+    while (status == sfem::SFEM_STOPPED_FOR_RESTART && runs < 20) {
+        run.reset();
+        run = assemble(PRONY_TORSION, with("stopped", {ckpt, "restart=" + dir + "/stopped/ckpt"}));
+        SFEM_TEST_ASSERT(run != nullptr);
+        status = run->run();
+        runs++;
+    }
+    SFEM_TEST_ASSERT(status == SFEM_SUCCESS && runs == 12);
+
+    const ptrdiff_t n = straight->function()->space()->n_dofs();
+    SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), run->solution()->data(), n * sizeof(real_t)) == 0);
+    straight.reset();
+    run.reset();
+    for (const char *file : {"/history.csv", "/fields/out/time.txt"}) {
+        const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/stopped" + file);
+        printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
+        SFEM_TEST_ASSERT(!a.empty() && a == b);
+    }
+    int kept = 0;
+    for (auto &e : std::filesystem::directory_iterator(dir + "/stopped/ckpt")) kept += e.path().extension() == ".ckpt";
+    SFEM_TEST_ASSERT(kept == 2);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
@@ -964,6 +1047,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_torque_control);
     SFEM_RUN_TEST(test_prony_starts_relaxed);
     SFEM_RUN_TEST(test_restart_matches_straight_run);
+    SFEM_RUN_TEST(test_checkpoint_stops_and_restarts);
     SFEM_RUN_TEST(test_prony_probe);
     SFEM_RUN_TEST(test_history_snapshots);
     SFEM_RUN_TEST(test_boundary_increment_is_carried);

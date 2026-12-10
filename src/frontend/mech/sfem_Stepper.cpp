@@ -4,6 +4,7 @@
 #include <cmath>
 #include <vector>
 
+#include "sfem_Checkpoint.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_blas_factory.hpp"
 
@@ -26,15 +27,28 @@ namespace sfem {
         std::vector<Release>                            releases;
         std::vector<std::shared_ptr<StepObserver>>      observers;
 
+        /// The run's position: the time and count of the last committed step, the grid interval
+        /// it is in, the last step's length (0: dt).
+        real_t t{0};
+        int    step{0};
+        int    grid{0};
+        real_t last_dt{0};
+        bool   restarted{false};
+
         /// Every observer, whatever another returned: an observer can gather from every rank. Its
-        /// outcome is decided by all ranks together, so all stop or none.
+        /// outcome is decided by all ranks together, so all stop or none: a failure, else a stop
+        /// for a restart.
         template <typename Call>
         int notify(Call &&call) {
-            int failed = 0;
-            for (auto &o : observers) failed |= call(*o) != SFEM_SUCCESS;
+            int outcome[2] = {0, 0};  // failed, stopped
+            for (auto &o : observers) {
+                const int rc = call(*o);
+                outcome[0] |= rc != SFEM_SUCCESS && rc != SFEM_STOPPED_FOR_RESTART;
+                outcome[1] |= rc == SFEM_STOPPED_FOR_RESTART;
+            }
             auto comm = f->space()->mesh()->comm();
-            if (comm->size() > 1) failed = comm->max(failed);
-            return failed ? SFEM_FAILURE : SFEM_SUCCESS;
+            if (comm->size() > 1) comm->max(outcome, 2, smesh::TypeToEnum<int>::value());
+            return outcome[0] ? SFEM_FAILURE : (outcome[1] ? SFEM_STOPPED_FOR_RESTART : SFEM_SUCCESS);
         }
 
         /// An outcome every rank reaches at the same point of the run (`ok` on this rank), taken
@@ -100,6 +114,52 @@ namespace sfem {
 
     const StepperOptions &Stepper::options() const { return impl_->options; }
 
+    real_t Stepper::t() const { return impl_->restarted || impl_->step > 0 ? impl_->t : impl_->options.t0; }
+    int    Stepper::step() const { return impl_->step; }
+
+    int Stepper::write_state(Checkpoint &c) const {
+        auto &impl = *impl_;
+        if (c.put_numbers("stepper",
+                          {{"t", (double)t()},
+                           {"step", (double)impl.step},
+                           {"grid", (double)impl.grid},
+                           {"last_dt", (double)impl.last_dt},
+                           {"t0", (double)impl.options.t0},
+                           {"dt", (double)impl.options.dt}})) {
+            return SFEM_FAILURE;
+        }
+        for (auto &o : impl.observers) {
+            if (o->write_state(c) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
+        return SFEM_SUCCESS;
+    }
+
+    int Stepper::read_state(const Checkpoint &c) {
+        auto                         &impl = *impl_;
+        std::map<std::string, double> numbers;
+        double                        t = 0, step = 0, grid = 0, last_dt = 0, t0 = 0, dt = 0;
+        if (c.get_numbers("stepper", numbers) || checkpoint_number(numbers, "t", &t) || checkpoint_number(numbers, "step", &step) ||
+            checkpoint_number(numbers, "grid", &grid) || checkpoint_number(numbers, "last_dt", &last_dt) ||
+            checkpoint_number(numbers, "t0", &t0) || checkpoint_number(numbers, "dt", &dt)) {
+            return SFEM_FAILURE;
+        }
+        // The grid t0 + k dt goes on: the same start and step length.
+        if ((real_t)t0 != impl.options.t0 || (real_t)dt != impl.options.dt) {
+            fprintf(stderr, "Stepper: the checkpoint's grid is t0 = %g, dt = %g; this run's t0 = %g, dt = %g\n", t0, dt,
+                    (double)impl.options.t0, (double)impl.options.dt);
+            return SFEM_FAILURE;
+        }
+        impl.t         = (real_t)t;
+        impl.step      = (int)step;
+        impl.grid      = (int)grid;
+        impl.last_dt   = (real_t)last_dt;
+        impl.restarted = true;
+        for (auto &o : impl.observers) {
+            if (o->read_state(c) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
+        return SFEM_SUCCESS;
+    }
+
     int Stepper::run(real_t *const x) {
         SFEM_TRACE_SCOPE("Stepper::run");
 
@@ -118,28 +178,38 @@ namespace sfem {
         // the next would be that sliver, which Newton cannot take (LDP24T, 2026-11-20).
         const real_t snap  = real_t(1e-6) * opts.dt;
 
+        // From the start, or from where a checkpoint left the run (read_state).
+        if (!impl.restarted) {
+            impl.t       = opts.t0;
+            impl.step    = 0;
+            impl.grid    = 0;
+            impl.last_dt = opts.dt;
+        }
+        real_t &t    = impl.t;
+        int    &step = impl.step;
+        // The grid: interval k ends at t0 + k dt exactly, rather than at a sum that has gathered
+        // rounding. After a cut the rest of the interval is split into equal steps, each at most
+        // max_growth times the last (and at most dt): the last one ends on the grid, no remainder is
+        // left over, and the run is back on full steps as soon as the growth bound allows.
+        int    &grid    = impl.grid;
+        real_t &last_dt = impl.last_dt;
+        bool    on_grid = true;
+
         StepRecord record;
-        record.t      = opts.t0;
-        record.x      = x;
-        record.scheme = impl.scheme;
+        record.t      = t;
+        record.step   = step;
+        record.x         = x;
+        record.scheme    = impl.scheme;
+        record.restarted = impl.restarted;
 
         // x is the initial state as given: the solver of the first step carries it onto the
         // prescribed values (NewtonSolver's first iteration), rather than setting them here.
-        if (impl.agree(impl.set_time(opts.t0, tol) == SFEM_SUCCESS, "the conditions could not be set to the start") != SFEM_SUCCESS) {
+        if (impl.agree(impl.set_time(t, tol) == SFEM_SUCCESS, "the conditions could not be set to the start") != SFEM_SUCCESS) {
             return SFEM_FAILURE;
         }
         blas->copy(ndofs, x, x_n->data());
         if (impl.notify([&](StepObserver &o) { return o.initial(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
-        real_t t    = opts.t0;
-        int    step = 0;
-        // The grid: interval k ends at t0 + k dt exactly, rather than at a sum that has gathered
-        // rounding. After a cut the rest of the interval is split into equal steps, each at most
-        // max_growth times the last (and at most dt): the last one ends on the grid, no remainder is
-        // left over, and the run is back on full steps as soon as the growth bound allows.
-        int    grid    = 0;
-        bool   on_grid = true;
-        real_t last_dt = opts.dt;
         while (t < t_end - tol) {
             const real_t target  = opts.t0 + (grid + 1) * opts.dt;
             const real_t allowed = std::min(opts.dt, opts.max_growth * last_dt);
@@ -233,7 +303,8 @@ namespace sfem {
             if (impl.scheme) impl.scheme->advance(x);
             blas->copy(ndofs, x, x_n->data());
 
-            if (impl.notify([&](StepObserver &o) { return o.committed(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
+            const int committed = impl.notify([&](StepObserver &o) { return o.committed(record); });
+            if (committed != SFEM_SUCCESS) return committed;
         }
 
         return SFEM_SUCCESS;

@@ -5,10 +5,10 @@
 // usage: al_twist <mesh> <output> [t_out] [restart]
 //   <mesh>:   sfem mesh folder (TET4) with fixed.int32.raw (clamped nodes) and side.int32.raw (per node: -1 or +1
 //             on the clamped edges, 0 elsewhere)
-//   <output>: frames.float64.raw (positions, AoS, one frame after another), frames_t.txt, log.txt, ckpt.bin
+//   <output>: frames.float64.raw (positions, AoS, one frame after another), frames_t.txt, log.txt, checkpoint/
 //             (after every step), surface_nodes.int32.raw, surface_faces.int32.raw (3 per face) and
 //             surface_edges.int32.raw (2 per edge), the latter two in body nodes
-//   restart:  1 continues from <output>/ckpt.bin
+//   restart:  1 continues from <output>/checkpoint (or a version 2 <output>/ckpt.bin)
 //
 // Environment: AL_E (1e5), AL_NU (0.3), AL_RHO (20), AL_ETA (1), AL_OMEGA (pi / 3), AL_L (1), AL_TAU (0.01),
 // AL_DT (1 / 60), AL_DELTA (2e-3), AL_MU (0, friction), AL_FRAME_DT (1 / 30: time between frames), AL_VERBOSE (0), AL_ANDERSON
@@ -29,7 +29,7 @@
 // AL_MAX_WALL (0: no limit; else seconds: stop after the first step that ends later, its checkpoint written, and exit
 // with 3, so that a job ends before its time limit with the trace written and the run resumes from the checkpoint),
 // AL_ENERGY (0; 1: energy balance per step in OUT/energy.txt), AL_SCHEME (be: backward Euler, bdf2: BDF2 with a
-// backward Euler first step; the time scheme's state is checkpointed in ckpt.bin, version 3)
+// backward Euler first step; the time scheme's state is in the checkpoint)
 //
 // A step that does not terminate is retried with half the substep. The substep is kept for the next steps and
 // doubled after AL_GROW accepted substeps in a row (AL_GROW <= 0: back to AL_DT at every step).
@@ -40,6 +40,7 @@
 #include "sfem_BDF2Scheme.hpp"
 
 #include "smesh_glob.hpp"
+#include "smesh_path.hpp"
 
 #include <unistd.h>
 #include <algorithm>
@@ -295,7 +296,7 @@ int main(int argc, char* argv[]) {
     write_surface(*solver, output);
 
     char ckpt_path[4096], frames_path[4096], times_path[4096], log_path[4096];
-    snprintf(ckpt_path, sizeof(ckpt_path), "%s/ckpt.bin", output);
+    snprintf(ckpt_path, sizeof(ckpt_path), "%s/checkpoint", output);
     snprintf(frames_path, sizeof(frames_path), "%s/frames.float64.raw", output);
     snprintf(times_path, sizeof(times_path), "%s/frames_t.txt", output);
     snprintf(log_path, sizeof(log_path), "%s/log.txt", output);
@@ -371,7 +372,11 @@ int main(int argc, char* argv[]) {
     int    k0 = 0;
     real_t t  = 0;
     if (restart) {
-        solver->read_checkpoint(ckpt_path, &k0, &t, x->data(), v->data());
+        // The checkpoint folder, or a version 2 ckpt.bin (al_twist_io.py) without one
+        char legacy[4096];
+        snprintf(legacy, sizeof(legacy), "%s/ckpt.bin", output);
+        const bool from_legacy = !smesh::Path(ckpt_path).is_dir() && smesh::Path(legacy).exists();
+        solver->read_checkpoint(from_legacy ? legacy : ckpt_path, &k0, &t, x->data(), v->data());
         printf("restart from %s: t=%.4f, after step %d, %ld pairs\n", ckpt_path, t, k0, (long)solver->pairs()->size);
 
         // Keep the frames up to the checkpoint

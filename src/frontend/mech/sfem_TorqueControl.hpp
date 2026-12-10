@@ -50,6 +50,9 @@ namespace sfem {
         /// after `max_it` inner solves.
         NonlinearReport solve(const StepContext &context, real_t *const x) override;
         int             commit(const real_t *const x) override;
+        /// Its twist and secant slope, then the inner solver's state.
+        int             write_state(Checkpoint &checkpoint) const override;
+        int             read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;

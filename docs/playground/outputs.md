@@ -43,6 +43,15 @@ control point, `angle, released, torque` for a rotation, `reaction_x, reaction_y
 touched` for contact, Prony history measures and bytes, `host_peak_rss, device_used_peak` for memory; each prefixed with the probe's `name` when it has
 one. Failed attempts are reported on the console only: the counts are the accepted attempt's.
 
+## Checkpoints
+
+`output.checkpoint.path/step_<n>.ckpt` and `latest` ([case reference](case-reference.md#checkpoints)).
+The file: rank 0's header (magic `SFEMCKPT`, version, ranks, step, t, the size of a real, the
+offset and size of each rank's segment), then one 64-byte-aligned segment per rank, its index
+(name, kind, size, offset and a 64-bit hash of each section) and its sections. A section is raw
+bytes (`x`, `bdf2.u_n`, ...) or named numbers stored exactly. Each rank writes its segment in one
+collective MPI-IO request (POSIX I/O in a build without MPI) and reads only its own.
+
 ## Console
 
 ```

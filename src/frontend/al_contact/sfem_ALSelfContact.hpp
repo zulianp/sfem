@@ -175,10 +175,10 @@ namespace sfem {
         real_t gradient_tolerance() const;
         int    linear_solver() const;  ///< The solver in use: 0 CHOLMOD, 1 PCG
 
-        /// One file (version 3), written aside and renamed: the step, t, x, v, the pairs and their multipliers,
-        /// then the time scheme's state (TimeScheme::write_state into the stream). read_checkpoint also reads
-        /// version 2, without the scheme's state, and then restarts the scheme from (x, v)
-        /// (TimeScheme::set_carried_state: a multistep method restarts as on its first step).
+        /// A checkpoint (sfem_Checkpoint.hpp) in the folder `path`, the newest of the last two kept: the step,
+        /// t, x, v, the pairs and their multipliers, the time scheme's state. read_checkpoint also reads a
+        /// version 2 ckpt.bin file (al_twist_io.py), without the scheme's state, and then restarts the scheme
+        /// from (x, v) (TimeScheme::set_carried_state: a multistep method restarts as on its first step).
         int write_checkpoint(const char* const                 path,
                              const int                         step,
                              const real_t                      t,

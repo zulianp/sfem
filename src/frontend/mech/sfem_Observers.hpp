@@ -42,6 +42,9 @@ namespace sfem {
         int initial(const StepRecord &record) override;
         int committed(const StepRecord &record) override;
         int failed(const StepRecord &record) override;
+        /// The export count: a restarted run goes on numbering its exports and time.txt from it.
+        int write_state(Checkpoint &checkpoint) const override;
+        int read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;
@@ -70,6 +73,9 @@ namespace sfem {
 
         int initial(const StepRecord &record) override;
         int committed(const StepRecord &record) override;
+        /// The file's length: a restarted run keeps the entries up to the checkpoint and appends.
+        int write_state(Checkpoint &checkpoint) const override;
+        int read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;
@@ -142,6 +148,9 @@ namespace sfem {
         int converged(const StepRecord &record) override;
         int committed(const StepRecord &record) override;
         int failed(const StepRecord &record) override;
+        /// The file's length: a restarted run keeps the rows up to the checkpoint and appends.
+        int write_state(Checkpoint &checkpoint) const override;
+        int read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;

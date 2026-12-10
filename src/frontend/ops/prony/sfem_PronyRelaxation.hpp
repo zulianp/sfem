@@ -11,6 +11,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     /// The internal variables of a Prony series on one block of elements, and
     /// the scheme that steps them.
     ///
@@ -149,8 +151,8 @@ namespace sfem {
         /// The committed state (stored terms, which terms are stored and how, the coefficients of
         /// the rest, the remainder form's R, the temperature) into files `prefix`.*, and back into
         /// a relaxation of the same series and shape (a restart). Between steps only.
-        int write_state(const std::string &prefix) const;
-        int read_state(const std::string &prefix);
+        int write_state(Checkpoint &checkpoint, const std::string &prefix) const;
+        int read_state(const Checkpoint &checkpoint, const std::string &prefix);
 
         /// What the kernels read.
         real_t        gamma() const { return gamma_; }

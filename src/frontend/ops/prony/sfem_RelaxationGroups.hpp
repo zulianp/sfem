@@ -14,6 +14,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     /// What a generated material declares about one relaxation group: the
     /// names its kernels use for the group's history input and stress output,
     /// and the number of stored components (6 in 3D, 3 in 2D).
@@ -173,10 +175,10 @@ namespace sfem {
         void reset(const real_t *const x);
 
         /// The committed state, every block's groups (PronyRelaxation::write_state) and the
-        /// displacement the last step started from if a term needs it, into the folder `dir` and
-        /// back (a restart).  The relaxed stresses are evaluated again from the displacements.
-        int write_state(const std::string &dir);
-        int read_state(const std::string &dir);
+        /// displacement the last step started from if a term needs it, into a checkpoint and back
+        /// (a restart).  The relaxed stresses are evaluated again from the displacements.
+        int write_state(Checkpoint &checkpoint);
+        int read_state(const Checkpoint &checkpoint);
 
         /// Whether any group has a non-empty series; an operator with none
         /// need not evaluate stresses at all.
