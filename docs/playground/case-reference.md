@@ -377,6 +377,11 @@ srun playground case.yaml $restart
 [ $? -eq 3 ] && sbatch job.sh
 ```
 
+On Lustre, stripe the checkpoint folder before the run (`lfs setstripe -c 16 -S 4M checkpoint`):
+on Alps (capstor) a file on one storage target takes about 3.5 GB/s whatever the node count; striped
+over 16, four nodes wrote 32 GiB at 14 GB/s. With `async` a run waits only for the copy (0.4 s for
+8 GiB per node).
+
 A restarted run reproduces the run it continues to the bit on one thread; with OpenMP threads,
 any two runs differ in the last bits (threaded sums).
 
