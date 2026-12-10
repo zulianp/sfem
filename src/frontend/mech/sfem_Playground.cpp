@@ -843,6 +843,10 @@ namespace sfem {
             const bool consistent = mass == "consistent";
             consistent_mass       = consistent;
             // Backward Euler carries no inertia (a contact backend refuses the consistent mass).
+            if (has(dynamics, "max_order") && type != "bdf2") {
+                fprintf(stderr, "Playground: dynamics.max_order is BDF2's (dynamics.scheme bdf2)\n");
+                return SFEM_FAILURE;
+            }
             if (consistent && type == "backward_euler") {
                 fprintf(stderr, "Playground: the consistent mass needs Newmark or BDF2\n");
                 return SFEM_FAILURE;
@@ -871,7 +875,14 @@ namespace sfem {
                 scheme        = newmark;
                 this->newmark = newmark;
             } else if (type == "bdf2") {
+                // max_order 1: every step BDF2's startup step, the elastodynamic backward Euler.
+                const int order = read<int>(dynamics, "max_order", 2);
+                if (order != 1 && order != 2) {
+                    fprintf(stderr, "Playground: dynamics.max_order is 1 or 2\n");
+                    return SFEM_FAILURE;
+                }
                 auto bdf2 = std::make_shared<BDF2Scheme>(fs, es);
+                bdf2->set_max_order(order);
                 bdf2->set_density(density);
                 bdf2->set_consistent_mass(consistent);
                 if (bdf2->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -1098,6 +1109,13 @@ namespace sfem {
                 // step the steps grow back twofold at most.
                 options.max_cutbacks = read<int>(time, "max_cutbacks", 4);
                 if (std::dynamic_pointer_cast<BDF2Scheme>(scheme)) options.max_growth = 2;
+                // Halvings kept from step to step, undone one at a time after grow_after accepted
+                // steps (StepperOptions::grow_after).
+                options.grow_after = read<int>(time, "grow_after", 0);
+                if (options.grow_after < 0) {
+                    fprintf(stderr, "Playground: time.grow_after is a count of steps, 0 (off) or more\n");
+                    return SFEM_FAILURE;
+                }
             }
 
             // A restart (restart: <checkpoint>) goes on from the checkpoint's step to the case's

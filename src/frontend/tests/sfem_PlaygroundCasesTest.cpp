@@ -475,6 +475,47 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+// dynamics.max_order 1: every BDF2 step its startup step (the elastodynamic backward Euler). The
+// first step is that in both orders, bit for bit; over five steps they part. Refused with another
+// scheme, and outside 1, 2.
+int test_bdf2_max_order() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [6, 2, 2], min: [0, 0, 0], max: [3, 1, 1]}
+  sidesets:
+    - {name: clamp, plane: {axis: x, at: min}}
+material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+loads:
+  body_force: {density: 1, g: [0, -1, 0]}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: clamp, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+time: {dt: 0.05, steps: 5}
+dynamics: {scheme: bdf2, density: 1}
+solver: {newton: {verbose: false}}
+)";
+    sfem::test::SerialScope serial;
+    std::vector<real_t>     u[2][2];  // [steps 1, 5][order 1, 2]
+    for (int s = 0; s < 2; ++s) {
+        for (int order = 1; order <= 2; ++order) {
+            auto pg = assemble(yaml, {std::string("dynamics.max_order=") + std::to_string(order), std::string("time.steps=") + (s ? "5" : "1")});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            auto x = pg->solution();
+            u[s][order - 1].assign(x->data(), x->data() + x->size());
+        }
+    }
+    real_t parted = 0;
+    for (size_t i = 0; i < u[1][0].size(); ++i) parted = std::max(parted, std::abs(u[1][0][i] - u[1][1][i]));
+    printf("  one step: %s; five steps: max |u_1 - u_2| %.3e\n", u[0][0] == u[0][1] ? "identical" : "different", (double)parted);
+    SFEM_TEST_ASSERT(u[0][0] == u[0][1]);
+    SFEM_TEST_ASSERT(parted > 1e-6);
+
+    SFEM_TEST_ASSERT(assemble(yaml, {"dynamics.max_order=3"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {"dynamics.scheme=newmark", "dynamics.max_order=1"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
 // What is written is the case's to say: the displacement always, the velocity and the
 // acceleration only when output.fields names them, and only in a dynamic regime.
 int test_output_fields() {
@@ -1101,6 +1142,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_device_traction_matches_host);
 #endif
     SFEM_RUN_TEST(test_dynamic_cantilever);
+    SFEM_RUN_TEST(test_bdf2_max_order);
     SFEM_RUN_TEST(test_output_fields);
     SFEM_RUN_TEST(test_rotation_constraint);
     SFEM_RUN_TEST(test_rotation_hold_axial);

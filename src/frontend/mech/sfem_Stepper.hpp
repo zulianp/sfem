@@ -29,6 +29,13 @@ namespace sfem {
         /// After a shortened step each step is at most this many times the last one's length, up
         /// to dt: a multistep scheme stays stable only for a bounded ratio (BDF2, 1 + sqrt(2)).
         real_t max_growth{std::numeric_limits<real_t>::infinity()};
+        /// > 0: steps of dt / 2^level, the level kept from step to step. A failed step raises it
+        /// (at most max_cutbacks), and grow_after steps in a row accepted at a level lower it by
+        /// one; the step that would pass the grid ends on it. A run that cannot get past a hard
+        /// stretch takes it at the level it needed, rather than halving each interval anew and
+        /// growing back within it (contact: a run of impacts). max_growth does not apply: the
+        /// lengths at most double.
+        int grow_after{0};
     };
 
     /// A step as an observer sees it.
@@ -109,7 +116,8 @@ namespace sfem {
         real_t t() const;
         int    step() const;
 
-        /// The position in the run (time, step count, the grid interval, the last step's length)
+        /// The position in the run (time, step count, the grid interval, the last step's length,
+        /// grow_after's level and run of accepted steps)
         /// into a checkpoint and back: a run that reads it goes on from there, on the grid of
         /// t0 + k dt, as the run that wrote it would have.
         int write_state(Checkpoint &checkpoint) const;
