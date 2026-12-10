@@ -1,0 +1,350 @@
+// The augmented-Lagrangian self-contact (contact.backend: al_self): its pair kernels against finite
+// differences, and the playground's twisting sheet, which folds onto itself without crossing and
+// restarts from a checkpoint as it would have gone on.
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <string>
+#include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+#include "sfem_API.hpp"
+#include "sfem_ElasticityCase.hpp"
+#include "sfem_Playground.hpp"
+#include "sfem_al_pair_kernels.hpp"
+#include "sfem_playground_test_history.hpp"
+#include "sfem_test.hpp"
+
+using namespace sfem;
+
+namespace {
+
+    struct OneThread {
+#ifdef _OPENMP
+        int threads{omp_get_max_threads()};
+        OneThread() { omp_set_num_threads(1); }
+        ~OneThread() { omp_set_num_threads(threads); }
+#endif
+    };
+
+    std::string temp_dir(const char *name) {
+        const auto dir = (std::filesystem::temp_directory_path() /
+                          (std::string(name) + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                                 .string();
+        std::filesystem::create_directories(dir);
+        return dir;
+    }
+
+    // Two pairs on 8 nodes: node 0 at 0.05 above the triangle (1, 2, 3), and the edge (4, 5) across
+    // the edge (6, 7), 0.1 below it.
+    struct TwoPairs {
+        std::vector<real_t>   X;
+        SharedBuffer<idx_t>   to_body;
+        SharedBuffer<idx_t *> faces, edges;
+        ALSurfaceView         sv;
+        std::shared_ptr<ALPairs> pairs;
+
+        TwoPairs() {
+            X = {0.2, 0.25, 0.05,   // 0
+                 0,   0,    0,      // 1
+                 1,   0,    0,      // 2
+                 0,   1,    0,      // 3
+                 0.5, -0.5, 2,      // 4
+                 0.5, 1.5,  2,      // 5
+                 -0.5, 0.4, 1.9,    // 6
+                 1.5, 0.4,  1.9};   // 7
+            to_body = sfem::create_host_buffer<idx_t>(8);
+            for (int i = 0; i < 8; ++i) to_body->data()[i] = i;
+            faces = sfem::create_host_buffer<idx_t>(3, 1);
+            for (int k = 0; k < 3; ++k) faces->data()[k][0] = 1 + k;
+            edges = sfem::create_host_buffer<idx_t>(2, 2);
+            edges->data()[0][0] = 4;
+            edges->data()[1][0] = 5;
+            edges->data()[0][1] = 6;
+            edges->data()[1][1] = 7;
+            sv    = {to_body->data(), faces->data(), edges->data()};
+            pairs = ALPairs::create(2);
+            pairs->kind->data()[0]   = ALPairs::VERTEX_FACE;
+            pairs->first->data()[0]  = 0;
+            pairs->second->data()[0] = 0;
+            pairs->kind->data()[1]   = ALPairs::EDGE_EDGE;
+            pairs->first->data()[1]  = 0;
+            pairs->second->data()[1] = 1;
+        }
+    };
+
+}  // namespace
+
+// The linearisation: c0 is the distance less delta, the weights move the gap's two sides (sum 0),
+// the frame is orthonormal with the normal from the second side to the first.
+int test_linearisation_is_the_closest_points() {
+    TwoPairs           t;
+    std::vector<real_t> x(24, 0);
+    const real_t       delta = 0.01;
+    auto               lin   = ALLinearised::create(2);
+    al_linearise(*t.pairs, t.sv, t.X.data(), x.data(), delta, lin);
+
+    SFEM_TEST_ASSERT(std::abs(lin.c0->data()[0] - (0.05 - delta)) < 1e-14);
+    SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][0] - 1) < 1e-14);  // the normal is +z
+    // The two edges cross over (0.5, 0.4) at a distance 0.1, the normal again +z.
+    SFEM_TEST_ASSERT(std::abs(lin.c0->data()[1] - (0.1 - delta)) < 1e-14);
+    SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][1] - 1) < 1e-14);
+    for (int i = 0; i < 2; ++i) {
+        real_t sum = 0;
+        for (int j = 0; j < 4; ++j) sum += lin.w->data()[j][i];
+        SFEM_TEST_ASSERT(std::abs(sum) < 1e-14);
+        const real_t *const *f = lin.frame->data();
+        for (int a = 0; a < 3; ++a)
+            for (int b = 0; b < 3; ++b) {
+                real_t d = 0;
+                for (int k = 0; k < 3; ++k) d += f[3 * a + k][i] * f[3 * b + k][i];
+                SFEM_TEST_ASSERT(std::abs(d - (a == b)) < 1e-14);
+            }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The contact terms' gradient and Hessian kernels against central differences of the energy and of
+// the gradient, in both pairs' frames, with the normal term on and off and the friction sticking and
+// sliding.
+int test_contact_terms_match_finite_differences() {
+    TwoPairs            t;
+    const ptrdiff_t     n = 24;
+    std::vector<real_t> x(n), xn(n), y(n);
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        x[i]  = 1e-3 * std::sin(1.3 * i);
+        xn[i] = x[i] - 2e-3 * std::cos(0.7 * i);
+    }
+    auto lin = ALLinearised::create(2);
+    al_linearise(*t.pairs, t.sv, t.X.data(), x.data(), 0.01, lin);
+    lin.lambda->data()[0] = 3;  // lambda - mu c0 = 1: the normal term on
+    lin.lambda->data()[1] = 0.5;  // -4: off
+    for (int i = 0; i < 2; ++i) {
+        lin.gamma->data()[i]       = 1 - 0.3 * i;
+        lin.lambda_t->data()[0][i] = 0.3;
+        lin.lambda_t->data()[1][i] = -0.2;
+    }
+
+    const real_t mu = 50;
+    int          checked = 0;
+    for (const real_t friction : {0.0, 0.05, 5.0}) {  // sliding, sliding, sticking
+        for (const real_t scale : {0.0, 1e-3}) {       // at y = x, and away from it
+            for (ptrdiff_t i = 0; i < n; ++i) y[i] = x[i] + scale * std::cos(2.1 * i + 0.4);
+
+            std::vector<real_t> g(n, 0), M3(9 * 2);
+            al_gradient_and_kernels(lin, mu, friction, false, x.data(), xn.data(), y.data(), g.data(), M3.data());
+
+            const real_t h = 1e-6;
+            real_t       err_g = 0, norm_g = 0;
+            for (ptrdiff_t k = 0; k < n; ++k) {
+                auto yp = y, ym = y;
+                yp[k] += h;
+                ym[k] -= h;
+                const real_t fd = (al_energy(lin, mu, friction, x.data(), xn.data(), yp.data()) -
+                                   al_energy(lin, mu, friction, x.data(), xn.data(), ym.data())) /
+                                  (2 * h);
+                err_g  = std::max(err_g, std::abs(fd - g[k]));
+                norm_g = std::max(norm_g, std::abs(g[k]));
+            }
+
+            // H v with H = sum_i w_j w_k M3_i, against the gradient's difference along v
+            std::vector<real_t> v(n), Hv(n, 0), gp(n, 0), gm(n, 0);
+            for (ptrdiff_t i = 0; i < n; ++i) v[i] = std::sin(0.9 * i + 0.2);
+            for (int i = 0; i < 2; ++i) {
+                real_t s[3] = {0, 0, 0};
+                for (int j = 0; j < 4; ++j)
+                    for (int d = 0; d < 3; ++d) s[d] += lin.w->data()[j][i] * v[3 * lin.nodes->data()[j][i] + d];
+                real_t ms[3];
+                for (int p = 0; p < 3; ++p) ms[p] = M3[9 * i + 3 * p] * s[0] + M3[9 * i + 3 * p + 1] * s[1] + M3[9 * i + 3 * p + 2] * s[2];
+                for (int j = 0; j < 4; ++j)
+                    for (int d = 0; d < 3; ++d) Hv[3 * lin.nodes->data()[j][i] + d] += lin.w->data()[j][i] * ms[d];
+            }
+            auto yp = y, ym = y;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                yp[i] += h * v[i];
+                ym[i] -= h * v[i];
+            }
+            al_gradient_and_kernels(lin, mu, friction, false, x.data(), xn.data(), yp.data(), gp.data(), nullptr);
+            al_gradient_and_kernels(lin, mu, friction, false, x.data(), xn.data(), ym.data(), gm.data(), nullptr);
+            real_t err_h = 0, norm_h = 0;
+            for (ptrdiff_t k = 0; k < n; ++k) {
+                err_h  = std::max(err_h, std::abs((gp[k] - gm[k]) / (2 * h) - Hv[k]));
+                norm_h = std::max(norm_h, std::abs(Hv[k]));
+            }
+            printf("  friction %g, |y - x| %g: gradient error %.2e of %.2e, Hessian error %.2e of %.2e\n",
+                   (double)friction, (double)scale, (double)err_g, (double)norm_g, (double)err_h, (double)norm_h);
+            SFEM_TEST_ASSERT(norm_g > 0 && err_g <= 1e-7 * (1 + norm_g));
+            SFEM_TEST_ASSERT(norm_h > 0 && err_h <= 1e-6 * (1 + norm_h));
+            checked++;
+        }
+    }
+    SFEM_TEST_ASSERT(checked == 6);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The multiplier update keeps lambda >= 0, zero off the active set, and the friction multiplier in
+// its disk.
+int test_multiplier_update_projects() {
+    TwoPairs            t;
+    std::vector<real_t> x(24, 0), xn(24, 0), y(24, 0);
+    for (int d = 0; d < 3; ++d) xn[3 * 0 + d] = -0.01 * (d + 1);  // node 0 slid since the step's start
+    y[2] = -0.06;                                                // node 0 pushed through the triangle
+    auto lin = ALLinearised::create(2);
+    al_linearise(*t.pairs, t.sv, t.X.data(), x.data(), 0.01, lin);
+    for (int i = 0; i < 2; ++i) {
+        lin.lambda->data()[i]      = 0.1;
+        lin.gamma->data()[i]       = 1;
+        lin.lambda_t->data()[0][i] = 0;
+        lin.lambda_t->data()[1][i] = 0;
+    }
+    real_t dn, dt;
+    int    active[2];
+    al_update_multipliers(lin, 100, 0.3, x.data(), xn.data(), y.data(), &dn, &dt, active);
+    SFEM_TEST_ASSERT(active[0] == 1 && active[1] == 0);
+    SFEM_TEST_ASSERT(lin.lambda->data()[0] > 0.1 && lin.lambda->data()[1] == 0);
+    const real_t l = std::hypot(lin.lambda_t->data()[0][0], lin.lambda_t->data()[1][0]);
+    SFEM_TEST_ASSERT(l > 0 && l <= 0.3 * lin.lambda->data()[0] * (1 + 1e-14));
+    SFEM_TEST_ASSERT(lin.lambda_t->data()[0][1] == 0 && lin.lambda_t->data()[1][1] == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
+namespace {
+
+    // A thin TET4 sheet, its edges y = -1/2 and y = +1/2 turned about y in opposite senses: it folds
+    // onto itself from a total twist of about 3 rad.
+    const char *const TWIST = R"(
+material: {type: GeneratedNeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
+constraints:
+  - {type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -2.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}
+  - {type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 2.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 20}
+time: {dt: 0.02, t_end: 0.72, grow_after: 8, max_cutbacks: 4, predictor: constraint_blend}
+contact:
+  backend: al_self
+  al_self: {delta: 4e-3, tol: 1e-3, linear: {type: cholmod}}
+output:
+  probes: [{type: contact}]
+)";
+
+    std::string write_sheet(const std::string &dir) {
+        auto m = smesh::Mesh::create_tet4_cube(sfem::Communicator::self(), 1, 10, 10, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5);
+        const std::string path = dir + "/sheet";
+        if (!m || m->write(smesh::Path(path)) != SFEM_SUCCESS) return "";
+        return path;
+    }
+
+    std::unique_ptr<sfem::Playground> assemble_twist(const std::string &mesh, std::vector<std::string> overrides) {
+        overrides.insert(overrides.begin(),
+                         "mesh={path: " + mesh +
+                                 ", sidesets: [{name: neg, plane: {axis: y, at: min}}, {name: pos, plane: {axis: y, at: max}}]}");
+        auto config = sfem::ElasticityCase::parse(TWIST, "", overrides);
+        if (!config) return nullptr;
+        return sfem::Playground::create(sfem::Communicator::world(), *config);
+    }
+
+}  // namespace
+
+// The sheet folds onto itself: pairs appear, every step converges, and no committed step has a
+// surface crossing or an inverted element (check_intersections, on by default, fails the step).
+int test_twisting_sheet_folds_without_crossing() {
+    const auto dir  = temp_dir("sfem_al_self_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::string csv = dir + "/history.csv";
+    auto              pg  = assemble_twist(mesh, {"output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+
+    auto   rows       = sfem::test::read_history(csv);
+    double max_pairs  = 0, max_active = 0, crossings = 0, inverted = 0, dmin = 1;
+    int    steps = 0;
+    for (auto &row : rows) {
+        if (row["step"] < 1) continue;
+        SFEM_TEST_ASSERT(row["status"] >= 0);
+        steps++;
+        max_pairs  = std::max(max_pairs, row["al_pairs"]);
+        max_active = std::max(max_active, row["al_active"]);
+        crossings += row["al_crossings"];
+        inverted += row["al_inverted"];
+        if (row["al_pairs"] > 0) dmin = std::min(dmin, row["al_min_distance"]);
+    }
+    printf("  %d steps, up to %g pairs (%g active), smallest distance %g\n", steps, max_pairs, max_active, dmin);
+    SFEM_TEST_ASSERT(steps >= 36);
+    SFEM_TEST_ASSERT(max_active > 0);
+    SFEM_TEST_ASSERT(crossings == 0 && inverted == 0);
+    SFEM_TEST_ASSERT(dmin > 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A restart from a checkpoint taken in contact (the pairs and their multipliers carried) goes on as
+// the straight run, to the bit.
+int test_restart_in_contact_matches_straight_run() {
+    OneThread  one;
+    const auto dir  = temp_dir("sfem_al_self_restart_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+
+    auto straight = assemble_twist(mesh, {});
+    SFEM_TEST_ASSERT(straight != nullptr);
+    SFEM_TEST_ASSERT(straight->run() == SFEM_SUCCESS);
+
+    const std::string csv   = dir + "/first.csv";
+    auto              first = assemble_twist(mesh, {"time.t_end=0.6", "output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(first != nullptr);
+    SFEM_TEST_ASSERT(first->run() == SFEM_SUCCESS);
+    auto rows = sfem::test::read_history(csv);
+    printf("  checkpoint at step %g with %g pairs, %g active\n", rows.back()["step"], rows.back()["al_pairs"], rows.back()["al_active"]);
+    SFEM_TEST_ASSERT(rows.back()["al_active"] > 0);
+    SFEM_TEST_ASSERT(first->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
+
+    auto second = assemble_twist(mesh, {"restart=" + dir + "/state"});
+    SFEM_TEST_ASSERT(second != nullptr);
+    SFEM_TEST_ASSERT(second->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(second->stepper().step() == straight->stepper().step());
+
+    const ptrdiff_t n    = straight->function()->space()->n_dofs();
+    const real_t   *a    = straight->solution()->data();
+    const real_t   *b    = second->solution()->data();
+    real_t          diff = 0, scale = 0;
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        diff  = std::max(diff, std::abs(a[i] - b[i]));
+        scale = std::max(scale, std::abs(a[i]));
+    }
+    printf("  max |restarted - straight| %g of max |x| %g\n", (double)diff, (double)scale);
+    SFEM_TEST_ASSERT(scale > 0 && diff == 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// What al_self refuses: Newmark, a consistent mass, and an obstacle.
+int test_refuses_what_it_does_not_support() {
+    const auto dir  = temp_dir("sfem_al_self_refuse_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    SFEM_TEST_ASSERT(assemble_twist(mesh, {"dynamics={scheme: newmark, density: 20}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble_twist(mesh, {"dynamics={scheme: bdf2, density: 20, mass: consistent}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble_twist(mesh, {"contact.al_self={tol: 1e-3}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble_twist(mesh, {"contact.node_sdf={cutoff: 1}"}) == nullptr);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+int main(int argc, char *argv[]) {
+    SFEM_UNIT_TEST_INIT(argc, argv);
+    SFEM_RUN_TEST(test_linearisation_is_the_closest_points);
+    SFEM_RUN_TEST(test_contact_terms_match_finite_differences);
+    SFEM_RUN_TEST(test_multiplier_update_projects);
+    SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
+    SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
+    SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
+    SFEM_UNIT_TEST_FINALIZE();
+    return SFEM_UNIT_TEST_ERR();
+}
