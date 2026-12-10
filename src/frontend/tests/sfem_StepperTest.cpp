@@ -272,6 +272,52 @@ int test_cutbacks_leave_no_sliver() {
     return SFEM_TEST_SUCCESS;
 }
 
+// LDP24A's strokes (2026-12-10): on the grid every step is dt to the bit, before a cut and after the
+// run is back on the grid. As t0 + (k + 1) dt - t, the step's length differed from dt in its last bits
+// on most steps (85,591 changes in 132,414 steps), and NodeObstacleStep assembled the tangent again
+// for its scale at each change: about 20% of the run.
+int test_steps_on_the_grid_are_dt() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    Log  log;
+
+    sfem::StepperOptions options;
+    options.t0           = real_t(0.0123);
+    options.dt           = real_t(6.25e-7);
+    options.steps        = 4000;
+    options.max_cutbacks = 2;
+    options.max_growth   = 2;
+    // One cut at step 1000: the rest of its interval in two steps of dt / 2, then full steps again.
+    sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(log, std::vector<int>{1000}), options);
+
+    class Steps final : public sfem::StepObserver {
+    public:
+        std::vector<real_t> t, dt;
+        int                 converged(const sfem::StepRecord &r) override {
+            t.push_back(r.t);
+            dt.push_back(r.dt);
+            return SFEM_SUCCESS;
+        }
+    };
+    auto steps = std::make_shared<Steps>();
+    stepper.add_observer(steps);
+
+    SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(steps->t.size() == size_t(options.steps + 1));
+    int full = 0;
+    for (size_t i = 0; i < steps->t.size(); ++i) {
+        if (i == 999 || i == 1000) {
+            // The cut step, then the rest of its interval (a difference of times).
+            SFEM_TEST_ASSERT(std::fabs(steps->dt[i] - options.dt / 2) < real_t(1e-9) * options.dt);
+            continue;
+        }
+        SFEM_TEST_ASSERT(steps->dt[i] == options.dt);
+        full++;
+    }
+    SFEM_TEST_ASSERT(full == options.steps - 1);
+    SFEM_TEST_ASSERT(steps->t.back() == options.t0 + options.steps * options.dt);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A released constraint leaves the function at the first step ending at or after its time: the
 // pulled face is constrained in steps 1 (t = 1) and not in steps 2 and 3.
 int test_release() {
@@ -354,6 +400,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_cutback);
     SFEM_RUN_TEST(test_cutback_returns_to_the_grid);
     SFEM_RUN_TEST(test_cutbacks_leave_no_sliver);
+    SFEM_RUN_TEST(test_steps_on_the_grid_are_dt);
     SFEM_RUN_TEST(test_release);
     SFEM_RUN_TEST(test_newmark_carried_state);
     SFEM_RUN_TEST(test_bdf2_carried_state);
