@@ -35,10 +35,10 @@ workflows/mooney_rivlin_gravity/run.sh [cantilever|contact] [output-dir] [key=va
   block's weight.
 
 `run.sh --help` lists the options; every `key=value` after the output directory is a
-playground `--set`. `obstacle.shape.type` picks a `plane`, a sloping plane (`slope`), a
+playground `--set`. `contact.obstacle.shape.type` picks a `plane`, a sloping plane (`slope`), a
 `staircase` or the `hemisphere`.
 
-On the sloping plane (`obstacle.shape.type=slope`, slope 0.2) the block slides down it. Its
+On the sloping plane (`contact.obstacle.shape.type=slope`, slope 0.2) the block slides down it. Its
 fitted acceleration along x is -1.8880, against the frictionless incline's
 -g sin(theta) cos(theta) = -1.8865.
 
@@ -113,5 +113,5 @@ playground this is `sfem::NodeObstacleStep` (`frontend/mech`), the obstacle's
   trapezoidal form the material force enters at both ends of the step and the contact
   force once.
 - **Obstacle shape:** a node is held along one normal. Concave creases and convex edges
-  of an obstacle are therefore rounded with `obstacle.shape.fillet`; a jump in the normal
+  of an obstacle are therefore rounded with `contact.obstacle.shape.fillet`; a jump in the normal
   makes Newton cycle.

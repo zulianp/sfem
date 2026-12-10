@@ -52,7 +52,7 @@ These cases expect their meshes to be prepared by the scripts beside them.
 
 `workflows/ldp_containment/transient/` holds a two-stage run on an industrial mesh (see its
 README): `sim1.yaml` presses a part into place quasi-statically against an obstacle given as an
-SDF grid (`mesh.blocks`, disc sidesets, a 15-term Prony EPDM, `obstacle.shift`, `cutoff`,
+SDF grid (`mesh.blocks`, disc sidesets, a 15-term Prony EPDM, `contact.node_sdf.shift`, `cutoff`,
 `release`); `sim2.yaml` starts from sim1's displacement (`initial_conditions`) and runs BDF2
 dynamics under a tabulated pressure, with single-precision tangents (`storage_bytes: 4`) and
 named probes. `run_transient.sh <case>` runs both stages; the meshes are not in the repository.
