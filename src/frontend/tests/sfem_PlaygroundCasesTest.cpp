@@ -568,6 +568,47 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+// output.export_dt 0.2 over twelve steps of 0.05: the initial state and t = 0.2, 0.4, 0.6 are
+// written, whatever the step count; it replaces export_freq, and is a positive time.
+int test_export_dt() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [3, 1, 1], min: [0, 0, 0], max: [3, 1, 1]}
+  packed: false
+  sidesets:
+    - {name: clamp, plane: {axis: x, at: min}}
+material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+loads:
+  body_force: {density: 1, g: [0, -1, 0]}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: clamp, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+time: {dt: 0.05, steps: 12}
+dynamics: {scheme: newmark, density: 1}
+solver: {newton: {verbose: false}}
+)";
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_export_dt_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    auto pg = assemble(yaml, {"output.path=" + dir, "output.export_dt=0.2"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    std::ifstream       in(dir + "/out/time.txt");
+    std::vector<double> times;
+    for (double t; in >> t;) times.push_back(t);
+    printf("  %zu exports:", times.size());
+    for (double t : times) printf(" %g", t);
+    printf("\n");
+    SFEM_TEST_ASSERT(times.size() == 4);
+    for (int k = 0; k < 4; ++k) SFEM_TEST_ASSERT(std::abs(times[k] - 0.2 * k) < 1e-12);
+    std::filesystem::remove_all(dir);
+
+    SFEM_TEST_ASSERT(assemble(yaml, {"output.path=" + dir, "output.export_dt=0.2", "output.export_freq=2"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {"output.path=" + dir, "output.export_dt=0"}) == nullptr);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A bar twisted at one end by a rotation about its axis, ramped over two quasi-static steps: the
 // twisted face sits at the rigid rotation of its reference positions.
 int test_rotation_constraint() {
@@ -1194,6 +1235,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_dynamic_cantilever);
     SFEM_RUN_TEST(test_bdf2_max_order);
     SFEM_RUN_TEST(test_output_fields);
+    SFEM_RUN_TEST(test_export_dt);
     SFEM_RUN_TEST(test_rotation_constraint);
     SFEM_RUN_TEST(test_rotation_hold_axial);
     SFEM_RUN_TEST(test_sine_rotation);

@@ -209,6 +209,8 @@ node numbering.
 | `steps` | int | | Number of steps; takes precedence over `t_end`. |
 | `t_end` | real | | Final time; `steps = round(t_end / dt)`. One of `steps` or `t_end` is **required**. |
 | `max_cutbacks` | int | `4` | A failed step is retried with half its length, this many times; the rest of its interval follows in steps of at most that length, so the run reaches the same times `t0 + k dt`. |
+| `grow_after` | int | `0` (off) | Halvings kept from step to step: the steps are `dt / 2^level`; a failed step raises the level (at most `max_cutbacks`), `grow_after` steps accepted in a row lower it by one, and a step that would pass `t0 + k dt` ends there. For runs of hard steps (contact): the run stays at the length it needed instead of halving every interval anew. |
+| `predictor` | `scheme`, `last`, `constraint_blend` | `scheme` | Where each step's solve starts. `scheme`: the time scheme's start (the last state without one); `last`: the last state; `constraint_blend`: with two `rotation` constraints about one axis and center, every node of the last state turned by their angle increments over the step, blended linearly along the axis between the two faces (a twisted bar: the twist's rigid part), constrained values set. Host only. |
 
 ## dynamics
 
@@ -219,6 +221,7 @@ Used when `regime: dynamic`.
 | `scheme` | `newmark`, `bdf2`, `backward_euler` | `newmark` | |
 | `density` | real | `1` | |
 | `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with contact. |
+| `max_order` | `1`, `2` | `2` | `bdf2` only: `1` makes every step BDF2's startup step, the elastodynamic backward Euler (`backward_euler` is first order without inertia). |
 | `beta`, `gamma` | real | `0.25`, `0.5` | Newmark parameters; `gamma >= 0.5` and `beta >= gamma / 2` are required. `beta = (gamma + 1/2)^2 / 4` damps high frequencies. |
 
 With an obstacle (`contact`), Newmark becomes the contact-stabilised Newmark scheme.
@@ -299,7 +302,7 @@ contact:
 | `newton.line_search.nonmonotone` | `5` | Where no step of the schedule decreases the merit, Armijo against the largest merit of the step's last this-many iterates (Grippo-Lampariello-Lucidi); every other step is the monotone rule's. `1` is the monotone rule. |
 | `newton.line_search.batched` | `true` | |
 | `newton.line_search.rule` | `armijo` | Or `damped`: `damping` (in (0, 1]) times the step, shortened only past an inverted element. |
-| `linear.type` | `cg` | Or `bcgs`. |
+| `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. |
 | `linear.format` | `BSR` | The tangent's format: `MF` (matrix-free), `BSR`, `BSR_SYM`, `CRS`, `CRS_SYM`, `SPLITCRS`, `ALIGNEDCRS`, `DIA`, `COO_SYM`, `SPLITDACRS`, `SELL`, `INEXACT`. `SELL` on a vector problem is the assembled tangent in SELL-C-σ of 3×3 blocks (`linear.sell`), in the difference form: host C = 16, σ = 512 (a symmetric tangent's pairs stored once), device C = 32, σ = 1024; on a scalar problem the scalar SELL-C. |
 | `linear.preconditioner` | `jacobi` | Or `none`. |
 | `linear.rtol` | `1e-3` (nonlinear), `newton.rtol` (linear) | |
@@ -350,6 +353,7 @@ solver:
 |---|---|---|
 | `path` | none: no field output | Where the mesh, fields and obstacle grid go. Needed by `fields` and `quantities`. |
 | `export_freq` | `1` | Write every k-th step (the initial and the last state always). |
+| `export_dt` | | Instead of `export_freq`: write at every step that passes a multiple of this time (and the last), so the frames are evenly spaced in time whatever the step lengths. |
 | `history_csv` | none | A CSV row per step: status, iterations and probe values. Independent of `path`. |
 | `fields` | `[]` | Written beside the displacement: `velocity`, `acceleration` (dynamic), `material_reaction`, `gap`, `contact_force` (with an obstacle). |
 | `quantities` | `false` | `path/quantities.yaml`: objective and reaction resultants per step; one rank only. |

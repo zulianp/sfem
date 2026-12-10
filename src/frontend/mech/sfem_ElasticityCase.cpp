@@ -146,6 +146,7 @@ namespace sfem {
                 "solver.linear.sell.inertia",
                 "output.path",
                 "output.export_freq",
+                "output.export_dt",
                 "output.history_csv",
                 "output.checkpoint.path",
                 "output.checkpoint.every_steps",

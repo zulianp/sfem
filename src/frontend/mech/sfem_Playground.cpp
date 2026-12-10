@@ -1261,6 +1261,14 @@ namespace sfem {
             if (has(output, "path")) {
                 const smesh::Path path(config.resolve(read_string(output, "path", "")));
                 auto              fields = std::make_shared<FieldExport>(f, path, read<int>(output, "export_freq", 1));
+                if (has(output, "export_dt")) {
+                    const real_t export_dt = read<real_t>(output, "export_dt", 0);
+                    if (!(export_dt > 0) || has(output, "export_freq")) {
+                        fprintf(stderr, "Playground: output.export_dt is a positive time, in place of output.export_freq\n");
+                        return SFEM_FAILURE;
+                    }
+                    fields->set_export_dt(export_dt);
+                }
                 if (mesh->comm()->size() > 1) {
                     // Written by rank 0 in the numbering of the mesh read there alone, as a serial run
                     // writes it.
