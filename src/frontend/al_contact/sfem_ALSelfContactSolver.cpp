@@ -16,7 +16,6 @@
 #include "ops/generated/owner_computes.hpp"
 #include "smesh_graph.hpp"
 #include "smesh_mesh.hpp"
-#include "tet4_inline_cpu.hpp"
 
 #include "integrations/smesh/sccd_smesh_ccd.hpp"
 
@@ -62,16 +61,17 @@ namespace sfem {
         ALSelfContactOptions      opts;
         ptrdiff_t                 nn{0};  // nodes
         ptrdiff_t                 ne{0};  // elements
+        smesh::ElemType           element_type{smesh::TET4};  // TET4 or HEX8
         SharedBuffer<idx_t*>      elements;
         SharedBuffer<real_t>      X;     // reference positions, AoS
-        SharedBuffer<real_t>      Dinv;  // 9 per element: inverse reference edge matrices
+        SharedBuffer<real_t>      Dinv;  // TET4: 9 per element, the inverse reference edge matrices
         SharedBuffer<char>        fixed;  // per dof: prescribed (the function's constraints)
         std::shared_ptr<TimeScheme> scheme;
 
         // Surface and CCD
         std::shared_ptr<Mesh>              surface;
         SharedBuffer<idx_t>                surface_to_body;
-        SharedBuffer<idx_t*>               faces;  // 3 x n_faces (surface vertices)
+        SharedBuffer<idx_t*>               faces;  // 3 (triangles) or 4 (quads, wound around) x n_faces (surface vertices)
         SharedBuffer<idx_t*>               edges;  // 2 x n_edges (surface vertices)
         ALSurfaceView                      sv;
         std::shared_ptr<sccd::CCD<real_t>> ccd;
@@ -88,8 +88,8 @@ namespace sfem {
         std::shared_ptr<ALPairs> pairs;
         ALSelfContactStats       stats;
 
-        // The linear system on the node graph of the cells (the elements, then the pairs, 4 nodes each), 3 x 3
-        // blocks, the prescribed dofs' rows and columns the identity
+        // The linear system on the node graph of the elements and the pairs, 3 x 3 blocks, the prescribed dofs'
+        // rows and columns the identity
         bool                  use_cg{false};
         bool                  f32{false};
         int                   qbits{0};
@@ -99,14 +99,19 @@ namespace sfem {
         SharedBuffer<real_t>  values;    // f64 BSR
         SharedBuffer<float>   values32;  // f32 BSR (instead of values)
 
-        std::vector<idx_t> cell_nodes;
-        idx_t*             cells[4]{};
-        ptrdiff_t          n_cells{0};
-        struct Free {
-            void operator()(void* const q) const { SMESH_FREE(q); }
-        };
-        std::unique_ptr<count_t[], Free>       n2c_ptr;
-        std::unique_ptr<element_idx_t[], Free> n2c_idx;
+        // The elements' node graph (the function space's) and, per linearisation, the pairs' node slots by node:
+        // node pc_nodes[k] is in slots pc_slot[pc_ptr[k] .. pc_ptr[k + 1]] (slot = nodes_per_pair pair + index,
+        // increasing), node_pc[a] = k (-1: in no pair); the union graph's rows of the nodes in pairs (merged)
+        std::shared_ptr<CRSGraph>            elem_graph;
+        std::vector<std::pair<idx_t, idx_t>> pc_entries;
+        std::vector<idx_t>                   pc_nodes;
+        std::vector<count_t>                 pc_ptr;
+        std::vector<idx_t>                   pc_slot;
+        std::vector<idx_t>                   node_pc;
+        std::vector<idx_t>                   merged;
+        std::vector<count_t>                 merged_ptr;
+        std::vector<count_t>                 merged_len;
+        std::vector<count_t>                 next_rowptr;
 
 #ifdef SFEM_ENABLE_CHOLMOD
         std::shared_ptr<CholmodSolver> cholmod;
@@ -114,15 +119,12 @@ namespace sfem {
         SharedBuffer<idx_t>            chol_colidx;
 #endif
 
-        // Quantized BSR: the material's tangent alone on the mesh's node graph (built once), the inertia and the
-        // prescribed dofs' identity in its diagonal pass; the contact applied beside it in double
+        // Quantized BSR: the material's tangent alone on the elements' node graph, the inertia and the prescribed
+        // dofs' identity in its diagonal pass; the contact applied beside it in double (pc_u: 3 per pair)
         std::shared_ptr<inexact::BsrStore> qstore;
         SharedBuffer<real_t>               qdiag;
         const ALLinearised*                qlin{nullptr};
-        std::vector<idx_t>                 qc_nodes;
-        std::vector<count_t>               qc_ptr;
-        std::vector<idx_t>                 qc_slot;
-        std::vector<real_t>                qc_u;
+        std::vector<real_t>                pc_u;
 
         // Fused CG
         SharedBuffer<real_t> jinv;
@@ -154,6 +156,7 @@ namespace sfem {
         }
 
         real_t min_det_jacobian(const real_t* const SFEM_RESTRICT u, ptrdiff_t* const n_inverted = nullptr) const {
+            if (element_type == smesh::HEX8) return al_min_det_jacobian_hex8(ne, elements->data(), X->data(), u, n_inverted);
             return al_min_det_jacobian_tet4(ne, elements->data(), Dinv->data(), X->data(), u, n_inverted);
         }
 
@@ -177,7 +180,7 @@ namespace sfem {
 
         ALLinearised linearise(const real_t* const x) const {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::linearise");
-            auto lin = ALLinearised::create(pairs->size);
+            auto lin = ALLinearised::create(pairs->size, sv.nodes_per_pair());
             al_linearise(*pairs, sv, X->data(), x, opts.delta, lin);
             return lin;
         }
@@ -226,9 +229,11 @@ namespace sfem {
             for (ptrdiff_t i = 0; i < n_vf; ++i) {
                 const real_t t = vf_tois->data()[i];
                 if (!(t < 1)) continue;
-                const idx_t v = v_overlap->data()[i];
+                const idx_t v  = v_overlap->data()[i];
                 const idx_t fc = f_overlap->data()[i];
-                if (v == fv[0][fc] || v == fv[1][fc] || v == fv[2][fc]) continue;
+                bool        on = false;
+                for (int j = 0; j < sv.face_nodes; ++j) on = on || v == fv[j][fc];
+                if (on) continue;
                 kind->data()[n]   = ALPairs::VERTEX_FACE;
                 first->data()[n]  = v;
                 second->data()[n] = fc;
@@ -271,19 +276,19 @@ namespace sfem {
             for (ptrdiff_t c = 0; c < n; ++c) {
                 fresh->data()[c] = !contains(kind->data()[c], first->data()[c], second->data()[c]);
                 if (!fresh->data()[c]) continue;
-                idx_t v[4];
+                idx_t v[AL_MAX_PAIR_NODES];
                 al_pair_vertices(sv, kind->data()[c], first->data()[c], second->data()[c], v);
-                for (int j = 0; j < 4; ++j) vt[v[j]] = std::min(vt[v[j]], toi->data()[c]);
+                for (int j = 0; j < sv.nodes_per_pair(); ++j) vt[v[j]] = std::min(vt[v[j]], toi->data()[c]);
             }
 
             auto      taken   = create_host_buffer<idx_t>(cap);
             ptrdiff_t n_taken = 0;
             for (ptrdiff_t c = 0; c < n; ++c) {
                 if (!fresh->data()[c]) continue;
-                idx_t v[4];
+                idx_t v[AL_MAX_PAIR_NODES];
                 al_pair_vertices(sv, kind->data()[c], first->data()[c], second->data()[c], v);
                 bool earliest = opts.all_impacts;
-                for (int j = 0; j < 4; ++j) earliest = earliest || toi->data()[c] <= vt[v[j]];
+                for (int j = 0; j < sv.nodes_per_pair(); ++j) earliest = earliest || toi->data()[c] <= vt[v[j]];
                 if (earliest) taken->data()[n_taken++] = (idx_t)c;
             }
 
@@ -335,60 +340,137 @@ namespace sfem {
 
         // ------------------------------------------------------------------------------------ linear system
 
-        /// Cells (elements, then pairs), their node-to-cell map and the node graph (smesh). The pattern and the
-        /// operators are rebuilt only if the graph changed.
+        /// The elements' node graph: the function space's (shared, it holds every diagonal entry)
+        void element_graph() {
+            if (elem_graph) return;
+            elem_graph               = f->space()->node_to_node_graph();
+            const count_t* const erp = elem_graph->rowptr()->data();
+            const idx_t* const   eci = elem_graph->colidx()->data();
+            for (ptrdiff_t a = 0; a < nn; ++a) {
+                if (!std::binary_search(eci + erp[a], eci + erp[a + 1], (idx_t)a)) {
+                    SFEM_ERROR("ALSelfContactSolver: the node graph has no diagonal entry at node %ld\n", (long)a);
+                }
+            }
+            node_pc.assign(nn, -1);
+        }
+
+        /// The pairs' node slots by node (pc_*, node_pc) of the linearisation lin. A slot that repeats its pair's
+        /// first node (an edge-edge pair's fifth on a quad skin, weight 0) is left out.
+        void pair_slots(const ALLinearised& lin) {
+            const int                 npp = lin.nodes_per_pair;
+            const idx_t* const* const ln  = lin.nodes->data();
+            for (const idx_t a : pc_nodes) node_pc[a] = -1;
+
+            pc_entries.clear();
+            pc_entries.reserve(npp * lin.size);
+            for (ptrdiff_t q = 0; q < lin.size; ++q)
+                for (int a = 0; a < npp; ++a)
+                    if (a == 0 || ln[a][q] != ln[0][q]) pc_entries.emplace_back(ln[a][q], (idx_t)(npp * q + a));
+            std::sort(pc_entries.begin(), pc_entries.end());
+
+            pc_nodes.clear();
+            pc_ptr.assign(1, 0);
+            pc_slot.resize(pc_entries.size());
+            for (size_t k = 0; k < pc_entries.size(); ++k) {
+                if (k == 0 || pc_entries[k].first != pc_entries[k - 1].first) {
+                    if (k) pc_ptr.push_back((count_t)k);
+                    pc_nodes.push_back(pc_entries[k].first);
+                }
+                pc_slot[k] = pc_entries[k].second;
+            }
+            if (!pc_entries.empty()) pc_ptr.push_back((count_t)pc_entries.size());
+            for (size_t k = 0; k < pc_nodes.size(); ++k) node_pc[pc_nodes[k]] = (idx_t)k;
+            pc_u.resize(3 * std::max<ptrdiff_t>(lin.size, 1));
+
+            ptrdiff_t maxdeg = 0, at = -1;
+            for (size_t k = 0; k < pc_nodes.size(); ++k) {
+                if (pc_ptr[k + 1] - pc_ptr[k] > maxdeg) {
+                    maxdeg = pc_ptr[k + 1] - pc_ptr[k];
+                    at     = pc_nodes[k];
+                }
+            }
+            if (maxdeg > 1024) fprintf(stderr, "ALSelfContactSolver: node %ld in %ld pairs (%ld pairs)\n", (long)at, (long)maxdeg, (long)lin.size);
+        }
+
+        /// The system's pattern for lin: the elements' node graph and the pairs' couplings (their nodes' slots,
+        /// pair_slots, per linearisation). The union graph and the operators are rebuilt only if it changed.
         void build_pattern(const ALLinearised& lin) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::build_pattern");
-
-            const ptrdiff_t           n  = nn;
-            const idx_t* const* const ev = elements->data();
-            const idx_t* const* const ln = lin.nodes->data();
-
-            n_cells = ne + lin.size;
-            cell_nodes.resize(4 * n_cells);
-            for (int a = 0; a < 4; ++a) {
-                cells[a] = &cell_nodes[a * n_cells];
-                std::copy(ev[a], ev[a] + ne, cells[a]);
-                std::copy(ln[a], ln[a] + lin.size, cells[a] + ne);
-            }
-
-            count_t*       n2p = nullptr;
-            element_idx_t* n2i = nullptr;
-            smesh::create_n2e<idx_t, count_t, element_idx_t>(n_cells, n, 4, cells, &n2p, &n2i);
-            smesh::sort_n2e<count_t, element_idx_t>(n, n2p, n2i);
-            {
-                ptrdiff_t maxdeg = 0, at = -1;
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    if (n2p[i + 1] - n2p[i] > maxdeg) {
-                        maxdeg = n2p[i + 1] - n2p[i];
-                        at     = i;
-                    }
-                }
-                if (maxdeg > 1024) fprintf(stderr, "ALSelfContactSolver: node %ld in %ld cells (%ld pairs)\n", (long)at, (long)maxdeg, (long)lin.size);
-            }
-            n2c_ptr.reset(n2p);
-            n2c_idx.reset(n2i);
+            element_graph();
+            pair_slots(lin);
 
             if (qbits) {
-                quantized_pattern(lin);
+                quantized_pattern();
                 return;
             }
 
-            count_t* nrp = nullptr;
-            idx_t*   nci = nullptr;
-            smesh::create_n2n_from_n2e<idx_t, count_t, element_idx_t>(n_cells, n, 4, cells, n2p, n2i, &nrp, &nci);
-            std::unique_ptr<count_t[], Free> nrp_owner(nrp);
-            std::unique_ptr<idx_t[], Free>   nci_owner(nci);
+            // The union's rows of the nodes in pairs: the element row and the pairs' nodes, sorted, unique
+            const ptrdiff_t           n   = nn;
+            const int                 npp = lin.nodes_per_pair;
+            const idx_t* const* const ln  = lin.nodes->data();
+            const count_t* const      erp = elem_graph->rowptr()->data();
+            const idx_t* const        eci = elem_graph->colidx()->data();
+            const ptrdiff_t           npc = (ptrdiff_t)pc_nodes.size();
+            merged_ptr.resize(npc + 1);
+            merged_len.resize(npc);
+            merged_ptr[0] = 0;
+            for (ptrdiff_t k = 0; k < npc; ++k) {
+                const idx_t a     = pc_nodes[k];
+                merged_ptr[k + 1] = merged_ptr[k] + (erp[a + 1] - erp[a]) + npp * (pc_ptr[k + 1] - pc_ptr[k]);
+            }
+            merged.resize(std::max<count_t>(merged_ptr[npc], 1));
+#pragma omp parallel for schedule(dynamic, 64)
+            for (ptrdiff_t k = 0; k < npc; ++k) {
+                const idx_t a   = pc_nodes[k];
+                idx_t* const row = &merged[merged_ptr[k]];
+                ptrdiff_t    len = erp[a + 1] - erp[a];
+                std::copy(eci + erp[a], eci + erp[a + 1], row);
+                for (count_t e = pc_ptr[k]; e < pc_ptr[k + 1]; ++e) {
+                    const ptrdiff_t q = pc_slot[e] / npp;
+                    for (int b = 0; b < npp; ++b) row[len++] = ln[b][q];
+                }
+                std::sort(row, row + len);
+                merged_len[k] = (count_t)(std::unique(row, row + len) - row);
+            }
 
-            const bool same = node_rowptr && std::memcmp(node_rowptr->data(), nrp, (n + 1) * sizeof(count_t)) == 0 &&
-                              std::memcmp(node_colidx->data(), nci, nrp[n] * sizeof(idx_t)) == 0;
+            next_rowptr.resize(n + 1);
+            next_rowptr[0] = 0;
+            for (ptrdiff_t a = 0; a < n; ++a) {
+                const idx_t k      = node_pc[a];
+                next_rowptr[a + 1] = next_rowptr[a] + (k < 0 ? erp[a + 1] - erp[a] : merged_len[k]);
+            }
+            const auto row_of = [&](const ptrdiff_t a) -> const idx_t* {
+                const idx_t k = node_pc[a];
+                return k < 0 ? eci + erp[a] : &merged[merged_ptr[k]];
+            };
+
+            bool same = node_rowptr && std::equal(next_rowptr.begin(), next_rowptr.end(), node_rowptr->data());
+            if (same) {
+                const idx_t* const old = node_colidx->data();
+                int                differ = 0;
+#pragma omp parallel for reduction(| : differ)
+                for (ptrdiff_t a = 0; a < n; ++a) {
+                    const count_t b = next_rowptr[a], len = next_rowptr[a + 1] - b;
+                    differ |= std::memcmp(old + b, row_of(a), len * sizeof(idx_t)) != 0;
+                }
+                same = !differ;
+            }
             if (same) return;
 
-            const count_t nnz = nrp[n];
+            const count_t nnz = next_rowptr[n];
             node_rowptr       = create_host_buffer<count_t>(n + 1);
             node_colidx       = create_host_buffer<idx_t>(std::max<count_t>(nnz, 1));
-            std::copy(nrp, nrp + n + 1, node_rowptr->data());
-            std::copy(nci, nci + nnz, node_colidx->data());
+            std::copy(next_rowptr.begin(), next_rowptr.end(), node_rowptr->data());
+            {
+                idx_t* const ci = node_colidx->data();
+#pragma omp parallel for
+                for (ptrdiff_t a = 0; a < n; ++a) {
+                    const idx_t* const r = row_of(a);
+                    std::copy(r, r + (next_rowptr[a + 1] - next_rowptr[a]), ci + next_rowptr[a]);
+                }
+            }
+            const count_t* const nrp = node_rowptr->data();
+            const idx_t* const   nci = node_colidx->data();
 
             auto rp = node_rowptr;
             auto ci = node_colidx;
@@ -415,6 +497,9 @@ namespace sfem {
                 smesh::crs_graph_block_to_scalar<idx_t, count_t>(n, 3, nrp, nci, chol_rowptr->data(), chol_colidx->data());
                 cholmod->analyse(3 * n, chol_rowptr, chol_colidx);
             }
+#else
+            (void)nrp;
+            (void)nci;
 #endif
 
             if (use_cg) {
@@ -426,53 +511,15 @@ namespace sfem {
             }
         }
 
-        /// The quantized path's pattern: the store on the elements' node graph, once; the pairs' free nodes and
-        /// their (pair, slot) entries, per linearisation, for the contact's product
-        void quantized_pattern(const ALLinearised& lin) {
-            const ptrdiff_t   n  = nn;
-            const char* const fx = fixed->data();
-
-            std::vector<std::pair<idx_t, idx_t>> e;
-            e.reserve(4 * lin.size);
-            const idx_t* const* const ln = lin.nodes->data();
-            for (ptrdiff_t q = 0; q < lin.size; ++q)
-                for (int a = 0; a < 4; ++a) {
-                    const idx_t v = ln[a][q];
-                    if (!(fx[3 * v] && fx[3 * v + 1] && fx[3 * v + 2])) e.emplace_back(v, (idx_t)(4 * q + a));
-                }
-            std::sort(e.begin(), e.end());
-            qc_nodes.clear();
-            qc_ptr.assign(1, 0);
-            qc_slot.resize(e.size());
-            for (size_t k = 0; k < e.size(); ++k) {
-                if (k == 0 || e[k].first != e[k - 1].first) {
-                    if (k) qc_ptr.push_back((count_t)k);
-                    qc_nodes.push_back(e[k].first);
-                }
-                qc_slot[k] = e[k].second;
-            }
-            if (!e.empty()) qc_ptr.push_back((count_t)e.size());
-            qc_u.resize(3 * std::max<ptrdiff_t>(lin.size, 1));
-
+        /// The quantized path's store, once, on the elements' node graph
+        void quantized_pattern() {
             if (qstore) return;
-
-            count_t*       tp = nullptr;
-            element_idx_t* ti = nullptr;
-            smesh::create_n2e<idx_t, count_t, element_idx_t>(ne, n, 4, cells, &tp, &ti);
-            count_t* nrp = nullptr;
-            idx_t*   nci = nullptr;
-            smesh::create_n2n_from_n2e<idx_t, count_t, element_idx_t>(ne, n, 4, cells, tp, ti, &nrp, &nci);
-            SMESH_FREE(tp);
-            SMESH_FREE(ti);
-            node_rowptr = create_host_buffer<count_t>(n + 1);
-            node_colidx = create_host_buffer<idx_t>(std::max<count_t>(nrp[n], 1));
-            std::copy(nrp, nrp + n + 1, node_rowptr->data());
-            std::copy(nci, nci + nrp[n], node_colidx->data());
-            SMESH_FREE(nrp);
-            SMESH_FREE(nci);
+            const ptrdiff_t n = nn;
+            node_rowptr       = elem_graph->rowptr();
+            node_colidx       = elem_graph->colidx();
 
             const auto enc = qbits == 8 ? InexactOptions::Encoding::I8_BLOCK : qbits == 32 ? InexactOptions::Encoding::F32 : InexactOptions::Encoding::F16;
-            qstore = inexact::create_bsr_store(std::make_shared<CRSGraph>(node_rowptr, node_colidx), enc, true, false);
+            qstore = inexact::create_bsr_store(elem_graph, enc, true, false);
             qdiag  = create_host_buffer<real_t>(3 * n);
             qstore->set_diagonal(qdiag->data());
             A = make_team_lambda_op<real_t>(3 * n, 3 * n, false, [this](const Team& team, const real_t* const x, real_t* const y) {
@@ -487,22 +534,31 @@ namespace sfem {
         }
 
         /// y += C x, C the pairs' Hessian (block (a, b) of pair p: w_a w_b M3_p, free dofs only), in two passes
-        /// of the team: u_p = M3_p sum_b w_b x_b per pair, then y_i += sum w_a u_p over node i's entries. No
+        /// of the team: u_p = M3_p sum_b w_b x_b per pair, then y_i += sum w_a u_p over node i's slots. No
         /// atomics, a fixed order; ends on a barrier. With `dot`, the thread's share of x . C x added to *dot.
         void contact_team_apply(const Team& team, const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT y, real_t* const dot = nullptr) {
-            const ptrdiff_t np = qlin ? qlin->size : 0;
-            if (np == 0) return;
+            if (!qlin || qlin->size == 0) return;
+            if (qlin->nodes_per_pair == 5) {
+                contact_team_apply_n<5>(team, x, y, dot);
+            } else {
+                contact_team_apply_n<4>(team, x, y, dot);
+            }
+        }
+
+        template <int NPP>
+        void contact_team_apply_n(const Team& team, const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT y, real_t* const dot) {
+            const ptrdiff_t            np = qlin->size;
             const idx_t* const* const  ln = qlin->nodes->data();
             const real_t* const* const lw = qlin->w->data();
             const real_t* const        m3 = M3->data();
             const char* const          fx = fixed->data();
-            real_t* const              u  = qc_u.data();
+            real_t* const              u  = pc_u.data();
 
             ptrdiff_t first, last;
             team.share(np, 1, &first, &last);
             for (ptrdiff_t q = first; q < last; ++q) {
                 real_t s[3] = {0, 0, 0};
-                for (int b = 0; b < 4; ++b) {
+                for (int b = 0; b < NPP; ++b) {
                     const idx_t j = ln[b][q];
                     for (int dd = 0; dd < 3; ++dd)
                         if (!fx[3 * j + dd]) s[dd] += lw[b][q] * x[3 * j + dd];
@@ -512,16 +568,16 @@ namespace sfem {
                 if (dot) *dot += s[0] * u[3 * q] + s[1] * u[3 * q + 1] + s[2] * u[3 * q + 2];
             }
             team.barrier();
-            const ptrdiff_t nc = (ptrdiff_t)qc_nodes.size();
+            const ptrdiff_t nc = (ptrdiff_t)pc_nodes.size();
             team.share(nc, 1, &first, &last);
             for (ptrdiff_t k = first; k < last; ++k) {
                 real_t acc[3] = {0, 0, 0};
-                for (count_t q = qc_ptr[k]; q < qc_ptr[k + 1]; ++q) {
-                    const idx_t  pp = qc_slot[q] / 4, a = qc_slot[q] % 4;
+                for (count_t q = pc_ptr[k]; q < pc_ptr[k + 1]; ++q) {
+                    const idx_t  pp = pc_slot[q] / NPP, a = pc_slot[q] % NPP;
                     const real_t w  = lw[a][pp];
                     for (int dd = 0; dd < 3; ++dd) acc[dd] += w * u[3 * pp + dd];
                 }
-                const idx_t i = qc_nodes[k];
+                const idx_t i = pc_nodes[k];
                 for (int dd = 0; dd < 3; ++dd)
                     if (!fx[3 * i + dd]) y[3 * i + dd] += acc[dd];
             }
@@ -610,31 +666,35 @@ namespace sfem {
             }
 
             if (!with_contact) return;
-            codegen::owner_computes<4>(n, cells, nrp, n2c_ptr.get(), n2c_idx.get(), [&](const ptrdiff_t c, const uint64_t owned) {
-                if (c < ne) return;
-                idx_t nodes[4];
-                for (int a = 0; a < 4; ++a) nodes[a] = cells[a][c];
-                const ptrdiff_t pc = c - ne;
-                for (int a = 0; a < 4; ++a) {
-                    if (!((owned >> a) & 1)) continue;
-                    const idx_t na  = nodes[a];
-                    const int   len = (int)(nrp[na + 1] - nrp[na]);
-                    idx_t       ks[4];
-                    tet4_find_cols(nodes, &nci[nrp[na]], len, ks);
-                    for (int b = 0; b < 4; ++b) {
-                        const real_t   ww  = lw[a][pc] * lw[b][pc];
-                        T* const       blk = &val[9 * (nrp[na] + ks[b])];
-                        const idx_t    nb  = nodes[b];
+            // The pairs' blocks, row by row over the nodes in pairs (each row one thread's, its pairs in their
+            // order: the sums do not depend on the threads)
+            const idx_t* const* const ln  = lin.nodes->data();
+            const int                 npp = lin.nodes_per_pair;
+            const ptrdiff_t           npc = (ptrdiff_t)pc_nodes.size();
+#pragma omp parallel for schedule(dynamic, 64)
+            for (ptrdiff_t k = 0; k < npc; ++k) {
+                const idx_t        na   = pc_nodes[k];
+                const idx_t* const cols = &nci[nrp[na]];
+                const ptrdiff_t    len  = nrp[na + 1] - nrp[na];
+                for (count_t e = pc_ptr[k]; e < pc_ptr[k + 1]; ++e) {
+                    const ptrdiff_t pc = pc_slot[e] / npp;
+                    const int       a  = pc_slot[e] % npp;
+                    for (int b = 0; b < npp; ++b) {
+                        const idx_t nb = ln[b][pc];
+                        if (b > 0 && nb == ln[0][pc]) continue;  // an edge-edge pair's repeated slot (weight 0)
+                        const ptrdiff_t col = std::lower_bound(cols, cols + len, nb) - cols;
+                        const real_t    ww  = lw[a][pc] * lw[b][pc];
+                        T* const        blk = &val[9 * (nrp[na] + col)];
                         for (int i = 0; i < 3; ++i) {
                             if (fx[3 * na + i]) continue;
-                            for (int k = 0; k < 3; ++k) {
-                                if (fx[3 * nb + k]) continue;
-                                blk[3 * i + k] += (T)(ww * m3[9 * pc + 3 * i + k]);
+                            for (int kk = 0; kk < 3; ++kk) {
+                                if (fx[3 * nb + kk]) continue;
+                                blk[3 * i + kk] += (T)(ww * m3[9 * pc + 3 * i + kk]);
                             }
                         }
                     }
                 }
-            });
+            }
         }
 
         /// Diagonal 3 x 3 blocks of the projected function tangent (positive definite whichever tangent the
@@ -647,8 +707,7 @@ namespace sfem {
             const char* const    fx  = fixed->data();
             const real_t* const  m3  = M3->data();
             const real_t* const* lw  = lin.w->data();
-            const count_t* const n2p = n2c_ptr.get();
-            const element_idx_t* n2i = n2c_idx.get();
+            const int            npp = lin.nodes_per_pair;
 
             real_t* const D = block_diagonal_buffer();
             if (y) {
@@ -664,15 +723,12 @@ namespace sfem {
             for (ptrdiff_t a = 0; a < n; ++a) {
                 real_t B[9] = {0};
                 for (int s = 0; s < 6; ++s) B[3 * SYM[s][0] + SYM[s][1]] = B[3 * SYM[s][1] + SYM[s][0]] = D[6 * a + s];
-                for (count_t q = n2p[a]; q < n2p[a + 1]; ++q) {
-                    const ptrdiff_t c = n2i[q];
-                    if (c < ne) continue;
-                    for (int l = 0; l < 4; ++l) {
-                        if (cells[l][c] != (idx_t)a) continue;
-                        const ptrdiff_t pc = c - ne;
-                        const real_t    ww = lw[l][pc] * lw[l][pc];
-                        for (int i = 0; i < 9; ++i) B[i] += ww * m3[9 * pc + i];
-                    }
+                const idx_t k = node_pc[a];
+                for (count_t e = k < 0 ? 0 : pc_ptr[k]; k >= 0 && e < pc_ptr[k + 1]; ++e) {
+                    const ptrdiff_t pc = pc_slot[e] / npp;
+                    const int       l  = pc_slot[e] % npp;
+                    const real_t    ww = lw[l][pc] * lw[l][pc];
+                    for (int i = 0; i < 9; ++i) B[i] += ww * m3[9 * pc + i];
                 }
                 for (int i = 0; i < 3; ++i) {
                     if (!fx[3 * a + i]) continue;
@@ -1105,8 +1161,9 @@ namespace sfem {
 
         auto mesh = f->space()->mesh();
         if (f->execution_space() != EXECUTION_SPACE_HOST || mesh->comm()->size() > 1 || mesh->n_blocks() != 1 ||
-            mesh->element_type(0) != smesh::TET4 || mesh->spatial_dimension() != 3 || f->space()->block_size() != 3) {
-            fprintf(stderr, "ALSelfContactSolver: a single block of TET4 elements in 3D, on the host and one rank\n");
+            (mesh->element_type(0) != smesh::TET4 && mesh->element_type(0) != smesh::HEX8) || mesh->spatial_dimension() != 3 ||
+            f->space()->block_size() != 3) {
+            fprintf(stderr, "ALSelfContactSolver: a single block of TET4 or HEX8 elements in 3D, on the host and one rank\n");
             return nullptr;
         }
         if (!(options.delta > 0) || !(options.tol > 0)) {
@@ -1126,6 +1183,7 @@ namespace sfem {
         impl.opts  = options;
         impl.nn    = mesh->n_nodes();
         impl.ne    = mesh->n_elements();
+        impl.element_type = mesh->element_type(0);
 
         const ptrdiff_t nn = impl.nn, ne = impl.ne;
         impl.elements      = mesh->elements(0);
@@ -1136,8 +1194,23 @@ namespace sfem {
             for (ptrdiff_t i = 0; i < nn; ++i)
                 for (int d = 0; d < 3; ++d) XX[3 * i + d] = pts[d][i];
         }
-        impl.Dinv = create_host_buffer<real_t>(9 * ne);
-        {
+        if (impl.element_type == smesh::HEX8) {
+            // Positively oriented: the trilinear map's Jacobian at the corners and the centre
+            const idx_t* const* const ev = impl.elements->data();
+            const real_t* const       XX = impl.X->data();
+            for (ptrdiff_t e = 0; e < ne; ++e) {
+                real_t xe[8][3];
+                for (int k = 0; k < 8; ++k)
+                    for (int d = 0; d < 3; ++d) xe[k][d] = XX[3 * ev[k][e] + d];
+                for (int at = 0; at < 9; ++at) {
+                    if (!(al_hex8_det_jacobian(xe, at) > 0)) {
+                        fprintf(stderr, "ALSelfContactSolver: element %ld is not positively oriented\n", (long)e);
+                        return nullptr;
+                    }
+                }
+            }
+        } else {
+            impl.Dinv                    = create_host_buffer<real_t>(9 * ne);
             const idx_t* const* const ev = impl.elements->data();
             const real_t* const       XX = impl.X->data();
             for (ptrdiff_t e = 0; e < ne; ++e) {
@@ -1161,6 +1234,11 @@ namespace sfem {
         impl.surface         = smesh::skin(mesh);
         impl.surface_to_body = impl.surface->node_mapping();
         impl.faces           = impl.surface->elements(0);
+        impl.sv.face_nodes   = (int)impl.faces->extent(0);
+        if (impl.sv.face_nodes != 3 && impl.sv.face_nodes != 4) {
+            fprintf(stderr, "ALSelfContactSolver: the skin has faces of %d nodes (triangles or quads expected)\n", impl.sv.face_nodes);
+            return nullptr;
+        }
         impl.ccd             = sccd::CCD<real_t>::create(impl.surface);
         impl.ccd->initialize();
         impl.edges      = impl.ccd->edges();
@@ -1519,21 +1597,23 @@ namespace sfem {
         ledger.add(C::TANGENT_VALUES, impl.values);
         ledger.add(C::TANGENT_VALUES, impl.values32);
         if (impl.qstore) ledger.add(C::TANGENT_VALUES, impl.qstore->bytes(), host);
-        ledger.add(C::TANGENT_STRUCTURE, impl.node_rowptr);
-        ledger.add(C::TANGENT_STRUCTURE, impl.node_colidx);
+        if (!impl.elem_graph || impl.node_rowptr != impl.elem_graph->rowptr()) {  // the space's graph is the space's
+            ledger.add(C::TANGENT_STRUCTURE, impl.node_rowptr);
+            ledger.add(C::TANGENT_STRUCTURE, impl.node_colidx);
+        }
 #ifdef SFEM_ENABLE_CHOLMOD
         ledger.add(C::TANGENT_STRUCTURE, impl.chol_rowptr);
         ledger.add(C::TANGENT_STRUCTURE, impl.chol_colidx);
 #endif
-        ledger.add(C::TANGENT_STRUCTURE, impl.cell_nodes.capacity() * sizeof(idx_t), host);
-        if (impl.n2c_ptr) {
-            ledger.add(C::TANGENT_STRUCTURE, (impl.nn + 1) * sizeof(count_t) + impl.n2c_ptr[impl.nn] * sizeof(element_idx_t), host);
-        }
-        ledger.add(C::TANGENT_WORK, impl.qdiag);
-        ledger.add(C::TANGENT_WORK,
-                   impl.qc_nodes.capacity() * sizeof(idx_t) + impl.qc_ptr.capacity() * sizeof(count_t) +
-                           impl.qc_slot.capacity() * sizeof(idx_t) + impl.qc_u.capacity() * sizeof(real_t),
+        // The pairs' slots by node and the union graph's rows of their nodes
+        ledger.add(C::TANGENT_STRUCTURE,
+                   impl.pc_entries.capacity() * sizeof(std::pair<idx_t, idx_t>) + impl.pc_nodes.capacity() * sizeof(idx_t) +
+                           impl.pc_ptr.capacity() * sizeof(count_t) + impl.pc_slot.capacity() * sizeof(idx_t) +
+                           impl.node_pc.capacity() * sizeof(idx_t) + impl.merged.capacity() * sizeof(idx_t) +
+                           (impl.merged_ptr.capacity() + impl.merged_len.capacity() + impl.next_rowptr.capacity()) * sizeof(count_t),
                    host);
+        ledger.add(C::TANGENT_WORK, impl.qdiag);
+        ledger.add(C::TANGENT_WORK, impl.pc_u.capacity() * sizeof(real_t), host);
         // The body's reference geometry
         ledger.add(C::GEOMETRY, impl.X);
         ledger.add(C::GEOMETRY, impl.Dinv);
@@ -1571,7 +1651,7 @@ namespace sfem {
         if (!impl.opts.check_intersections) return SFEM_SUCCESS;
         intersections(u, &impl.stats.crossings, &impl.stats.inverted);
         if (impl.stats.crossings || impl.stats.inverted) {
-            fprintf(stderr, "ALSelfContactSolver: %ld surface edge-triangle crossings, %ld inverted elements\n", (long)impl.stats.crossings,
+            fprintf(stderr, "ALSelfContactSolver: %ld surface edge-face crossings, %ld inverted elements\n", (long)impl.stats.crossings,
                     (long)impl.stats.inverted);
             return SFEM_FAILURE;
         }
@@ -1602,11 +1682,12 @@ namespace sfem {
         auto    boxes = create_host_buffer<real_t>(6 * std::max<ptrdiff_t>(n_faces, 1));
         real_t* bx[6];
         for (int r = 0; r < 6; ++r) bx[r] = boxes->data() + r * n_faces;
+        const int nf = impl.sv.face_nodes;
 #pragma omp parallel for
         for (ptrdiff_t fc = 0; fc < n_faces; ++fc) {
             for (int d = 0; d < 3; ++d) {
                 real_t lo = INFINITY, hi = -INFINITY;
-                for (int j = 0; j < 3; ++j) {
+                for (int j = 0; j < nf; ++j) {
                     lo = std::min(lo, x[3 * map[fv[j][fc]] + d]);
                     hi = std::max(hi, x[3 * map[fv[j][fc]] + d]);
                 }
@@ -1642,11 +1723,20 @@ namespace sfem {
             const ptrdiff_t begin = std::lower_bound(sm.begin(), sm.end(), elo[axis] - width) - sm.begin();
             for (ptrdiff_t i = begin; i < n_faces && sm[i] <= ehi[axis]; ++i) {
                 const idx_t fc = ord[i];
-                const idx_t fa = map[fv[0][fc]], fb = map[fv[1][fc]], f3 = map[fv[2][fc]];
-                if (fa == a || fa == b || fb == a || fb == b || f3 == a || f3 == b) continue;
+                idx_t       fn[4];
+                bool        shared = false;
+                for (int j = 0; j < nf; ++j) {
+                    fn[j]  = map[fv[j][fc]];
+                    shared = shared || fn[j] == a || fn[j] == b;
+                }
+                if (shared) continue;
                 bool overlap = true;
                 for (int d = 0; d < 3 && overlap; ++d) overlap = !(bx[3 + d][fc] < elo[d] || bx[d][fc] > ehi[d]);
-                if (overlap && al_segment_crosses_triangle(P, Q, &x[3 * fa], &x[3 * fb], &x[3 * f3], tol)) count++;
+                if (!overlap) continue;
+                if (nf == 4 ? al_segment_crosses_quad(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], &x[3 * fn[3]], real_t(1e-12) * impl.h)
+                            : al_segment_crosses_triangle(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], tol)) {
+                    count++;
+                }
             }
         }
 

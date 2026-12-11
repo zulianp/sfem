@@ -41,8 +41,9 @@ namespace {
         return dir;
     }
 
-    // Two pairs on 8 nodes: node 0 at 0.05 above the triangle (1, 2, 3), and the edge (4, 5) across
-    // the edge (6, 7), 0.1 below it.
+    // Two pairs: node 0 at 0.05 above the triangle (1, 2, 3), and the edge (4, 5) across the edge
+    // (6, 7), 0.1 below it. With `quad`, the pairs of a quad skin (5 node slots each): node 0 above the
+    // quad (1, 2, 3, 4), wound around it, its corner 3 raised by `warp`, and the edges (5, 6), (7, 8).
     struct TwoPairs {
         std::vector<real_t>   X;
         SharedBuffer<idx_t>   to_body;
@@ -50,25 +51,40 @@ namespace {
         ALSurfaceView         sv;
         std::shared_ptr<ALPairs> pairs;
 
-        TwoPairs() {
-            X = {0.2, 0.25, 0.05,   // 0
-                 0,   0,    0,      // 1
-                 1,   0,    0,      // 2
-                 0,   1,    0,      // 3
-                 0.5, -0.5, 2,      // 4
-                 0.5, 1.5,  2,      // 5
-                 -0.5, 0.4, 1.9,    // 6
-                 1.5, 0.4,  1.9};   // 7
-            to_body = sfem::create_host_buffer<idx_t>(8);
-            for (int i = 0; i < 8; ++i) to_body->data()[i] = i;
-            faces = sfem::create_host_buffer<idx_t>(3, 1);
-            for (int k = 0; k < 3; ++k) faces->data()[k][0] = 1 + k;
+        ptrdiff_t n_dofs() const { return (ptrdiff_t)X.size(); }
+
+        explicit TwoPairs(const bool quad = false, const real_t warp = 0) {
+            if (quad) {
+                X = {0.2, 0.25, 0.05,   // 0
+                     0,   0,    0,      // 1
+                     1,   0,    0,      // 2
+                     1,   1,    warp,   // 3
+                     0,   1,    0,      // 4
+                     0.5, -0.5, 2,      // 5
+                     0.5, 1.5,  2,      // 6
+                     -0.5, 0.4, 1.9,    // 7
+                     1.5, 0.4,  1.9};   // 8
+            } else {
+                X = {0.2, 0.25, 0.05,   // 0
+                     0,   0,    0,      // 1
+                     1,   0,    0,      // 2
+                     0,   1,    0,      // 3
+                     0.5, -0.5, 2,      // 4
+                     0.5, 1.5,  2,      // 5
+                     -0.5, 0.4, 1.9,    // 6
+                     1.5, 0.4,  1.9};   // 7
+            }
+            const int nv = (int)X.size() / 3, nf = quad ? 4 : 3;
+            to_body      = sfem::create_host_buffer<idx_t>(nv);
+            for (int i = 0; i < nv; ++i) to_body->data()[i] = i;
+            faces = sfem::create_host_buffer<idx_t>(nf, 1);
+            for (int k = 0; k < nf; ++k) faces->data()[k][0] = 1 + k;
             edges = sfem::create_host_buffer<idx_t>(2, 2);
-            edges->data()[0][0] = 4;
-            edges->data()[1][0] = 5;
-            edges->data()[0][1] = 6;
-            edges->data()[1][1] = 7;
-            sv    = {to_body->data(), faces->data(), edges->data()};
+            edges->data()[0][0] = nf + 1;
+            edges->data()[1][0] = nf + 2;
+            edges->data()[0][1] = nf + 3;
+            edges->data()[1][1] = nf + 4;
+            sv    = {to_body->data(), faces->data(), edges->data(), nf};
             pairs = ALPairs::create(2);
             pairs->kind->data()[0]   = ALPairs::VERTEX_FACE;
             pairs->first->data()[0]  = 0;
@@ -84,10 +100,11 @@ namespace {
 // The linearisation: c0 is the distance less delta, the weights move the gap's two sides (sum 0),
 // the frame is orthonormal with the normal from the second side to the first.
 int test_linearisation_is_the_closest_points() {
-    TwoPairs           t;
-    std::vector<real_t> x(24, 0);
-    const real_t       delta = 0.01;
-    auto               lin   = ALLinearised::create(2);
+  for (const bool quad : {false, true}) {
+    TwoPairs            t(quad);
+    std::vector<real_t> x(t.n_dofs(), 0);
+    const real_t        delta = 0.01;
+    auto                lin   = ALLinearised::create(2, t.sv.nodes_per_pair());
     al_linearise(*t.pairs, t.sv, t.X.data(), x.data(), delta, lin);
 
     SFEM_TEST_ASSERT(std::abs(lin.c0->data()[0] - (0.05 - delta)) < 1e-14);
@@ -95,9 +112,15 @@ int test_linearisation_is_the_closest_points() {
     // The two edges cross over (0.5, 0.4) at a distance 0.1, the normal again +z.
     SFEM_TEST_ASSERT(std::abs(lin.c0->data()[1] - (0.1 - delta)) < 1e-14);
     SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][1] - 1) < 1e-14);
+    // On the quad, the bilinear weights of the closest point (0.2, 0.25)
+    if (quad) {
+        const real_t expect[5] = {1, -0.8 * 0.75, -0.2 * 0.75, -0.2 * 0.25, -0.8 * 0.25};
+        for (int j = 0; j < 5; ++j) SFEM_TEST_ASSERT(std::abs(lin.w->data()[j][0] - expect[j]) < 1e-14);
+        SFEM_TEST_ASSERT(lin.w->data()[4][1] == 0 && lin.nodes->data()[4][1] == lin.nodes->data()[0][1]);
+    }
     for (int i = 0; i < 2; ++i) {
         real_t sum = 0;
-        for (int j = 0; j < 4; ++j) sum += lin.w->data()[j][i];
+        for (int j = 0; j < lin.nodes_per_pair; ++j) sum += lin.w->data()[j][i];
         SFEM_TEST_ASSERT(std::abs(sum) < 1e-14);
         const real_t *const *f = lin.frame->data();
         for (int a = 0; a < 3; ++a)
@@ -107,6 +130,7 @@ int test_linearisation_is_the_closest_points() {
                 SFEM_TEST_ASSERT(std::abs(d - (a == b)) < 1e-14);
             }
     }
+  }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -114,16 +138,18 @@ int test_linearisation_is_the_closest_points() {
 // the gradient, in both pairs' frames, with the normal term on and off and the friction sticking and
 // sliding.
 int test_contact_terms_match_finite_differences() {
-    TwoPairs            t;
-    const ptrdiff_t     n = 24;
+  for (const bool quad : {false, true}) {
+    TwoPairs            t(quad, 0.3);
+    const ptrdiff_t     n = t.n_dofs();
     std::vector<real_t> x(n), xn(n), y(n);
     for (ptrdiff_t i = 0; i < n; ++i) {
         x[i]  = 1e-3 * std::sin(1.3 * i);
         xn[i] = x[i] - 2e-3 * std::cos(0.7 * i);
     }
-    auto lin = ALLinearised::create(2);
+    auto lin = ALLinearised::create(2, t.sv.nodes_per_pair());
     al_linearise(*t.pairs, t.sv, t.X.data(), x.data(), 0.01, lin);
-    lin.lambda->data()[0] = 3;  // lambda - mu c0 = 1: the normal term on
+    const int npp = lin.nodes_per_pair;
+    lin.lambda->data()[0] = 50 * lin.c0->data()[0] + 1;  // lambda - mu c0 = 1: the normal term on
     lin.lambda->data()[1] = 0.5;  // -4: off
     for (int i = 0; i < 2; ++i) {
         lin.gamma->data()[i]       = 1 - 0.3 * i;
@@ -158,11 +184,11 @@ int test_contact_terms_match_finite_differences() {
             for (ptrdiff_t i = 0; i < n; ++i) v[i] = std::sin(0.9 * i + 0.2);
             for (int i = 0; i < 2; ++i) {
                 real_t s[3] = {0, 0, 0};
-                for (int j = 0; j < 4; ++j)
+                for (int j = 0; j < npp; ++j)
                     for (int d = 0; d < 3; ++d) s[d] += lin.w->data()[j][i] * v[3 * lin.nodes->data()[j][i] + d];
                 real_t ms[3];
                 for (int p = 0; p < 3; ++p) ms[p] = M3[9 * i + 3 * p] * s[0] + M3[9 * i + 3 * p + 1] * s[1] + M3[9 * i + 3 * p + 2] * s[2];
-                for (int j = 0; j < 4; ++j)
+                for (int j = 0; j < npp; ++j)
                     for (int d = 0; d < 3; ++d) Hv[3 * lin.nodes->data()[j][i] + d] += lin.w->data()[j][i] * ms[d];
             }
             auto yp = y, ym = y;
@@ -177,7 +203,7 @@ int test_contact_terms_match_finite_differences() {
                 err_h  = std::max(err_h, std::abs((gp[k] - gm[k]) / (2 * h) - Hv[k]));
                 norm_h = std::max(norm_h, std::abs(Hv[k]));
             }
-            printf("  friction %g, |y - x| %g: gradient error %.2e of %.2e, Hessian error %.2e of %.2e\n",
+            printf("  %s, friction %g, |y - x| %g: gradient error %.2e of %.2e, Hessian error %.2e of %.2e\n", quad ? "quad" : "triangle",
                    (double)friction, (double)scale, (double)err_g, (double)norm_g, (double)err_h, (double)norm_h);
             SFEM_TEST_ASSERT(norm_g > 0 && err_g <= 1e-7 * (1 + norm_g));
             SFEM_TEST_ASSERT(norm_h > 0 && err_h <= 1e-6 * (1 + norm_h));
@@ -185,6 +211,7 @@ int test_contact_terms_match_finite_differences() {
         }
     }
     SFEM_TEST_ASSERT(checked == 6);
+  }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -214,6 +241,107 @@ int test_multiplier_update_projects() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The closest point of a bilinear quad: never farther than the best of a dense sampling of the
+// parameter square, and within its resolution of it, for warped quads and points above, beside and
+// beyond them; exact on a planar one.
+int test_quad_closest_point_matches_sampling() {
+    const real_t A[3] = {0, 0, 0}, B[3] = {1, 0.1, 0}, D[3] = {-0.1, 1, 0.05};
+    int          cases = 0;
+    for (const real_t warp : {0.0, 0.25, -0.6}) {
+        const real_t C[3] = {1.2, 0.9, warp};
+        for (const real_t px : {-0.4, 0.3, 0.7, 1.5})
+            for (const real_t py : {-0.3, 0.5, 1.4})
+                for (const real_t pz : {-0.2, 0.15, 0.8}) {
+                    const real_t P[3] = {px, py, pz};
+                    real_t       s, t, S[3];
+                    al_point_quad_parameters(P, A, B, C, D, &s, &t);
+                    SFEM_TEST_ASSERT(s >= 0 && s <= 1 && t >= 0 && t <= 1);
+                    al_bilinear_point(A, B, C, D, s, t, S);
+                    const real_t f = (S[0] - P[0]) * (S[0] - P[0]) + (S[1] - P[1]) * (S[1] - P[1]) + (S[2] - P[2]) * (S[2] - P[2]);
+                    // A 200 x 200 grid, then three finer ones around its best point (each 2 cells of the last wide)
+                    real_t fmin = INFINITY, bs = 0.5, bt = 0.5, h = 1;
+                    for (int level = 0; level < 4; ++level) {
+                        const int    m  = 200;
+                        const real_t s0 = level ? bs - h : 0, t0 = level ? bt - h : 0, w = level ? 2 * h : 1;
+                        for (int i = 0; i <= m; ++i)
+                            for (int j = 0; j <= m; ++j) {
+                                const real_t si = std::clamp(s0 + w * i / m, real_t(0), real_t(1));
+                                const real_t tj = std::clamp(t0 + w * j / m, real_t(0), real_t(1));
+                                real_t       Q[3];
+                                al_bilinear_point(A, B, C, D, si, tj, Q);
+                                const real_t g = (Q[0] - P[0]) * (Q[0] - P[0]) + (Q[1] - P[1]) * (Q[1] - P[1]) + (Q[2] - P[2]) * (Q[2] - P[2]);
+                                if (g < fmin) {
+                                    fmin = g;
+                                    bs   = si;
+                                    bt   = tj;
+                                }
+                            }
+                        h = w / m;
+                    }
+                    SFEM_TEST_ASSERT(std::sqrt(f) <= std::sqrt(fmin) + 1e-12);
+                    SFEM_TEST_ASSERT(std::sqrt(fmin) - std::sqrt(f) <= 1e-9);
+                    cases++;
+                }
+    }
+    // Planar: the foot of the perpendicular
+    const real_t Ap[3] = {0, 0, 0}, Bp[3] = {2, 0, 0}, Cp[3] = {2, 1, 0}, Dp[3] = {0, 1, 0}, P[3] = {0.5, 0.25, 0.3};
+    real_t       s, t;
+    al_point_quad_parameters(P, Ap, Bp, Cp, Dp, &s, &t);
+    SFEM_TEST_ASSERT(std::abs(s - 0.25) < 1e-14 && std::abs(t - 0.25) < 1e-14);
+    printf("  %d points against warped quads\n", cases);
+    return SFEM_TEST_SUCCESS;
+}
+
+// Segment against bilinear quad: through its middle, through a point of a warped quad off the plane
+// of its corners, beside it, short of it, and along one of its edges' lines outside it.
+int test_segment_crosses_quad() {
+    const real_t A[3] = {0, 0, 0}, B[3] = {1, 0, 0}, C[3] = {1, 1, 0.6}, D[3] = {0, 1, 0};
+    const auto   cross = [&](const real_t px, const real_t py, const real_t pz, const real_t qx, const real_t qy, const real_t qz) {
+        const real_t P[3] = {px, py, pz}, Q[3] = {qx, qy, qz};
+        return al_segment_crosses_quad(P, Q, A, B, C, D, 1e-12);
+    };
+    // The patch at (s, t) = (0.8, 0.8) is at height 0.384: a vertical segment through it, above and below
+    SFEM_TEST_ASSERT(cross(0.5, 0.5, -1, 0.5, 0.5, 1));
+    SFEM_TEST_ASSERT(cross(0.8, 0.8, 0.3, 0.8, 0.8, 0.45));
+    SFEM_TEST_ASSERT(!cross(0.8, 0.8, 0.40, 0.8, 0.8, 0.6));    // entirely above the patch there
+    SFEM_TEST_ASSERT(!cross(0.8, 0.8, 0.2, 0.8, 0.8, 0.37));    // short of it
+    SFEM_TEST_ASSERT(!cross(1.2, 0.5, -1, 1.2, 0.5, 1));        // beside it
+    SFEM_TEST_ASSERT(!cross(-1, 1.5, 0, 2, 1.5, 0));            // parallel, outside
+    // Oblique, through the interior
+    SFEM_TEST_ASSERT(cross(0.1, 0.2, 1, 0.6, 0.5, -1));
+    return SFEM_TEST_SUCCESS;
+}
+
+// The HEX8 element check: a sheared hexahedron is valid (smallest det F at its corners), one with a
+// corner pushed through the opposite face is inverted.
+int test_hex8_min_det_jacobian() {
+    // Two unit cubes side by side: nodes on x in {0, 1, 2}, y and z in {0, 1}
+    std::vector<real_t> X;
+    for (int k = 0; k < 2; ++k)
+        for (int j = 0; j < 2; ++j)
+            for (int i = 0; i < 3; ++i) X.insert(X.end(), {real_t(i), real_t(j), real_t(k)});
+    const auto id = [](const int i, const int j, const int k) { return (idx_t)(i + 3 * j + 6 * k); };
+    auto       el = sfem::create_host_buffer<idx_t>(8, 2);
+    for (int e = 0; e < 2; ++e) {
+        const idx_t v[8] = {id(e, 0, 0), id(e + 1, 0, 0), id(e + 1, 1, 0), id(e, 1, 0), id(e, 0, 1), id(e + 1, 0, 1), id(e + 1, 1, 1), id(e, 1, 1)};
+        for (int k = 0; k < 8; ++k) el->data()[k][e] = v[k];
+    }
+    std::vector<real_t> u(X.size(), 0);
+    ptrdiff_t           inv = -1;
+    SFEM_TEST_ASSERT(std::abs(al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv) - 1) < 1e-14 && inv == 0);
+
+    // Shear: x += 0.5 z everywhere, det F = 1
+    for (size_t a = 0; a < X.size() / 3; ++a) u[3 * a] = 0.5 * X[3 * a + 2];
+    SFEM_TEST_ASSERT(std::abs(al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv) - 1) < 1e-14 && inv == 0);
+
+    // The second cube's top corner (2, 1, 1) pushed below its bottom face: that element inverts at the corner
+    std::fill(u.begin(), u.end(), 0);
+    u[3 * id(2, 1, 1) + 2] = -1.5;
+    const real_t m         = al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv);
+    SFEM_TEST_ASSERT(m < 0 && inv == 1);
+    return SFEM_TEST_SUCCESS;
+}
+
 namespace {
 
     // A thin TET4 sheet, its edges y = -1/2 and y = +1/2 turned about y in opposite senses: it folds
@@ -233,9 +361,10 @@ output:
   probes: [{type: contact}]
 )";
 
-    std::string write_sheet(const std::string &dir) {
-        auto m = smesh::Mesh::create_tet4_cube(sfem::Communicator::self(), 1, 10, 10, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5);
-        const std::string path = dir + "/sheet";
+    std::string write_sheet(const std::string &dir, const bool hex = false) {
+        auto m = hex ? smesh::Mesh::create_hex8_cube(sfem::Communicator::self(), 1, 10, 10, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5)
+                     : smesh::Mesh::create_tet4_cube(sfem::Communicator::self(), 1, 10, 10, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5);
+        const std::string path = dir + (hex ? "/hex_sheet" : "/sheet");
         if (!m || m->write(smesh::Path(path)) != SFEM_SUCCESS) return "";
         return path;
     }
@@ -269,6 +398,45 @@ int test_twisting_sheet_folds_without_crossing() {
     SFEM_TEST_ASSERT(rows.back()["bytes_step"] > 0 && rows.back()["bytes_contact"] > 0);
 
     double max_pairs  = 0, max_active = 0, crossings = 0, inverted = 0, dmin = 1;
+    int    steps = 0;
+    for (auto &row : rows) {
+        if (row["step"] < 1) continue;
+        SFEM_TEST_ASSERT(row["status"] >= 0);
+        steps++;
+        max_pairs  = std::max(max_pairs, row["al_pairs"]);
+        max_active = std::max(max_active, row["al_active"]);
+        crossings += row["al_crossings"];
+        inverted += row["al_inverted"];
+        if (row["al_pairs"] > 0) dmin = std::min(dmin, row["al_min_distance"]);
+    }
+    printf("  %d steps, up to %g pairs (%g active), smallest distance %g\n", steps, max_pairs, max_active, dmin);
+    SFEM_TEST_ASSERT(steps >= 36);
+    SFEM_TEST_ASSERT(max_active > 0);
+    SFEM_TEST_ASSERT(crossings == 0 && inverted == 0);
+    SFEM_TEST_ASSERT(dmin > 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The HEX8 sheet folds the same way: vertex-quad and edge-edge pairs on its quad skin, every step
+// converges, no edge crosses a bilinear face and no element inverts (at its corners and centre). One
+// layer of trilinear hexes is stiffer in bending than the tets (it locks), so it is twisted further
+// (3.6 rad at each end, not 2.2) to fold onto itself; the step where it buckles may be cut back.
+int test_hex8_sheet_folds_without_crossing() {
+    const auto dir  = temp_dir("sfem_al_self_hex8_");
+    const auto mesh = write_sheet(dir, true);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::string csv = dir + "/history.csv";
+    const std::string twist =
+            "constraints=["
+            "{type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -3.6, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}, "
+            "{type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 3.6, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}]";
+    auto pg = assemble_twist(mesh, {"output.history_csv=" + csv, twist});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+
+    auto   rows      = sfem::test::read_history(csv);
+    double max_pairs = 0, max_active = 0, crossings = 0, inverted = 0, dmin = 1;
     int    steps = 0;
     for (auto &row : rows) {
         if (row["step"] < 1) continue;
@@ -396,7 +564,11 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_linearisation_is_the_closest_points);
     SFEM_RUN_TEST(test_contact_terms_match_finite_differences);
     SFEM_RUN_TEST(test_multiplier_update_projects);
+    SFEM_RUN_TEST(test_quad_closest_point_matches_sampling);
+    SFEM_RUN_TEST(test_segment_crosses_quad);
+    SFEM_RUN_TEST(test_hex8_min_det_jacobian);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
+    SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_lookahead_variants_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);

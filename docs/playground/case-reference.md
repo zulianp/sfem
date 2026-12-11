@@ -71,7 +71,7 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
 | `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |
-| `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4. |
+| `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
 | `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
 
 For the generated materials:
@@ -273,7 +273,9 @@ and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
 
 `contact.al_self` (Zheng, Luo and Li's incremental-potential augmented Lagrangian: each step an
 outer loop of multiplier updates around a Newton solve of the subproblem, every iterate kept
-penetration free by CCD):
+penetration free by CCD). On a quad skin a vertex pair's closest point on the bilinear face is
+frozen at each linearisation, as the triangle's is, and `check_intersections` tests edges against
+the bilinear faces and checks HEX8 elements for inversion at their corners and centre:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
@@ -311,7 +313,8 @@ Where each backend applies:
 - `ssmgc`: `dynamic` with Newmark, one rank, `mesh.refine >= 2` with the `micro` basis, and a
   linear material.
 - `al_self`: `dynamic` with `bdf2` (`max_order: 1` for backward Euler) and the lumped mass, one
-  rank, the host, TET4, `contact.nodes: skin`, no obstacle, no torque-controlled rotation. Needs
+  rank, the host, TET4 (triangle skin) or HEX8 (quad skin: vertex-quad pairs on the bilinear faces),
+  `contact.nodes: skin`, no obstacle, no torque-controlled rotation. Needs
   SFEM built with `SFEM_ENABLE_SCCD` and `SFEM_ENABLE_CHOLMOD`.
 
 ```yaml
