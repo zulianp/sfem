@@ -281,6 +281,36 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
+    /// The energy at one point sums the operators' `value`, the cheaper kernel; it must be the
+    /// stepped energy at a step of length zero, for an elastic and a viscous material.
+    int test_the_energy_at_a_point_is_the_step_of_length_zero() {
+        for (const char *material : {"GeneratedNeoHookeanOgden", "GeneratedNeoHookeanKelvinVoigt"}) {
+            auto fixture = make_fixture();
+            auto op      = sfem::OpFactory::create(fixture.space, material, sfem::EXECUTION_SPACE_HOST);
+            SFEM_TEST_ASSERT(op != nullptr);
+            for (const auto &block : fixture.mesh->blocks()) {
+                op->set_value_in_block(block->name(), "mu", real_t(3));
+                op->set_value_in_block(block->name(), "lmbda", real_t(1));
+            }
+            auto f = sfem::Function::create(fixture.space);
+            f->add_operator(op);
+
+            auto x = sfem::create_host_buffer<real_t>(fixture.ndofs);
+            auto h = sfem::create_host_buffer<real_t>(fixture.ndofs);
+            seed(fixture.ndofs, 3, x->data());
+            seed(fixture.ndofs, 7, h->data());
+
+            real_t       at_point = 0;
+            real_t       stepped  = 0;
+            const real_t zero     = 0;
+            SFEM_TEST_ASSERT(f->energy_merit(x->data(), &at_point) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(f->energy_merit(x->data(), h->data(), 1, &zero, &stepped) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(at_point != 0);
+            SFEM_TEST_ASSERT(std::abs(at_point - stepped) <= real_t(1e-12) * std::abs(stepped));
+        }
+        return SFEM_TEST_SUCCESS;
+    }
+
     /// A gravity line search used to abort.
     ///
     /// `energy_merit` asks every operator for its stepped 0-form, and the volume
@@ -446,6 +476,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_the_caller_may_own_the_accumulator);
     SFEM_RUN_TEST(test_a_system_without_a_potential_refuses_the_energy);
     SFEM_RUN_TEST(test_an_energy_system_offers_both_merits);
+    SFEM_RUN_TEST(test_the_energy_at_a_point_is_the_step_of_length_zero);
     SFEM_RUN_TEST(test_a_body_force_can_be_line_searched);
     SFEM_RUN_TEST(test_a_traction_steps_match_the_stepped_value);
     SFEM_RUN_TEST(test_a_multi_block_mesh_still_gets_its_merit);

@@ -2,6 +2,7 @@
 #include "sfem_log.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <condition_variable>
 #include <deque>
@@ -922,6 +923,31 @@ namespace sfem {
                                                const std::function<void(MemoryLedger &)> &account) {
         return std::make_shared<MemoryProbe>(comm, account);
     }
+
+    namespace {
+        class TimingProbe final : public Probe {
+        public:
+            using Clock = std::chrono::steady_clock;
+            std::vector<std::string> columns() const override { return {"seconds"}; }
+            int                      converged(const StepRecord &) override {
+                solved_ = Clock::now();
+                return SFEM_SUCCESS;
+            }
+            // The first row (step 0, or the first after a restart, whose interval holds the setup) is 0
+            int sample(const StepRecord &, real_t *const values) override {
+                values[0] = sampled_ ? std::chrono::duration<double>(solved_ - last_).count() : 0;
+                last_     = Clock::now();
+                sampled_  = true;
+                return SFEM_SUCCESS;
+            }
+
+        private:
+            Clock::time_point last_{Clock::now()}, solved_{Clock::now()};
+            bool              sampled_{false};
+        };
+    }  // namespace
+
+    std::shared_ptr<Probe> create_timing_probe() { return std::make_shared<TimingProbe>(); }
 
     std::shared_ptr<Probe> create_named_probe(const std::string &name, const std::shared_ptr<Probe> &probe) {
         return std::make_shared<NamedProbe>(name, probe);

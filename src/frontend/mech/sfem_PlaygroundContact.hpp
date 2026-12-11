@@ -25,6 +25,7 @@
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_LinearizedStep.hpp"
+#include "sfem_MemoryLedger.hpp"
 #include "sfem_NewtonSolver.hpp"
 #include "sfem_NonlinearSolver.hpp"
 #include "sfem_Observers.hpp"
@@ -80,6 +81,7 @@ namespace sfem {
         std::shared_ptr<NonlinearSolver>  solver;  ///< an outer loop around Newton (none: Newton itself)
         std::vector<std::pair<std::string, FieldFill>> fields;  ///< output.fields it offers (gap, contact_force)
         std::function<std::shared_ptr<Probe>()> probe;  ///< makes the history's `contact` probe, when asked for
+        std::function<void(MemoryLedger &)> account;  ///< the backend's own buffers, for the memory probe
         /// The obstacle into output.path (rank 0 writes; a failure is reported, not returned).
         std::function<void(const smesh::Path &)> write_geometry;
         /// At the start of a run that is not a restart, with the initial solution.

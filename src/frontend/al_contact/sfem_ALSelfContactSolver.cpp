@@ -253,17 +253,18 @@ namespace sfem {
         }
 
         /// Algorithm 3 of the paper: of the new colliding pairs, those that are the earliest impact of one of
-        /// their vertices join the active set (all_impacts: all of them); then pairs with weight below 0.01
-        /// leave it. Returns the added.
+        /// their vertices (each vertex's time capped at vertex_cap) join the active set (all_impacts: all of
+        /// them); then pairs with weight below 0.01 leave it. Returns the added.
         int update_active_set(const ptrdiff_t             n,
                               const SharedBuffer<int>&    kind,
                               const SharedBuffer<idx_t>&  first,
                               const SharedBuffer<idx_t>&  second,
-                              const SharedBuffer<real_t>& toi) {
+                              const SharedBuffer<real_t>& toi,
+                              const real_t                vertex_cap) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::update_active_set");
 
             real_t* const vt = vertex_toi->data();
-            std::fill(vt, vt + surface->n_nodes(), real_t(1));
+            std::fill(vt, vt + surface->n_nodes(), vertex_cap);
 
             const ptrdiff_t cap   = std::max<ptrdiff_t>(n, 1);
             auto            fresh = create_host_buffer<int>(cap);
@@ -1315,20 +1316,45 @@ namespace sfem {
                 cmin = std::min(cmin, c);
             }
 
-            // CCD on x -> xh (look-ahead: on x -> x + s (xh - x), times rescaled to x -> xh), then halving on
-            // inversion
+            // CCD on x -> xh, then halving on inversion. Look-ahead (times always measured on x -> xh): absolute,
+            // CCD on x -> x + s (xh - x); relative, the impacts up to s ETOI, CCD beyond xh only if that is past 1.
             SharedBuffer<int>    c_kind;
             SharedBuffer<idx_t>  c_first, c_second;
             SharedBuffer<real_t> c_toi;
-            const real_t         s_ahead = std::max(params.lookahead, real_t(1));
+            const real_t         s_ahead    = std::max(params.lookahead, real_t(1));
+            const bool           relative   = params.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE;
+            real_t               vertex_cap = 1;
             ptrdiff_t            n_impacts;
-            if (s_ahead > 1) {
+            auto                 ccd_to = [&](const real_t w) {  // CCD on x -> x + w (xh - x), times scaled by w
                 real_t* const xe = impl.xtrial->data();
-                for (ptrdiff_t i = 0; i < n; ++i) xe[i] = x[i] + s_ahead * (xh[i] - x[i]);
+                for (ptrdiff_t i = 0; i < n; ++i) xe[i] = x[i] + w * (xh[i] - x[i]);
                 n_impacts = impl.impacts(x, xe, c_kind, c_first, c_second, c_toi);
-                for (ptrdiff_t c = 0; c < n_impacts; ++c) c_toi->data()[c] *= s_ahead;
+                for (ptrdiff_t c = 0; c < n_impacts; ++c) c_toi->data()[c] *= w;
+            };
+            if (!relative && s_ahead > 1) {
+                ccd_to(s_ahead);
             } else {
                 n_impacts = impl.impacts(x, xh, c_kind, c_first, c_second, c_toi);
+                if (relative && s_ahead > 1) {
+                    real_t etoi = 1;
+                    for (ptrdiff_t c = 0; c < n_impacts; ++c) etoi = std::min(etoi, c_toi->data()[c]);
+                    const real_t window = s_ahead * etoi;
+                    if (window > 1) {
+                        ccd_to(window);
+                    } else {
+                        ptrdiff_t m = 0;  // the impacts in the window, in their order
+                        for (ptrdiff_t c = 0; c < n_impacts; ++c) {
+                            if (!(c_toi->data()[c] <= window)) continue;
+                            c_kind->data()[m]   = c_kind->data()[c];
+                            c_first->data()[m]  = c_first->data()[c];
+                            c_second->data()[m] = c_second->data()[c];
+                            c_toi->data()[m]    = c_toi->data()[c];
+                            m++;
+                        }
+                        n_impacts = m;
+                    }
+                    vertex_cap = window;
+                }
             }
 
             alpha = 1;
@@ -1340,7 +1366,7 @@ namespace sfem {
                 alpha /= 2;
             }
 
-            const int added = impl.update_active_set(n_impacts, c_kind, c_first, c_second, c_toi);
+            const int added = impl.update_active_set(n_impacts, c_kind, c_first, c_second, c_toi, vertex_cap);
             free            = alpha == 1;
 
             if (hit) {
@@ -1483,6 +1509,59 @@ namespace sfem {
                                    : info.pair_blowup ? NonlinearReport::Status::STEP_FAILED
                                                       : NonlinearReport::Status::MAX_IT;
         return report;
+    }
+
+    void ALSelfContactSolver::account(MemoryLedger& ledger) const {
+        using C          = MemoryLedger;
+        const auto& impl = *impl_;
+        const auto  host = smesh::MEMORY_SPACE_HOST;
+        // The system
+        ledger.add(C::TANGENT_VALUES, impl.values);
+        ledger.add(C::TANGENT_VALUES, impl.values32);
+        if (impl.qstore) ledger.add(C::TANGENT_VALUES, impl.qstore->bytes(), host);
+        ledger.add(C::TANGENT_STRUCTURE, impl.node_rowptr);
+        ledger.add(C::TANGENT_STRUCTURE, impl.node_colidx);
+#ifdef SFEM_ENABLE_CHOLMOD
+        ledger.add(C::TANGENT_STRUCTURE, impl.chol_rowptr);
+        ledger.add(C::TANGENT_STRUCTURE, impl.chol_colidx);
+#endif
+        ledger.add(C::TANGENT_STRUCTURE, impl.cell_nodes.capacity() * sizeof(idx_t), host);
+        if (impl.n2c_ptr) {
+            ledger.add(C::TANGENT_STRUCTURE, (impl.nn + 1) * sizeof(count_t) + impl.n2c_ptr[impl.nn] * sizeof(element_idx_t), host);
+        }
+        ledger.add(C::TANGENT_WORK, impl.qdiag);
+        ledger.add(C::TANGENT_WORK,
+                   impl.qc_nodes.capacity() * sizeof(idx_t) + impl.qc_ptr.capacity() * sizeof(count_t) +
+                           impl.qc_slot.capacity() * sizeof(idx_t) + impl.qc_u.capacity() * sizeof(real_t),
+                   host);
+        // The body's reference geometry
+        ledger.add(C::GEOMETRY, impl.X);
+        ledger.add(C::GEOMETRY, impl.Dinv);
+        // The step: the preconditioner, the CG's and the Newton's vectors
+        for (auto* b : {&impl.block_diag, &impl.jinv, &impl.f_r, &impl.f_z, &impl.f_p, &impl.f_Ap, &impl.M3, &impl.g, &impl.p, &impl.rhs,
+                        &impl.xtrial, &impl.xh, &impl.xa, &impl.d, &impl.d_prev, &impl.Ap, &impl.pos}) {
+            ledger.add(C::STEP, *b);
+        }
+        ledger.add(C::STEP, impl.fixed);
+        ledger.add(C::STEP, impl.active);
+        ledger.add(C::STEP, impl.no_mask);
+        // The contact: the surface, the CCD's positions, the committed state and the pairs
+        ledger.add(C::CONTACT, impl.surface_to_body);
+        ledger.add(C::CONTACT, impl.faces);
+        ledger.add(C::CONTACT, impl.edges);
+        ledger.add(C::CONTACT, impl.p0);
+        ledger.add(C::CONTACT, impl.p1);
+        ledger.add(C::CONTACT, impl.vertex_toi);
+        ledger.add(C::CONTACT, impl.u_n);
+        for (auto& set : {impl.committed, impl.pairs}) {
+            if (!set) continue;
+            ledger.add(C::CONTACT, set->kind);
+            ledger.add(C::CONTACT, set->first);
+            ledger.add(C::CONTACT, set->second);
+            ledger.add(C::CONTACT, set->lambda);
+            ledger.add(C::CONTACT, set->lambda_t);
+            ledger.add(C::CONTACT, set->gamma);
+        }
     }
 
     int ALSelfContactSolver::commit(const real_t* const u) {

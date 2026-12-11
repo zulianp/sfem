@@ -258,11 +258,16 @@ int test_twisting_sheet_folds_without_crossing() {
     const auto mesh = write_sheet(dir);
     SFEM_TEST_ASSERT(!mesh.empty());
     const std::string csv = dir + "/history.csv";
-    auto              pg  = assemble_twist(mesh, {"output.history_csv=" + csv});
+    auto              pg  = assemble_twist(mesh, {"output.history_csv=" + csv, "output.probes=[{type: contact}, {type: memory}]"});
     SFEM_TEST_ASSERT(pg != nullptr);
     SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
 
-    auto   rows       = sfem::test::read_history(csv);
+    auto rows = sfem::test::read_history(csv);
+    // The memory probe sees the solver's system, vectors and pairs
+    SFEM_TEST_ASSERT(!rows.empty());
+    SFEM_TEST_ASSERT(rows.back()["bytes_tangent_values"] > 0 && rows.back()["bytes_tangent_structure"] > 0);
+    SFEM_TEST_ASSERT(rows.back()["bytes_step"] > 0 && rows.back()["bytes_contact"] > 0);
+
     double max_pairs  = 0, max_active = 0, crossings = 0, inverted = 0, dmin = 1;
     int    steps = 0;
     for (auto &row : rows) {
@@ -284,6 +289,39 @@ int test_twisting_sheet_folds_without_crossing() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The pair selections and look-ahead windows all fold the sheet without crossing: the paper's
+// (earliest impacts, no look-ahead, the default), every impact with the absolute window 2, and the
+// relative window 2 with either selection.
+int test_lookahead_variants_fold_without_crossing() {
+    const auto dir  = temp_dir("sfem_al_self_lookahead_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::vector<std::vector<std::string>> variants = {
+            {"contact.al_self.new_pairs=all", "contact.al_self.lookahead={mode: absolute, factor: 2}"},
+            {"contact.al_self.new_pairs=earliest", "contact.al_self.lookahead={mode: relative, factor: 2}"},
+            {"contact.al_self.new_pairs=all", "contact.al_self.lookahead={mode: relative, factor: 2}"}};
+    for (size_t v = 0; v < variants.size(); ++v) {
+        const std::string csv  = dir + "/history_" + std::to_string(v) + ".csv";
+        auto              sets = variants[v];
+        sets.push_back("output.history_csv=" + csv);
+        auto pg = assemble_twist(mesh, sets);
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        double max_pairs = 0, max_active = 0, crossings = 0, newton = 0;
+        for (auto &row : sfem::test::read_history(csv)) {
+            if (row["step"] < 1) continue;
+            max_pairs  = std::max(max_pairs, row["al_pairs"]);
+            max_active = std::max(max_active, row["al_active"]);
+            crossings += row["al_crossings"] + row["al_inverted"];
+            newton += row["al_newton"];
+        }
+        printf("  %s, %s: up to %g pairs (%g active), %g Newton iterations\n", variants[v][0].c_str(), variants[v][1].c_str(), max_pairs, max_active, newton);
+        SFEM_TEST_ASSERT(max_active > 0 && crossings == 0);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A restart from a checkpoint taken in contact (the pairs and their multipliers carried) goes on as
 // the straight run, to the bit.
 int test_restart_in_contact_matches_straight_run() {
@@ -297,7 +335,8 @@ int test_restart_in_contact_matches_straight_run() {
     SFEM_TEST_ASSERT(straight->run() == SFEM_SUCCESS);
 
     const std::string csv   = dir + "/first.csv";
-    auto              first = assemble_twist(mesh, {"time.t_end=0.6", "output.history_csv=" + csv});
+    const std::string probes = "output.probes=[{type: contact}, {type: timing}]";
+    auto              first  = assemble_twist(mesh, {"time.t_end=0.6", "output.history_csv=" + csv, probes});
     SFEM_TEST_ASSERT(first != nullptr);
     SFEM_TEST_ASSERT(first->run() == SFEM_SUCCESS);
     auto rows = sfem::test::read_history(csv);
@@ -305,10 +344,25 @@ int test_restart_in_contact_matches_straight_run() {
     SFEM_TEST_ASSERT(rows.back()["al_active"] > 0);
     SFEM_TEST_ASSERT(first->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
 
-    auto second = assemble_twist(mesh, {"restart=" + dir + "/state"});
+    // The restarted run appends to its parent's history
+    const std::string csv2 = dir + "/second.csv";
+    std::filesystem::copy_file(csv, csv2);
+    auto second = assemble_twist(mesh, {"restart=" + dir + "/state", "output.history_csv=" + csv2, probes});
     SFEM_TEST_ASSERT(second != nullptr);
     SFEM_TEST_ASSERT(second->run() == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(second->stepper().step() == straight->stepper().step());
+
+    // The timing probe: 0 at step 0 and on the first row after the restart (its interval holds
+    // the setup), the solve's seconds on every other row
+    const double at   = rows.back()["step"];
+    auto         all  = sfem::test::read_history(csv2);
+    int          seen = 0;
+    for (auto &row : all) {
+        const bool first_row = row["step"] == 0 || row["step"] == at + 1;
+        SFEM_TEST_ASSERT(first_row ? row["seconds"] == 0 : row["seconds"] > 0);
+        seen += row["step"] > at + 1;
+    }
+    SFEM_TEST_ASSERT(seen > 0);
 
     const ptrdiff_t n    = straight->function()->space()->n_dofs();
     const real_t   *a    = straight->solution()->data();
@@ -343,6 +397,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_contact_terms_match_finite_differences);
     SFEM_RUN_TEST(test_multiplier_update_projects);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
+    SFEM_RUN_TEST(test_lookahead_variants_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
     SFEM_UNIT_TEST_FINALIZE();
