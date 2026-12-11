@@ -10,7 +10,7 @@
 //     mu_slow, mu_grow, mu_stall, mu_stall_factor, mu_stall_max, mu_balance, mu_balance_min, pair_growth
 //     new_pairs             earliest (each vertex's earliest impact, default) or all
 //     lookahead: {mode, factor}  pairs ahead of the path: relative (the impacts up to factor times the
-//                           earliest; default, factor 2) or absolute (CCD on x -> x + factor (xh - x)); factor 1: off
+//                           earliest) or absolute (CCD on x -> x + factor (xh - x)); factor 1: off (default)
 //     trust_radius, trust_adaptive
 //     ccd: {max_depth, tol}
 //     check_intersections   every committed step: no surface crossing, no inverted element (true)

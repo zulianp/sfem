@@ -43,11 +43,10 @@ namespace sfem {
         /// ABSOLUTE: CCD on x -> x + s (xh - x), every impact up to s (the vertex filter capped at 1, so with
         /// all_impacts false nothing beyond xh joins); RELATIVE: of the impacts up to s ETOI (ETOI: the earliest
         /// on x -> xh, 1 without one), CCD beyond xh only when s ETOI > 1, the vertex filter capped at s ETOI.
-        /// s = 1, ABSOLUTE: the paper's (no look-ahead). The default, RELATIVE with s = 2, matched ABSOLUTE s = 2
-        /// in the twisting sheet at n = 200 (t = 2..3 s) and halved the Newton iterations at n = 10 (earliest pairs).
+        /// s = 1, ABSOLUTE: the paper's, no look-ahead (the default: pairs found ahead of the path are harmful).
         enum class Lookahead { ABSOLUTE, RELATIVE };
-        Lookahead lookahead_mode{Lookahead::RELATIVE};
-        real_t    lookahead{2};       ///< s
+        Lookahead lookahead_mode{Lookahead::ABSOLUTE};
+        real_t    lookahead{1};       ///< s
         real_t trust_radius{0};       ///< Full solves stay within trust_radius h of the path x (0: off)
         bool   trust_adaptive{true};  ///< Halve / double the radius on the next CCD (within [delta, h])
         bool   check_intersections{true};  ///< Every committed step: no surface crossings, no inverted element
