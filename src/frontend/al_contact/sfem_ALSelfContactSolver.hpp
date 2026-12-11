@@ -105,7 +105,8 @@ namespace sfem {
     /// the step's prescribed values). A solve starts from the committed pairs, so a retried step (shorter)
     /// does not see the failed attempt's.
     ///
-    /// Host, one rank, a single block of TET4.
+    /// Host, one rank, a single block of TET4 (a triangle skin) or HEX8 (a quad skin: vertex-quad pairs at the
+    /// bilinear face's closest point, its parameters frozen in the linearisation).
     class ALSelfContactSolver final : public NonlinearSolver {
     public:
         static std::shared_ptr<ALSelfContactSolver> create(const std::shared_ptr<Function>& f, const ALSelfContactOptions& options);
@@ -133,8 +134,8 @@ namespace sfem {
         std::shared_ptr<ALPairs>  pairs() const;
         real_t                    median_edge_length() const;
 
-        /// Exact self-intersection test at the displacement u: surface edge-face crossings (no shared vertex)
-        /// and inverted elements
+        /// Exact self-intersection test at the displacement u: surface edge-face crossings (no shared vertex;
+        /// a quad face is its bilinear patch) and inverted elements (HEX8: at the corners and the centre)
         int intersections(const real_t* const u, ptrdiff_t* const n_crossings, ptrdiff_t* const n_inverted) const;
 
     private:

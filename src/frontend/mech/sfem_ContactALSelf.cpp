@@ -1,7 +1,7 @@
 // contact.backend: al_self. Self-contact of the body's skin, penetration free, with implicit Coulomb
 // friction: the augmented Lagrangian over CCD-detected surface pairs (ALSelfContactSolver, the
 // nonlinear solver of the step in place of Newton). Dynamic with BDF2 (dynamics.max_order 1: backward
-// Euler) and the lumped mass; one rank, host, a single block of TET4.
+// Euler) and the lumped mass; one rank, host, a single block of TET4 or HEX8.
 //
 //   contact.al_self:
 //     delta, tol            the contact offset and the subproblems' gradient tolerance (required)
