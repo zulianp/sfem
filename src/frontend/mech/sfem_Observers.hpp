@@ -135,6 +135,10 @@ namespace sfem {
     std::shared_ptr<Probe> create_memory_probe(const std::shared_ptr<Communicator>      &comm,
                                                const std::function<void(MemoryLedger &)> &account = {});
 
+    /// The wall-clock seconds of each step's solve (`seconds`, rank 0's): from the last row to the
+    /// step's solution, its attempts and predictor included, the output written after it not.
+    std::shared_ptr<Probe> create_timing_probe();
+
     /// The same probe with its columns prefixed by `name` and an underscore, so that several of a
     /// kind can share one history.
     std::shared_ptr<Probe> create_named_probe(const std::string &name, const std::shared_ptr<Probe> &probe);

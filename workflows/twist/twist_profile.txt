@@ -1,0 +1,4 @@
+# time, the twist's fraction: out for t_out = 15 s, back for 15 s
+0 0
+15 1
+30 0

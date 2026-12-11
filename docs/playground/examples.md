@@ -20,6 +20,7 @@ build in `build64/` unless `SFEM_BUILD_DIR` names another, and skip building wit
 | `workflows/mooney_rivlin_gravity/cantilever.yaml` | A Prony Mooney-Rivlin cantilever under gravity (`run.sh cantilever`). |
 | `workflows/kelvin_voigt/case.yaml` | Linear Kelvin-Voigt viscoelasticity, Newmark with the consistent mass, a traction, a control-point probe. |
 | `workflows/mooney_rivlin_kelvin_voigt/pulse.yaml` | Mooney-Rivlin Kelvin-Voigt under a half-sine traction pulse (`loads.profile`), with `material_reaction` output. |
+| `workflows/twist/case.yaml` | The twisting sheet (Zheng, Luo and Li, Fig. 24, hard): a thin TET4 sheet turned five times out and back by two `rotation` constraints, folding onto itself; self-contact with friction 0.3 by the augmented Lagrangian (`contact.backend: al_self`), backward Euler, the `constraint_blend` predictor, frames every 1/30 s, hourly checkpoints. `make_mesh.py` makes the sheet (`N=200` by default: 80'802 nodes, 240'000 tets). |
 
 ## Viscoelastic torsion (Prony series)
 
