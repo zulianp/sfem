@@ -171,6 +171,9 @@ namespace sfem {
     /// g_i = 0 where fixed_i; returns |g|
     real_t d_al_zero_fixed_norm(const ptrdiff_t n, const char* const fixed, real_t* const g, void* const stream);
 
+    /// y_i = x_i on the fixed dofs (the prescribed rows of an operator the identity)
+    void d_al_copy_fixed(const ptrdiff_t n, const char* const fixed, const real_t* const x, real_t* const y, void* const stream);
+
     /// fixed_i = (constrained_i != 0)
     void d_al_fixed_from_values(const ptrdiff_t n, const real_t* const constrained, char* const fixed, void* const stream);
 

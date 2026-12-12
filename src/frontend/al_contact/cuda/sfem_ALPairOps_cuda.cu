@@ -316,6 +316,12 @@ namespace sfem {
             block_reduce2<Sum, Sum>(s, 0, partial);
         }
 
+        __global__ void copy_fixed_kernel(const ptrdiff_t n, const char* const fixed, const real_t* const x, real_t* const y) {
+            SFEM_AL_LOOP(i, n) {
+                if (fixed[i]) y[i] = x[i];
+            }
+        }
+
         __global__ void fixed_from_values_kernel(const ptrdiff_t n, const real_t* const constrained, char* const fixed) {
             SFEM_AL_LOOP(i, n) { fixed[i] = constrained[i] != 0; }
         }
@@ -870,6 +876,12 @@ namespace sfem {
         real_t s2, unused;
         reduce2<Sum, Sum>(n, stream, &s2, &unused, [&](const int gr, const cudaStream_t s, real_t* const p) { zero_fixed_norm_kernel<<<gr, BLOCK, 0, s>>>(n, fixed, g, p); });
         return std::sqrt(s2);
+    }
+
+    void d_al_copy_fixed(const ptrdiff_t n, const char* const fixed, const real_t* const x, real_t* const y, void* const stream) {
+        if (n <= 0) return;
+        copy_fixed_kernel<<<grid_for(n), BLOCK, 0, as_stream(stream)>>>(n, fixed, x, y);
+        SFEM_DEBUG_SYNCHRONIZE(stream);
     }
 
     void d_al_fixed_from_values(const ptrdiff_t n, const real_t* const constrained, char* const fixed, void* const stream) {

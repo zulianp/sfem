@@ -108,6 +108,17 @@ int test_device_sheet_folds_as_the_host() {
     return SFEM_TEST_SUCCESS;
 }
 
+int test_device_qbsr16_sheet_folds() {
+    // The tangent in sfem's quantized BSR (f16) on the device: the fold as in f64, within the store's rounding
+    Fold host, device;
+    SFEM_TEST_ASSERT(fold(false, "host", {"contact.al_self.linear={type: cg, storage: qbsr16}"}, &host) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(fold(false, "device", {"contact.al_self.linear={type: cg, storage: qbsr16}"}, &device) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(device.steps >= 36 && device.max_active > 0);
+    SFEM_TEST_ASSERT(device.crossings == 0 && device.inverted == 0 && device.dmin > 0);
+    SFEM_TEST_ASSERT(std::abs(device.max_pairs - host.max_pairs) <= 0.2 * host.max_pairs + 2);
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_device_hex8_sheet_folds() {
     Fold device;
     const std::string twist =
@@ -125,7 +136,6 @@ int test_device_refuses_what_it_does_not_support() {
     const auto mesh = write_sheet(dir, false);
     SFEM_TEST_ASSERT(!mesh.empty());
     SFEM_TEST_ASSERT(assemble_twist(mesh, {"execution_space=device", "contact.al_self.linear={type: cholmod}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble_twist(mesh, {"execution_space=device", "contact.al_self.linear={type: cg, storage: qbsr16}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble_twist(mesh, {"execution_space=device", "contact.al_self.lookahead={mode: relative, factor: 2}"}) == nullptr);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
@@ -135,6 +145,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_device_refuses_what_it_does_not_support);
     SFEM_RUN_TEST(test_device_sheet_folds_as_the_host);
+    SFEM_RUN_TEST(test_device_qbsr16_sheet_folds);
     SFEM_RUN_TEST(test_device_hex8_sheet_folds);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

@@ -26,6 +26,7 @@
 
 #ifdef SFEM_ENABLE_CUDA
 #include "cuda/sfem_ALPairOps_cuda.hpp"
+#include "sfem_cuda_QuantBSRStore.hpp"
 #endif
 
 #include "sfem_blas_factory.hpp"
@@ -603,6 +604,28 @@ namespace sfem {
             if (!pair_u || (ptrdiff_t)pair_u->size() < 3 * lin.size) pair_u = buffer<real_t>(3 * lin.size + lin.size / 2);
             if (A) return;
 
+            if (qbits) {
+                // The quantized store on the device (the GPU materials' `bsr` store): the material's tangent
+                // encoded in the node graph's order, the inertia its fused diagonal; the prescribed rows the
+                // identity after the product, the pairs' operator beside it
+                const auto enc  = qbits == 8 ? InexactOptions::Encoding::I8_BLOCK : qbits == 32 ? InexactOptions::Encoding::F32 : InexactOptions::Encoding::F16;
+                auto       grph = f->space()->element_node_graph();
+                qstore          = inexact::cuda::create_bsr_store(grph, enc, true, stream, grph->n_nodes() >= (ptrdiff_t(1) << 20));
+                qdiag           = buffer<real_t>(3 * nn);
+                qstore->set_diagonal(qdiag->data());
+                A = make_op<real_t>(
+                        n_dofs(),
+                        n_dofs(),
+                        [this](const real_t* const x, real_t* const y) {
+                            qstore->apply(x, y);
+                            d_al_copy_fixed(n_dofs(), fixed->data(), x, y, stream);
+                            if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, pair_u->data(), y, stream);
+                        },
+                        ExecutionContext(es, stream));
+                create_cg();
+                return;
+            }
+
             tangent = BSRTangent::create(f, ExecutionContext(es, stream), f32 ? 4 : (int)sizeof(real_t));
             if (!tangent) SFEM_ERROR("ALSelfContactSolver: no device BSR tangent of the function\n");
             A = make_op<real_t>(
@@ -696,6 +719,20 @@ namespace sfem {
         /// blocks of the function's tangent alone (6 per node), for the block Jacobi.
         void assemble(const real_t* const SFEM_RESTRICT y, const bool projected, const ALLinearised& lin, real_t* const SFEM_RESTRICT material_diagonal = nullptr) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::assemble");
+            if (dev && qstore) {
+                blas->zeros(3 * nn, qdiag->data());
+                if (scheme->inertia_op()->hessian_diag(y, qdiag->data()) != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: inertia diagonal failed\n");
+                f->set_tangent_projection(projected);
+                const int err = qstore->update([&](const count_t* const rp, const idx_t* const ci, const smesh::PrimitiveType type, void* const v) {
+                    const InertiaLeftOut material_only;
+                    return f->hessian_bsr(y, rp, ci, type, v);
+                });
+                f->set_tangent_projection(false);
+                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: quantized BSR update failed\n");
+                qlin = &lin;
+                (void)material_diagonal;
+                return;
+            }
             if (dev) {
                 f->set_tangent_projection(projected);
                 const int err = tangent->assemble(y);
@@ -1326,9 +1363,8 @@ namespace sfem {
             fprintf(stderr, "ALSelfContactSolver: a device function in a build without CUDA\n");
             return nullptr;
 #endif
-            using S = ALSelfContactOptions::Storage;
-            if (options.linear == ALSelfContactOptions::Linear::CHOLMOD || (options.storage != S::F64 && options.storage != S::F32)) {
-                fprintf(stderr, "ALSelfContactSolver: on the device the linear solve is CG on BSR stored in f64 or f32 (not CHOLMOD, not quantized)\n");
+            if (options.linear == ALSelfContactOptions::Linear::CHOLMOD) {
+                fprintf(stderr, "ALSelfContactSolver: on the device the linear solve is CG (not CHOLMOD)\n");
                 return nullptr;
             }
             if (options.lookahead > 1 && options.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE) {
@@ -1843,7 +1879,7 @@ namespace sfem {
         // The system
         ledger.add(C::TANGENT_VALUES, impl.values);
         ledger.add(C::TANGENT_VALUES, impl.values32);
-        if (impl.qstore) ledger.add(C::TANGENT_VALUES, impl.qstore->bytes(), host);
+        if (impl.qstore) ledger.add(C::TANGENT_VALUES, impl.qstore->bytes(), impl.dev ? smesh::MEMORY_SPACE_DEVICE : host);
         if (!impl.elem_graph || impl.node_rowptr != impl.elem_graph->rowptr()) {  // the space's graph is the space's
             ledger.add(C::TANGENT_STRUCTURE, impl.node_rowptr);
             ledger.add(C::TANGENT_STRUCTURE, impl.node_colidx);
