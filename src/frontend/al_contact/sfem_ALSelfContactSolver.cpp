@@ -170,6 +170,9 @@ namespace sfem {
         SharedBuffer<idx_t>               to_body_dev;
         SharedBuffer<idx_t*>              faces_dev;
         ALSurfaceView                     sv_host;
+        // The pairs a checkpoint was given (write_state): the host's copy of the device's, alive until the
+        // next, as Checkpoint reads host bytes when it writes the file (asynchronously)
+        std::shared_ptr<ALPairs> checkpoint_pairs;
 #ifdef SFEM_ENABLE_CUDA
         std::unique_ptr<ALDeviceScratch> dscratch;
         ALDeviceSlots                    dslots;
@@ -2057,6 +2060,7 @@ namespace sfem {
     int ALSelfContactSolver::write_state(Checkpoint& c) const {
         const auto&    impl = *impl_;
         const auto     Ph   = impl.committed->to(EXECUTION_SPACE_HOST);  // the device's pairs come over
+        impl_->checkpoint_pairs = Ph;                                       // read when the file is written
         const ALPairs& P    = *Ph;
         const size_t   n = (size_t)impl.n_dofs(), K = (size_t)P.size;
         const auto     host = MEMORY_SPACE_HOST;

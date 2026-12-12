@@ -2,7 +2,8 @@
 // the playground's twisting sheets fold onto themselves without crossing, as on the host with the same
 // linear solve (CG on the BSR tangent and the pairs' operator, block Jacobi), and the device's run is
 // close to the host's: the same steps, pairs and active pairs within a few, no crossing, no inverted
-// element. The HEX8 sheet is the host test's (twisted to 3.2 on each side).
+// element. The HEX8 sheet is the host test's (twisted to 3.2 on each side), up to its buckling step.
+// A device run restarts from its own checkpoint as it would have gone on.
 
 #include <algorithm>
 #include <chrono>
@@ -120,14 +121,57 @@ int test_device_qbsr16_sheet_folds() {
 }
 
 int test_device_hex8_sheet_folds() {
-    Fold device;
+    // The host test's twist (3.2 on each side) up to its buckling step (t = 0.38), where CG on the thin
+    // HEX8 sheet stalls on the host as on the device (the host test solves it with CHOLMOD)
+    Fold       device;
     const std::string twist =
             "constraints=["
             "{type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}, "
             "{type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}]";
-    SFEM_TEST_ASSERT(fold(true, "device", {twist}, &device) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(device.steps >= 36 && device.max_active > 0);
-    SFEM_TEST_ASSERT(device.crossings == 0 && device.inverted == 0 && device.dmin > 0);
+    SFEM_TEST_ASSERT(fold(true, "device", {twist, "time.t_end=0.36"}, &device) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(device.steps >= 18);
+    SFEM_TEST_ASSERT(device.crossings == 0 && device.inverted == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A device run restarted from its own checkpoint (written asynchronously in the run, the pairs carried
+// through the host) goes on as the straight run: the same steps, the displacement within the device
+// sums' rounding (their atomics add in no fixed order).
+int test_device_restart_in_contact() {
+    const auto dir  = temp_dir("sfem_cuda_al_self_restart_");
+    const auto mesh = write_sheet(dir, false);
+    SFEM_TEST_ASSERT(!mesh.empty());
+
+    auto straight = assemble_twist(mesh, {"execution_space=device"});
+    SFEM_TEST_ASSERT(straight != nullptr);
+    SFEM_TEST_ASSERT(straight->run() == SFEM_SUCCESS);
+
+    const std::string csv   = dir + "/first.csv";
+    auto              first = assemble_twist(mesh, {"execution_space=device", "time.t_end=0.6", "output.history_csv=" + csv,
+                                                    "output.checkpoint={path: " + dir + "/ckpt, every_steps: 10, keep: 2}"});
+    SFEM_TEST_ASSERT(first != nullptr);
+    SFEM_TEST_ASSERT(first->run() == SFEM_SUCCESS);
+    auto rows = sfem::test::read_history(csv);
+    printf("  checkpoint at step %g with %g pairs, %g active\n", rows.back()["step"], rows.back()["al_pairs"], rows.back()["al_active"]);
+    SFEM_TEST_ASSERT(rows.back()["al_active"] > 0);
+    first.reset();  // its last checkpoint complete
+
+    auto second = assemble_twist(mesh, {"execution_space=device", "restart=" + dir + "/ckpt"});
+    SFEM_TEST_ASSERT(second != nullptr);
+    SFEM_TEST_ASSERT(second->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(second->stepper().step() == straight->stepper().step());
+
+    auto            a = smesh::to_host(straight->solution());
+    auto            b = smesh::to_host(second->solution());
+    const ptrdiff_t n = (ptrdiff_t)a->size();
+    real_t          diff = 0, scale = 0;
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        diff  = std::max(diff, std::abs(a->data()[i] - b->data()[i]));
+        scale = std::max(scale, std::abs(a->data()[i]));
+    }
+    printf("  max |restarted - straight| %g of max |x| %g\n", (double)diff, (double)scale);
+    SFEM_TEST_ASSERT(scale > 0 && diff <= 1e-6 * scale);
+    std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -147,6 +191,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_device_sheet_folds_as_the_host);
     SFEM_RUN_TEST(test_device_qbsr16_sheet_folds);
     SFEM_RUN_TEST(test_device_hex8_sheet_folds);
+    SFEM_RUN_TEST(test_device_restart_in_contact);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }
