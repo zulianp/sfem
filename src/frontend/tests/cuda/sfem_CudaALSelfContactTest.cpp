@@ -13,6 +13,10 @@
 #include <string>
 #include <vector>
 
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
@@ -187,6 +191,11 @@ int test_device_refuses_what_it_does_not_support() {
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
+#ifdef _OPENMP
+    // The host runs compared with are a thousand dofs: on a GH200 node's 288 threads their loops' barriers
+    // take minutes a step
+    omp_set_num_threads(std::min(8, omp_get_max_threads()));
+#endif
     SFEM_RUN_TEST(test_device_refuses_what_it_does_not_support);
     SFEM_RUN_TEST(test_device_sheet_folds_as_the_host);
     SFEM_RUN_TEST(test_device_qbsr16_sheet_folds);
