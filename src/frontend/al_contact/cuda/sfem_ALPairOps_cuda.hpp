@@ -1,0 +1,199 @@
+#ifndef SFEM_AL_PAIR_OPS_CUDA_HPP
+#define SFEM_AL_PAIR_OPS_CUDA_HPP
+
+// The device side of the augmented-Lagrangian self-contact's loops (sfem_ALPairOps.hpp): the same per-pair
+// and per-element functions (sfem_al_pair_kernels.hpp) in kernels ordered on `stream`. Every pointer is
+// device memory, the views' rows included. A function returning a value (or a count) waits for its kernels.
+//
+// Sums are deterministic: the blocks depend on the size alone, and their partial sums are added on the host in
+// order. They are not the host loops' sums to the bit. Maxima, minima, counts, the node slots and the active
+// set are the host's exactly.
+
+#include "sfem_ALPairs.hpp"
+#include "sfem_al_pair_kernels.hpp"
+
+#include <cstddef>
+#include <memory>
+
+namespace sfem {
+
+    /// Grow-only device scratch for the pair bookkeeping (sorts, scans, compaction), kept between calls
+    class ALDeviceScratch {
+    public:
+        static constexpr int SLOTS = 10;
+
+        ALDeviceScratch() = default;
+        ALDeviceScratch(const ALDeviceScratch&)            = delete;
+        ALDeviceScratch& operator=(const ALDeviceScratch&) = delete;
+        ~ALDeviceScratch();
+
+        /// Slot `slot`'s memory, at least `bytes` (its contents are lost when it grows)
+        void*  get(const int slot, const size_t bytes);
+        size_t bytes() const;
+
+    private:
+        void*  p_[SLOTS]{};
+        size_t n_[SLOTS]{};
+    };
+
+    /// The node slots of a linearisation on the device (ALSlotsView's table), its buffers grown as needed
+    struct ALDeviceSlots {
+        ptrdiff_t             rows{0};
+        ptrdiff_t             entries{0};
+        SharedBuffer<idx_t>   nodes;
+        SharedBuffer<count_t> ptr;
+        SharedBuffer<idx_t>   slot;
+
+        ALSlotsView view() const;
+        size_t      bytes() const;
+    };
+
+    /// to.* = from.* for the first from.size pairs
+    void d_al_copy_pairs(const ALPairsView& from, const ALPairsView& to, void* const stream);
+
+    void d_al_linearise(const ALPairsView&   pairs,
+                        const ALSurfaceView& s,
+                        const real_t* const  X,
+                        const real_t* const  x,
+                        const real_t         delta,
+                        const ALLinView&     lin,
+                        void* const          stream);
+
+    real_t d_al_energy(const ALLinView&    lin,
+                       const real_t        mu,
+                       const real_t        friction,
+                       const real_t* const x,
+                       const real_t* const xn,
+                       const real_t* const y,
+                       void* const         stream);
+
+    void d_al_pair_forces(const ALLinView&    lin,
+                          const real_t        mu,
+                          const real_t        friction,
+                          const bool          all_pairs,
+                          const real_t* const x,
+                          const real_t* const xn,
+                          const real_t* const y,
+                          real_t* const       F,
+                          real_t* const       M3,
+                          void* const         stream);
+
+    /// g += the pairs' gradient, each node its slots' w F in slot order (al_gather_forces)
+    void d_al_gather_forces(const ALLinView& lin, const ALSlotsView& slots, const real_t* const F, real_t* const g, void* const stream);
+
+    /// y += C x on the free dofs, C the pairs' Hessian (block (a, b) of pair p: w_a w_b M3_p, free dofs only):
+    /// u_p = M3_p sum_b w_b x_b per pair (u: 3 per pair), then each node gathers w_a u_p in slot order. fixed:
+    /// 1 per prescribed dof.
+    void d_al_pair_apply(const ALLinView&    lin,
+                         const ALSlotsView&  slots,
+                         const real_t* const M3,
+                         const char* const   fixed,
+                         const real_t* const x,
+                         real_t* const       u,
+                         real_t* const       y,
+                         void* const         stream);
+
+    /// D (6 per node, xx xy xz yy yz zz) += the pairs' diagonal blocks w_a^2 M3_p, in slot order; then the
+    /// prescribed dofs' rows and columns the identity (every node)
+    void d_al_pair_block_diag(const ALLinView&    lin,
+                              const ALSlotsView&  slots,
+                              const real_t* const M3,
+                              const ptrdiff_t     n_nodes,
+                              const char* const   fixed,
+                              real_t* const       D,
+                              void* const         stream);
+
+    void d_al_update_multipliers(const ALLinView&    lin,
+                                 const real_t        mu,
+                                 const real_t        friction,
+                                 const real_t* const x,
+                                 const real_t* const xn,
+                                 const real_t* const y,
+                                 real_t* const       dn,
+                                 real_t* const       dt,
+                                 int* const          active,
+                                 void* const         stream);
+
+    void d_al_store_multipliers(const ALLinView& lin, const int* const active, const real_t Gamma, const ALPairsView& pairs, void* const stream);
+
+    void d_al_gap_stats(const ALLinView&    lin,
+                        const int* const    active,
+                        const real_t* const x,
+                        const real_t* const xn,
+                        const real_t* const y,
+                        ptrdiff_t* const    n_active,
+                        real_t* const       cmin,
+                        void* const         stream);
+
+    real_t d_al_min_det_jacobian_tet4(const ptrdiff_t           n_elements,
+                                      const idx_t* const* const elements,
+                                      const real_t* const       Dinv,
+                                      const real_t* const       X,
+                                      const real_t* const       x,
+                                      ptrdiff_t* const          n_inverted,
+                                      void* const               stream);
+
+    real_t d_al_min_det_jacobian_hex8(const ptrdiff_t           n_elements,
+                                      const idx_t* const* const elements,
+                                      const real_t* const       X,
+                                      const real_t* const       x,
+                                      ptrdiff_t* const          n_inverted,
+                                      void* const               stream);
+
+    /// The surface's positions X + x0 and X + x1 at its vertices (to_body: their body nodes), SoA (p0, p1: 3 rows)
+    void d_al_surface_positions(const ptrdiff_t      n_vertices,
+                                const idx_t* const   to_body,
+                                const real_t* const  X,
+                                const real_t* const  x0,
+                                const real_t* const  x1,
+                                real_t* const* const p0,
+                                real_t* const* const p1,
+                                void* const          stream);
+
+    /// max_i |x_i|
+    real_t d_al_max_abs(const ptrdiff_t n, const real_t* const x, void* const stream);
+
+    /// max over the nodes of |z_v - x_v| (3 per node)
+    real_t d_al_max_distance(const ptrdiff_t n_nodes, const real_t* const z, const real_t* const x, void* const stream);
+
+    /// The node slots of lin (al_pair_slots): a stable radix sort of the (node, slot) entries by node, then their runs
+    void d_al_pair_slots(const ALLinView& lin, const ptrdiff_t n_nodes, ALDeviceSlots& out, ALDeviceScratch& scratch, void* const stream);
+
+    /// al_filter_impacts, in the same order; returns the count
+    ptrdiff_t d_al_filter_impacts(const ALSurfaceView& s,
+                                  const ptrdiff_t      n_vf,
+                                  const idx_t* const   v,
+                                  const idx_t* const   f,
+                                  const real_t* const  vf_toi,
+                                  const ptrdiff_t      n_ee,
+                                  const idx_t* const   e0,
+                                  const idx_t* const   e1,
+                                  const real_t* const  ee_toi,
+                                  int* const           kind,
+                                  idx_t* const         first,
+                                  idx_t* const         second,
+                                  real_t* const        toi,
+                                  ALDeviceScratch&     scratch,
+                                  void* const          stream);
+
+    /// al_merge_active_set on the device (old a device set; the result one too): the vertices' earliest times by
+    /// atomic minima, the joining pairs sorted by their key and made unique, then merged with the kept ones by
+    /// their ranks. The same set, in the same order.
+    std::shared_ptr<ALPairs> d_al_merge_active_set(const ALPairs&       old,
+                                                   const ALSurfaceView& s,
+                                                   const ptrdiff_t      n,
+                                                   const int* const     kind,
+                                                   const idx_t* const   first,
+                                                   const idx_t* const   second,
+                                                   const real_t* const  toi,
+                                                   const real_t         vertex_cap,
+                                                   const bool           all_impacts,
+                                                   const ptrdiff_t      n_vertices,
+                                                   real_t* const        vertex_toi,
+                                                   ptrdiff_t* const     added,
+                                                   ALDeviceScratch&     scratch,
+                                                   void* const          stream);
+
+}  // namespace sfem
+
+#endif  // SFEM_AL_PAIR_OPS_CUDA_HPP

@@ -164,22 +164,6 @@ namespace sfem {
 
         // ------------------------------------------------------------------------------------ pairs
 
-        bool contains(const int kind, const idx_t first, const idx_t second) const {
-            const int* const   k  = pairs->kind->data();
-            const idx_t* const fi = pairs->first->data();
-            const idx_t* const s  = pairs->second->data();
-            ptrdiff_t          lo = 0, hi = pairs->size;
-            while (lo < hi) {
-                const ptrdiff_t mid = (lo + hi) / 2;
-                if (al_key_less(k[mid], fi[mid], s[mid], kind, first, second)) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            return lo < pairs->size && k[lo] == kind && fi[lo] == first && s[lo] == second;
-        }
-
         ALLinearised linearise(const real_t* const x) const {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::linearise");
             auto lin = ALLinearised::create(pairs->size, sv.nodes_per_pair());
@@ -223,40 +207,19 @@ namespace sfem {
             first  = create_host_buffer<idx_t>(cap);
             second = create_host_buffer<idx_t>(cap);
             toi    = create_host_buffer<real_t>(cap);
-
-            const idx_t* const* const fv = faces->data();
-            const idx_t* const* const ev = edges->data();
-
-            ptrdiff_t n = 0;
-            for (ptrdiff_t i = 0; i < n_vf; ++i) {
-                const real_t t = vf_tois->data()[i];
-                if (!(t < 1)) continue;
-                const idx_t v  = v_overlap->data()[i];
-                const idx_t fc = f_overlap->data()[i];
-                bool        on = false;
-                for (int j = 0; j < sv.face_nodes; ++j) on = on || v == fv[j][fc];
-                if (on) continue;
-                kind->data()[n]   = ALPairs::VERTEX_FACE;
-                first->data()[n]  = v;
-                second->data()[n] = fc;
-                toi->data()[n]    = t;
-                n++;
-            }
-
-            for (ptrdiff_t i = 0; i < n_ee; ++i) {
-                const real_t t = ee_tois->data()[i];
-                if (!(t < 1)) continue;
-                const idx_t a = e0_overlap->data()[i];
-                const idx_t b = e1_overlap->data()[i];
-                if (ev[0][a] == ev[0][b] || ev[0][a] == ev[1][b] || ev[1][a] == ev[0][b] || ev[1][a] == ev[1][b]) continue;
-                kind->data()[n]   = ALPairs::EDGE_EDGE;
-                first->data()[n]  = std::min(a, b);
-                second->data()[n] = std::max(a, b);
-                toi->data()[n]    = t;
-                n++;
-            }
-
-            return n;
+            return al_filter_impacts(sv,
+                                     n_vf,
+                                     n_vf ? v_overlap->data() : nullptr,
+                                     n_vf ? f_overlap->data() : nullptr,
+                                     n_vf ? vf_tois->data() : nullptr,
+                                     n_ee,
+                                     n_ee ? e0_overlap->data() : nullptr,
+                                     n_ee ? e1_overlap->data() : nullptr,
+                                     n_ee ? ee_tois->data() : nullptr,
+                                     kind->data(),
+                                     first->data(),
+                                     second->data(),
+                                     toi->data());
         }
 
         /// Algorithm 3 of the paper: of the new colliding pairs, those that are the earliest impact of one of
@@ -269,75 +232,20 @@ namespace sfem {
                               const SharedBuffer<real_t>& toi,
                               const real_t                vertex_cap) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::update_active_set");
-
-            real_t* const vt = vertex_toi->data();
-            std::fill(vt, vt + surface->n_nodes(), vertex_cap);
-
-            const ptrdiff_t cap   = std::max<ptrdiff_t>(n, 1);
-            auto            fresh = create_host_buffer<int>(cap);
-            for (ptrdiff_t c = 0; c < n; ++c) {
-                fresh->data()[c] = !contains(kind->data()[c], first->data()[c], second->data()[c]);
-                if (!fresh->data()[c]) continue;
-                idx_t v[AL_MAX_PAIR_NODES];
-                al_pair_vertices(sv, kind->data()[c], first->data()[c], second->data()[c], v);
-                for (int j = 0; j < sv.nodes_per_pair(); ++j) vt[v[j]] = std::min(vt[v[j]], toi->data()[c]);
-            }
-
-            auto      taken   = create_host_buffer<idx_t>(cap);
-            ptrdiff_t n_taken = 0;
-            for (ptrdiff_t c = 0; c < n; ++c) {
-                if (!fresh->data()[c]) continue;
-                idx_t v[AL_MAX_PAIR_NODES];
-                al_pair_vertices(sv, kind->data()[c], first->data()[c], second->data()[c], v);
-                bool earliest = opts.all_impacts;
-                for (int j = 0; j < sv.nodes_per_pair(); ++j) earliest = earliest || toi->data()[c] <= vt[v[j]];
-                if (earliest) taken->data()[n_taken++] = (idx_t)c;
-            }
-
-            const int* const   ck = kind->data();
-            const idx_t* const cf = first->data();
-            const idx_t* const cs = second->data();
-            idx_t* const       tk = taken->data();
-            std::sort(tk, tk + n_taken, [&](const idx_t a, const idx_t b) { return al_key_less(ck[a], cf[a], cs[a], ck[b], cf[b], cs[b]); });
-            n_taken = std::unique(tk, tk + n_taken, [&](const idx_t a, const idx_t b) { return ck[a] == ck[b] && cf[a] == cf[b] && cs[a] == cs[b]; }) - tk;
-
-            const ALPairs& old  = *pairs;
-            ptrdiff_t      kept = 0;
-            for (ptrdiff_t i = 0; i < old.size; ++i) kept += old.gamma->data()[i] >= real_t(0.01);
-
-            auto      merged = ALPairs::create(kept + n_taken);
-            ptrdiff_t i = 0, j = 0, m = 0;
-            while (i < old.size || j < n_taken) {
-                if (i < old.size && !(old.gamma->data()[i] >= real_t(0.01))) {
-                    i++;
-                    continue;
-                }
-                const bool take_old =
-                        j >= n_taken ||
-                        (i < old.size && al_key_less(old.kind->data()[i], old.first->data()[i], old.second->data()[i], ck[tk[j]], cf[tk[j]], cs[tk[j]]));
-                if (take_old) {
-                    merged->kind->data()[m]   = old.kind->data()[i];
-                    merged->first->data()[m]  = old.first->data()[i];
-                    merged->second->data()[m] = old.second->data()[i];
-                    merged->lambda->data()[m] = old.lambda->data()[i];
-                    for (int dd = 0; dd < 3; ++dd) merged->lambda_t->data()[dd][m] = old.lambda_t->data()[dd][i];
-                    merged->gamma->data()[m] = old.gamma->data()[i];
-                    i++;
-                } else {
-                    const idx_t c             = tk[j];
-                    merged->kind->data()[m]   = ck[c];
-                    merged->first->data()[m]  = cf[c];
-                    merged->second->data()[m] = cs[c];
-                    merged->lambda->data()[m] = 0;
-                    for (int dd = 0; dd < 3; ++dd) merged->lambda_t->data()[dd][m] = 0;
-                    merged->gamma->data()[m] = 1;
-                    j++;
-                }
-                m++;
-            }
-
-            pairs = merged;
-            return (int)n_taken;
+            ptrdiff_t added = 0;
+            pairs           = al_merge_active_set(*pairs,
+                                        sv,
+                                        n,
+                                        kind->data(),
+                                        first->data(),
+                                        second->data(),
+                                        toi->data(),
+                                        vertex_cap,
+                                        opts.all_impacts,
+                                        surface->n_nodes(),
+                                        vertex_toi->data(),
+                                        &added);
+            return (int)added;
         }
 
         // ------------------------------------------------------------------------------------ linear system
@@ -359,28 +267,8 @@ namespace sfem {
         /// The pairs' node slots by node (pc_*, node_pc) of the linearisation lin. A slot that repeats its pair's
         /// first node (an edge-edge pair's fifth on a quad skin, weight 0) is left out.
         void pair_slots(const ALLinearised& lin) {
-            const int                 npp = lin.nodes_per_pair;
-            const idx_t* const* const ln  = lin.nodes->data();
             for (const idx_t a : pc_nodes) node_pc[a] = -1;
-
-            pc_entries.clear();
-            pc_entries.reserve(npp * lin.size);
-            for (ptrdiff_t q = 0; q < lin.size; ++q)
-                for (int a = 0; a < npp; ++a)
-                    if (a == 0 || ln[a][q] != ln[0][q]) pc_entries.emplace_back(ln[a][q], (idx_t)(npp * q + a));
-            std::sort(pc_entries.begin(), pc_entries.end());
-
-            pc_nodes.clear();
-            pc_ptr.assign(1, 0);
-            pc_slot.resize(pc_entries.size());
-            for (size_t k = 0; k < pc_entries.size(); ++k) {
-                if (k == 0 || pc_entries[k].first != pc_entries[k - 1].first) {
-                    if (k) pc_ptr.push_back((count_t)k);
-                    pc_nodes.push_back(pc_entries[k].first);
-                }
-                pc_slot[k] = pc_entries[k].second;
-            }
-            if (!pc_entries.empty()) pc_ptr.push_back((count_t)pc_entries.size());
+            al_pair_slots(lin, pc_entries, pc_nodes, pc_ptr, pc_slot);
             for (size_t k = 0; k < pc_nodes.size(); ++k) node_pc[pc_nodes[k]] = (idx_t)k;
             pc_u.resize(3 * std::max<ptrdiff_t>(lin.size, 1));
 

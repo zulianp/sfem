@@ -40,18 +40,19 @@ namespace sfem {
         SharedBuffer<real_t*> lambda_t;  // 2 x size, in (t1, t2)
         SharedBuffer<real_t>  gamma;     // size
 
-        static ALLinearised create(const ptrdiff_t n, const int nodes_per_pair = 4) {
+        /// n pairs of nodes_per_pair slots, in the memory of es
+        static ALLinearised create(const ptrdiff_t n, const int nodes_per_pair = 4, const ExecutionSpace es = EXECUTION_SPACE_HOST) {
             ALLinearised    l;
             const ptrdiff_t cap = std::max<ptrdiff_t>(n, 1);
             l.size              = n;
             l.nodes_per_pair    = nodes_per_pair;
-            l.nodes             = create_host_buffer<idx_t>(nodes_per_pair, cap);
-            l.w                 = create_host_buffer<real_t>(nodes_per_pair, cap);
-            l.frame             = create_host_buffer<real_t>(9, cap);
-            l.c0                = create_host_buffer<real_t>(cap);
-            l.lambda            = create_host_buffer<real_t>(cap);
-            l.lambda_t          = create_host_buffer<real_t>(2, cap);
-            l.gamma             = create_host_buffer<real_t>(cap);
+            l.nodes             = create_buffer<idx_t>(nodes_per_pair, cap, es);
+            l.w                 = create_buffer<real_t>(nodes_per_pair, cap, es);
+            l.frame             = create_buffer<real_t>(9, cap, es);
+            l.c0                = create_buffer<real_t>(cap, es);
+            l.lambda            = create_buffer<real_t>(cap, es);
+            l.lambda_t          = create_buffer<real_t>(2, cap, es);
+            l.gamma             = create_buffer<real_t>(cap, es);
             return l;
         }
     };
@@ -159,6 +160,35 @@ namespace sfem {
     SFEM_HOST_DEVICE SFEM_INLINE void al_pair_nodes(const ALSurfaceView& s, const int kind, const idx_t first, const idx_t second, idx_t* const v) {
         al_pair_vertices(s, kind, first, second, v);
         for (int k = 0; k < s.nodes_per_pair(); ++k) v[k] = s.to_body[v[k]];
+    }
+
+    /// Whether the pairs (sorted by key) hold the pair (kind, first, second): binary search
+    SFEM_HOST_DEVICE SFEM_INLINE bool al_pairs_contain(const ALPairsView& p, const int kind, const idx_t first, const idx_t second) {
+        ptrdiff_t lo = 0, hi = p.size;
+        while (lo < hi) {
+            const ptrdiff_t mid = (lo + hi) / 2;
+            if (al_key_less(p.kind[mid], p.first[mid], p.second[mid], kind, first, second)) {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        return lo < p.size && p.kind[lo] == kind && p.first[lo] == first && p.second[lo] == second;
+    }
+
+    /// Whether a vertex-face impact at time t is worth a pair: t < 1, and v not a corner of face f
+    SFEM_HOST_DEVICE SFEM_INLINE bool al_vertex_face_impact(const ALSurfaceView& s, const idx_t v, const idx_t f, const real_t t) {
+        if (!(t < 1)) return false;
+        bool on = false;
+        for (int j = 0; j < s.face_nodes; ++j) on = on || v == s.faces[j][f];
+        return !on;
+    }
+
+    /// Whether an edge-edge impact at time t is worth a pair: t < 1, and the edges a and b share no vertex
+    SFEM_HOST_DEVICE SFEM_INLINE bool al_edge_edge_impact(const ALSurfaceView& s, const idx_t a, const idx_t b, const real_t t) {
+        if (!(t < 1)) return false;
+        const idx_t* const* const ev = s.edges;
+        return !(ev[0][a] == ev[0][b] || ev[0][a] == ev[1][b] || ev[1][a] == ev[0][b] || ev[1][a] == ev[1][b]);
     }
 
     /// Linearises pair i at the path's displacement x (positions X + x) into lin: closest points (vertex-

@@ -175,6 +175,10 @@ if(SFEM_ENABLE_CUDA)
         frontend/ops/inexact/cuda
     )
 
+    if(SFEM_ENABLE_SCCD)
+        list(APPEND SFEM_MODULES frontend/al_contact/cuda)
+    endif()
+
     if(SFEM_ENABLE_AMG)
         list(APPEND SFEM_MODULES amg/cuda amg/vector_amg)
     endif()
@@ -569,6 +573,9 @@ if(SFEM_ENABLE_TESTING)
         endif()
         # Its sheet folds solve with CHOLMOD (on CG the HEX8 sheet's buckling step stalls)
         if(TEST_DRIVER_NAME STREQUAL "sfem_ALSelfContactTest" AND NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD AND SFEM_ENABLE_RYAML))
+            continue()
+        endif()
+        if(TEST_DRIVER_NAME STREQUAL "sfem_CudaALPairOpsTest" AND NOT SFEM_ENABLE_SCCD)
             continue()
         endif()
         # Tests that sample SDF obstacles (sresample).

@@ -23,12 +23,15 @@ namespace sfem {
         SharedBuffer<real_t*> lambda_t;  // 3 x size
         SharedBuffer<real_t>  gamma;
 
-        static std::shared_ptr<ALPairs> create(const ptrdiff_t size);
-        std::shared_ptr<ALPairs>        clone() const;
+        /// size pairs (zero-filled) in the memory of es
+        static std::shared_ptr<ALPairs> create(const ptrdiff_t size, const ExecutionSpace es = EXECUTION_SPACE_HOST);
+        /// A copy, in the same memory (on the device, ordered on stream)
+        std::shared_ptr<ALPairs> clone(void* const stream = nullptr) const;
+        ExecutionSpace           execution_space() const;
     };
 
     /// Lexicographic order of pair keys (kind, first, second)
-    SFEM_INLINE bool al_key_less(const int ka, const idx_t fa, const idx_t sa, const int kb, const idx_t fb, const idx_t sb) {
+    SFEM_HOST_DEVICE SFEM_INLINE bool al_key_less(const int ka, const idx_t fa, const idx_t sa, const int kb, const idx_t fb, const idx_t sb) {
         if (ka != kb) return ka < kb;
         if (fa != fb) return fa < fb;
         return sa < sb;
