@@ -13,10 +13,12 @@ namespace sfem {
     /// The most states of a multistep combination (BDF2: 2)
     static constexpr int MSR_MAX_TERMS = 3;
 
-    /// The mesh block, the states and the field: H.data[(c * n_qp + q) * n_elements + e]
+    /// The mesh block, the states and the field: H.data[(c * n_qp + q) * n_elements + e]. pts and ev are the
+    /// mesh's SoA buffers' data() as they are, row pointers included, all in the memory the kernel runs in
+    /// (smesh keeps a device buffer's row pointers on the device)
     struct MSRView {
-        const smesh::geom_t* pts[3]{};
-        const idx_t*         ev[8]{};
+        const smesh::geom_t* const* pts{nullptr};
+        const idx_t* const*         ev{nullptr};
         int                  terms{0};
         const real_t*        u[MSR_MAX_TERMS]{};
         real_t               c[MSR_MAX_TERMS]{};

@@ -56,67 +56,65 @@ namespace sfem {
         }
     };
 
-    /// ALLinearised's arrays, by value (host or device pointers, as the buffers)
+    /// ALLinearised's arrays, by value: the buffers' data() as they are, so the 2D ones' row pointers are in
+    /// the buffers' memory space too (smesh keeps a device buffer's on the device)
     struct ALLinView {
-        ptrdiff_t size{0};
-        int       npp{4};
-        idx_t*    nodes[AL_MAX_PAIR_NODES]{};
-        real_t*   w[AL_MAX_PAIR_NODES]{};
-        real_t*   frame[9]{};
-        real_t*   c0{nullptr};
-        real_t*   lambda{nullptr};
-        real_t*   lambda_t[2]{};
-        real_t*   gamma{nullptr};
+        ptrdiff_t      size{0};
+        int            npp{4};
+        idx_t* const*  nodes{nullptr};     // npp rows
+        real_t* const* w{nullptr};         // npp rows
+        real_t* const* frame{nullptr};     // 9 rows: normal, t1, t2
+        real_t*        c0{nullptr};
+        real_t*        lambda{nullptr};
+        real_t* const* lambda_t{nullptr};  // 2 rows
+        real_t*        gamma{nullptr};
     };
 
     inline ALLinView al_view(const ALLinearised& l) {
         ALLinView v;
-        v.size = l.size;
-        v.npp  = l.nodes_per_pair;
-        for (int j = 0; j < l.nodes_per_pair; ++j) {
-            v.nodes[j] = l.nodes->data()[j];
-            v.w[j]     = l.w->data()[j];
-        }
-        for (int d = 0; d < 9; ++d) v.frame[d] = l.frame->data()[d];
-        v.c0          = l.c0->data();
-        v.lambda      = l.lambda->data();
-        v.lambda_t[0] = l.lambda_t->data()[0];
-        v.lambda_t[1] = l.lambda_t->data()[1];
-        v.gamma       = l.gamma->data();
+        v.size     = l.size;
+        v.npp      = l.nodes_per_pair;
+        v.nodes    = l.nodes->data();
+        v.w        = l.w->data();
+        v.frame    = l.frame->data();
+        v.c0       = l.c0->data();
+        v.lambda   = l.lambda->data();
+        v.lambda_t = l.lambda_t->data();
+        v.gamma    = l.gamma->data();
         return v;
     }
 
-    /// ALPairs' arrays, by value
+    /// ALPairs' arrays, by value (as ALLinView)
     struct ALPairsView {
-        ptrdiff_t size{0};
-        int*      kind{nullptr};
-        idx_t*    first{nullptr};
-        idx_t*    second{nullptr};
-        real_t*   lambda{nullptr};
-        real_t*   lambda_t[3]{};
-        real_t*   gamma{nullptr};
+        ptrdiff_t      size{0};
+        int*           kind{nullptr};
+        idx_t*         first{nullptr};
+        idx_t*         second{nullptr};
+        real_t*        lambda{nullptr};
+        real_t* const* lambda_t{nullptr};  // 3 rows
+        real_t*        gamma{nullptr};
     };
 
     inline ALPairsView al_view(const ALPairs& p) {
         ALPairsView v;
-        v.size   = p.size;
-        v.kind   = p.kind->data();
-        v.first  = p.first->data();
-        v.second = p.second->data();
-        v.lambda = p.lambda->data();
-        for (int d = 0; d < 3; ++d) v.lambda_t[d] = p.lambda_t->data()[d];
-        v.gamma = p.gamma->data();
+        v.size     = p.size;
+        v.kind     = p.kind->data();
+        v.first    = p.first->data();
+        v.second   = p.second->data();
+        v.lambda   = p.lambda->data();
+        v.lambda_t = p.lambda_t->data();
+        v.gamma    = p.gamma->data();
         return v;
     }
 
     /// The surface the pairs live on: its vertices' body nodes, its faces (face_nodes surface vertices each:
-    /// 3, triangles, or 4, quads wound around) and edges (2 each, as sccd numbers them). By value; the
-    /// pointers in one memory space.
+    /// 3, triangles, or 4, quads wound around) and edges (2 each, as sccd numbers them). By value; every
+    /// pointer, the rows' included, in one memory space.
     struct ALSurfaceView {
-        const idx_t* to_body{nullptr};
-        const idx_t* faces[4]{};
-        const idx_t* edges[2]{};
-        int          face_nodes{3};
+        const idx_t*        to_body{nullptr};
+        const idx_t* const* faces{nullptr};  // face_nodes rows
+        const idx_t* const* edges{nullptr};  // 2 rows
+        int                 face_nodes{3};
 
         /// Node slots of a pair on this surface
         SFEM_HOST_DEVICE int nodes_per_pair() const { return face_nodes + 1; }
@@ -126,10 +124,9 @@ namespace sfem {
     inline ALSurfaceView al_surface_view(const idx_t* const to_body, const idx_t* const* const faces, const idx_t* const* const edges, const int face_nodes) {
         ALSurfaceView v;
         v.to_body    = to_body;
+        v.faces      = faces;
+        v.edges      = edges;
         v.face_nodes = face_nodes;
-        for (int k = 0; k < face_nodes; ++k) v.faces[k] = faces[k];
-        v.edges[0] = edges[0];
-        v.edges[1] = edges[1];
         return v;
     }
 

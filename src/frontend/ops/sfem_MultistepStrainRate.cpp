@@ -83,8 +83,8 @@ namespace sfem {
             // H = sum_k c_k C(x_k) per quadrature point, symmetric: xx, yy, zz, xy, xz, yz
             const auto elements = device ? blk->device_elements_SoA() : blk->elements();
             MSRView    v;
-            for (int d = 0; d < 3; ++d) v.pts[d] = pts[d];
-            for (int k = 0; k < smesh::elem_num_nodes(type); ++k) v.ev[k] = elements->data()[k];
+            v.pts = pts;
+            v.ev  = elements->data();
             v.terms = terms;
             for (int k = 0; k < terms; ++k) {
                 v.u[k] = scheme.multistep_state(k);
