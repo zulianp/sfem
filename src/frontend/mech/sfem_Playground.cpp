@@ -500,6 +500,7 @@ namespace sfem {
                         if (rotation->set_time(t) != SFEM_SUCCESS) return SFEM_FAILURE;
                         return refresh_device(*d);
                     });
+                    rotations.push_back(rotation);  // its angles and nodes (the constraint_blend predictor)
                     continue;
                 }
                 f->add_constraint(rotation);
@@ -1402,6 +1403,10 @@ namespace sfem {
                         const int which = read<int>(p, "constraint", 0);
                         if (which < 0 || which >= (int)rotations.size()) {
                             fprintf(stderr, "Playground: a torque probe needs constraint, the index of a rotation in constraints\n");
+                            return SFEM_FAILURE;
+                        }
+                        if (es != EXECUTION_SPACE_HOST) {
+                            fprintf(stderr, "Playground: the torque probe is host only\n");
                             return SFEM_FAILURE;
                         }
                         probe = create_torque_probe(f, rotations[which], material);
