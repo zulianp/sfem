@@ -9,7 +9,7 @@
 #include "sfem_TeamOperator.hpp"
 #include "sfem_TeamReduction.hpp"
 #include "sfem_TimeScheme.hpp"
-#include "sfem_al_pair_kernels.hpp"
+#include "sfem_ALPairOps.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_mask.hpp"
 
@@ -124,6 +124,7 @@ namespace sfem {
         std::shared_ptr<inexact::BsrStore> qstore;
         SharedBuffer<real_t>               qdiag;
         const ALLinearised*                qlin{nullptr};
+        const ALLinearised*                pc_of{nullptr};  // the linearisation pc_* are of
         std::vector<real_t>                pc_u;
 
         // Fused CG
@@ -141,6 +142,7 @@ namespace sfem {
 
         // Work vectors (3 x nn unless stated)
         SharedBuffer<real_t> M3;  // 9 per pair
+        SharedBuffer<real_t> F;   // 3 per pair: the pairs' forces
         SharedBuffer<real_t> g, p, rhs, xtrial, xh, xa, d, d_prev, Ap, pos;
         SharedBuffer<int>    active;
 
@@ -390,6 +392,18 @@ namespace sfem {
                 }
             }
             if (maxdeg > 1024) fprintf(stderr, "ALSelfContactSolver: node %ld in %ld pairs (%ld pairs)\n", (long)at, (long)maxdeg, (long)lin.size);
+            pc_of = &lin;
+        }
+
+        /// The node slots of lin (pair_slots, built with its pattern)
+        ALSlotsView slots(const ALLinearised& lin) const {
+            if (pc_of != &lin) SFEM_ERROR("ALSelfContactSolver: the pair slots are not those of this linearisation\n");
+            ALSlotsView v;
+            v.rows  = (ptrdiff_t)pc_nodes.size();
+            v.nodes = pc_nodes.data();
+            v.ptr   = pc_ptr.data();
+            v.slot  = pc_slot.data();
+            return v;
         }
 
         /// The system's pattern for lin: the elements' node graph and the pairs' couplings (their nodes' slots,
@@ -1006,8 +1020,12 @@ namespace sfem {
             f->update(y);
             if (f->gradient(y, gg) != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: gradient failed\n");
 
-            if (kernels) M3 = create_host_buffer<real_t>(9 * std::max<ptrdiff_t>(lin.size, 1));
-            al_gradient_and_kernels(lin, mu, opts.friction, all_pairs, x, u_n->data(), y, gg, kernels ? M3->data() : nullptr);
+            // The pairs' forces, then each node gathers its slots' in order (the sums of adding pair after pair)
+            const ptrdiff_t np = std::max<ptrdiff_t>(lin.size, 1);
+            if (!F || F->size() < 3 * np) F = create_host_buffer<real_t>(3 * np);
+            if (kernels && (!M3 || M3->size() < 9 * np)) M3 = create_host_buffer<real_t>(9 * np);
+            al_pair_forces(lin, mu, opts.friction, all_pairs, x, u_n->data(), y, F->data(), kernels ? M3->data() : nullptr);
+            al_gather_forces(lin, slots(lin), F->data(), gg);
 
             const char* const fx = fixed->data();
             real_t            s  = 0;
@@ -1242,9 +1260,7 @@ namespace sfem {
         impl.ccd             = sccd::CCD<real_t>::create(impl.surface);
         impl.ccd->initialize();
         impl.edges      = impl.ccd->edges();
-        impl.sv.to_body = impl.surface_to_body->data();
-        impl.sv.faces   = impl.faces->data();
-        impl.sv.edges   = impl.edges->data();
+        impl.sv         = al_surface_view(impl.surface_to_body->data(), impl.faces->data(), impl.edges->data(), (int)impl.faces->extent(0));
 
         const ptrdiff_t ns = impl.surface->n_nodes();
         impl.p0            = create_host_buffer<real_t>(3, ns);
@@ -1385,14 +1401,9 @@ namespace sfem {
             al_update_multipliers(lin, mu, params.friction, x, xn, xh, &dn, &dtn, impl.active->data());
             al_store_multipliers(lin, impl.active->data(), params.Gamma, *impl.pairs);
 
-            int    n_active = 0;
-            real_t cmin     = 0;
-            for (ptrdiff_t i = 0; i < lin.size; ++i) {
-                n_active += impl.active->data()[i];
-                real_t c, s1, s2;
-                al_gap_and_slip(lin, i, x, xn, xh, &c, &s1, &s2);
-                cmin = std::min(cmin, c);
-            }
+            ptrdiff_t n_active = 0;
+            real_t    cmin     = 0;
+            al_gap_stats(lin, impl.active->data(), x, xn, xh, &n_active, &cmin);
 
             // CCD on x -> xh, then halving on inversion. Look-ahead (times always measured on x -> xh): absolute,
             // CCD on x -> x + s (xh - x); relative, the impacts up to s ETOI, CCD beyond xh only if that is past 1.
@@ -1506,7 +1517,7 @@ namespace sfem {
             if (params.verbose) {
                 printf("  k %3d Newton %2d |g| %.1e pairs %4ld active %4d added %3d alpha %.3f beta %.1e dlam/lam %.1e dlt/lam %.1e min c %.1e mu %.2e "
                        "|xh-x| %.1e%s\n",
-                       k + 1, nit, gn, (long)lin.size, n_active, added, alpha, beta, dn / ref, dtn / ref, cmin, mu, caught, hit ? " TR" : "");
+                       k + 1, nit, gn, (long)lin.size, (int)n_active, added, alpha, beta, dn / ref, dtn / ref, cmin, mu, caught, hit ? " TR" : "");
                 if (hit) printf("  trust radius %.2e\n", radius);
                 fflush(stdout);
             }
@@ -1618,7 +1629,7 @@ namespace sfem {
         ledger.add(C::GEOMETRY, impl.X);
         ledger.add(C::GEOMETRY, impl.Dinv);
         // The step: the preconditioner, the CG's and the Newton's vectors
-        for (auto* b : {&impl.block_diag, &impl.jinv, &impl.f_r, &impl.f_z, &impl.f_p, &impl.f_Ap, &impl.M3, &impl.g, &impl.p, &impl.rhs,
+        for (auto* b : {&impl.block_diag, &impl.jinv, &impl.f_r, &impl.f_z, &impl.f_p, &impl.f_Ap, &impl.M3, &impl.F, &impl.g, &impl.p, &impl.rhs,
                         &impl.xtrial, &impl.xh, &impl.xa, &impl.d, &impl.d_prev, &impl.Ap, &impl.pos}) {
             ledger.add(C::STEP, *b);
         }

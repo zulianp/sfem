@@ -24,7 +24,7 @@
 #include "sfem_BDF2Scheme.hpp"
 #include "sfem_CaseRead.hpp"
 
-#if defined(SFEM_ENABLE_SCCD) && defined(SFEM_ENABLE_CHOLMOD)
+#ifdef SFEM_ENABLE_SCCD
 #include "sfem_ALSelfContactSolver.hpp"
 #endif
 
@@ -34,7 +34,7 @@ namespace sfem {
 
     using namespace case_read;
 
-#if defined(SFEM_ENABLE_SCCD) && defined(SFEM_ENABLE_CHOLMOD)
+#ifdef SFEM_ENABLE_SCCD
 
     namespace {
 
@@ -216,7 +216,7 @@ namespace sfem {
 #else
 
     int build_contact_al_self(const ContactBuild &, ContactSetup *) {
-        fprintf(stderr, "Playground: the al_self contact needs sccd and CHOLMOD (SFEM_ENABLE_SCCD, SFEM_ENABLE_CHOLMOD)\n");
+        fprintf(stderr, "Playground: the al_self contact needs sccd (SFEM_ENABLE_SCCD)\n");
         return SFEM_FAILURE;
     }
 

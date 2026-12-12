@@ -13,11 +13,14 @@
 
 namespace sfem {
 
-    static SFEM_INLINE real_t al_dot3(const real_t* const SFEM_RESTRICT a, const real_t* const SFEM_RESTRICT b) {
+    /// x clamped to [0, 1]
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_clamp01(const real_t x) { return x < 0 ? real_t(0) : (x > 1 ? real_t(1) : x); }
+
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_dot3(const real_t* const SFEM_RESTRICT a, const real_t* const SFEM_RESTRICT b) {
         return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     }
 
-    static SFEM_INLINE void al_cross3(const real_t* const SFEM_RESTRICT a,
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_cross3(const real_t* const SFEM_RESTRICT a,
                                       const real_t* const SFEM_RESTRICT b,
                                       real_t* const SFEM_RESTRICT       c) {
         c[0] = a[1] * b[2] - a[2] * b[1];
@@ -25,11 +28,11 @@ namespace sfem {
         c[2] = a[0] * b[1] - a[1] * b[0];
     }
 
-    static SFEM_INLINE real_t al_det3(const real_t* const SFEM_RESTRICT A) {
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_det3(const real_t* const SFEM_RESTRICT A) {
         return A[0] * (A[4] * A[8] - A[5] * A[7]) - A[1] * (A[3] * A[8] - A[5] * A[6]) + A[2] * (A[3] * A[7] - A[4] * A[6]);
     }
 
-    static SFEM_INLINE void al_inv3(const real_t* const SFEM_RESTRICT A, real_t* const SFEM_RESTRICT B) {
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_inv3(const real_t* const SFEM_RESTRICT A, real_t* const SFEM_RESTRICT B) {
         const real_t id = 1 / al_det3(A);
         B[0]            = (A[4] * A[8] - A[5] * A[7]) * id;
         B[1]            = (A[2] * A[7] - A[1] * A[8]) * id;
@@ -45,7 +48,7 @@ namespace sfem {
     /// Barycentric coordinates of the point of triangle ABC closest to P (Ericson, Real-Time Collision
     /// Detection 5.1.5). The cases are tested in the order of prototype2/ipc_distance.closest_bary (later ones
     /// win), so both give the same weights on the boundaries between regions.
-    static SFEM_INLINE void al_point_triangle_barycentric(const real_t* const SFEM_RESTRICT P,
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_point_triangle_barycentric(const real_t* const SFEM_RESTRICT P,
                                                           const real_t* const SFEM_RESTRICT A,
                                                           const real_t* const SFEM_RESTRICT B,
                                                           const real_t* const SFEM_RESTRICT C,
@@ -64,7 +67,7 @@ namespace sfem {
         const real_t d5 = al_dot3(ab, cp), d6 = al_dot3(ac, cp);
         const real_t vc = d1 * d4 - d3 * d2, vb = d5 * d2 - d1 * d6, va = d3 * d6 - d5 * d4;
 
-        const auto safe = [](const real_t x) -> real_t { return std::abs(x) < 1e-300 ? 1e-300 : x; };
+        const auto safe = [](const real_t x) -> real_t { return fabs(x) < 1e-300 ? 1e-300 : x; };
 
         const real_t den = safe(va + vb + vc);
         bc[1]            = vb / den;
@@ -113,7 +116,7 @@ namespace sfem {
 
     /// Closest-point parameters s on a0-a1 and t on b0-b1, clamped to [0, 1]; nearly parallel segments take
     /// s = 0 (prototype2/ipc_distance.ee_type).
-    static SFEM_INLINE void al_edge_edge_parameters(const real_t* const SFEM_RESTRICT a0,
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_edge_edge_parameters(const real_t* const SFEM_RESTRICT a0,
                                                     const real_t* const SFEM_RESTRICT a1,
                                                     const real_t* const SFEM_RESTRICT b0,
                                                     const real_t* const SFEM_RESTRICT b1,
@@ -131,34 +134,34 @@ namespace sfem {
         const real_t den      = A * C - B * B;
         const bool   parallel = den <= 1e-10 * A * C;
 
-        real_t ss = parallel ? 0 : std::clamp((B * E - C * D) / den, real_t(0), real_t(1));
+        real_t ss = parallel ? 0 : al_clamp01((B * E - C * D) / den);
         real_t tt = (B * ss + E) / C;
 
-        const real_t tc = std::clamp(tt, real_t(0), real_t(1));
-        if (tt != tc) ss = std::clamp((B * tc - D) / A, real_t(0), real_t(1));
+        const real_t tc = al_clamp01(tt);
+        if (tt != tc) ss = al_clamp01((B * tc - D) / A);
 
         *s = ss;
         *t = tc;
     }
 
     /// Orthonormal tangents t1, t2 of the unit normal n (prototype2/proto2.tangent_basis).
-    static SFEM_INLINE void al_tangent_basis(const real_t* const SFEM_RESTRICT n,
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_tangent_basis(const real_t* const SFEM_RESTRICT n,
                                              real_t* const SFEM_RESTRICT       t1,
                                              real_t* const SFEM_RESTRICT       t2) {
         real_t e[3]                             = {0, 0, 0};
-        e[std::abs(n[0]) < real_t(0.9) ? 0 : 1] = 1;
+        e[fabs(n[0]) < real_t(0.9) ? 0 : 1] = 1;
 
         const real_t en = al_dot3(e, n);
         for (int d = 0; d < 3; ++d) t1[d] = e[d] - en * n[d];
 
-        const real_t l = std::sqrt(al_dot3(t1, t1));
+        const real_t l = sqrt(al_dot3(t1, t1));
         for (int d = 0; d < 3; ++d) t1[d] /= l;
 
         al_cross3(n, t1, t2);
     }
 
     /// (b - a) . ((c - a) x (d - a))
-    static SFEM_INLINE real_t al_signed_volume(const real_t* const SFEM_RESTRICT a,
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_signed_volume(const real_t* const SFEM_RESTRICT a,
                                                const real_t* const SFEM_RESTRICT b,
                                                const real_t* const SFEM_RESTRICT c,
                                                const real_t* const SFEM_RESTRICT d) {
@@ -175,7 +178,7 @@ namespace sfem {
 
     /// Whether segment PQ crosses triangle ABC: P and Q on opposite sides of its plane, one of them clearly off
     /// it (|volume| > tol), and the line PQ through the triangle (prototype2/proto9.intersections).
-    static SFEM_INLINE bool al_segment_crosses_triangle(const real_t* const SFEM_RESTRICT P,
+    static SFEM_HOST_DEVICE SFEM_INLINE bool al_segment_crosses_triangle(const real_t* const SFEM_RESTRICT P,
                                                         const real_t* const SFEM_RESTRICT Q,
                                                         const real_t* const SFEM_RESTRICT A,
                                                         const real_t* const SFEM_RESTRICT B,
@@ -183,7 +186,7 @@ namespace sfem {
                                                         const real_t                      tol) {
         const real_t sp = al_signed_volume(A, B, C, P);
         const real_t sq = al_signed_volume(A, B, C, Q);
-        if (!(sp * sq <= 0) || !(std::max(std::abs(sp), std::abs(sq)) > tol)) return false;
+        if (!(sp * sq <= 0) || !(fmax(fabs(sp), fabs(sq)) > tol)) return false;
 
         const real_t s1 = al_signed_volume(P, Q, A, B);
         const real_t s2 = al_signed_volume(P, Q, B, C);
@@ -193,7 +196,7 @@ namespace sfem {
 
     /// The point of the bilinear quad S(s, t) = (1-s)(1-t) A + s(1-t) B + s t C + (1-s) t D (corners wound
     /// around it, as smesh stores a quad) at parameter (s, t)
-    static SFEM_INLINE void al_bilinear_point(const real_t* const SFEM_RESTRICT A,
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_bilinear_point(const real_t* const SFEM_RESTRICT A,
                                               const real_t* const SFEM_RESTRICT B,
                                               const real_t* const SFEM_RESTRICT C,
                                               const real_t* const SFEM_RESTRICT D,
@@ -208,7 +211,7 @@ namespace sfem {
     /// Newton on [0, 1]^2 (Gauss-Newton where the Hessian is not positive definite, a backtracking step), at
     /// most 8 iterations from the closer of the split triangles ABC, ACD; then the closest points of the four
     /// edges, the closest of all candidates winning. Exact for a planar quad.
-    static SFEM_INLINE void al_point_quad_parameters(const real_t* const SFEM_RESTRICT P,
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_point_quad_parameters(const real_t* const SFEM_RESTRICT P,
                                                      const real_t* const SFEM_RESTRICT A,
                                                      const real_t* const SFEM_RESTRICT B,
                                                      const real_t* const SFEM_RESTRICT C,
@@ -272,14 +275,14 @@ namespace sfem {
 
             real_t lambda = 1, sn = s, tn = t, fn = f;
             for (int ls = 0; ls < 20; ++ls) {
-                sn = std::clamp(s + lambda * ds, real_t(0), real_t(1));
-                tn = std::clamp(t + lambda * dt, real_t(0), real_t(1));
+                sn = al_clamp01(s + lambda * ds);
+                tn = al_clamp01(t + lambda * dt);
                 fn = dist2(sn, tn);
                 if (fn <= f) break;
                 lambda /= 2;
             }
             if (!(fn <= f)) break;
-            const real_t step = std::max(std::abs(sn - s), std::abs(tn - t));
+            const real_t step = fmax(fabs(sn - s), fabs(tn - t));
             s                 = sn;
             t                 = tn;
             f                 = fn;
@@ -295,7 +298,7 @@ namespace sfem {
                 ap[d] = P[d] - E[e][0][d];
             }
             const real_t len2 = al_dot3(ab, ab);
-            const real_t u    = len2 > 0 ? std::clamp(al_dot3(ab, ap) / len2, real_t(0), real_t(1)) : real_t(0);
+            const real_t u    = len2 > 0 ? al_clamp01(al_dot3(ab, ap) / len2) : real_t(0);
             const real_t se   = e == 1 ? real_t(1) : e == 3 ? real_t(0) : u;
             const real_t te   = e == 0 ? real_t(0) : e == 2 ? real_t(1) : u;
             const real_t fe   = dist2(se, te);
@@ -313,7 +316,7 @@ namespace sfem {
     /// Whether segment PQ crosses the bilinear quad ABCD (al_bilinear_point): the line through P and Q meets
     /// it at parameters in [0, 1]^2 (projected along PQ, the quad is a planar bilinear map, inverted at the
     /// line's trace by a quadratic), within the segment. Segments shorter than tol are not tested.
-    static SFEM_INLINE bool al_segment_crosses_quad(const real_t* const SFEM_RESTRICT P,
+    static SFEM_HOST_DEVICE SFEM_INLINE bool al_segment_crosses_quad(const real_t* const SFEM_RESTRICT P,
                                                     const real_t* const SFEM_RESTRICT Q,
                                                     const real_t* const SFEM_RESTRICT A,
                                                     const real_t* const SFEM_RESTRICT B,
@@ -327,7 +330,7 @@ namespace sfem {
 
         // Two directions orthogonal to the segment: in their plane the line is the origin
         real_t n[3], a[3], b[3];
-        for (int k = 0; k < 3; ++k) n[k] = dir[k] / std::sqrt(len2);
+        for (int k = 0; k < 3; ++k) n[k] = dir[k] / sqrt(len2);
         al_tangent_basis(n, a, b);
 
         const real_t* const X[4] = {A, B, C, D};
@@ -349,14 +352,14 @@ namespace sfem {
 
         real_t       roots[2];
         int          nr    = 0;
-        const real_t scale = std::max({std::abs(k2), std::abs(k1), std::abs(k0)});
+        const real_t scale = fmax(fmax(fabs(k2), fabs(k1)), fabs(k0));
         if (!(scale > 0)) return false;
-        if (std::abs(k2) <= real_t(1e-12) * scale) {
-            if (std::abs(k1) > 0) roots[nr++] = -k0 / k1;
+        if (fabs(k2) <= real_t(1e-12) * scale) {
+            if (fabs(k1) > 0) roots[nr++] = -k0 / k1;
         } else {
             const real_t disc = k1 * k1 - 4 * k2 * k0;
             if (disc < 0) return false;
-            const real_t sq = std::sqrt(disc);
+            const real_t sq = sqrt(disc);
             const real_t qq = -real_t(0.5) * (k1 + (k1 >= 0 ? sq : -sq));
             roots[nr++]     = qq / k2;
             if (qq != 0) roots[nr++] = k0 / qq;
@@ -366,8 +369,8 @@ namespace sfem {
             const real_t t = roots[i];
             if (!(t >= 0 && t <= 1)) continue;
             const real_t den[2] = {e[0] + t * g[0], e[1] + t * g[1]};
-            const int    c      = std::abs(den[0]) >= std::abs(den[1]) ? 0 : 1;
-            if (!(std::abs(den[c]) > 0)) continue;
+            const int    c      = fabs(den[0]) >= fabs(den[1]) ? 0 : 1;
+            if (!(fabs(den[c]) > 0)) continue;
             const real_t s = (h[c] - t * f[c]) / den[c];
             if (!(s >= 0 && s <= 1)) continue;
             real_t S[3], v[3];
@@ -381,10 +384,10 @@ namespace sfem {
 
     /// det of the Jacobian of the trilinear HEX8 map through the corners x (smesh's order: 0-3 the bottom face
     /// wound around, 4-7 above them) at corner `at` (0-7) or at the centre (8)
-    static SFEM_INLINE real_t al_hex8_det_jacobian(const real_t (*const SFEM_RESTRICT x)[3], const int at) {
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_hex8_det_jacobian(const real_t (*const SFEM_RESTRICT x)[3], const int at) {
         // Corner k is the lattice point (i, j, l) of the unit cube; idx[i][j][l] the corner at (i, j, l)
-        static const int lat[8][3]    = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
-        static const int idx[2][2][2] = {{{0, 4}, {3, 7}}, {{1, 5}, {2, 6}}};
+        const int lat[8][3]    = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+        const int idx[2][2][2] = {{{0, 4}, {3, 7}}, {{1, 5}, {2, 6}}};
         real_t           J[9];
         if (at < 8) {
             const int i = lat[at][0], j = lat[at][1], l = lat[at][2];

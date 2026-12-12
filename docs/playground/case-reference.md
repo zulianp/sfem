@@ -297,7 +297,7 @@ the bilinear faces and checks HEX8 elements for inversion at their corners and c
 | `trust_radius`, `trust_adaptive` | real, bool | `0` (off), `true` | Full solves stay within `trust_radius` h of the path (h: the median surface edge length); adaptive: halved or doubled at the next CCD, within [delta, h]. |
 | `ccd.max_depth`, `ccd.tol` | int, real | `69`, `1e-8` | sccd's root finding. |
 | `check_intersections` | bool | `true` | Every committed step is checked for a surface crossing and an inverted element; either fails the run. |
-| `linear.type` | `auto`, `cholmod`, `cg` | `auto` | The Newton systems: `auto` takes CHOLMOD below `cg_min_dofs` (default `10000`), CG (block Jacobi) above. |
+| `linear.type` | `auto`, `cholmod`, `cg` | `auto` | The Newton systems: `auto` takes CHOLMOD below `cg_min_dofs` (default `10000`), CG (block Jacobi) above; CG always in a build without `SFEM_ENABLE_CHOLMOD`. |
 | `linear.rtol`, `linear.atol`, `linear.max_it` | | `1e-6`, `1e-10`, `1000` | CG's. |
 | `linear.storage` | `f64`, `f32`, `qbsr16`, `qbsr8`, `qbsr32` | `f64` | CG's tangent: double, single, or the material's quantized BSR beside the contact blocks. |
 | `linear.fused` | bool | `false` | A fused CG pass. |
@@ -315,7 +315,7 @@ Where each backend applies:
 - `al_self`: `dynamic` with `bdf2` (`max_order: 1` for backward Euler) and the lumped mass, one
   rank, the host, TET4 (triangle skin) or HEX8 (quad skin: vertex-quad pairs on the bilinear faces),
   `contact.nodes: skin`, no obstacle, no torque-controlled rotation. Needs
-  SFEM built with `SFEM_ENABLE_SCCD` and `SFEM_ENABLE_CHOLMOD`.
+  SFEM built with `SFEM_ENABLE_SCCD` (and `SFEM_ENABLE_CHOLMOD` for `linear.type: cholmod`).
 
 ```yaml
 contact:
