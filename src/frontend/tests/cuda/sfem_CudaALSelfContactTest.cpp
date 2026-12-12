@@ -15,7 +15,7 @@
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
-#include "sfem_playground_test_history.hpp"
+#include "../sfem_playground_test_history.hpp"
 #include "sfem_test.hpp"
 
 namespace {
