@@ -322,6 +322,25 @@ namespace sfem {
             }
         }
 
+        __global__ void eliminate_fixed_bsr_kernel(const ptrdiff_t      n_nodes,
+                                                   const count_t* const rowptr,
+                                                   const idx_t* const   colidx,
+                                                   const char* const    fixed,
+                                                   float* const         values) {
+            SFEM_AL_LOOP(a, n_nodes) {
+                const char fa[3] = {fixed[3 * a], fixed[3 * a + 1], fixed[3 * a + 2]};
+                for (count_t k = rowptr[a]; k < rowptr[a + 1]; ++k) {
+                    const idx_t b     = colidx[k];
+                    const char  fb[3] = {fixed[3 * b], fixed[3 * b + 1], fixed[3 * b + 2]};
+                    if (!(fa[0] | fa[1] | fa[2] | fb[0] | fb[1] | fb[2])) continue;
+                    float* const v = &values[9 * k];
+                    for (int d1 = 0; d1 < 3; ++d1)
+                        for (int d2 = 0; d2 < 3; ++d2)
+                            if (fa[d1] || fb[d2]) v[3 * d1 + d2] = (a == b && d1 == d2) ? 1.f : 0.f;
+                }
+            }
+        }
+
         __global__ void fixed_from_values_kernel(const ptrdiff_t n, const real_t* const constrained, char* const fixed) {
             SFEM_AL_LOOP(i, n) { fixed[i] = constrained[i] != 0; }
         }
@@ -881,6 +900,17 @@ namespace sfem {
     void d_al_copy_fixed(const ptrdiff_t n, const char* const fixed, const real_t* const x, real_t* const y, void* const stream) {
         if (n <= 0) return;
         copy_fixed_kernel<<<grid_for(n), BLOCK, 0, as_stream(stream)>>>(n, fixed, x, y);
+        SFEM_DEBUG_SYNCHRONIZE(stream);
+    }
+
+    void d_al_eliminate_fixed_bsr(const ptrdiff_t      n_nodes,
+                                  const count_t* const rowptr,
+                                  const idx_t* const   colidx,
+                                  const char* const    fixed,
+                                  float* const         values,
+                                  void* const          stream) {
+        if (n_nodes <= 0) return;
+        eliminate_fixed_bsr_kernel<<<grid_for(n_nodes), BLOCK, 0, as_stream(stream)>>>(n_nodes, rowptr, colidx, fixed, values);
         SFEM_DEBUG_SYNCHRONIZE(stream);
     }
 

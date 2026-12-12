@@ -174,6 +174,16 @@ namespace sfem {
     /// y_i = x_i on the fixed dofs (the prescribed rows of an operator the identity)
     void d_al_copy_fixed(const ptrdiff_t n, const char* const fixed, const real_t* const x, real_t* const y, void* const stream);
 
+    /// The symmetric elimination of the fixed dofs in single-precision BSR values (3 x 3 blocks, the
+    /// rows of n_nodes nodes through rowptr, empty outside a window): every entry in a fixed row or
+    /// column 0, a fixed dof's diagonal entry 1
+    void d_al_eliminate_fixed_bsr(const ptrdiff_t      n_nodes,
+                                  const count_t* const rowptr,
+                                  const idx_t* const   colidx,
+                                  const char* const    fixed,
+                                  float* const         values,
+                                  void* const          stream);
+
     /// fixed_i = (constrained_i != 0)
     void d_al_fixed_from_values(const ptrdiff_t n, const real_t* const constrained, char* const fixed, void* const stream);
 

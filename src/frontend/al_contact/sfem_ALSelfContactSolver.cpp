@@ -726,9 +726,17 @@ namespace sfem {
                 blas->zeros(3 * nn, qdiag->data());
                 if (scheme->inertia_op()->hessian_diag(y, qdiag->data()) != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: inertia diagonal failed\n");
                 f->set_tangent_projection(projected);
+                // The material's rows (the constraints make the prescribed rows the identity), then the prescribed
+                // columns eliminated too: the store keeps one triangle and mirrors it, and sums each row as
+                // assembled, so the rows and the columns must agree
                 const int err = qstore->update([&](const count_t* const rp, const idx_t* const ci, const smesh::PrimitiveType type, void* const v) {
+                    if (type != smesh::SMESH_FLOAT32) return SFEM_FAILURE;
                     const InertiaLeftOut material_only;
-                    return f->hessian_bsr(y, rp, ci, type, v);
+                    if (f->hessian_bsr(y, rp, ci, type, v) != SFEM_SUCCESS) return SFEM_FAILURE;
+#ifdef SFEM_ENABLE_CUDA
+                    d_al_eliminate_fixed_bsr(nn, rp, ci, fixed->data(), (float*)v, stream);
+#endif
+                    return SFEM_SUCCESS;
                 });
                 f->set_tangent_projection(false);
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: quantized BSR update failed\n");
