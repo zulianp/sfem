@@ -227,18 +227,30 @@ namespace sfem {
             }
         }
 
+        // The curvature stop (CGDeviceRun::stop_on_negative_curvature), in the x and r update that reads
+        // p.Ap anyway: every block sees the same p.Ap and skips the update, the first marks the stop
+        // (RUN_STOP 3), after which the decision and the batch's later iterations do nothing.
+        template <typename T>
+        __device__ inline bool run_negative_curvature(T* const SFEM_RESTRICT s, const bool stop_on_negative_curvature) {
+            if (!stop_on_negative_curvature || s[RUN_PTAP] > T(0)) return false;
+            if (!blockIdx.x && !threadIdx.x) s[RUN_STOP] = T(3);
+            return true;
+        }
+
         // update_x_r_kernel's x += alpha p, r -= alpha Ap, alpha = rtz_new / p.Ap; z (dead until the
         // preconditioner adds into it) zeroed, `allocation` entries.
         template <typename T>
         __global__ void run_update_x_r_kernel(const ptrdiff_t              n,
                                               const ptrdiff_t              allocation,
-                                              const T* const SFEM_RESTRICT s,
+                                              T* const SFEM_RESTRICT       s,
                                               const T* const SFEM_RESTRICT p,
                                               const T* const SFEM_RESTRICT Ap,
                                               T* const SFEM_RESTRICT       x,
                                               T* const SFEM_RESTRICT       r,
-                                              T* const SFEM_RESTRICT       z) {
+                                              T* const SFEM_RESTRICT       z,
+                                              const bool                   stop_on_negative_curvature) {
             if (s[RUN_STOP] != T(0)) return;
+            if (run_negative_curvature(s, stop_on_negative_curvature)) return;
             const T alpha = s[RUN_RTZ_NEW] / s[RUN_PTAP];
             for (ptrdiff_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
                 x[i] += alpha * p[i];
@@ -266,8 +278,10 @@ namespace sfem {
                                          const T* const SFEM_RESTRICT Ap,
                                          T* const SFEM_RESTRICT       x,
                                          T* const SFEM_RESTRICT       r,
-                                         T* const SFEM_RESTRICT       z) {
+                                         T* const SFEM_RESTRICT       z,
+                                         const bool                   stop_on_negative_curvature) {
             if (s[RUN_STOP] != T(0)) return;
+            if (run_negative_curvature(s, stop_on_negative_curvature)) return;
             const T alpha = s[RUN_RTZ_NEW] / s[RUN_PTAP];
 
             T acc = 0;
@@ -366,10 +380,10 @@ namespace sfem {
             auto update_x_r_m3 = [&]() {
                 if (run.m_blocks_bytes == int(sizeof(float))) {
                     run_update_x_r_m3_kernel<T, float><<<m3_n_blocks, RUN_M3_BLOCK_SIZE, 0, stream>>>(
-                            m3_blocks, s, static_cast<const float*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z);
+                            m3_blocks, s, static_cast<const float*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z, run.stop_on_negative_curvature);
                 } else {
                     run_update_x_r_m3_kernel<T, double><<<m3_n_blocks, RUN_M3_BLOCK_SIZE, 0, stream>>>(
-                            m3_blocks, s, static_cast<const double*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z);
+                            m3_blocks, s, static_cast<const double*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z, run.stop_on_negative_curvature);
                 }
             };
             const bool m3 = run.m_blocks && (run.m_blocks_bytes == int(sizeof(float)) || run.m_blocks_bytes == int(sizeof(double)));
@@ -389,7 +403,8 @@ namespace sfem {
                 run_update_p_kernel<T><<<n_blocks, block_size, 0, stream>>>(run.n, allocation, s, run.z, run.p, run.Ap);
                 run.product(run.p, run.Ap);
                 run_dot_kernel<T><<<dot_blocks, RUN_DOT_BLOCK_SIZE, 0, stream>>>(run.n, s, RUN_PTAP, run.p, run.Ap);
-                run_update_x_r_kernel<T><<<n_blocks, block_size, 0, stream>>>(run.n, allocation, s, run.p, run.Ap, run.x, run.r, run.z);
+                run_update_x_r_kernel<T><<<n_blocks, block_size, 0, stream>>>(run.n, allocation, s, run.p, run.Ap, run.x, run.r, run.z,
+                                                                              run.stop_on_negative_curvature);
                 run_decide_kernel<T><<<1, 1, 0, stream>>>(s, run.rtz0, run.atol, run.rtol, run.max_it);
             };
             // While capturing, a call the capture cannot take invalidates it and every later one fails:
@@ -447,7 +462,8 @@ namespace sfem {
             CGDeviceRunResult result;
             result.ran        = true;
             result.iterations = int(scalars.host[0]);
-            result.converged  = scalars.host[1] == T(1);
+            result.converged          = scalars.host[1] == T(1);
+            result.negative_curvature = scalars.host[1] == T(3);
             return result;
         }
 
