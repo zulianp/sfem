@@ -1,4 +1,8 @@
 #include "sfem_Playground.hpp"
+#include "sfem_rotation_blend_kernels.hpp"
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_RotationBlend_cuda.hpp"
+#endif
 #include "sfem_log.hpp"
 
 #include <map>
@@ -1119,10 +1123,8 @@ namespace sfem {
         /// loop's subproblem) starts from the deformation the twist imposes rather than from
         /// the faces alone (al_twist's guess).
         int build_constraint_blend() {
-            if (rotations.size() != 2 || torque_controlled || es != EXECUTION_SPACE_HOST) {
-                fprintf(stderr,
-                        "Playground: time.predictor constraint_blend needs two rotation constraints, neither torque "
-                        "controlled, on the host\n");
+            if (rotations.size() != 2 || torque_controlled) {
+                fprintf(stderr, "Playground: time.predictor constraint_blend needs two rotation constraints, neither torque controlled\n");
                 return SFEM_FAILURE;
             }
             auto &a = rotations[0];
@@ -1133,16 +1135,18 @@ namespace sfem {
                 fprintf(stderr, "Playground: time.predictor constraint_blend needs the two rotations about one axis and center\n");
                 return SFEM_FAILURE;
             }
-            const int     axis = a->axis();
-            const int     a0   = axis == 0 ? 1 : 0;
-            const int     a1   = axis == 2 ? 1 : 2;
-            auto          xyz  = mesh->points()->data();
-            // Each face's position along the axis: the mean over its nodes and every rank.
+            RotationBlendView v;
+            v.axis   = a->axis();
+            v.a0     = v.axis == 0 ? 1 : 0;
+            v.a1     = v.axis == 2 ? 1 : 2;
+            auto xyz = mesh->points()->data();
+            // Each face's position along the axis: the mean over its nodes and every rank (the nodes on the host)
             real_t at[2];
             for (int k = 0; k < 2; ++k) {
                 auto   nodes  = rotations[k]->nodes();
-                real_t sum[2] = {0, (real_t)nodes->size()};
-                for (ptrdiff_t i = 0; i < nodes->size(); ++i) sum[0] += xyz[axis][nodes->data()[i]];
+                auto   hnodes = nodes->mem_space() == smesh::MEMORY_SPACE_DEVICE ? smesh::to_host(nodes) : nodes;
+                real_t sum[2] = {0, (real_t)hnodes->size()};
+                for (ptrdiff_t i = 0; i < (ptrdiff_t)hnodes->size(); ++i) sum[0] += xyz[v.axis][hnodes->data()[i]];
                 if (mesh->comm()->size() > 1) mesh->comm()->sum(sum, 2, smesh::TypeToEnum<real_t>::value());
                 at[k] = sum[1] > 0 ? sum[0] / sum[1] : real_t(0);
             }
@@ -1150,24 +1154,30 @@ namespace sfem {
                 fprintf(stderr, "Playground: time.predictor constraint_blend needs the two rotated faces apart along the axis\n");
                 return SFEM_FAILURE;
             }
-            const ptrdiff_t n_nodes = mesh->n_nodes();
-            const real_t    c0 = a->center()[a0], c1 = a->center()[a1];
-            auto            rot = rotations;
-            auto            fn  = f;
+            const bool device = es == EXECUTION_SPACE_DEVICE;
+            auto       pts    = device ? mesh->device_points_SoA() : mesh->points();
+            v.pts             = pts->data();
+            v.n_nodes         = mesh->n_nodes();
+            v.at0             = at[0];
+            v.at1             = at[1];
+            v.c0              = a->center()[v.a0];
+            v.c1              = a->center()[v.a1];
+            auto  rot         = rotations;
+            auto  fn          = f;
+            void *stream      = ExecutionContext(es).stream();
             stepper->set_predictor([=](const StepContext &context, const real_t *const x_n, real_t *const x) {
-                const real_t t1 = context.t + context.dt;
-                const real_t da = rot[0]->angle_at(t1) - rot[0]->angle_at(context.t);
-                const real_t db = rot[1]->angle_at(t1) - rot[1]->angle_at(context.t);
+                RotationBlendView w = v;
+                const real_t      t1 = context.t + context.dt;
+                w.da                 = rot[0]->angle_at(t1) - rot[0]->angle_at(context.t);
+                w.db                 = rot[1]->angle_at(t1) - rot[1]->angle_at(context.t);
+                (void)pts;  // keeps the points alive
+                if (device) {
+#ifdef SFEM_ENABLE_CUDA
+                    cu_rotation_blend(w, x_n, x, stream);
+#endif
+                } else {
 #pragma omp parallel for
-                for (ptrdiff_t i = 0; i < n_nodes; ++i) {
-                    const real_t w     = std::clamp((xyz[axis][i] - at[0]) / (at[1] - at[0]), real_t(0), real_t(1));
-                    const real_t angle = (1 - w) * da + w * db;
-                    const real_t c = std::cos(angle), s = std::sin(angle);
-                    const real_t q0 = xyz[a0][i] + x_n[3 * i + a0] - c0;
-                    const real_t q1 = xyz[a1][i] + x_n[3 * i + a1] - c1;
-                    x[3 * i + a0]   = c * q0 - s * q1 + c0 - xyz[a0][i];
-                    x[3 * i + a1]   = s * q0 + c * q1 + c1 - xyz[a1][i];
-                    x[3 * i + axis] = x_n[3 * i + axis];
+                    for (ptrdiff_t i = 0; i < w.n_nodes; ++i) rotation_blend_node(w, i, x_n, x);
                 }
                 // The faces are where the blend put them to rounding: their prescribed values, so
                 // Newton does not carry a rounding-sized increment.
