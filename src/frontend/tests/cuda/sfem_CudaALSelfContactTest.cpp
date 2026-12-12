@@ -140,7 +140,7 @@ int test_device_hex8_sheet_folds() {
 
 // A device run restarted from its own checkpoint (written asynchronously in the run, the pairs carried
 // through the host) goes on as the straight run: the same steps, the displacement within the device
-// sums' rounding (their atomics add in no fixed order).
+// sums' rounding (their atomics add in no fixed order) carried through the Newton solves.
 int test_device_restart_in_contact() {
     const auto dir  = temp_dir("sfem_cuda_al_self_restart_");
     const auto mesh = write_sheet(dir, false);
@@ -174,7 +174,10 @@ int test_device_restart_in_contact() {
         scale = std::max(scale, std::abs(a->data()[i]));
     }
     printf("  max |restarted - straight| %g of max |x| %g\n", (double)diff, (double)scale);
-    SFEM_TEST_ASSERT(scale > 0 && diff <= 1e-6 * scale);
+    // Two device runs of the same case differ by the order of their atomic sums, carried through Newton
+    // solves to tol: 1e-6 of max |x| after six steps in contact. A restart that lost the pairs or their
+    // multipliers differs by O(1).
+    SFEM_TEST_ASSERT(scale > 0 && diff <= 1e-5 * scale);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
