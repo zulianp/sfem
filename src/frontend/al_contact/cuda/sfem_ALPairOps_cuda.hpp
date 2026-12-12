@@ -48,6 +48,9 @@ namespace sfem {
         size_t      bytes() const;
     };
 
+    /// Waits for the work on stream
+    void d_al_synchronize(void* const stream);
+
     /// to.* = from.* for the first from.size pairs
     void d_al_copy_pairs(const ALPairsView& from, const ALPairsView& to, void* const stream);
 

@@ -618,6 +618,8 @@ namespace sfem {
 
     // -------------------------------------------------------------------------------------------- loops
 
+    void d_al_synchronize(void* const stream) { SFEM_CUDA_CHECK(cudaStreamSynchronize(as_stream(stream))); }
+
     void d_al_copy_pairs(const ALPairsView& from, const ALPairsView& to, void* const stream) {
         if (from.size <= 0) return;
         copy_pairs_kernel<<<grid_for(from.size), BLOCK, 0, as_stream(stream)>>>(from, to);

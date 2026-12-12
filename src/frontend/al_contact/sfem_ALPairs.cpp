@@ -6,6 +6,8 @@
 #include "cuda/sfem_ALPairOps_cuda.hpp"
 #endif
 
+#include "smesh_device_buffer.hpp"
+
 #include <algorithm>
 #include <cstring>
 
@@ -26,6 +28,19 @@ namespace sfem {
 
     ExecutionSpace ALPairs::execution_space() const {
         return kind->mem_space() == smesh::MEMORY_SPACE_DEVICE ? EXECUTION_SPACE_DEVICE : EXECUTION_SPACE_HOST;
+    }
+
+    std::shared_ptr<ALPairs> ALPairs::to(const ExecutionSpace es) const {
+        auto ret  = std::make_shared<ALPairs>(*this);
+        if (es == execution_space()) return ret;
+        const bool device = es == EXECUTION_SPACE_DEVICE;
+        ret->kind         = device ? smesh::to_device(kind) : smesh::to_host(kind);
+        ret->first        = device ? smesh::to_device(first) : smesh::to_host(first);
+        ret->second       = device ? smesh::to_device(second) : smesh::to_host(second);
+        ret->lambda       = device ? smesh::to_device(lambda) : smesh::to_host(lambda);
+        ret->lambda_t     = device ? smesh::to_device(lambda_t) : smesh::to_host(lambda_t);
+        ret->gamma        = device ? smesh::to_device(gamma) : smesh::to_host(gamma);
+        return ret;
     }
 
     std::shared_ptr<ALPairs> ALPairs::clone(void* const stream) const {

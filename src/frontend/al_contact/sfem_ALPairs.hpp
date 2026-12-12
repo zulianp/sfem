@@ -28,6 +28,8 @@ namespace sfem {
         /// A copy, in the same memory (on the device, ordered on stream)
         std::shared_ptr<ALPairs> clone(void* const stream = nullptr) const;
         ExecutionSpace           execution_space() const;
+        /// The pairs in the memory of es (themselves if they are there)
+        std::shared_ptr<ALPairs> to(const ExecutionSpace es) const;
     };
 
     /// Lexicographic order of pair keys (kind, first, second)
