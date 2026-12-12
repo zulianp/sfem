@@ -283,6 +283,64 @@ namespace sfem {
             block_reduce2<Max, Max>(m, 0, partial);
         }
 
+        __global__ void max_abs_diff_kernel(const ptrdiff_t n, const real_t* const a, const real_t* const b, real_t* const partial) {
+            real_t m = 0;
+            SFEM_AL_LOOP(i, n) { m = fmax(m, fabs(a[i] - b[i])); }
+            block_reduce2<Max, Max>(m, 0, partial);
+        }
+
+        __global__ void move_toward_kernel(const ptrdiff_t n, real_t* const x, const real_t* const xh, const real_t alpha, real_t* const partial) {
+            real_t m = 0;
+            SFEM_AL_LOOP(i, n) {
+                x[i] += alpha * (xh[i] - x[i]);
+                m = fmax(m, fabs(xh[i] - x[i]));
+            }
+            block_reduce2<Max, Max>(m, 0, partial);
+        }
+
+        __global__ void secant_kernel(const ptrdiff_t n, const real_t* const d, const real_t* const dp, real_t* const partial) {
+            real_t num = 0, den = 0;
+            SFEM_AL_LOOP(i, n) {
+                num += (d[i] - dp[i]) * dp[i];
+                den += dp[i] * dp[i];
+            }
+            block_reduce2<Sum, Sum>(num, den, partial);
+        }
+
+        __global__ void zero_fixed_norm_kernel(const ptrdiff_t n, const char* const fixed, real_t* const g, real_t* const partial) {
+            real_t s = 0;
+            SFEM_AL_LOOP(i, n) {
+                if (fixed[i]) g[i] = 0;
+                s += g[i] * g[i];
+            }
+            block_reduce2<Sum, Sum>(s, 0, partial);
+        }
+
+        __global__ void fixed_from_values_kernel(const ptrdiff_t n, const real_t* const constrained, char* const fixed) {
+            SFEM_AL_LOOP(i, n) { fixed[i] = constrained[i] != 0; }
+        }
+
+        __global__ void max_block_diagonal_kernel(const ptrdiff_t n, const real_t* const D, real_t* const partial) {
+            real_t m = 0;
+            SFEM_AL_LOOP(a, n) { m = fmax(m, fmax(D[6 * a], fmax(D[6 * a + 3], D[6 * a + 5]))); }
+            block_reduce2<Max, Max>(m, 0, partial);
+        }
+
+        __global__ void min_max_kernel(const ptrdiff_t n, const real_t* const x, const real_t lo, const real_t hi, real_t* const partial) {
+            real_t a = lo, b = hi;
+            SFEM_AL_LOOP(i, n) {
+                a = fmin(a, x[i]);
+                b = fmax(b, x[i]);
+            }
+            block_reduce2<Min, Max>(a, b, partial);
+        }
+
+        __global__ void count_positive_kernel(const ptrdiff_t n, const real_t* const x, real_t* const partial) {
+            real_t c = 0;
+            SFEM_AL_LOOP(i, n) { c += x[i] > 0; }
+            block_reduce2<Sum, Sum>(c, 0, partial);
+        }
+
         // ---------------------------------------------------------------------------------------- node slots
 
         using ukey_t = std::make_unsigned_t<idx_t>;
@@ -771,6 +829,79 @@ namespace sfem {
         real_t m, unused;
         finish2<Max, Max>(blocks, scratch, as_stream(stream), &m, &unused);
         return std::sqrt(m);
+    }
+
+    namespace {
+        /// One reduction kernel's launch and its host finish
+        template <class O0, class O1, typename Launch>
+        void reduce2(const ptrdiff_t n, void* const stream, real_t* const a, real_t* const b, Launch&& launch) {
+            const int  blocks  = reduction_grid(n);
+            const auto scratch = reduction_scratch<real_t>(2 * blocks);
+            launch(blocks, as_stream(stream), scratch.device);
+            SFEM_DEBUG_SYNCHRONIZE(stream);
+            finish2<O0, O1>(blocks, scratch, as_stream(stream), a, b);
+        }
+    }  // namespace
+
+    real_t d_al_max_abs_diff(const ptrdiff_t n, const real_t* const a, const real_t* const b, void* const stream) {
+        if (n <= 0) return 0;
+        real_t m, unused;
+        reduce2<Max, Max>(n, stream, &m, &unused, [&](const int g, const cudaStream_t s, real_t* const p) { max_abs_diff_kernel<<<g, BLOCK, 0, s>>>(n, a, b, p); });
+        return m;
+    }
+
+    real_t d_al_move_toward(const ptrdiff_t n, real_t* const x, const real_t* const xh, const real_t alpha, void* const stream) {
+        if (n <= 0) return 0;
+        real_t m, unused;
+        reduce2<Max, Max>(n, stream, &m, &unused, [&](const int g, const cudaStream_t s, real_t* const p) { move_toward_kernel<<<g, BLOCK, 0, s>>>(n, x, xh, alpha, p); });
+        return m;
+    }
+
+    void d_al_secant(const ptrdiff_t n, const real_t* const d, const real_t* const dp, real_t* const num, real_t* const den, void* const stream) {
+        *num = *den = 0;
+        if (n <= 0) return;
+        reduce2<Sum, Sum>(n, stream, num, den, [&](const int g, const cudaStream_t s, real_t* const p) { secant_kernel<<<g, BLOCK, 0, s>>>(n, d, dp, p); });
+    }
+
+    real_t d_al_zero_fixed_norm(const ptrdiff_t n, const char* const fixed, real_t* const g, void* const stream) {
+        if (n <= 0) return 0;
+        real_t s2, unused;
+        reduce2<Sum, Sum>(n, stream, &s2, &unused, [&](const int gr, const cudaStream_t s, real_t* const p) { zero_fixed_norm_kernel<<<gr, BLOCK, 0, s>>>(n, fixed, g, p); });
+        return std::sqrt(s2);
+    }
+
+    void d_al_fixed_from_values(const ptrdiff_t n, const real_t* const constrained, char* const fixed, void* const stream) {
+        if (n <= 0) return;
+        fixed_from_values_kernel<<<grid_for(n), BLOCK, 0, as_stream(stream)>>>(n, constrained, fixed);
+        SFEM_DEBUG_SYNCHRONIZE(stream);
+    }
+
+    real_t d_al_max_block_diagonal(const ptrdiff_t n_nodes, const real_t* const D, void* const stream) {
+        if (n_nodes <= 0) return 0;
+        real_t m, unused;
+        reduce2<Max, Max>(n_nodes, stream, &m, &unused, [&](const int g, const cudaStream_t s, real_t* const p) { max_block_diagonal_kernel<<<g, BLOCK, 0, s>>>(n_nodes, D, p); });
+        return m;
+    }
+
+    real_t d_al_min(const ptrdiff_t n, const real_t* const x, const real_t init, void* const stream) {
+        if (n <= 0) return init;
+        real_t lo, hi;
+        reduce2<Min, Max>(n, stream, &lo, &hi, [&](const int g, const cudaStream_t s, real_t* const p) { min_max_kernel<<<g, BLOCK, 0, s>>>(n, x, init, -INFINITY, p); });
+        return lo;
+    }
+
+    real_t d_al_max(const ptrdiff_t n, const real_t* const x, const real_t init, void* const stream) {
+        if (n <= 0) return init;
+        real_t lo, hi;
+        reduce2<Min, Max>(n, stream, &lo, &hi, [&](const int g, const cudaStream_t s, real_t* const p) { min_max_kernel<<<g, BLOCK, 0, s>>>(n, x, INFINITY, init, p); });
+        return hi;
+    }
+
+    ptrdiff_t d_al_count_positive(const ptrdiff_t n, const real_t* const x, void* const stream) {
+        if (n <= 0) return 0;
+        real_t c, unused;
+        reduce2<Sum, Sum>(n, stream, &c, &unused, [&](const int g, const cudaStream_t s, real_t* const p) { count_positive_kernel<<<g, BLOCK, 0, s>>>(n, x, p); });
+        return (ptrdiff_t)c;
     }
 
     // -------------------------------------------------------------------------------------------- bookkeeping

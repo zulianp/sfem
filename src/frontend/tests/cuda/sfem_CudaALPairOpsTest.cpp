@@ -369,6 +369,57 @@ int test_element_and_vector_loops_match_the_host() {
         SFEM_TEST_ASSERT(d_al_max_abs(n, du->data(), nullptr) == ma);
         SFEM_TEST_ASSERT(close(d_al_max_distance(s.nn, du->data(), dz->data(), nullptr), md, md));
 
+        // The solver's vector work
+        {
+            const auto xh = random_field(n, 1, rng);
+            auto       x  = u;
+            auto       dxh = device_of(xh), dxm = device_of(x);
+            real_t     caught = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                x[i] += real_t(0.375) * (xh[i] - x[i]);
+                caught = std::max(caught, std::abs(xh[i] - x[i]));
+            }
+            SFEM_TEST_ASSERT(d_al_max_abs_diff(n, du->data(), dz->data(), nullptr) == ma);
+            SFEM_TEST_ASSERT(close(d_al_move_toward(n, dxm->data(), dxh->data(), real_t(0.375), nullptr), caught, caught));
+            SFEM_TEST_ASSERT(all_close(x, host_of(dxm->data(), n)));
+
+            real_t num = 0, den = 0, dnum, dden;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                num += (xh[i] - u[i]) * u[i];
+                den += u[i] * u[i];
+            }
+            d_al_secant(n, dxh->data(), du->data(), &dnum, &dden, nullptr);
+            SFEM_TEST_ASSERT(close(num, dnum, std::abs(num) + den) && close(den, dden, den));
+
+            std::vector<char>   fixed(n);
+            std::vector<real_t> constrained(n), g = xh;
+            real_t              g2 = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                fixed[i]       = rng.next() % 5 == 0;
+                constrained[i] = fixed[i] ? 1 : 0;
+                if (fixed[i]) g[i] = 0;
+                g2 += g[i] * g[i];
+            }
+            auto dconstrained = device_of(constrained);
+            auto dfixed       = device_of(std::vector<char>(n));
+            d_al_fixed_from_values(n, dconstrained->data(), dfixed->data(), nullptr);
+            SFEM_TEST_ASSERT(host_of(dfixed->data(), n) == fixed);
+            SFEM_TEST_ASSERT(close(d_al_zero_fixed_norm(n, dfixed->data(), dxh->data(), nullptr), std::sqrt(g2), std::sqrt(g2)));
+            SFEM_TEST_ASSERT(host_of(dxh->data(), n) == g);
+
+            real_t    lo = 0, hi = -1;
+            ptrdiff_t pos = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) lo = std::min(lo, xh[i]), hi = std::max(hi, xh[i]), pos += xh[i] > 0;
+            const ptrdiff_t nb = n / 6;  // xh as 6 per node
+            auto            dD = device_of(std::vector<real_t>(xh.begin(), xh.begin() + 6 * nb));
+            real_t          bmax = 0;
+            for (ptrdiff_t a = 0; a < nb; ++a) bmax = std::max({bmax, xh[6 * a], xh[6 * a + 3], xh[6 * a + 5]});
+            SFEM_TEST_ASSERT(d_al_max_block_diagonal(nb, dD->data(), nullptr) == bmax);
+            auto dxh2 = device_of(xh);
+            SFEM_TEST_ASSERT(d_al_min(n, dxh2->data(), 0, nullptr) == lo && d_al_max(n, dxh2->data(), -1, nullptr) == hi);
+            SFEM_TEST_ASSERT(d_al_count_positive(n, dxh2->data(), nullptr) == pos);
+        }
+
         auto p0 = create_buffer<real_t>(3, s.ns, EXECUTION_SPACE_DEVICE), p1 = create_buffer<real_t>(3, s.ns, EXECUTION_SPACE_DEVICE);
         d_al_surface_positions(s.ns, s.d_to_body->data(), dX->data(), dz->data(), du->data(), p0->data(), p1->data(), nullptr);
         cudaDeviceSynchronize();

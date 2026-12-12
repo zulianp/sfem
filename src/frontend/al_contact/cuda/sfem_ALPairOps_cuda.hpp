@@ -156,6 +156,33 @@ namespace sfem {
     /// max over the nodes of |z_v - x_v| (3 per node)
     real_t d_al_max_distance(const ptrdiff_t n_nodes, const real_t* const z, const real_t* const x, void* const stream);
 
+    /// max_i |a_i - b_i|
+    real_t d_al_max_abs_diff(const ptrdiff_t n, const real_t* const a, const real_t* const b, void* const stream);
+
+    /// x_i += alpha (xh_i - x_i); returns max_i |xh_i - x_i| after the move
+    real_t d_al_move_toward(const ptrdiff_t n, real_t* const x, const real_t* const xh, const real_t alpha, void* const stream);
+
+    /// num = (d - dp) . dp, den = dp . dp
+    void d_al_secant(const ptrdiff_t n, const real_t* const d, const real_t* const dp, real_t* const num, real_t* const den, void* const stream);
+
+    /// g_i = 0 where fixed_i; returns |g|
+    real_t d_al_zero_fixed_norm(const ptrdiff_t n, const char* const fixed, real_t* const g, void* const stream);
+
+    /// fixed_i = (constrained_i != 0)
+    void d_al_fixed_from_values(const ptrdiff_t n, const real_t* const constrained, char* const fixed, void* const stream);
+
+    /// The largest diagonal entry of the nodes' symmetric blocks D (6 per node, xx xy xz yy yz zz), at least 0
+    real_t d_al_max_block_diagonal(const ptrdiff_t n_nodes, const real_t* const D, void* const stream);
+
+    /// min(init, min_i x_i)
+    real_t d_al_min(const ptrdiff_t n, const real_t* const x, const real_t init, void* const stream);
+
+    /// max(init, max_i x_i)
+    real_t d_al_max(const ptrdiff_t n, const real_t* const x, const real_t init, void* const stream);
+
+    /// The entries x_i > 0
+    ptrdiff_t d_al_count_positive(const ptrdiff_t n, const real_t* const x, void* const stream);
+
     /// The node slots of lin (al_pair_slots): a stable radix sort of the (node, slot) entries by node, then their runs
     void d_al_pair_slots(const ALLinView& lin, const ptrdiff_t n_nodes, ALDeviceSlots& out, ALDeviceScratch& scratch, void* const stream);
 
