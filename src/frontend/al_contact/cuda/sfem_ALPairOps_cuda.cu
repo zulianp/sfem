@@ -589,7 +589,6 @@ namespace sfem {
             }
         }
 
-#undef SFEM_AL_LOOP
 
         cudaStream_t as_stream(void* const stream) { return (cudaStream_t)stream; }
 
@@ -709,6 +708,8 @@ namespace sfem {
             }
             block_reduce2<Sum, Sum>(count, 0, partial);
         }
+
+#undef SFEM_AL_LOOP
 
     }  // namespace
 
