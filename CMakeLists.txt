@@ -144,9 +144,10 @@ if(SFEM_ENABLE_CHOLMOD)
     list(APPEND SFEM_MODULES algebra/cholmod)
 endif()
 
-# Augmented-Lagrangian self-contact with CCD (tet4, friction): sccd for the times of impact, CHOLMOD
-# for the Newton systems
-if(SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD)
+# Augmented-Lagrangian self-contact with CCD (TET4, HEX8, friction): sccd for the times of impact. Its
+# Newton systems by CG, or CHOLMOD where enabled; the standalone solver of the al_twist driver
+# (sfem_ALSelfContact.cpp) needs CHOLMOD and is left out without it.
+if(SFEM_ENABLE_SCCD)
     list(APPEND SFEM_MODULES frontend/al_contact)
 endif()
 
@@ -204,6 +205,11 @@ foreach(MODULE ${SFEM_MODULES})
         list(APPEND SFEM_KERNEL_HEADERS "${SFEM_MODULE_KERNEL_HEADERS}")
     endif()
 endforeach(MODULE)
+
+if(NOT SFEM_ENABLE_CHOLMOD)
+    list(FILTER SFEM_SOURCES EXCLUDE REGEX "/sfem_ALSelfContact\\.cpp$")
+    list(FILTER SFEM_HEADERS EXCLUDE REGEX "/sfem_ALSelfContact\\.hpp$")
+endif()
 
 file(GLOB_RECURSE SFEM_GENERATED_SOURCES CONFIGURE_DEPENDS
      "${SFEM_SRC_DIR}/frontend/ops/generated/*.cpp")
@@ -561,6 +567,7 @@ if(SFEM_ENABLE_TESTING)
         if(TEST_DRIVER_NAME STREQUAL "sfem_TwoBodyContactTest" AND NOT SFEM_ENABLE_SCCD)
             continue()
         endif()
+        # Its sheet folds solve with CHOLMOD (on CG the HEX8 sheet's buckling step stalls)
         if(TEST_DRIVER_NAME STREQUAL "sfem_ALSelfContactTest" AND NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD AND SFEM_ENABLE_RYAML))
             continue()
         endif()

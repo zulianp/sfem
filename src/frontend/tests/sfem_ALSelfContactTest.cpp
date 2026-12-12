@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -17,7 +18,7 @@
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
-#include "sfem_al_pair_kernels.hpp"
+#include "sfem_ALPairOps.hpp"
 #include "sfem_playground_test_history.hpp"
 #include "sfem_test.hpp"
 
@@ -84,7 +85,7 @@ namespace {
             edges->data()[1][0] = nf + 2;
             edges->data()[0][1] = nf + 3;
             edges->data()[1][1] = nf + 4;
-            sv    = {to_body->data(), faces->data(), edges->data(), nf};
+            sv    = al_surface_view(to_body->data(), faces->data(), edges->data(), nf);
             pairs = ALPairs::create(2);
             pairs->kind->data()[0]   = ALPairs::VERTEX_FACE;
             pairs->first->data()[0]  = 0;
@@ -238,6 +239,68 @@ int test_multiplier_update_projects() {
     const real_t l = std::hypot(lin.lambda_t->data()[0][0], lin.lambda_t->data()[1][0]);
     SFEM_TEST_ASSERT(l > 0 && l <= 0.3 * lin.lambda->data()[0] * (1 + 1e-14));
     SFEM_TEST_ASSERT(lin.lambda_t->data()[0][1] == 0 && lin.lambda_t->data()[1][1] == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The gradient gathers the pairs' forces node by node, through the node -> pair-slot table, in slot order: the
+// same bits as adding the pairs one after the other (al_gradient_and_kernels), and the same bits on every
+// thread count. Many pairs on few nodes, both slot counts (an edge-edge pair's fifth slot repeats its first
+// node with weight 0 and is not in the table).
+int test_gathered_gradient_is_the_scatter() {
+    for (const int npp : {4, 5}) {
+        const ptrdiff_t K = 3000, nn = 200;
+        auto            lin = ALLinearised::create(K, npp);
+        unsigned        r   = 12345;
+        const auto      rnd = [&]() {
+            r = r * 1103515245u + 12345u;
+            return (r >> 8) & 0xffff;
+        };
+        for (ptrdiff_t i = 0; i < K; ++i) {
+            for (int j = 0; j < npp; ++j) {  // distinct nodes, as the solver's pairs
+                idx_t v;
+                bool  taken;
+                do {
+                    v     = (idx_t)(rnd() % nn);
+                    taken = false;
+                    for (int k = 0; k < j; ++k) taken = taken || lin.nodes->data()[k][i] == v;
+                } while (taken);
+                lin.nodes->data()[j][i] = v;
+                lin.w->data()[j][i]     = (real_t(rnd()) / 65536 - 0.5) * 3;
+            }
+            if (npp == 5 && i % 3 == 0) {  // edge-edge on a quad skin
+                lin.nodes->data()[4][i] = lin.nodes->data()[0][i];
+                lin.w->data()[4][i]     = 0;
+            }
+        }
+        std::vector<real_t> F(3 * K), g0(3 * nn), g1(3 * nn);
+        for (auto &v : F) v = real_t(rnd()) / 65536 - 0.5;
+        for (ptrdiff_t k = 0; k < 3 * nn; ++k) g0[k] = g1[k] = real_t(k % 7) / 3;
+
+        // The table, as the solver builds it
+        std::vector<std::pair<idx_t, idx_t>> e;
+        for (ptrdiff_t q = 0; q < K; ++q)
+            for (int a = 0; a < npp; ++a)
+                if (a == 0 || lin.nodes->data()[a][q] != lin.nodes->data()[0][q]) e.emplace_back(lin.nodes->data()[a][q], (idx_t)(npp * q + a));
+        std::sort(e.begin(), e.end());
+        std::vector<idx_t>   nodes, slot;
+        std::vector<count_t> ptr(1, 0);
+        for (size_t k = 0; k < e.size(); ++k) {
+            if (k == 0 || e[k].first != e[k - 1].first) {
+                if (k) ptr.push_back((count_t)k);
+                nodes.push_back(e[k].first);
+            }
+            slot.push_back(e[k].second);
+        }
+        ptr.push_back((count_t)e.size());
+        ALSlotsView sv{(ptrdiff_t)nodes.size(), nodes.data(), ptr.data(), slot.data()};
+
+        // Reference: pair after pair
+        for (ptrdiff_t i = 0; i < K; ++i)
+            for (int j = 0; j < npp; ++j)
+                for (int d = 0; d < 3; ++d) g0[3 * lin.nodes->data()[j][i] + d] += lin.w->data()[j][i] * F[3 * i + d];
+        al_gather_forces(lin, sv, F.data(), g1.data());
+        SFEM_TEST_ASSERT(std::memcmp(g0.data(), g1.data(), g0.size() * sizeof(real_t)) == 0);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -421,7 +484,9 @@ int test_twisting_sheet_folds_without_crossing() {
 // The HEX8 sheet folds the same way: vertex-quad and edge-edge pairs on its quad skin, every step
 // converges, no edge crosses a bilinear face and no element inverts (at its corners and centre). One
 // layer of trilinear hexes is stiffer in bending than the tets (it locks), so it is twisted further
-// (3.6 rad at each end, not 2.2) to fold onto itself; the step where it buckles may be cut back.
+// (3.2 rad at each end, not 2.2) to fold onto itself. Not further: past about 3.4 rad it buckles, and
+// whether the step where it does is cut back once or fails depends on the bits of the material gradient,
+// which the generated operators sum with atomics, a different order each call.
 int test_hex8_sheet_folds_without_crossing() {
     const auto dir  = temp_dir("sfem_al_self_hex8_");
     const auto mesh = write_sheet(dir, true);
@@ -429,8 +494,8 @@ int test_hex8_sheet_folds_without_crossing() {
     const std::string csv = dir + "/history.csv";
     const std::string twist =
             "constraints=["
-            "{type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -3.6, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}, "
-            "{type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 3.6, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}]";
+            "{type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}, "
+            "{type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}]";
     auto pg = assemble_twist(mesh, {"output.history_csv=" + csv, twist});
     SFEM_TEST_ASSERT(pg != nullptr);
     SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
@@ -564,6 +629,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_linearisation_is_the_closest_points);
     SFEM_RUN_TEST(test_contact_terms_match_finite_differences);
     SFEM_RUN_TEST(test_multiplier_update_projects);
+    SFEM_RUN_TEST(test_gathered_gradient_is_the_scatter);
     SFEM_RUN_TEST(test_quad_closest_point_matches_sampling);
     SFEM_RUN_TEST(test_segment_crosses_quad);
     SFEM_RUN_TEST(test_hex8_min_det_jacobian);
