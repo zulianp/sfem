@@ -269,7 +269,7 @@ int test_pair_loops_match_the_host() {
         const auto          p      = random_field(n, 1, rng);
         std::vector<real_t> Ap(n, real_t(0.5)), D(6 * s.nn);
         for (ptrdiff_t i = 0; i < 6 * s.nn; ++i) D[i] = (i % 6 == 0 || i % 6 == 3 || i % 6 == 5) ? 2 : real_t(0.1);
-        auto dAp = device_of(Ap), dD = device_of(D), dp = device_of(p), du = device_of(std::vector<real_t>(3 * K));
+        auto dAp = device_of(Ap), dD = device_of(D), dp = device_of(p);
         for (ptrdiff_t q = 0; q < K; ++q) {
             for (int a = 0; a < npp; ++a) {
                 const idx_t na = lin.nodes->data()[a][q];
@@ -292,7 +292,7 @@ int test_pair_loops_match_the_host() {
             for (int t = 0; t < 6; ++t)
                 if (fixed[3 * a + S[t][0]] || fixed[3 * a + S[t][1]]) D[6 * a + t] = S[t][0] == S[t][1] ? 1 : 0;
         }
-        d_al_pair_apply(dv, dsv, dM3->data(), dfixed->data(), dp->data(), du->data(), dAp->data(), stream);
+        d_al_pair_apply(dv, dsv, dM3->data(), dfixed->data(), dp->data(), dAp->data(), stream);
         d_al_pair_block_diag(dv, dsv, dM3->data(), s.nn, dfixed->data(), dD->data(), stream);
         cudaDeviceSynchronize();
         SFEM_TEST_ASSERT(all_close(Ap, host_of(dAp->data(), n)));
@@ -509,11 +509,62 @@ int test_impacts_and_active_set_match_the_host() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The skin's edge-face crossings at random displacements (none at rest, many at large amplitude): the
+// device's sweep counts what every edge against every face (no shared vertex) counts on the host.
+int test_crossings_match_brute_force() {
+    for (const bool hex : {false, true}) {
+        Skin            s(hex);
+        ALDeviceScratch scratch;
+        auto            dX = device_of(s.X);
+        const real_t    h = 0.25, tol = real_t(1e-9) * h * h * h, qtol = real_t(1e-12) * h;
+        for (const real_t amplitude : {real_t(0), real_t(0.05), real_t(0.4)}) {
+            Rng rng;
+            rng.r = 4242;
+            std::vector<real_t> u(3 * s.nn);
+            for (auto &v : u) v = amplitude * h * (2 * rng.uniform() - 1);
+            auto du = device_of(u);
+
+            const idx_t *const *const fv = s.faces->data();
+            const idx_t *const *const ev = s.edges->data();
+            const idx_t *const        map = s.to_body->data();
+            const int                 nf  = s.sv.face_nodes;
+            const auto                pos = [&](const idx_t a, real_t *const x) {
+                for (int d = 0; d < 3; ++d) x[d] = s.X[3 * a + d] + u[3 * a + d];
+            };
+            ptrdiff_t count = 0;
+            for (ptrdiff_t e = 0; e < s.n_edges; ++e) {
+                const idx_t a = map[ev[0][e]], b = map[ev[1][e]];
+                real_t      P[3], Q[3];
+                pos(a, P), pos(b, Q);
+                for (ptrdiff_t f = 0; f < s.n_faces; ++f) {
+                    idx_t  fn[4];
+                    bool   shared = false;
+                    real_t F[4][3];
+                    for (int j = 0; j < nf; ++j) {
+                        fn[j]  = map[fv[j][f]];
+                        shared = shared || fn[j] == a || fn[j] == b;
+                        pos(fn[j], F[j]);
+                    }
+                    if (shared) continue;
+                    count += nf == 4 ? al_segment_crosses_quad(P, Q, F[0], F[1], F[2], F[3], qtol) : al_segment_crosses_triangle(P, Q, F[0], F[1], F[2], tol);
+                }
+            }
+            const ptrdiff_t dcount = d_al_count_crossings(s.d_sv, s.n_faces, s.n_edges, dX->data(), du->data(), tol, qtol, scratch, nullptr);
+            printf("  %s amplitude %g: %ld crossings (host), %ld (device)\n", hex ? "HEX8" : "TET4", (double)amplitude, (long)count, (long)dcount);
+            SFEM_TEST_ASSERT(dcount == count);
+            if (amplitude == 0) SFEM_TEST_ASSERT(count == 0);
+            if (amplitude > real_t(0.3)) SFEM_TEST_ASSERT(count > 0);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_pair_loops_match_the_host);
     SFEM_RUN_TEST(test_element_and_vector_loops_match_the_host);
     SFEM_RUN_TEST(test_impacts_and_active_set_match_the_host);
+    SFEM_RUN_TEST(test_crossings_match_brute_force);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

@@ -135,29 +135,31 @@ namespace sfem {
             }
         }
 
+        // y_i += sum over node i's slots (pair p, slot a) of w_a M3_p sum_b w_b x_b, the free dofs only. Each
+        // slot forms its pair's M3_p sum_b w_b x_b itself (npp times a pair's 9 flops and npp loads, against a
+        // second kernel and the pairs' u through memory): the same operations, in the same order, as the
+        // pair's product formed once, so the same bits.
         template <int NPP>
-        __global__ void pair_u_kernel(const ALLinView lin, const real_t* const M3, const char* const fixed, const real_t* const x, real_t* const u) {
-            SFEM_AL_LOOP(q, lin.size) {
-                real_t s[3] = {0, 0, 0};
-                for (int b = 0; b < NPP; ++b) {
-                    const idx_t  j = lin.nodes[b][q];
-                    const real_t w = lin.w[b][q];
-                    for (int d = 0; d < 3; ++d)
-                        if (!fixed[3 * j + d]) s[d] += w * x[3 * j + d];
-                }
-                const real_t* const m = &M3[9 * q];
-                for (int i = 0; i < 3; ++i) u[3 * q + i] = m[3 * i] * s[0] + m[3 * i + 1] * s[1] + m[3 * i + 2] * s[2];
-            }
-        }
-
-        __global__ void pair_gather_u_kernel(const ALLinView lin, const ALSlotsView slots, const char* const fixed, const real_t* const u, real_t* const y) {
-            const int npp = lin.npp;
+        __global__ void pair_apply_kernel(const ALLinView     lin,
+                                          const ALSlotsView   slots,
+                                          const real_t* const M3,
+                                          const char* const   fixed,
+                                          const real_t* const x,
+                                          real_t* const       y) {
             SFEM_AL_LOOP(k, slots.rows) {
                 real_t acc[3] = {0, 0, 0};
                 for (count_t q = slots.ptr[k]; q < slots.ptr[k + 1]; ++q) {
-                    const idx_t  pp = slots.slot[q] / npp, a = slots.slot[q] % npp;
-                    const real_t w  = lin.w[a][pp];
-                    for (int d = 0; d < 3; ++d) acc[d] += w * u[3 * pp + d];
+                    const idx_t pp = slots.slot[q] / NPP, a = slots.slot[q] % NPP;
+                    real_t      s[3] = {0, 0, 0};
+                    for (int b = 0; b < NPP; ++b) {
+                        const idx_t  j = lin.nodes[b][pp];
+                        const real_t w = lin.w[b][pp];
+                        for (int d = 0; d < 3; ++d)
+                            if (!fixed[3 * j + d]) s[d] += w * x[3 * j + d];
+                    }
+                    const real_t* const m = &M3[9 * pp];
+                    const real_t        w = lin.w[a][pp];
+                    for (int d = 0; d < 3; ++d) acc[d] += w * (m[3 * d] * s[0] + m[3 * d + 1] * s[1] + m[3 * d + 2] * s[2]);
                 }
                 const idx_t i = slots.nodes[k];
                 for (int d = 0; d < 3; ++d)
@@ -602,6 +604,112 @@ namespace sfem {
             return (T*)scratch.get(slot, std::max<ptrdiff_t>(n, 1) * sizeof(T));
         }
 
+        // ------------------------------------------------------------------------------- intersections
+
+        // The faces' boxes at X + u, SoA in bx: rows 0..2 the lower corner, 3..5 the upper
+        __global__ void face_boxes_kernel(const ALSurfaceView s, const ptrdiff_t n_faces, const real_t* const X, const real_t* const u, real_t* const bx) {
+            const int nf = s.face_nodes;
+            SFEM_AL_LOOP(fc, n_faces) {
+                for (int d = 0; d < 3; ++d) {
+                    real_t lo = INFINITY, hi = -INFINITY;
+                    for (int j = 0; j < nf; ++j) {
+                        const idx_t  a = s.to_body[s.faces[j][fc]];
+                        const real_t v = X[3 * a + d] + u[3 * a + d];
+                        lo             = fmin(lo, v);
+                        hi             = fmax(hi, v);
+                    }
+                    bx[d * n_faces + fc]       = lo;
+                    bx[(3 + d) * n_faces + fc] = hi;
+                }
+            }
+        }
+
+        // Sum and sum of squares of the boxes' centres along one axis (lo, hi: its rows)
+        __global__ void centre_moments_kernel(const ptrdiff_t n, const real_t* const lo, const real_t* const hi, real_t* const partial) {
+            real_t a = 0, b = 0;
+            SFEM_AL_LOOP(i, n) {
+                const real_t c = (lo[i] + hi[i]) / 2;
+                a += c;
+                b += c * c;
+            }
+            block_reduce2<Sum, Sum>(a, b, partial);
+        }
+
+        __global__ void widest_kernel(const ptrdiff_t n, const real_t* const lo, const real_t* const hi, real_t* const partial) {
+            real_t m = 0;
+            SFEM_AL_LOOP(i, n) { m = fmax(m, hi[i] - lo[i]); }
+            block_reduce2<Max, Max>(m, m, partial);
+        }
+
+        __global__ void iota_kernel(const ptrdiff_t n, idx_t* const v) {
+            SFEM_AL_LOOP(i, n) { v[i] = (idx_t)i; }
+        }
+
+        // ALSelfContactSolver::intersections' loop: each edge against the faces whose box starts within
+        // [edge min - widest face, edge max] along the axis (sm: the starts sorted, ord: their faces), no
+        // shared vertex, the boxes overlapping, then the exact test
+        template <int NF>
+        __global__ void crossings_kernel(const ALSurfaceView s,
+                                         const ptrdiff_t     n_faces,
+                                         const ptrdiff_t     n_edges,
+                                         const real_t* const X,
+                                         const real_t* const u,
+                                         const real_t* const bx,
+                                         const real_t* const sm,
+                                         const idx_t* const  ord,
+                                         const int           axis,
+                                         const real_t        width,
+                                         const real_t        tol,
+                                         const real_t        qtol,
+                                         real_t* const       partial) {
+            real_t count = 0;
+            SFEM_AL_LOOP(e, n_edges) {
+                const idx_t a = s.to_body[s.edges[0][e]], b = s.to_body[s.edges[1][e]];
+                real_t      P[3], Q[3], elo[3], ehi[3];
+                for (int d = 0; d < 3; ++d) {
+                    P[d]   = X[3 * a + d] + u[3 * a + d];
+                    Q[d]   = X[3 * b + d] + u[3 * b + d];
+                    elo[d] = fmin(P[d], Q[d]);
+                    ehi[d] = fmax(P[d], Q[d]);
+                }
+                // lower_bound of elo - width in sm
+                const real_t key = elo[axis] - width;
+                ptrdiff_t    lo = 0, hi = n_faces;
+                while (lo < hi) {
+                    const ptrdiff_t mid = lo + (hi - lo) / 2;
+                    if (sm[mid] < key) {
+                        lo = mid + 1;
+                    } else {
+                        hi = mid;
+                    }
+                }
+                for (ptrdiff_t i = lo; i < n_faces && sm[i] <= ehi[axis]; ++i) {
+                    const idx_t fc = ord[i];
+                    idx_t       fn[NF];
+                    bool        shared = false;
+                    for (int j = 0; j < NF; ++j) {
+                        fn[j]  = s.to_body[s.faces[j][fc]];
+                        shared = shared || fn[j] == a || fn[j] == b;
+                    }
+                    if (shared) continue;
+                    bool overlap = true;
+                    for (int d = 0; d < 3 && overlap; ++d) overlap = !(bx[(3 + d) * n_faces + fc] < elo[d] || bx[d * n_faces + fc] > ehi[d]);
+                    if (!overlap) continue;
+                    real_t F[NF][3];
+                    for (int j = 0; j < NF; ++j)
+                        for (int d = 0; d < 3; ++d) F[j][d] = X[3 * fn[j] + d] + u[3 * fn[j] + d];
+                    bool crosses;
+                    if constexpr (NF == 4) {
+                        crosses = al_segment_crosses_quad(P, Q, F[0], F[1], F[2], F[3], qtol);
+                    } else {
+                        crosses = al_segment_crosses_triangle(P, Q, F[0], F[1], F[2], tol);
+                    }
+                    count += crosses;
+                }
+            }
+            block_reduce2<Sum, Sum>(count, 0, partial);
+        }
+
     }  // namespace
 
     // -------------------------------------------------------------------------------------------- scratch
@@ -714,18 +822,15 @@ namespace sfem {
                          const real_t* const M3,
                          const char* const   fixed,
                          const real_t* const x,
-                         real_t* const       u,
                          real_t* const       y,
                          void* const         stream) {
-        if (lin.size <= 0) return;
+        if (lin.size <= 0 || slots.rows <= 0) return;
         const cudaStream_t s = as_stream(stream);
         if (lin.npp == 5) {
-            pair_u_kernel<5><<<grid_for(lin.size), BLOCK, 0, s>>>(lin, M3, fixed, x, u);
+            pair_apply_kernel<5><<<grid_for(slots.rows), BLOCK, 0, s>>>(lin, slots, M3, fixed, x, y);
         } else {
-            pair_u_kernel<4><<<grid_for(lin.size), BLOCK, 0, s>>>(lin, M3, fixed, x, u);
+            pair_apply_kernel<4><<<grid_for(slots.rows), BLOCK, 0, s>>>(lin, slots, M3, fixed, x, y);
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        pair_gather_u_kernel<<<grid_for(slots.rows), BLOCK, 0, s>>>(lin, slots, fixed, u, y);
         SFEM_DEBUG_SYNCHRONIZE(stream);
     }
 
@@ -869,6 +974,62 @@ namespace sfem {
             finish2<O0, O1>(blocks, scratch, as_stream(stream), a, b);
         }
     }  // namespace
+
+    ptrdiff_t d_al_count_crossings(const ALSurfaceView& s,
+                                   const ptrdiff_t      n_faces,
+                                   const ptrdiff_t      n_edges,
+                                   const real_t* const  X,
+                                   const real_t* const  u,
+                                   const real_t         tol,
+                                   const real_t         qtol,
+                                   ALDeviceScratch&     scratch,
+                                   void* const          stream) {
+        if (n_faces <= 0 || n_edges <= 0) return 0;
+        if (n_faces > INT_MAX) SFEM_ERROR("d_al_count_crossings: %ld faces (at most %d)\n", (long)n_faces, INT_MAX);
+        const cudaStream_t cs = as_stream(stream);
+        real_t* const      bx  = slot_of<real_t>(scratch, 0, 6 * n_faces);
+        real_t* const      sm  = slot_of<real_t>(scratch, 1, n_faces);
+        idx_t* const       iot = slot_of<idx_t>(scratch, 2, n_faces);
+        idx_t* const       ord = slot_of<idx_t>(scratch, 3, n_faces);
+        face_boxes_kernel<<<grid_for(n_faces), BLOCK, 0, cs>>>(s, n_faces, X, u, bx);
+        SFEM_DEBUG_SYNCHRONIZE(stream);
+
+        // The sweep's axis: the largest variance of the boxes' centres (sccd's choice); it decides the work,
+        // not the count
+        int    axis = 0;
+        real_t best = -1;
+        for (int d = 0; d < 3; ++d) {
+            const real_t* const lo = bx + d * n_faces;
+            const real_t* const hi = bx + (3 + d) * n_faces;
+            real_t              sum, sum2;
+            reduce2<Sum, Sum>(n_faces, stream, &sum, &sum2, [&](const int g, const cudaStream_t st, real_t* const p) { centre_moments_kernel<<<g, BLOCK, 0, st>>>(n_faces, lo, hi, p); });
+            const real_t mean = sum / n_faces, var = sum2 / n_faces - mean * mean;
+            if (var > best) {
+                best = var;
+                axis = d;
+            }
+        }
+        const real_t* const lo = bx + axis * n_faces;
+        const real_t* const hi = bx + (3 + axis) * n_faces;
+        real_t              width, unused;
+        reduce2<Max, Max>(n_faces, stream, &width, &unused, [&](const int g, const cudaStream_t st, real_t* const p) { widest_kernel<<<g, BLOCK, 0, st>>>(n_faces, lo, hi, p); });
+
+        iota_kernel<<<grid_for(n_faces), BLOCK, 0, cs>>>(n_faces, iot);
+        size_t bytes = 0;
+        SFEM_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(nullptr, bytes, lo, sm, iot, ord, (int)n_faces, 0, 8 * (int)sizeof(real_t), cs));
+        SFEM_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(scratch.get(6, bytes), bytes, lo, sm, iot, ord, (int)n_faces, 0, 8 * (int)sizeof(real_t), cs));
+        SFEM_DEBUG_SYNCHRONIZE(stream);
+
+        real_t count;
+        reduce2<Sum, Sum>(n_edges, stream, &count, &unused, [&](const int g, const cudaStream_t st, real_t* const p) {
+            if (s.face_nodes == 4) {
+                crossings_kernel<4><<<g, BLOCK, 0, st>>>(s, n_faces, n_edges, X, u, bx, sm, ord, axis, width, tol, qtol, p);
+            } else {
+                crossings_kernel<3><<<g, BLOCK, 0, st>>>(s, n_faces, n_edges, X, u, bx, sm, ord, axis, width, tol, qtol, p);
+            }
+        });
+        return (ptrdiff_t)count;
+    }
 
     real_t d_al_max_abs_diff(const ptrdiff_t n, const real_t* const a, const real_t* const b, void* const stream) {
         if (n <= 0) return 0;

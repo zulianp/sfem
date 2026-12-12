@@ -161,7 +161,6 @@ namespace sfem {
         // them), the node slots and the bookkeeping's scratch; the host's copies of the geometry
         std::shared_ptr<BSRTangent>       tangent;
         std::shared_ptr<Operator<real_t>> tangent_op;
-        SharedBuffer<real_t>              pair_u;
         SharedBuffer<real_t>              constrained;
         SharedBuffer<real_t>              xh_last;  // mu_balance's last xh
         SharedBuffer<idx_t*>              elements_host;
@@ -604,7 +603,6 @@ namespace sfem {
         void device_pattern(const ALLinearised& lin) {
             d_al_pair_slots(al_view(lin), nn, dslots, *dscratch, stream);
             pc_of = &lin;
-            if (!pair_u || (ptrdiff_t)pair_u->size() < 3 * lin.size) pair_u = buffer<real_t>(3 * lin.size + lin.size / 2);
             if (A) return;
 
             if (qbits) {
@@ -622,7 +620,7 @@ namespace sfem {
                         [this](const real_t* const x, real_t* const y) {
                             qstore->apply(x, y);
                             d_al_copy_fixed(n_dofs(), fixed->data(), x, y, stream);
-                            if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, pair_u->data(), y, stream);
+                            if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, y, stream);
                         },
                         ExecutionContext(es, stream));
                 create_cg();
@@ -636,7 +634,7 @@ namespace sfem {
                     n_dofs(),
                     [this](const real_t* const x, real_t* const y) {
                         tangent_op->apply(x, y);  // the prescribed dofs of y those of x
-                        if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, pair_u->data(), y, stream);
+                        if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, y, stream);
                     },
                     ExecutionContext(es, stream));
             create_cg();
@@ -1920,7 +1918,6 @@ namespace sfem {
         }
         // The device's system: the function's tangent, the pairs' products and slots, the bookkeeping's scratch
         if (impl.tangent) impl.tangent->account(ledger);
-        ledger.add(C::TANGENT_WORK, impl.pair_u);
         ledger.add(C::STEP, impl.constrained);
         ledger.add(C::STEP, impl.xh_last);
 #ifdef SFEM_ENABLE_CUDA
@@ -1974,18 +1971,23 @@ namespace sfem {
         const auto&               impl    = *impl_;
         const ptrdiff_t           n_faces = impl.faces->extent(1);
         const ptrdiff_t           n_edges = impl.edges_host->extent(1);
+        const real_t              tol     = real_t(1e-9) * impl.h * impl.h * impl.h;  // triangles: on the signed volumes
+        const real_t              qtol    = real_t(1e-12) * impl.h;                   // quads
+
+#ifdef SFEM_ENABLE_CUDA
+        // On the device: the same sweep and tests in kernels, the elements' determinants beside them
+        if (impl.dev) {
+            *n_crossings = d_al_count_crossings(impl.sv, n_faces, n_edges, impl.X->data(), u, tol, qtol, *impl.dscratch, impl.stream);
+            impl.min_det_jacobian(u, n_inverted);
+            return SFEM_SUCCESS;
+        }
+#endif
         const idx_t* const* const fv      = impl.faces->data();
         const idx_t* const* const ev      = impl.edges_host->data();
         const idx_t* const        map     = impl.surface_to_body->data();
         const real_t* const       XX      = impl.X_host->data();
 
-        // On the host, once per committed step: a device displacement comes over
-        SharedBuffer<real_t> u_host;
-        const real_t*        uh = u;
-        if (impl.dev) {
-            u_host = smesh::to_host(Buffer<real_t>::wrap(impl.n_dofs(), const_cast<real_t*>(u), smesh::MEMORY_SPACE_DEVICE));
-            uh     = u_host->data();
-        }
+        const real_t* const uh = u;
 
         // Positions of the surface's vertices (body numbering, AoS, only those read)
         std::vector<real_t> xs(3 * impl.nn);
@@ -2026,8 +2028,7 @@ namespace sfem {
         std::vector<real_t> sm(n_faces);
         for (ptrdiff_t i = 0; i < n_faces; ++i) sm[i] = fm[ord[i]];
 
-        const real_t tol   = real_t(1e-9) * impl.h * impl.h * impl.h;
-        ptrdiff_t    count = 0;
+        ptrdiff_t count = 0;
 #pragma omp parallel for reduction(+ : count)
         for (ptrdiff_t e = 0; e < n_edges; ++e) {
             const idx_t         a = map[ev[0][e]], b = map[ev[1][e]];
@@ -2051,7 +2052,7 @@ namespace sfem {
                 bool overlap = true;
                 for (int d = 0; d < 3 && overlap; ++d) overlap = !(bx[3 + d][fc] < elo[d] || bx[d][fc] > ehi[d]);
                 if (!overlap) continue;
-                if (nf == 4 ? al_segment_crosses_quad(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], &x[3 * fn[3]], real_t(1e-12) * impl.h)
+                if (nf == 4 ? al_segment_crosses_quad(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], &x[3 * fn[3]], qtol)
                             : al_segment_crosses_triangle(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], tol)) {
                     count++;
                 }

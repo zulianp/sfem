@@ -85,14 +85,13 @@ namespace sfem {
     void d_al_gather_forces(const ALLinView& lin, const ALSlotsView& slots, const real_t* const F, real_t* const g, void* const stream);
 
     /// y += C x on the free dofs, C the pairs' Hessian (block (a, b) of pair p: w_a w_b M3_p, free dofs only):
-    /// u_p = M3_p sum_b w_b x_b per pair (u: 3 per pair), then each node gathers w_a u_p in slot order. fixed:
-    /// 1 per prescribed dof.
+    /// each node gathers w_a M3_p sum_b w_b x_b over its slots in slot order, in one kernel. fixed: 1 per
+    /// prescribed dof.
     void d_al_pair_apply(const ALLinView&    lin,
                          const ALSlotsView&  slots,
                          const real_t* const M3,
                          const char* const   fixed,
                          const real_t* const x,
-                         real_t* const       u,
                          real_t* const       y,
                          void* const         stream);
 
@@ -153,6 +152,18 @@ namespace sfem {
                                 real_t* const* const p1,
                                 void* const          stream);
 
+    /// The surface's edge-face crossings at X + u (ALSelfContactSolver::intersections on the device: the same
+    /// sweep along the axis of the largest variance of the faces' box centres, the same exact tests, tol for
+    /// triangles and qtol for quads); edges sharing a vertex with the face are left out
+    ptrdiff_t d_al_count_crossings(const ALSurfaceView& s,
+                                   const ptrdiff_t      n_faces,
+                                   const ptrdiff_t      n_edges,
+                                   const real_t* const  X,
+                                   const real_t* const  u,
+                                   const real_t         tol,
+                                   const real_t         qtol,
+                                   ALDeviceScratch&     scratch,
+                                   void* const          stream);
     /// max_i |x_i|
     real_t d_al_max_abs(const ptrdiff_t n, const real_t* const x, void* const stream);
 
