@@ -2,7 +2,7 @@
 // the playground's twisting sheets fold onto themselves without crossing, as on the host with the same
 // linear solve (CG on the BSR tangent and the pairs' operator, block Jacobi), and the device's run is
 // close to the host's: the same steps, pairs and active pairs within a few, no crossing, no inverted
-// element. The HEX8 sheet runs up to its buckling step, where CG on the thin sheet stalls (as on the host).
+// element. The HEX8 sheet is the host test's (twisted to 3.2 on each side).
 
 #include <algorithm>
 #include <chrono>
@@ -110,8 +110,12 @@ int test_device_sheet_folds_as_the_host() {
 
 int test_device_hex8_sheet_folds() {
     Fold device;
-    SFEM_TEST_ASSERT(fold(true, "device", {"time.t_end=0.3"}, &device) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(device.steps >= 15);
+    const std::string twist =
+            "constraints=["
+            "{type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}, "
+            "{type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}]";
+    SFEM_TEST_ASSERT(fold(true, "device", {twist}, &device) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(device.steps >= 36 && device.max_active > 0);
     SFEM_TEST_ASSERT(device.crossings == 0 && device.inverted == 0 && device.dmin > 0);
     return SFEM_TEST_SUCCESS;
 }
