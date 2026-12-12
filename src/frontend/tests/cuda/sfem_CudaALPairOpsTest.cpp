@@ -509,7 +509,7 @@ int test_impacts_and_active_set_match_the_host() {
     return SFEM_TEST_SUCCESS;
 }
 
-// The skin's edge-face crossings at random displacements (none at rest, many at large amplitude): the
+// The skin's edge-face crossings at random displacements (none at rest, many at twice the spacing): the
 // device's sweep counts what every edge against every face (no shared vertex) counts on the host.
 int test_crossings_match_brute_force() {
     for (const bool hex : {false, true}) {
@@ -517,7 +517,7 @@ int test_crossings_match_brute_force() {
         ALDeviceScratch scratch;
         auto            dX = device_of(s.X);
         const real_t    h = 0.25, tol = real_t(1e-9) * h * h * h, qtol = real_t(1e-12) * h;
-        for (const real_t amplitude : {real_t(0), real_t(0.05), real_t(0.4)}) {
+        for (const real_t amplitude : {real_t(0), real_t(0.1), real_t(0.8), real_t(2)}) {
             Rng rng;
             rng.r = 4242;
             std::vector<real_t> u(3 * s.nn);
@@ -553,7 +553,7 @@ int test_crossings_match_brute_force() {
             printf("  %s amplitude %g: %ld crossings (host), %ld (device)\n", hex ? "HEX8" : "TET4", (double)amplitude, (long)count, (long)dcount);
             SFEM_TEST_ASSERT(dcount == count);
             if (amplitude == 0) SFEM_TEST_ASSERT(count == 0);
-            if (amplitude > real_t(0.3)) SFEM_TEST_ASSERT(count > 0);
+            if (amplitude > 1) SFEM_TEST_ASSERT(count > 0);
         }
     }
     return SFEM_TEST_SUCCESS;
