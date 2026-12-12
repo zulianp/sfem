@@ -1,6 +1,7 @@
 #pragma once
 
 #include "sfem_multistep_strain_rate_kernels.hpp"
+#include "smesh_elem_type.hpp"
 
 namespace sfem {
 
