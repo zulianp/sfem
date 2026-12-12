@@ -49,6 +49,7 @@ namespace {
         cg->set_rtol(1e-12);
         cg->set_atol(1e-30);
         cg->set_stop_on_negative_curvature(stop_on_negative_curvature);
+        cg->set_verbose(false);  // a verbose CG reads every iteration on the host: no device run
 
         Outcome o;
         o.status     = cg->apply(bb->data(), x->data());
