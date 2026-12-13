@@ -123,6 +123,12 @@ namespace sfem {
             const auto ccd  = child(k, "ccd");
             o.ccd_max_depth = read<int>(ccd, "max_depth", o.ccd_max_depth);
             o.ccd_tol       = read<real_t>(ccd, "tol", o.ccd_tol);
+            o.ccd_face_face = read<bool>(ccd, "face_face", o.ccd_face_face);
+            o.ccd_witness   = read<real_t>(ccd, "witness", o.ccd_witness);
+            if (!(o.ccd_witness >= 0)) {
+                fprintf(stderr, "Playground: contact.al_self.ccd.witness is a fraction of delta (>= 0)\n");
+                return SFEM_FAILURE;
+            }
 
             const auto pairs = read_string(k, "new_pairs", "earliest");
             if (pairs != "earliest" && pairs != "all") {

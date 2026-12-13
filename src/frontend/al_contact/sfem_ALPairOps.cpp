@@ -64,7 +64,8 @@ namespace sfem {
                      const real_t* const SFEM_RESTRICT xn,
                      const real_t* const SFEM_RESTRICT y) {
         const ALLinView v = al_view(lin);
-        return v.npp == 5 ? energy_n<5>(v, mu, friction, x, xn, y) : energy_n<4>(v, mu, friction, x, xn, y);
+        AL_DISPATCH_NPP(v.npp, SFEM_ERROR("al_energy: %d node slots\n", v.npp), return energy_n<NPP_>(v, mu, friction, x, xn, y));
+        return 0;
     }
 
     void al_pair_forces(const ALLinearised&               lin,
@@ -77,11 +78,7 @@ namespace sfem {
                         real_t* const SFEM_RESTRICT       F,
                         real_t* const SFEM_RESTRICT       M3) {
         const ALLinView v = al_view(lin);
-        if (v.npp == 5) {
-            forces_n<5>(v, mu, friction, all_pairs, x, xn, y, F, M3);
-        } else {
-            forces_n<4>(v, mu, friction, all_pairs, x, xn, y, F, M3);
-        }
+        AL_DISPATCH_NPP(v.npp, SFEM_ERROR("al_pair_forces: %d node slots\n", v.npp), forces_n<NPP_>(v, mu, friction, all_pairs, x, xn, y, F, M3));
     }
 
     void al_gather_forces(const ALLinearised& lin, const ALSlotsView& slots, const real_t* const SFEM_RESTRICT F, real_t* const SFEM_RESTRICT g) {
@@ -241,7 +238,8 @@ namespace sfem {
                                 int* const SFEM_RESTRICT          kind,
                                 idx_t* const SFEM_RESTRICT        first,
                                 idx_t* const SFEM_RESTRICT        second,
-                                real_t* const SFEM_RESTRICT       toi) {
+                                real_t* const SFEM_RESTRICT       toi,
+                                const ALTypedImpacts&             typed) {
         ptrdiff_t n = 0;
         for (ptrdiff_t i = 0; i < n_vf; ++i) {
             if (!al_vertex_face_impact(s, v[i], f[i], vf_toi[i])) continue;
@@ -257,6 +255,14 @@ namespace sfem {
             first[n]  = std::min(e0[i], e1[i]);
             second[n] = std::max(e0[i], e1[i]);
             toi[n]    = ee_toi[i];
+            n++;
+        }
+        for (ptrdiff_t i = 0; i < typed.n; ++i) {
+            if (!al_typed_impact(s, typed.kind[i], typed.first[i], typed.second[i], typed.toi[i])) continue;
+            kind[n]   = typed.kind[i];
+            first[n]  = typed.first[i];
+            second[n] = typed.second[i];
+            toi[n]    = typed.toi[i];
             n++;
         }
         return n;

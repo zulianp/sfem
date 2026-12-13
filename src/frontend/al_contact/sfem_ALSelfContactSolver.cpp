@@ -345,7 +345,24 @@ namespace sfem {
 
             const ptrdiff_t n_vf = v_overlap ? (ptrdiff_t)v_overlap->size() : 0;
             const ptrdiff_t n_ee = e0_overlap ? (ptrdiff_t)e0_overlap->size() : 0;
-            const ptrdiff_t cap  = std::max<ptrdiff_t>(n_vf + n_ee, 1);
+
+            // Quad skins: the contacts inside curved faces, typed (vertex-face and edge-edge ones it also sees
+            // come out with the keys of those queries, and merge with them)
+            ALTypedImpacts       typed;
+            SharedBuffer<int8_t> ff_kind;
+            SharedBuffer<idx_t>  ff_first, ff_second;
+            SharedBuffer<real_t> ff_tois;
+            if (face_face()) {
+                ccd->find_face_face_impacts(p0, p1, ff_kind, ff_first, ff_second, ff_tois, opts.ccd_max_depth, opts.ccd_tol, opts.ccd_witness * opts.delta);
+                typed.n = ff_kind ? (ptrdiff_t)ff_kind->size() : 0;
+                if (typed.n) {
+                    typed.kind   = ff_kind->data();
+                    typed.first  = ff_first->data();
+                    typed.second = ff_second->data();
+                    typed.toi    = ff_tois->data();
+                }
+            }
+            const ptrdiff_t cap = std::max<ptrdiff_t>(n_vf + n_ee + typed.n, 1);
 
             kind   = buffer<int>(cap);
             first  = buffer<idx_t>(cap);
@@ -367,7 +384,8 @@ namespace sfem {
                                            second->data(),
                                            toi->data(),
                                            *dscratch,
-                                           stream);
+                                           stream,
+                                           typed);
             }
 #endif
             return al_filter_impacts(sv,
@@ -382,8 +400,12 @@ namespace sfem {
                                      kind->data(),
                                      first->data(),
                                      second->data(),
-                                     toi->data());
+                                     toi->data(),
+                                     typed);
         }
+
+        /// Whether the CCD runs the face-face query (quad skins, ccd_face_face)
+        bool face_face() const { return sv.face_nodes == 4 && opts.ccd_face_face; }
 
         /// Algorithm 3 of the paper: of the new colliding pairs, those that are the earliest impact of one of
         /// their vertices (each vertex's time capped at vertex_cap) join the active set (all_impacts: all of
@@ -691,11 +713,7 @@ namespace sfem {
         /// atomics, a fixed order; ends on a barrier. With `dot`, the thread's share of x . C x added to *dot.
         void contact_team_apply(const Team& team, const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT y, real_t* const dot = nullptr) {
             if (!qlin || qlin->size == 0) return;
-            if (qlin->nodes_per_pair == 5) {
-                contact_team_apply_n<5>(team, x, y, dot);
-            } else {
-                contact_team_apply_n<4>(team, x, y, dot);
-            }
+            AL_DISPATCH_NPP(qlin->nodes_per_pair, SFEM_ERROR("contact_team_apply: %d node slots\n", qlin->nodes_per_pair), contact_team_apply_n<NPP_>(team, x, y, dot));
         }
 
         template <int NPP>
@@ -1994,7 +2012,7 @@ namespace sfem {
         if (!impl.opts.check_intersections) return SFEM_SUCCESS;
         intersections(u, &impl.stats.crossings, &impl.stats.inverted);
         if (impl.stats.crossings || impl.stats.inverted) {
-            fprintf(stderr, "ALSelfContactSolver: %ld surface edge-face crossings, %ld inverted elements\n", (long)impl.stats.crossings,
+            fprintf(stderr, "ALSelfContactSolver: %ld surface crossings, %ld inverted elements\n", (long)impl.stats.crossings,
                     (long)impl.stats.inverted);
             return SFEM_FAILURE;
         }
@@ -2014,6 +2032,7 @@ namespace sfem {
         // On the device: the same sweep and tests in kernels, the elements' determinants beside them
         if (impl.dev) {
             *n_crossings = d_al_count_crossings(impl.sv, n_faces, n_edges, impl.X->data(), u, tol, qtol, *impl.dscratch, impl.stream);
+            *n_crossings += face_intersections(u);
             impl.min_det_jacobian(u, n_inverted);
             return SFEM_SUCCESS;
         }
@@ -2095,9 +2114,40 @@ namespace sfem {
             }
         }
 
-        *n_crossings = count;
+        *n_crossings = count + face_intersections(u);
         impl.min_det_jacobian_host(uh, n_inverted);
         return SFEM_SUCCESS;
+    }
+
+    ptrdiff_t ALSelfContactSolver::face_intersections(const real_t* const u) const {
+        const auto& impl = *impl_;
+        if (!impl.face_face()) return 0;
+        SFEM_TRACE_SCOPE("ALSelfContactSolver::face_intersections");
+
+        // Two curved faces can cut each other along a closed loop no edge crosses: sccd's face-face test at u
+        // (pairs sharing no node), to within 1e-6 h; one it cannot decide within its budget (faces touching
+        // to within a sliver) counts as intersecting
+        const ptrdiff_t ns = impl.surface->n_nodes();
+#ifdef SFEM_ENABLE_CUDA
+        if (impl.dev) {
+            d_al_surface_positions(ns, impl.to_body_dev->data(), impl.X->data(), u, u, impl.p0->data(), impl.p1->data(), impl.stream);
+            d_al_synchronize(impl.stream);
+        } else
+#endif
+        {
+            const idx_t* const  map = impl.surface_to_body->data();
+            const real_t* const XX  = impl.X->data();
+            real_t** const      q0  = impl.p0->data();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < ns; ++i)
+                for (int d = 0; d < 3; ++d) q0[d][i] = XX[3 * map[i] + d] + u[3 * map[i] + d];
+        }
+        ptrdiff_t       undecided = 0;
+        const ptrdiff_t n         = impl.ccd->count_face_face_intersections(impl.p0, sccd::ff::kMaxDepth, real_t(1e-6) * impl.h, &undecided);
+        if (n || undecided) {
+            fprintf(stderr, "ALSelfContactSolver: %ld intersecting surface faces, %ld undecided\n", (long)n, (long)undecided);
+        }
+        return n + undecided;
     }
 
     // ---------------------------------------------------------------------------------------- checkpoints

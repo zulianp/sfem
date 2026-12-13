@@ -107,10 +107,11 @@ namespace sfem {
                        std::vector<count_t>&                 ptr,
                        std::vector<idx_t>&                   slot);
 
-    /// The impacts of a CCD query worth a pair, in the query's order: vertex-face ones (v, f, vf_toi) then
-    /// edge-edge ones (e0, e1, ee_toi) with toi < 1, less those of a vertex on its own face and of edges
-    /// sharing a vertex; an edge-edge pair is (min, max). Into kind, first, second, toi (room for n_vf +
-    /// n_ee); returns their count.
+    /// The impacts of a CCD query worth a pair, in the query's order: vertex-face ones (v, f, vf_toi), edge-
+    /// edge ones (e0, e1, ee_toi), then the typed ones, with toi < 1, less those of a vertex on its own face
+    /// and of features sharing a vertex; an edge-edge pair is (min, max). Into kind, first, second, toi (room
+    /// for n_vf + n_ee + typed.n); returns their count. A contact several queries see comes out once per
+    /// query, with the same key: the active set's merge keeps one.
     ptrdiff_t al_filter_impacts(const ALSurfaceView&              s,
                                 const ptrdiff_t                   n_vf,
                                 const idx_t* const SFEM_RESTRICT  v,
@@ -123,7 +124,8 @@ namespace sfem {
                                 int* const SFEM_RESTRICT          kind,
                                 idx_t* const SFEM_RESTRICT        first,
                                 idx_t* const SFEM_RESTRICT        second,
-                                real_t* const SFEM_RESTRICT       toi);
+                                real_t* const SFEM_RESTRICT       toi,
+                                const ALTypedImpacts&             typed = ALTypedImpacts());
 
     /// Algorithm 3 of the paper: of the n impacts (kind, first, second, toi) not in old, those that are the
     /// earliest impact of one of their vertices (each vertex's time capped at vertex_cap; all_impacts: all

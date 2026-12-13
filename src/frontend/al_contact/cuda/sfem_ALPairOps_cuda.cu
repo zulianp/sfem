@@ -420,13 +420,17 @@ namespace sfem {
                                             const idx_t* const  e0,
                                             const idx_t* const  e1,
                                             const real_t* const ee_toi,
+                                            const ALTypedImpacts typed,
                                             int* const          flags) {
-            SFEM_AL_LOOP(c, n_vf + n_ee) {
+            SFEM_AL_LOOP(c, n_vf + n_ee + typed.n) {
                 if (c < n_vf) {
                     flags[c] = al_vertex_face_impact(s, v[c], f[c], vf_toi[c]);
-                } else {
+                } else if (c < n_vf + n_ee) {
                     const ptrdiff_t i = c - n_vf;
                     flags[c]          = al_edge_edge_impact(s, e0[i], e1[i], ee_toi[i]);
+                } else {
+                    const ptrdiff_t i = c - n_vf - n_ee;
+                    flags[c]          = al_typed_impact(s, typed.kind[i], typed.first[i], typed.second[i], typed.toi[i]);
                 }
             }
         }
@@ -439,6 +443,7 @@ namespace sfem {
                                               const idx_t* const  e0,
                                               const idx_t* const  e1,
                                               const real_t* const ee_toi,
+                                              const ALTypedImpacts typed,
                                               const int* const    flags,
                                               const int* const    pos,
                                               int* const          kind,
@@ -446,7 +451,7 @@ namespace sfem {
                                               idx_t* const        second,
                                               real_t* const       toi,
                                               long long* const    count) {
-            const ptrdiff_t N = n_vf + n_ee;
+            const ptrdiff_t N = n_vf + n_ee + typed.n;
             SFEM_AL_LOOP(c, N) {
                 if (c == N - 1) *count = (long long)pos[c] + flags[c];
                 if (!flags[c]) continue;
@@ -456,19 +461,26 @@ namespace sfem {
                     first[p]  = v[c];
                     second[p] = f[c];
                     toi[p]    = vf_toi[c];
-                } else {
+                } else if (c < n_vf + n_ee) {
                     const ptrdiff_t i = c - n_vf;
                     kind[p]           = ALPairs::EDGE_EDGE;
                     first[p]          = e0[i] < e1[i] ? e0[i] : e1[i];
                     second[p]         = e0[i] < e1[i] ? e1[i] : e0[i];
                     toi[p]            = ee_toi[i];
+                } else {
+                    const ptrdiff_t i = c - n_vf - n_ee;
+                    kind[p]           = typed.kind[i];
+                    first[p]          = typed.first[i];
+                    second[p]         = typed.second[i];
+                    toi[p]            = typed.toi[i];
                 }
             }
         }
 
         // ---------------------------------------------------------------------------------------- active set
 
-        // A pair's key: (kind, first, second) in 1 + 31 + 31 bits, ordered as al_key_less
+        // A pair's key: (kind, first, second) in 2 + 31 + 31 bits, ordered as al_key_less (KEY_NONE is kind 3
+        // with both ids 2^31 - 1, which no pair has)
         constexpr unsigned long long KEY_NONE = ~0ull;
 
         SFEM_HOST_DEVICE SFEM_INLINE unsigned long long pair_key(const int kind, const idx_t first, const idx_t second) {
@@ -795,11 +807,7 @@ namespace sfem {
         if (lin.size <= 0) return 0;
         const int  blocks  = reduction_grid(lin.size);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
-        if (lin.npp == 5) {
-            energy_kernel<5><<<blocks, BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, x, xn, y, scratch.device);
-        } else {
-            energy_kernel<4><<<blocks, BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, x, xn, y, scratch.device);
-        }
+        AL_DISPATCH_NPP(lin.npp, SFEM_ERROR("energy_kernel: %d node slots\n", lin.npp), (energy_kernel<NPP_><<<blocks, BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, x, xn, y, scratch.device)));
         SFEM_DEBUG_SYNCHRONIZE(stream);
         real_t e, unused;
         finish2<Sum, Sum>(blocks, scratch, as_stream(stream), &e, &unused);
@@ -817,11 +825,7 @@ namespace sfem {
                           real_t* const       M3,
                           void* const         stream) {
         if (lin.size <= 0) return;
-        if (lin.npp == 5) {
-            forces_kernel<5><<<grid_for(lin.size), BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, all_pairs, x, xn, y, F, M3);
-        } else {
-            forces_kernel<4><<<grid_for(lin.size), BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, all_pairs, x, xn, y, F, M3);
-        }
+        AL_DISPATCH_NPP(lin.npp, SFEM_ERROR("forces_kernel: %d node slots\n", lin.npp), (forces_kernel<NPP_><<<grid_for(lin.size), BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, all_pairs, x, xn, y, F, M3)));
         SFEM_DEBUG_SYNCHRONIZE(stream);
     }
 
@@ -847,11 +851,7 @@ namespace sfem {
         const cudaStream_t s           = as_stream(stream);
         ALSlotsView        sv          = slots;
         sv.rows                        = rows;
-        if (lin.npp == 5) {
-            pair_apply_kernel<5><<<grid, BLOCK, 0, s>>>(lin, sv, M3, fixed, fixed_dofs, n_fixed_dofs, pair_blocks, x, y);
-        } else {
-            pair_apply_kernel<4><<<grid, BLOCK, 0, s>>>(lin, sv, M3, fixed, fixed_dofs, n_fixed_dofs, pair_blocks, x, y);
-        }
+        AL_DISPATCH_NPP(lin.npp, SFEM_ERROR("pair_apply_kernel: %d node slots\n", lin.npp), (pair_apply_kernel<NPP_><<<grid, BLOCK, 0, s>>>(lin, sv, M3, fixed, fixed_dofs, n_fixed_dofs, pair_blocks, x, y)));
         SFEM_DEBUG_SYNCHRONIZE(stream);
     }
 
@@ -1221,9 +1221,10 @@ namespace sfem {
                                   idx_t* const         second,
                                   real_t* const        toi,
                                   ALDeviceScratch&     scratch,
-                                  void* const          stream) {
+                                  void* const          stream,
+                                  const ALTypedImpacts& typed) {
         const cudaStream_t st = as_stream(stream);
-        const ptrdiff_t    N  = n_vf + n_ee;
+        const ptrdiff_t    N  = n_vf + n_ee + typed.n;
         if (N <= 0) return 0;
         if (N > INT_MAX) SFEM_ERROR("d_al_filter_impacts: %ld impacts (at most %d)\n", (long)N, INT_MAX);
 
@@ -1231,12 +1232,12 @@ namespace sfem {
         int* const       pos    = slot_of<int>(scratch, 1, N);
         long long* const d_info = slot_of<long long>(scratch, 5, 2);
 
-        impact_flags_kernel<<<grid_for(N), BLOCK, 0, st>>>(s, n_vf, v, f, vf_toi, n_ee, e0, e1, ee_toi, flags);
+        impact_flags_kernel<<<grid_for(N), BLOCK, 0, st>>>(s, n_vf, v, f, vf_toi, n_ee, e0, e1, ee_toi, typed, flags);
         SFEM_DEBUG_SYNCHRONIZE(stream);
         size_t bytes = 0;
         SFEM_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, bytes, flags, pos, (int)N, st));
         SFEM_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(scratch.get(6, bytes), bytes, flags, pos, (int)N, st));
-        impact_scatter_kernel<<<grid_for(N), BLOCK, 0, st>>>(n_vf, v, f, vf_toi, n_ee, e0, e1, ee_toi, flags, pos, kind, first, second, toi, d_info);
+        impact_scatter_kernel<<<grid_for(N), BLOCK, 0, st>>>(n_vf, v, f, vf_toi, n_ee, e0, e1, ee_toi, typed, flags, pos, kind, first, second, toi, d_info);
         SFEM_DEBUG_SYNCHRONIZE(stream);
 
         long long count;

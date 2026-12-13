@@ -11,9 +11,11 @@ namespace sfem {
     /// The active set of the augmented-Lagrangian self-contact: primitive pairs of the surface sorted by
     /// (kind, first, second), with their normal multiplier, friction multiplier (3D, in the tangent plane of
     /// the last linearisation) and weight. Vertex-face: first is a surface vertex, second a surface face;
-    /// edge-edge: first < second are surface edges (as numbered by sccd).
+    /// edge-edge: first < second are surface edges (as numbered by sccd); edge-face (quad skins): first an
+    /// edge, second a face; face-face (quad skins): first < second faces. Bilinear quads are curved, so an
+    /// edge can first touch a face, or a face a face, inside both: those contacts are pairs of their own.
     struct ALPairs {
-        enum Kind : int { VERTEX_FACE = 0, EDGE_EDGE = 1 };
+        enum Kind : int { VERTEX_FACE = 0, EDGE_EDGE = 1, EDGE_FACE = 2, FACE_FACE = 3 };
 
         ptrdiff_t             size{0};
         SharedBuffer<int>     kind;

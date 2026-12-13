@@ -120,19 +120,38 @@ namespace {
             const idx_t *const *const e = edges->data();
             return e[0][a] == e[0][b] || e[0][a] == e[1][b] || e[1][a] == e[0][b] || e[1][a] == e[1][b];
         }
+
+        /// Whether edge e has a vertex on face f
+        bool edge_on_face(const idx_t e, const idx_t f) const { return on_face(edges->data()[0][e], f) || on_face(edges->data()[1][e], f); }
+
+        /// Whether faces a and b share a vertex
+        bool faces_share(const idx_t a, const idx_t b) const {
+            for (int j = 0; j < sv.face_nodes; ++j)
+                if (on_face(faces->data()[j][a], b)) return true;
+            return false;
+        }
     };
 
-    /// K pairs on the skin at random (half vertex-face, half edge-edge, none degenerate), sorted by key,
-    /// with random multipliers and weights (some below 0.01)
+    /// K pairs on the skin at random (vertex-face and edge-edge, on a quad skin also edge-face and face-face,
+    /// as many of each kind, none degenerate), sorted by key, with random multipliers and weights (some below
+    /// 0.01)
     std::shared_ptr<ALPairs> random_pairs(const Skin &s, const ptrdiff_t K, Rng &rng) {
         std::set<std::tuple<int, idx_t, idx_t>> keys;
+        const int                               kinds = s.sv.face_nodes == 4 ? 4 : 2;
         while ((ptrdiff_t)keys.size() < K) {
-            if (rng.next() % 2) {
+            const int kind = (int)(rng.next() % kinds);
+            if (kind == ALPairs::VERTEX_FACE) {
                 const idx_t v = rng.below(s.ns), f = rng.below(s.n_faces);
                 if (!s.on_face(v, f)) keys.emplace(ALPairs::VERTEX_FACE, v, f);
-            } else {
+            } else if (kind == ALPairs::EDGE_EDGE) {
                 const idx_t a = rng.below(s.n_edges), b = rng.below(s.n_edges);
                 if (a != b && !s.share(a, b)) keys.emplace(ALPairs::EDGE_EDGE, std::min(a, b), std::max(a, b));
+            } else if (kind == ALPairs::EDGE_FACE) {
+                const idx_t e = rng.below(s.n_edges), f = rng.below(s.n_faces);
+                if (!s.edge_on_face(e, f)) keys.emplace(ALPairs::EDGE_FACE, e, f);
+            } else {
+                const idx_t a = rng.below(s.n_faces), b = rng.below(s.n_faces);
+                if (a != b && !s.faces_share(a, b)) keys.emplace(ALPairs::FACE_FACE, std::min(a, b), std::max(a, b));
             }
         }
         auto      p = ALPairs::create(K);
@@ -483,21 +502,58 @@ int test_impacts_and_active_set_match_the_host() {
                 e0.push_back(a), e1.push_back(b), et.push_back(time());
                 if (c % 7 == 0) e0.push_back(b), e1.push_back(a), et.push_back(time());
             }
-            const ptrdiff_t n_vf = (ptrdiff_t)v.size(), n_ee = (ptrdiff_t)e0.size(), N = n_vf + n_ee;
+            // Typed impacts (quad skins: the face-face query's): every kind and none, the vertex-face and
+            // edge-edge ones above again, features sharing a vertex
+            std::vector<int8_t> tk;
+            std::vector<idx_t>  ta, tb;
+            std::vector<real_t> tt;
+            if (hex) {
+                for (int c = 0; c < 900; ++c) {
+                    const int k = (int)(rng.next() % 5) - 1;
+                    idx_t     a = 0, b = 0;
+                    if (k == ALPairs::VERTEX_FACE) {
+                        a = v[c % v.size()], b = f[c % v.size()];
+                    } else if (k == ALPairs::EDGE_EDGE) {
+                        a = std::min(e0[c % e0.size()], e1[c % e0.size()]), b = std::max(e0[c % e0.size()], e1[c % e0.size()]);
+                    } else if (k == ALPairs::EDGE_FACE) {
+                        a = rng.below(s.n_edges), b = rng.below(s.n_faces);
+                    } else if (k == ALPairs::FACE_FACE) {
+                        a = rng.below(s.n_faces), b = rng.below(s.n_faces);
+                        if (c % 11 == 0) b = a;
+                        if (a > b) std::swap(a, b);
+                    }
+                    tk.push_back((int8_t)k), ta.push_back(a), tb.push_back(b), tt.push_back(time());
+                }
+            }
+            ALTypedImpacts typed;
+            typed.n      = (ptrdiff_t)tk.size();
+            typed.kind   = tk.data();
+            typed.first  = ta.data();
+            typed.second = tb.data();
+            typed.toi    = tt.data();
+
+            const ptrdiff_t n_vf = (ptrdiff_t)v.size(), n_ee = (ptrdiff_t)e0.size(), N = n_vf + n_ee + typed.n;
 
             std::vector<int>    kind(N);
             std::vector<idx_t>  first(N), second(N);
             std::vector<real_t> toi(N);
             const ptrdiff_t     n = al_filter_impacts(s.sv, n_vf, v.data(), f.data(), vt.data(), n_ee, e0.data(), e1.data(), et.data(), kind.data(), first.data(),
-                                                  second.data(), toi.data());
+                                                  second.data(), toi.data(), typed);
 
             ALDeviceScratch scratch;
             auto            dv = device_of(v), df = device_of(f), de0 = device_of(e0), de1 = device_of(e1);
             auto            dvt = device_of(vt), det = device_of(et);
             auto            dkind = device_of(std::vector<int>(N)), dfirst = device_of(std::vector<idx_t>(N)), dsecond = device_of(std::vector<idx_t>(N));
             auto            dtoi = device_of(std::vector<real_t>(N));
+            auto            dtk = device_of(tk), dta = device_of(ta), dtb = device_of(tb), dtt = device_of(tt);
+            ALTypedImpacts  dtyped;
+            dtyped.n        = typed.n;
+            dtyped.kind     = dtk->data();
+            dtyped.first    = dta->data();
+            dtyped.second   = dtb->data();
+            dtyped.toi      = dtt->data();
             const ptrdiff_t dn   = d_al_filter_impacts(s.d_sv, n_vf, dv->data(), df->data(), dvt->data(), n_ee, de0->data(), de1->data(), det->data(), dkind->data(),
-                                                     dfirst->data(), dsecond->data(), dtoi->data(), scratch, nullptr);
+                                                     dfirst->data(), dsecond->data(), dtoi->data(), scratch, nullptr, dtyped);
             SFEM_TEST_ASSERT(n == dn && n > 0 && n < N);
             kind.resize(n), first.resize(n), second.resize(n), toi.resize(n);
             SFEM_TEST_ASSERT(host_of(dkind->data(), n) == kind && host_of(dfirst->data(), n) == first && host_of(dsecond->data(), n) == second &&

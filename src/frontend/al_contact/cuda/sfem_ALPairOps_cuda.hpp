@@ -234,7 +234,8 @@ namespace sfem {
                                   idx_t* const         second,
                                   real_t* const        toi,
                                   ALDeviceScratch&     scratch,
-                                  void* const          stream);
+                                  void* const          stream,
+                                  const ALTypedImpacts& typed = ALTypedImpacts());
 
     /// al_merge_active_set on the device (old a device set; the result one too): the vertices' earliest times by
     /// atomic minima, the joining pairs sorted by their key and made unique, then merged with the kept ones by
