@@ -292,10 +292,24 @@ int test_pair_loops_match_the_host() {
             for (int t = 0; t < 6; ++t)
                 if (fixed[3 * a + S[t][0]] || fixed[3 * a + S[t][1]]) D[6 * a + t] = S[t][0] == S[t][1] ? 1 : 0;
         }
-        d_al_pair_apply(dv, dsv, dM3->data(), dfixed->data(), dp->data(), dAp->data(), stream);
+        // The fixed dofs listed, and the product's identity rows in the same launch: y_d = x_d there
+        std::vector<idx_t> fixed_list;
+        for (ptrdiff_t i = 0; i < n; ++i)
+            if (fixed[i]) fixed_list.push_back((idx_t)i);
+        SharedBuffer<idx_t> dfixed_dofs;
+        const ptrdiff_t     n_fixed = d_al_fixed_dofs(n, dfixed->data(), scratch, dfixed_dofs, stream);
+        SFEM_TEST_ASSERT(n_fixed == (ptrdiff_t)fixed_list.size() && n_fixed > 0);
+        SFEM_TEST_ASSERT(host_of(dfixed_dofs->data(), n_fixed) == fixed_list);
+        std::vector<real_t> Ap_rows_only(n, real_t(0.5));
+        for (ptrdiff_t i = 0; i < n; ++i)
+            if (fixed[i]) Ap[i] = Ap_rows_only[i] = p[i];
+        auto dAp_rows_only = device_of(std::vector<real_t>(n, real_t(0.5)));
+        d_al_pair_apply(dv, dsv, dM3->data(), dfixed->data(), dfixed_dofs->data(), n_fixed, dp->data(), dAp->data(), stream);
+        d_al_pair_apply(ALLinView{}, dsv, nullptr, dfixed->data(), dfixed_dofs->data(), n_fixed, dp->data(), dAp_rows_only->data(), stream);
         d_al_pair_block_diag(dv, dsv, dM3->data(), s.nn, dfixed->data(), dD->data(), stream);
         cudaDeviceSynchronize();
         SFEM_TEST_ASSERT(all_close(Ap, host_of(dAp->data(), n)));
+        SFEM_TEST_ASSERT(host_of(dAp_rows_only->data(), n) == Ap_rows_only);
         SFEM_TEST_ASSERT(all_close(D, host_of(dD->data(), 6 * s.nn)));
 
         // Multipliers, their write-back and the gap statistics

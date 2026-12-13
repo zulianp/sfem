@@ -26,6 +26,7 @@
 
 #ifdef SFEM_ENABLE_CUDA
 #include "cuda/sfem_ALPairOps_cuda.hpp"
+#include "sfem_BSR_cuda.hpp"
 #include "sfem_cuda_QuantBSRStore.hpp"
 #endif
 
@@ -160,7 +161,6 @@ namespace sfem {
         // The device path: the function's tangent, the pairs' products (3 per pair), the constrained dofs (1 on
         // them), the node slots and the bookkeeping's scratch; the host's copies of the geometry
         std::shared_ptr<BSRTangent>       tangent;
-        std::shared_ptr<Operator<real_t>> tangent_op;
         SharedBuffer<real_t>              constrained;
         SharedBuffer<real_t>              xh_last;  // mu_balance's last xh
         SharedBuffer<idx_t*>              elements_host;
@@ -175,6 +175,8 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
         std::unique_ptr<ALDeviceScratch> dscratch;
         ALDeviceSlots                    dslots;
+        SharedBuffer<idx_t>              fixed_dofs;  // the fixed dofs listed, for the product's identity rows
+        ptrdiff_t                        n_fixed_dofs{0};
 #endif
 
         // Work vectors (3 x nn unless stated)
@@ -619,8 +621,7 @@ namespace sfem {
                         n_dofs(),
                         [this](const real_t* const x, real_t* const y) {
                             qstore->apply(x, y);
-                            d_al_copy_fixed(n_dofs(), fixed->data(), x, y, stream);
-                            if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, y, stream);
+                            pairs_and_fixed_rows(x, y);
                         },
                         ExecutionContext(es, stream));
                 create_cg();
@@ -629,15 +630,32 @@ namespace sfem {
 
             tangent = BSRTangent::create(f, ExecutionContext(es, stream), f32 ? 4 : (int)sizeof(real_t));
             if (!tangent) SFEM_ERROR("ALSelfContactSolver: no device BSR tangent of the function\n");
+            const auto vt = tangent->values_type();
+            if (vt != smesh::SMESH_FLOAT32 && vt != smesh::SMESH_FLOAT64) SFEM_ERROR("ALSelfContactSolver: device BSR tangent values neither f32 nor f64\n");
+            // sfem's BSR kernel on the tangent's arrays, then the pairs and the identity rows in one launch (the
+            // tangent's own op() copies the prescribed dofs in launches of its own)
             A = make_op<real_t>(
                     n_dofs(),
                     n_dofs(),
-                    [this](const real_t* const x, real_t* const y) {
-                        tangent_op->apply(x, y);  // the prescribed dofs of y those of x
-                        if (qlin && qlin->size) d_al_pair_apply(al_view(*qlin), dslots.view(), M3->data(), fixed->data(), x, y, stream);
+                    [this, vt](const real_t* const x, real_t* const y) {
+                        const ptrdiff_t rows = tangent->block_rows();
+                        if (vt == smesh::SMESH_FLOAT32) {
+                            d_bsr_spmv_native<count_t, idx_t, float, real_t>(
+                                    rows, 3, tangent->rowptr(), tangent->colidx(), (const float*)tangent->values(), real_t(1), x, y, stream);
+                        } else {
+                            d_bsr_spmv_native<count_t, idx_t, double, real_t>(
+                                    rows, 3, tangent->rowptr(), tangent->colidx(), (const double*)tangent->values(), real_t(1), x, y, stream);
+                        }
+                        pairs_and_fixed_rows(x, y);
                     },
                     ExecutionContext(es, stream));
             create_cg();
+        }
+
+        /// y += C x (the pairs of qlin, if any) and y = x on the fixed dofs, one launch
+        void pairs_and_fixed_rows(const real_t* const x, real_t* const y) {
+            const ALLinView lv = (qlin && qlin->size) ? al_view(*qlin) : ALLinView{};
+            d_al_pair_apply(lv, dslots.view(), M3 ? M3->data() : nullptr, fixed->data(), fixed_dofs ? fixed_dofs->data() : nullptr, n_fixed_dofs, x, y, stream);
         }
 #endif
 
@@ -747,8 +765,7 @@ namespace sfem {
                 const int err = tangent->assemble(y);
                 f->set_tangent_projection(false);
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: tangent assembly failed\n");
-                tangent_op = tangent->op();
-                qlin       = &lin;
+                qlin = &lin;
                 (void)material_diagonal;
                 return;
             }
@@ -1570,6 +1587,7 @@ namespace sfem {
             impl.blas->zeros(n, impl.constrained->data());
             impl.f->set_value_to_constrained_dofs(1, impl.constrained->data());
             d_al_fixed_from_values(n, impl.constrained->data(), impl.fixed->data(), impl.stream);
+            impl.n_fixed_dofs = d_al_fixed_dofs(n, impl.fixed->data(), *impl.dscratch, impl.fixed_dofs, impl.stream);
         } else
 #endif
         {
@@ -1923,6 +1941,7 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
         if (impl.dscratch) ledger.add(C::TANGENT_WORK, impl.dscratch->bytes(), smesh::MEMORY_SPACE_DEVICE);
         ledger.add(C::TANGENT_STRUCTURE, impl.dslots.bytes(), smesh::MEMORY_SPACE_DEVICE);
+        ledger.add(C::STEP, impl.fixed_dofs);
 #endif
         // The step: the preconditioner, the CG's and the Newton's vectors
         for (auto* b : {&impl.block_diag, &impl.jinv, &impl.f_r, &impl.f_z, &impl.f_p, &impl.f_Ap, &impl.M3, &impl.F, &impl.g, &impl.p, &impl.rhs,

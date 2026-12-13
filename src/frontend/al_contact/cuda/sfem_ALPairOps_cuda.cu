@@ -139,14 +139,27 @@ namespace sfem {
         // slot forms its pair's M3_p sum_b w_b x_b itself (npp times a pair's 9 flops and npp loads, against a
         // second kernel and the pairs' u through memory): the same operations, in the same order, as the
         // pair's product formed once, so the same bits.
+        // The first pair_blocks blocks take the slot rows; the rest copy x into y on the listed fixed dofs, which
+        // the slot rows never write (they add on free dofs only), so one launch does both.
         template <int NPP>
         __global__ void pair_apply_kernel(const ALLinView     lin,
                                           const ALSlotsView   slots,
                                           const real_t* const M3,
                                           const char* const   fixed,
+                                          const idx_t* const  fixed_dofs,
+                                          const ptrdiff_t     n_fixed_dofs,
+                                          const int           pair_blocks,
                                           const real_t* const x,
                                           real_t* const       y) {
-            SFEM_AL_LOOP(k, slots.rows) {
+            if ((int)blockIdx.x >= pair_blocks) {
+                const ptrdiff_t stride = (ptrdiff_t)blockDim.x * (gridDim.x - pair_blocks);
+                for (ptrdiff_t i = (ptrdiff_t)(blockIdx.x - pair_blocks) * blockDim.x + threadIdx.x; i < n_fixed_dofs; i += stride) {
+                    const idx_t d = fixed_dofs[i];
+                    y[d]          = x[d];
+                }
+                return;
+            }
+            for (ptrdiff_t k = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; k < slots.rows; k += (ptrdiff_t)blockDim.x * pair_blocks) {
                 real_t acc[3] = {0, 0, 0};
                 for (count_t q = slots.ptr[k]; q < slots.ptr[k + 1]; ++q) {
                     const idx_t pp = slots.slot[q] / NPP, a = slots.slot[q] % NPP;
@@ -822,17 +835,42 @@ namespace sfem {
                          const ALSlotsView&  slots,
                          const real_t* const M3,
                          const char* const   fixed,
+                         const idx_t* const  fixed_dofs,
+                         const ptrdiff_t     n_fixed_dofs,
                          const real_t* const x,
                          real_t* const       y,
                          void* const         stream) {
-        if (lin.size <= 0 || slots.rows <= 0) return;
-        const cudaStream_t s = as_stream(stream);
+        const ptrdiff_t rows = lin.size > 0 ? slots.rows : 0;
+        if (rows <= 0 && n_fixed_dofs <= 0) return;
+        const int          pair_blocks = rows > 0 ? grid_for(rows) : 0;
+        const int          grid        = pair_blocks + (n_fixed_dofs > 0 ? grid_for(n_fixed_dofs) : 0);
+        const cudaStream_t s           = as_stream(stream);
+        ALSlotsView        sv          = slots;
+        sv.rows                        = rows;
         if (lin.npp == 5) {
-            pair_apply_kernel<5><<<grid_for(slots.rows), BLOCK, 0, s>>>(lin, slots, M3, fixed, x, y);
+            pair_apply_kernel<5><<<grid, BLOCK, 0, s>>>(lin, sv, M3, fixed, fixed_dofs, n_fixed_dofs, pair_blocks, x, y);
         } else {
-            pair_apply_kernel<4><<<grid_for(slots.rows), BLOCK, 0, s>>>(lin, slots, M3, fixed, x, y);
+            pair_apply_kernel<4><<<grid, BLOCK, 0, s>>>(lin, sv, M3, fixed, fixed_dofs, n_fixed_dofs, pair_blocks, x, y);
         }
         SFEM_DEBUG_SYNCHRONIZE(stream);
+    }
+
+    ptrdiff_t d_al_fixed_dofs(const ptrdiff_t n, const char* const fixed, ALDeviceScratch& scratch, SharedBuffer<idx_t>& out, void* const stream) {
+        if (n <= 0) return 0;
+        const cudaStream_t st    = as_stream(stream);
+        idx_t* const       iot   = slot_of<idx_t>(scratch, 0, n);
+        idx_t* const       sel   = slot_of<idx_t>(scratch, 1, n);
+        int* const         n_sel = slot_of<int>(scratch, 4, 1);
+        iota_kernel<<<grid_for(n), BLOCK, 0, st>>>(n, iot);
+        size_t bytes = 0;
+        SFEM_CUDA_CHECK(cub::DeviceSelect::Flagged(nullptr, bytes, iot, fixed, sel, n_sel, (int)n, st));
+        SFEM_CUDA_CHECK(cub::DeviceSelect::Flagged(scratch.get(6, bytes), bytes, iot, fixed, sel, n_sel, (int)n, st));
+        int count = 0;
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(&count, n_sel, sizeof(int), cudaMemcpyDeviceToHost, st));
+        SFEM_CUDA_CHECK(cudaStreamSynchronize(st));
+        if (!out || (ptrdiff_t)out->size() < std::max(count, 1)) out = create_buffer<idx_t>(std::max(count, 1), EXECUTION_SPACE_DEVICE);
+        if (count > 0) SFEM_CUDA_CHECK(cudaMemcpyAsync(out->data(), sel, count * sizeof(idx_t), cudaMemcpyDeviceToDevice, st));
+        return count;
     }
 
     void d_al_pair_block_diag(const ALLinView&    lin,

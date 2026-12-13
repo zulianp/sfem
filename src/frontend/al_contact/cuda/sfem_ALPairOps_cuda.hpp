@@ -86,14 +86,20 @@ namespace sfem {
 
     /// y += C x on the free dofs, C the pairs' Hessian (block (a, b) of pair p: w_a w_b M3_p, free dofs only):
     /// each node gathers w_a M3_p sum_b w_b x_b over its slots in slot order, in one kernel. fixed: 1 per
-    /// prescribed dof.
+    /// prescribed dof. In the same launch, y_d = x_d on the n_fixed_dofs dofs of fixed_dofs (the prescribed
+    /// rows the identity, d_al_fixed_dofs' list), with or without pairs.
     void d_al_pair_apply(const ALLinView&    lin,
                          const ALSlotsView&  slots,
                          const real_t* const M3,
                          const char* const   fixed,
+                         const idx_t* const  fixed_dofs,
+                         const ptrdiff_t     n_fixed_dofs,
                          const real_t* const x,
                          real_t* const       y,
                          void* const         stream);
+
+    /// The fixed dofs as a list (ascending) into out, grown as needed; returns their number. Waits for stream.
+    ptrdiff_t d_al_fixed_dofs(const ptrdiff_t n, const char* const fixed, ALDeviceScratch& scratch, SharedBuffer<idx_t>& out, void* const stream);
 
     /// D (6 per node, xx xy xz yy yz zz) += the pairs' diagonal blocks w_a^2 M3_p, in slot order; then the
     /// prescribed dofs' rows and columns the identity (every node)
