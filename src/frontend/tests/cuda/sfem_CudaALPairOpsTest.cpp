@@ -545,7 +545,9 @@ int test_impacts_and_active_set_match_the_host() {
             auto            dvt = device_of(vt), det = device_of(et);
             auto            dkind = device_of(std::vector<int>(N)), dfirst = device_of(std::vector<idx_t>(N)), dsecond = device_of(std::vector<idx_t>(N));
             auto            dtoi = device_of(std::vector<real_t>(N));
-            auto            dtk = device_of(tk), dta = device_of(ta), dtb = device_of(tb), dtt = device_of(tt);
+            auto            dtk = device_of(tk);
+            auto            dta = device_of(ta), dtb = device_of(tb);
+            auto            dtt = device_of(tt);
             ALTypedImpacts  dtyped;
             dtyped.n        = typed.n;
             dtyped.kind     = dtk->data();
