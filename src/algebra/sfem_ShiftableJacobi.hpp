@@ -39,8 +39,8 @@ namespace sfem {
         }
 
         void set_diag(const SharedBuffer<T>& d) {
-            diag     = d;
-            inv_diag = create_buffer<T>(d->size(), this->execution_space());
+            diag = d;
+            if (!inv_diag || inv_diag->size() != d->size()) inv_diag = create_buffer<T>(d->size(), this->execution_space());
             blas->copy(diag->size(), diag->data(), inv_diag->data());
             blas->reciprocal(inv_diag->size(), relaxation_parameter, inv_diag->data());
         }
@@ -143,7 +143,11 @@ namespace sfem {
 
             const ptrdiff_t n_blocks = d->size() / 6;
             diag                     = d;
-            inv_diag                 = create_buffer<T>(n_blocks * block_size * block_size, this->execution_space());
+            // Kept from the last set_diag of the same size: on the device a new one is a synchronous
+            // cudaMalloc and the old one's cudaFree (1.6 ms a call on GH200, n = 242 k)
+            if (!inv_diag || (ptrdiff_t)inv_diag->size() != n_blocks * block_size * block_size) {
+                inv_diag = create_buffer<T>(n_blocks * block_size * block_size, this->execution_space());
+            }
             impl.sym_diag_to_diag(n_blocks, diag->data(), inv_diag->data());
             impl.apply_mask(n_blocks, constraints_mask->data(), inv_diag->data());
             impl.inplace_invert(n_blocks, inv_diag->data());

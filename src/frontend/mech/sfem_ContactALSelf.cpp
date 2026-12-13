@@ -192,8 +192,8 @@ namespace sfem {
             fprintf(stderr, "Playground: the al_self contact needs dynamics.mass lumped\n");
             return SFEM_FAILURE;
         }
-        if (build.es != EXECUTION_SPACE_HOST || mesh->comm()->size() > 1) {
-            fprintf(stderr, "Playground: the al_self contact runs on the host, on one rank\n");
+        if (mesh->comm()->size() > 1) {
+            fprintf(stderr, "Playground: the al_self contact runs on one rank (the host or one GPU)\n");
             return SFEM_FAILURE;
         }
         if (has(build.node, "obstacle") || read_string(build.node, "nodes", "skin") != "skin") {

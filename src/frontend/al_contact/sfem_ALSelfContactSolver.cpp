@@ -1,10 +1,12 @@
 #include "sfem_ALSelfContactSolver.hpp"
 
 #include "sfem_BSR.hpp"
+#include "sfem_BSRTangent.hpp"
 #include "sfem_Checkpoint.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_QuantBSRStore.hpp"
+#include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_TeamOperator.hpp"
 #include "sfem_TeamReduction.hpp"
@@ -14,6 +16,7 @@
 #include "sfem_mask.hpp"
 
 #include "ops/generated/owner_computes.hpp"
+#include "smesh_env.hpp"
 #include "smesh_graph.hpp"
 #include "smesh_mesh.hpp"
 
@@ -22,6 +25,15 @@
 #ifdef SFEM_ENABLE_CHOLMOD
 #include "sfem_CholmodSolver.hpp"
 #endif
+
+#ifdef SFEM_ENABLE_CUDA
+#include "cuda/sfem_ALPairOps_cuda.hpp"
+#include "sfem_BSR_cuda.hpp"
+#include "sfem_cuda_QuantBSRStore.hpp"
+#endif
+
+#include "sfem_blas_factory.hpp"
+#include "smesh_device_buffer.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -59,6 +71,14 @@ namespace sfem {
     public:
         std::shared_ptr<Function> f;
         ALSelfContactOptions      opts;
+
+        // Where the step runs: the function's execution space. On the device every per-step buffer, the pairs
+        // and the pair loops are there (sfem_ALPairOps_cuda.hpp), the linear solve CG on the function's BSR
+        // tangent and the pairs' operator; the host keeps copies of the geometry for the intersection test.
+        ExecutionSpace                es{EXECUTION_SPACE_HOST};
+        bool                          dev{false};
+        void*                         stream{nullptr};
+        std::shared_ptr<BLAS<real_t>> blas;
         ptrdiff_t                 nn{0};  // nodes
         ptrdiff_t                 ne{0};  // elements
         smesh::ElemType           element_type{smesh::TET4};  // TET4 or HEX8
@@ -136,9 +156,33 @@ namespace sfem {
         std::shared_ptr<Operator<real_t>>                A;
         std::shared_ptr<ConjugateGradient<real_t>>       cg;
         std::shared_ptr<ShiftableBlockSymJacobi<real_t>> jacobi;
+        // On the device: the inverse blocks in single precision, which CG's fused update reads every iteration
+        // (3 % an iteration at n = 200, no change in iterations); SFEM_AL_JACOBI_F32=0 keeps them in real_t
+        std::shared_ptr<MixedPrecisionShiftableBlockSymJacobi<real_t, float>> jacobi32;
         SharedBuffer<real_t>                             block_diag;  // 6 per node
         SharedBuffer<mask_t>                             no_mask;
         long                                             linear_its{0};
+
+        // The device path: the function's tangent, the pairs' products (3 per pair), the constrained dofs (1 on
+        // them), the node slots and the bookkeeping's scratch; the host's copies of the geometry
+        std::shared_ptr<BSRTangent>       tangent;
+        SharedBuffer<real_t>              constrained;
+        SharedBuffer<real_t>              xh_last;  // mu_balance's last xh
+        SharedBuffer<idx_t*>              elements_host;
+        SharedBuffer<real_t>              X_host, Dinv_host;
+        SharedBuffer<idx_t*>              edges_host;
+        SharedBuffer<idx_t>               to_body_dev;
+        SharedBuffer<idx_t*>              faces_dev;
+        ALSurfaceView                     sv_host;
+        // The pairs a checkpoint was given (write_state): the host's copy of the device's, alive until the
+        // next, as Checkpoint reads host bytes when it writes the file (asynchronously)
+        std::shared_ptr<ALPairs> checkpoint_pairs;
+#ifdef SFEM_ENABLE_CUDA
+        std::unique_ptr<ALDeviceScratch> dscratch;
+        ALDeviceSlots                    dslots;
+        SharedBuffer<idx_t>              fixed_dofs;  // the fixed dofs listed, for the product's identity rows
+        ptrdiff_t                        n_fixed_dofs{0};
+#endif
 
         // Work vectors (3 x nn unless stated)
         SharedBuffer<real_t> M3;  // 9 per pair
@@ -147,6 +191,81 @@ namespace sfem {
         SharedBuffer<int>    active;
 
         ptrdiff_t n_dofs() const { return 3 * nn; }
+
+        // ------------------------------------------------------------------------------------ vectors (in es)
+
+        real_t dot(const real_t* const a, const real_t* const b) const { return dev ? blas->dot(n_dofs(), a, b) : al_dot(n_dofs(), a, b); }
+
+        real_t max_abs(const real_t* const x) const {
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) return d_al_max_abs(n_dofs(), x, stream);
+#endif
+            return al_max_abs(n_dofs(), x);
+        }
+
+        void copy(const real_t* const src, real_t* const dst) const {
+            if (dev) {
+                blas->copy(n_dofs(), src, dst);
+            } else {
+                std::memcpy(dst, src, n_dofs() * sizeof(real_t));
+            }
+        }
+
+        /// out = y + r p
+        void axpy_into(const real_t* const y, const real_t r, const real_t* const pp, real_t* const out) const {
+            if (dev) {
+                blas->zaxpby(n_dofs(), 1, y, r, pp, out);
+                return;
+            }
+            const ptrdiff_t n = n_dofs();
+            for (ptrdiff_t i = 0; i < n; ++i) out[i] = y[i] + r * pp[i];
+        }
+
+        /// y += r p
+        void axpy(const real_t r, const real_t* const pp, real_t* const y) const {
+            if (dev) {
+                blas->axpy(n_dofs(), r, pp, y);
+                return;
+            }
+            const ptrdiff_t n = n_dofs();
+            for (ptrdiff_t i = 0; i < n; ++i) y[i] += r * pp[i];
+        }
+
+        /// out = x + w (xh - x)
+        void blend(const real_t* const x, const real_t w, const real_t* const xh, real_t* const out) const {
+            if (dev) {
+                blas->zaxpby(n_dofs(), 1 - w, x, w, xh, out);
+                return;
+            }
+            const ptrdiff_t n = n_dofs();
+            for (ptrdiff_t i = 0; i < n; ++i) out[i] = x[i] + w * (xh[i] - x[i]);
+        }
+
+        /// max over the nodes of |z - x0|
+        real_t distance(const real_t* const SFEM_RESTRICT z, const real_t* const SFEM_RESTRICT x0) const {
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) return d_al_max_distance(nn, z, x0, stream);
+#endif
+            real_t m = 0;
+            for (ptrdiff_t v = 0; v < nn; ++v) {
+                const real_t a = z[3 * v] - x0[3 * v], b = z[3 * v + 1] - x0[3 * v + 1], c = z[3 * v + 2] - x0[3 * v + 2];
+                m              = std::max(m, a * a + b * b + c * c);
+            }
+            return std::sqrt(m);
+        }
+
+        template <typename T>
+        SharedBuffer<T> buffer(const ptrdiff_t n) const {
+            return create_buffer<T>(std::max<ptrdiff_t>(n, 1), es);
+        }
+
+        /// The contact terms of the Lagrangian at y (al_energy)
+        real_t contact_energy(const ALLinearised& lin, const real_t mu, const real_t* const x, const real_t* const y) const {
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) return d_al_energy(al_view(lin), mu, opts.friction, x, u_n->data(), y, stream);
+#endif
+            return al_energy(lin, mu, opts.friction, x, u_n->data(), y);
+        }
 
         // ------------------------------------------------------------------------------------ body
 
@@ -157,32 +276,34 @@ namespace sfem {
             return v;
         }
 
+        /// The smallest det F at the displacement u (in es)
         real_t min_det_jacobian(const real_t* const SFEM_RESTRICT u, ptrdiff_t* const n_inverted = nullptr) const {
-            if (element_type == smesh::HEX8) return al_min_det_jacobian_hex8(ne, elements->data(), X->data(), u, n_inverted);
-            return al_min_det_jacobian_tet4(ne, elements->data(), Dinv->data(), X->data(), u, n_inverted);
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                if (element_type == smesh::HEX8) return d_al_min_det_jacobian_hex8(ne, elements->data(), X->data(), u, n_inverted, stream);
+                return d_al_min_det_jacobian_tet4(ne, elements->data(), Dinv->data(), X->data(), u, n_inverted, stream);
+            }
+#endif
+            return min_det_jacobian_host(u, n_inverted);
+        }
+
+        /// The same of a host displacement u
+        real_t min_det_jacobian_host(const real_t* const SFEM_RESTRICT u, ptrdiff_t* const n_inverted = nullptr) const {
+            if (element_type == smesh::HEX8) return al_min_det_jacobian_hex8(ne, elements_host->data(), X_host->data(), u, n_inverted);
+            return al_min_det_jacobian_tet4(ne, elements_host->data(), Dinv_host->data(), X_host->data(), u, n_inverted);
         }
 
         // ------------------------------------------------------------------------------------ pairs
 
-        bool contains(const int kind, const idx_t first, const idx_t second) const {
-            const int* const   k  = pairs->kind->data();
-            const idx_t* const fi = pairs->first->data();
-            const idx_t* const s  = pairs->second->data();
-            ptrdiff_t          lo = 0, hi = pairs->size;
-            while (lo < hi) {
-                const ptrdiff_t mid = (lo + hi) / 2;
-                if (al_key_less(k[mid], fi[mid], s[mid], kind, first, second)) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
-            }
-            return lo < pairs->size && k[lo] == kind && fi[lo] == first && s[lo] == second;
-        }
-
         ALLinearised linearise(const real_t* const x) const {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::linearise");
-            auto lin = ALLinearised::create(pairs->size, sv.nodes_per_pair());
+            auto lin = ALLinearised::create(pairs->size, sv.nodes_per_pair(), es);
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                d_al_linearise(al_view(*pairs), sv, X->data(), x, opts.delta, al_view(lin), stream);
+                return lin;
+            }
+#endif
             al_linearise(*pairs, sv, X->data(), x, opts.delta, lin);
             return lin;
         }
@@ -197,17 +318,24 @@ namespace sfem {
                           SharedBuffer<real_t>&             toi) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::impacts");
 
-            const ptrdiff_t     ns  = surface->n_nodes();
-            const idx_t* const  map = surface_to_body->data();
-            const real_t* const XX  = X->data();
-            real_t** const      q0  = p0->data();
-            real_t** const      q1  = p1->data();
-
+            const ptrdiff_t ns = surface->n_nodes();
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                d_al_surface_positions(ns, to_body_dev->data(), X->data(), x0, x1, p0->data(), p1->data(), stream);
+                d_al_synchronize(stream);  // sccd's queries run on its own stream
+            } else
+#endif
+            {
+                const idx_t* const  map = surface_to_body->data();
+                const real_t* const XX  = X->data();
+                real_t** const      q0  = p0->data();
+                real_t** const      q1  = p1->data();
 #pragma omp parallel for
-            for (ptrdiff_t i = 0; i < ns; ++i) {
-                for (int dd = 0; dd < 3; ++dd) {
-                    q0[dd][i] = XX[3 * map[i] + dd] + x0[3 * map[i] + dd];
-                    q1[dd][i] = XX[3 * map[i] + dd] + x1[3 * map[i] + dd];
+                for (ptrdiff_t i = 0; i < ns; ++i) {
+                    for (int dd = 0; dd < 3; ++dd) {
+                        q0[dd][i] = XX[3 * map[i] + dd] + x0[3 * map[i] + dd];
+                        q1[dd][i] = XX[3 * map[i] + dd] + x1[3 * map[i] + dd];
+                    }
                 }
             }
 
@@ -219,44 +347,42 @@ namespace sfem {
             const ptrdiff_t n_ee = e0_overlap ? (ptrdiff_t)e0_overlap->size() : 0;
             const ptrdiff_t cap  = std::max<ptrdiff_t>(n_vf + n_ee, 1);
 
-            kind   = create_host_buffer<int>(cap);
-            first  = create_host_buffer<idx_t>(cap);
-            second = create_host_buffer<idx_t>(cap);
-            toi    = create_host_buffer<real_t>(cap);
-
-            const idx_t* const* const fv = faces->data();
-            const idx_t* const* const ev = edges->data();
-
-            ptrdiff_t n = 0;
-            for (ptrdiff_t i = 0; i < n_vf; ++i) {
-                const real_t t = vf_tois->data()[i];
-                if (!(t < 1)) continue;
-                const idx_t v  = v_overlap->data()[i];
-                const idx_t fc = f_overlap->data()[i];
-                bool        on = false;
-                for (int j = 0; j < sv.face_nodes; ++j) on = on || v == fv[j][fc];
-                if (on) continue;
-                kind->data()[n]   = ALPairs::VERTEX_FACE;
-                first->data()[n]  = v;
-                second->data()[n] = fc;
-                toi->data()[n]    = t;
-                n++;
+            kind   = buffer<int>(cap);
+            first  = buffer<idx_t>(cap);
+            second = buffer<idx_t>(cap);
+            toi    = buffer<real_t>(cap);
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                return d_al_filter_impacts(sv,
+                                           n_vf,
+                                           n_vf ? v_overlap->data() : nullptr,
+                                           n_vf ? f_overlap->data() : nullptr,
+                                           n_vf ? vf_tois->data() : nullptr,
+                                           n_ee,
+                                           n_ee ? e0_overlap->data() : nullptr,
+                                           n_ee ? e1_overlap->data() : nullptr,
+                                           n_ee ? ee_tois->data() : nullptr,
+                                           kind->data(),
+                                           first->data(),
+                                           second->data(),
+                                           toi->data(),
+                                           *dscratch,
+                                           stream);
             }
-
-            for (ptrdiff_t i = 0; i < n_ee; ++i) {
-                const real_t t = ee_tois->data()[i];
-                if (!(t < 1)) continue;
-                const idx_t a = e0_overlap->data()[i];
-                const idx_t b = e1_overlap->data()[i];
-                if (ev[0][a] == ev[0][b] || ev[0][a] == ev[1][b] || ev[1][a] == ev[0][b] || ev[1][a] == ev[1][b]) continue;
-                kind->data()[n]   = ALPairs::EDGE_EDGE;
-                first->data()[n]  = std::min(a, b);
-                second->data()[n] = std::max(a, b);
-                toi->data()[n]    = t;
-                n++;
-            }
-
-            return n;
+#endif
+            return al_filter_impacts(sv,
+                                     n_vf,
+                                     n_vf ? v_overlap->data() : nullptr,
+                                     n_vf ? f_overlap->data() : nullptr,
+                                     n_vf ? vf_tois->data() : nullptr,
+                                     n_ee,
+                                     n_ee ? e0_overlap->data() : nullptr,
+                                     n_ee ? e1_overlap->data() : nullptr,
+                                     n_ee ? ee_tois->data() : nullptr,
+                                     kind->data(),
+                                     first->data(),
+                                     second->data(),
+                                     toi->data());
         }
 
         /// Algorithm 3 of the paper: of the new colliding pairs, those that are the earliest impact of one of
@@ -269,75 +395,39 @@ namespace sfem {
                               const SharedBuffer<real_t>& toi,
                               const real_t                vertex_cap) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::update_active_set");
-
-            real_t* const vt = vertex_toi->data();
-            std::fill(vt, vt + surface->n_nodes(), vertex_cap);
-
-            const ptrdiff_t cap   = std::max<ptrdiff_t>(n, 1);
-            auto            fresh = create_host_buffer<int>(cap);
-            for (ptrdiff_t c = 0; c < n; ++c) {
-                fresh->data()[c] = !contains(kind->data()[c], first->data()[c], second->data()[c]);
-                if (!fresh->data()[c]) continue;
-                idx_t v[AL_MAX_PAIR_NODES];
-                al_pair_vertices(sv, kind->data()[c], first->data()[c], second->data()[c], v);
-                for (int j = 0; j < sv.nodes_per_pair(); ++j) vt[v[j]] = std::min(vt[v[j]], toi->data()[c]);
+            ptrdiff_t added = 0;
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                pairs = d_al_merge_active_set(*pairs,
+                                              sv,
+                                              n,
+                                              kind->data(),
+                                              first->data(),
+                                              second->data(),
+                                              toi->data(),
+                                              vertex_cap,
+                                              opts.all_impacts,
+                                              surface->n_nodes(),
+                                              vertex_toi->data(),
+                                              &added,
+                                              *dscratch,
+                                              stream);
+                return (int)added;
             }
-
-            auto      taken   = create_host_buffer<idx_t>(cap);
-            ptrdiff_t n_taken = 0;
-            for (ptrdiff_t c = 0; c < n; ++c) {
-                if (!fresh->data()[c]) continue;
-                idx_t v[AL_MAX_PAIR_NODES];
-                al_pair_vertices(sv, kind->data()[c], first->data()[c], second->data()[c], v);
-                bool earliest = opts.all_impacts;
-                for (int j = 0; j < sv.nodes_per_pair(); ++j) earliest = earliest || toi->data()[c] <= vt[v[j]];
-                if (earliest) taken->data()[n_taken++] = (idx_t)c;
-            }
-
-            const int* const   ck = kind->data();
-            const idx_t* const cf = first->data();
-            const idx_t* const cs = second->data();
-            idx_t* const       tk = taken->data();
-            std::sort(tk, tk + n_taken, [&](const idx_t a, const idx_t b) { return al_key_less(ck[a], cf[a], cs[a], ck[b], cf[b], cs[b]); });
-            n_taken = std::unique(tk, tk + n_taken, [&](const idx_t a, const idx_t b) { return ck[a] == ck[b] && cf[a] == cf[b] && cs[a] == cs[b]; }) - tk;
-
-            const ALPairs& old  = *pairs;
-            ptrdiff_t      kept = 0;
-            for (ptrdiff_t i = 0; i < old.size; ++i) kept += old.gamma->data()[i] >= real_t(0.01);
-
-            auto      merged = ALPairs::create(kept + n_taken);
-            ptrdiff_t i = 0, j = 0, m = 0;
-            while (i < old.size || j < n_taken) {
-                if (i < old.size && !(old.gamma->data()[i] >= real_t(0.01))) {
-                    i++;
-                    continue;
-                }
-                const bool take_old =
-                        j >= n_taken ||
-                        (i < old.size && al_key_less(old.kind->data()[i], old.first->data()[i], old.second->data()[i], ck[tk[j]], cf[tk[j]], cs[tk[j]]));
-                if (take_old) {
-                    merged->kind->data()[m]   = old.kind->data()[i];
-                    merged->first->data()[m]  = old.first->data()[i];
-                    merged->second->data()[m] = old.second->data()[i];
-                    merged->lambda->data()[m] = old.lambda->data()[i];
-                    for (int dd = 0; dd < 3; ++dd) merged->lambda_t->data()[dd][m] = old.lambda_t->data()[dd][i];
-                    merged->gamma->data()[m] = old.gamma->data()[i];
-                    i++;
-                } else {
-                    const idx_t c             = tk[j];
-                    merged->kind->data()[m]   = ck[c];
-                    merged->first->data()[m]  = cf[c];
-                    merged->second->data()[m] = cs[c];
-                    merged->lambda->data()[m] = 0;
-                    for (int dd = 0; dd < 3; ++dd) merged->lambda_t->data()[dd][m] = 0;
-                    merged->gamma->data()[m] = 1;
-                    j++;
-                }
-                m++;
-            }
-
-            pairs = merged;
-            return (int)n_taken;
+#endif
+            pairs = al_merge_active_set(*pairs,
+                                        sv,
+                                        n,
+                                        kind->data(),
+                                        first->data(),
+                                        second->data(),
+                                        toi->data(),
+                                        vertex_cap,
+                                        opts.all_impacts,
+                                        surface->n_nodes(),
+                                        vertex_toi->data(),
+                                        &added);
+            return (int)added;
         }
 
         // ------------------------------------------------------------------------------------ linear system
@@ -359,28 +449,8 @@ namespace sfem {
         /// The pairs' node slots by node (pc_*, node_pc) of the linearisation lin. A slot that repeats its pair's
         /// first node (an edge-edge pair's fifth on a quad skin, weight 0) is left out.
         void pair_slots(const ALLinearised& lin) {
-            const int                 npp = lin.nodes_per_pair;
-            const idx_t* const* const ln  = lin.nodes->data();
             for (const idx_t a : pc_nodes) node_pc[a] = -1;
-
-            pc_entries.clear();
-            pc_entries.reserve(npp * lin.size);
-            for (ptrdiff_t q = 0; q < lin.size; ++q)
-                for (int a = 0; a < npp; ++a)
-                    if (a == 0 || ln[a][q] != ln[0][q]) pc_entries.emplace_back(ln[a][q], (idx_t)(npp * q + a));
-            std::sort(pc_entries.begin(), pc_entries.end());
-
-            pc_nodes.clear();
-            pc_ptr.assign(1, 0);
-            pc_slot.resize(pc_entries.size());
-            for (size_t k = 0; k < pc_entries.size(); ++k) {
-                if (k == 0 || pc_entries[k].first != pc_entries[k - 1].first) {
-                    if (k) pc_ptr.push_back((count_t)k);
-                    pc_nodes.push_back(pc_entries[k].first);
-                }
-                pc_slot[k] = pc_entries[k].second;
-            }
-            if (!pc_entries.empty()) pc_ptr.push_back((count_t)pc_entries.size());
+            al_pair_slots(lin, pc_entries, pc_nodes, pc_ptr, pc_slot);
             for (size_t k = 0; k < pc_nodes.size(); ++k) node_pc[pc_nodes[k]] = (idx_t)k;
             pc_u.resize(3 * std::max<ptrdiff_t>(lin.size, 1));
 
@@ -398,6 +468,9 @@ namespace sfem {
         /// The node slots of lin (pair_slots, built with its pattern)
         ALSlotsView slots(const ALLinearised& lin) const {
             if (pc_of != &lin) SFEM_ERROR("ALSelfContactSolver: the pair slots are not those of this linearisation\n");
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) return dslots.view();
+#endif
             ALSlotsView v;
             v.rows  = (ptrdiff_t)pc_nodes.size();
             v.nodes = pc_nodes.data();
@@ -410,6 +483,12 @@ namespace sfem {
         /// pair_slots, per linearisation). The union graph and the operators are rebuilt only if it changed.
         void build_pattern(const ALLinearised& lin) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::build_pattern");
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                device_pattern(lin);
+                return;
+            }
+#endif
             element_graph();
             pair_slots(lin);
 
@@ -525,6 +604,66 @@ namespace sfem {
             }
         }
 
+#ifdef SFEM_ENABLE_CUDA
+        /// The device's system: the function's BSR tangent (its own graph, once) and the pairs' operator
+        /// beside it, matrix-free on the node slots of lin
+        void device_pattern(const ALLinearised& lin) {
+            d_al_pair_slots(al_view(lin), nn, dslots, *dscratch, stream);
+            pc_of = &lin;
+            if (A) return;
+
+            if (qbits) {
+                // The quantized store on the device (the GPU materials' `bsr` store): the material's tangent
+                // encoded in the node graph's order, the inertia its fused diagonal; the prescribed rows the
+                // identity after the product, the pairs' operator beside it
+                const auto enc  = qbits == 8 ? InexactOptions::Encoding::I8_BLOCK : qbits == 32 ? InexactOptions::Encoding::F32 : InexactOptions::Encoding::F16;
+                auto       grph = f->space()->element_node_graph();
+                qstore          = inexact::cuda::create_bsr_store(grph, enc, true, stream, grph->n_nodes() >= (ptrdiff_t(1) << 20));
+                qdiag           = buffer<real_t>(3 * nn);
+                qstore->set_diagonal(qdiag->data());
+                A = make_op<real_t>(
+                        n_dofs(),
+                        n_dofs(),
+                        [this](const real_t* const x, real_t* const y) {
+                            qstore->apply(x, y);
+                            pairs_and_fixed_rows(x, y);
+                        },
+                        ExecutionContext(es, stream));
+                create_cg();
+                return;
+            }
+
+            tangent = BSRTangent::create(f, ExecutionContext(es, stream), f32 ? 4 : (int)sizeof(real_t));
+            if (!tangent) SFEM_ERROR("ALSelfContactSolver: no device BSR tangent of the function\n");
+            const auto vt = tangent->values_type();
+            if (vt != smesh::SMESH_FLOAT32 && vt != smesh::SMESH_FLOAT64) SFEM_ERROR("ALSelfContactSolver: device BSR tangent values neither f32 nor f64\n");
+            // sfem's BSR kernel on the tangent's arrays, then the pairs and the identity rows in one launch (the
+            // tangent's own op() copies the prescribed dofs in launches of its own)
+            A = make_op<real_t>(
+                    n_dofs(),
+                    n_dofs(),
+                    [this, vt](const real_t* const x, real_t* const y) {
+                        const ptrdiff_t rows = tangent->block_rows();
+                        if (vt == smesh::SMESH_FLOAT32) {
+                            d_bsr_spmv_native<count_t, idx_t, float, real_t>(
+                                    rows, 3, tangent->rowptr(), tangent->colidx(), (const float*)tangent->values(), real_t(1), x, y, stream);
+                        } else {
+                            d_bsr_spmv_native<count_t, idx_t, double, real_t>(
+                                    rows, 3, tangent->rowptr(), tangent->colidx(), (const double*)tangent->values(), real_t(1), x, y, stream);
+                        }
+                        pairs_and_fixed_rows(x, y);
+                    },
+                    ExecutionContext(es, stream));
+            create_cg();
+        }
+
+        /// y += C x (the pairs of qlin, if any) and y = x on the fixed dofs, one launch
+        void pairs_and_fixed_rows(const real_t* const x, real_t* const y) {
+            const ALLinView lv = (qlin && qlin->size) ? al_view(*qlin) : ALLinView{};
+            d_al_pair_apply(lv, dslots.view(), M3 ? M3->data() : nullptr, fixed->data(), fixed_dofs ? fixed_dofs->data() : nullptr, n_fixed_dofs, x, y, stream);
+        }
+#endif
+
         /// The quantized path's store, once, on the elements' node graph
         void quantized_pattern() {
             if (qstore) return;
@@ -604,6 +743,37 @@ namespace sfem {
         /// blocks of the function's tangent alone (6 per node), for the block Jacobi.
         void assemble(const real_t* const SFEM_RESTRICT y, const bool projected, const ALLinearised& lin, real_t* const SFEM_RESTRICT material_diagonal = nullptr) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::assemble");
+            if (dev && qstore) {
+                blas->zeros(3 * nn, qdiag->data());
+                if (scheme->inertia_op()->hessian_diag(y, qdiag->data()) != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: inertia diagonal failed\n");
+                f->set_tangent_projection(projected);
+                // The material's rows (the constraints make the prescribed rows the identity), then the prescribed
+                // columns eliminated too: the store keeps one triangle and mirrors it, and sums each row as
+                // assembled, so the rows and the columns must agree
+                const int err = qstore->update([&](const count_t* const rp, const idx_t* const ci, const smesh::PrimitiveType type, void* const v) {
+                    if (type != smesh::SMESH_FLOAT32) return SFEM_FAILURE;
+                    const InertiaLeftOut material_only;
+                    if (f->hessian_bsr(y, rp, ci, type, v) != SFEM_SUCCESS) return SFEM_FAILURE;
+#ifdef SFEM_ENABLE_CUDA
+                    d_al_eliminate_fixed_bsr(nn, rp, ci, fixed->data(), (float*)v, stream);
+#endif
+                    return SFEM_SUCCESS;
+                });
+                f->set_tangent_projection(false);
+                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: quantized BSR update failed\n");
+                qlin = &lin;
+                (void)material_diagonal;
+                return;
+            }
+            if (dev) {
+                f->set_tangent_projection(projected);
+                const int err = tangent->assemble(y);
+                f->set_tangent_projection(false);
+                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: tangent assembly failed\n");
+                qlin = &lin;
+                (void)material_diagonal;
+                return;
+            }
             if (qstore) {
                 const char* const fx = fixed->data();
                 real_t* const     qd = qdiag->data();
@@ -716,6 +886,38 @@ namespace sfem {
         /// `y` null: the function's blocks are in block_diag already (assemble's material_diagonal, projected).
         void block_jacobi(const real_t* const SFEM_RESTRICT y, const ALLinearised& lin) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::block_jacobi");
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                real_t* const D = block_diagonal_buffer();
+                blas->zeros(6 * nn, D);
+                f->set_tangent_projection(true);
+                const int err = f->hessian_block_diag_sym(y, D);
+                f->set_tangent_projection(false);
+                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: block diagonal failed\n");
+                d_al_pair_block_diag(al_view(lin), slots(lin), M3 ? M3->data() : nullptr, nn, fixed->data(), D, stream);
+                static const bool f32_blocks = smesh::Env::read("SFEM_AL_JACOBI_F32", 1) != 0;
+                if (f32_blocks) {
+                    if (!jacobi32) {
+                        no_mask = buffer<mask_t>(mask_count(3 * nn));
+                        jacobi32 = MixedPrecisionShiftableBlockSymJacobi<real_t, float>::create(3, block_diag, no_mask, ExecutionContext(es, stream));
+                        jacobi32->set_relaxation_parameter(1);
+                        cg->set_preconditioner_op(jacobi32);
+                    } else {
+                        jacobi32->set_diag(block_diag);
+                    }
+                    return;
+                }
+                if (!jacobi) {
+                    no_mask = buffer<mask_t>(mask_count(3 * nn));
+                    jacobi  = ShiftableBlockSymJacobi<real_t>::create(3, block_diag, no_mask, ExecutionContext(es, stream));
+                    jacobi->set_relaxation_parameter(1);
+                    cg->set_preconditioner_op(jacobi);
+                } else {
+                    jacobi->set_diag(block_diag);
+                }
+                return;
+            }
+#endif
 
             const ptrdiff_t      n   = nn;
             const char* const    fx  = fixed->data();
@@ -930,12 +1132,12 @@ namespace sfem {
         }
 
         real_t* block_diagonal_buffer() {
-            if (!block_diag || (ptrdiff_t)block_diag->size() != 6 * nn) block_diag = create_host_buffer<real_t>(6 * nn);
+            if (!block_diag || (ptrdiff_t)block_diag->size() != 6 * nn) block_diag = buffer<real_t>(6 * nn);
             return block_diag->data();
         }
 
         void create_cg() {
-            cg = sfem::create_cg<real_t>(A, EXECUTION_SPACE_HOST);
+            cg = sfem::create_cg<real_t>(A, es);
             cg->set_n_dofs(n_dofs());
             cg->set_verbose(opts.verbose > 2);
             cg->check_each = 25;
@@ -950,9 +1152,15 @@ namespace sfem {
         int cg_direction() {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::cg");
             const ptrdiff_t n = n_dofs();
-            for (ptrdiff_t i = 0; i < n; ++i) {
-                rhs->data()[i] = -g->data()[i];
-                p->data()[i]   = 0;
+            if (dev) {
+                blas->copy(n, g->data(), rhs->data());
+                blas->scal(n, -1, rhs->data());
+                blas->zeros(n, p->data());
+            } else {
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    rhs->data()[i] = -g->data()[i];
+                    p->data()[i]   = 0;
+                }
             }
             if (fused && jinv) {
                 bool negative = false;
@@ -1001,11 +1209,14 @@ namespace sfem {
 
         /// p^T A p on the assembled system
         real_t curvature() const {
-            const ptrdiff_t n = n_dofs();
-            real_t* const   q = Ap->data();
-            std::fill(q, q + n, real_t(0));
+            real_t* const q = Ap->data();
+            if (dev) {
+                blas->zeros(n_dofs(), q);
+            } else {
+                std::fill(q, q + n_dofs(), real_t(0));
+            }
             A->apply(p->data(), q);
-            return al_dot(n, p->data(), q);
+            return dot(p->data(), q);
         }
 
         // ------------------------------------------------------------------------------------ Lagrangian
@@ -1016,14 +1227,26 @@ namespace sfem {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::gradient");
             const ptrdiff_t n  = n_dofs();
             real_t* const   gg = g->data();
-            std::fill(gg, gg + n, real_t(0));
+            if (dev) {
+                blas->zeros(n, gg);
+            } else {
+                std::fill(gg, gg + n, real_t(0));
+            }
             f->update(y);
             if (f->gradient(y, gg) != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: gradient failed\n");
 
             // The pairs' forces, then each node gathers its slots' in order (the sums of adding pair after pair)
             const ptrdiff_t np = std::max<ptrdiff_t>(lin.size, 1);
-            if (!F || F->size() < 3 * np) F = create_host_buffer<real_t>(3 * np);
-            if (kernels && (!M3 || M3->size() < 9 * np)) M3 = create_host_buffer<real_t>(9 * np);
+            if (!F || (ptrdiff_t)F->size() < 3 * np) F = buffer<real_t>(3 * np);
+            if (kernels && (!M3 || (ptrdiff_t)M3->size() < 9 * np)) M3 = buffer<real_t>(9 * np);
+#ifdef SFEM_ENABLE_CUDA
+            if (dev) {
+                const ALLinView v = al_view(lin);
+                d_al_pair_forces(v, mu, opts.friction, all_pairs, x, u_n->data(), y, F->data(), kernels ? M3->data() : nullptr, stream);
+                d_al_gather_forces(v, slots(lin), F->data(), gg, stream);
+                return d_al_zero_fixed_norm(n, fixed->data(), gg, stream);
+            }
+#endif
             al_pair_forces(lin, mu, opts.friction, all_pairs, x, u_n->data(), y, F->data(), kernels ? M3->data() : nullptr);
             al_gather_forces(lin, slots(lin), F->data(), gg);
 
@@ -1044,20 +1267,11 @@ namespace sfem {
         int subproblem(const ALLinearised& lin, const real_t* const x0, real_t* const SFEM_RESTRICT y, const real_t mu, const bool exact, const real_t radius, bool* const hit, real_t* const gnorm) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::subproblem");
 
-            const ptrdiff_t n        = n_dofs();
-            const auto      distance = [&](const real_t* const SFEM_RESTRICT z) {
-                real_t m = 0;
-                for (ptrdiff_t v = 0; v < nn; ++v) {
-                    const real_t a = z[3 * v] - x0[3 * v], b = z[3 * v + 1] - x0[3 * v + 1], c = z[3 * v + 2] - x0[3 * v + 2];
-                    m = std::max(m, a * a + b * b + c * c);
-                }
-                return std::sqrt(m);
-            };
             *hit = false;
 
             real_t* const pp = p->data();
             real_t* const xs = xtrial->data();
-            const auto    L  = [&](const real_t* const z) { return bulk_value(z) + al_energy(lin, mu, opts.friction, x0, u_n->data(), z); };
+            const auto    L  = [&](const real_t* const z) { return bulk_value(z) + contact_energy(lin, mu, x0, z); };
 
             real_t E0 = L(y);
             *gnorm    = INFINITY;
@@ -1081,31 +1295,34 @@ namespace sfem {
                     assemble(y, false, lin);
                     const int kind = direction(true);
                     if (kind) {
-                        slope = al_dot(n, g->data(), pp);
+                        slope = dot(g->data(), pp);
                         // Only a local, descending step with positive curvature along it: an indefinite tangent can
                         // descend far through parts of the surface outside the active set
-                        ok = std::isfinite(slope) && slope < 0 && al_max_abs(n, pp) <= newton_cap;
+                        ok = std::isfinite(slope) && slope < 0 && max_abs(pp) <= newton_cap;
                         if (ok && kind == 2) ok = curvature() > 0;
                     }
                     if (!ok) projected = true;
                 }
 
                 if (!ok) {
-                    if (use_cg && !jacobi_ready) {
+                    if (use_cg && !jacobi_ready && dev) {
+                        block_jacobi(y, lin);
+                        assemble(y, true, lin);
+                    } else if (use_cg && !jacobi_ready) {
                         assemble(y, true, lin, block_diagonal_buffer());
                         block_jacobi(nullptr, lin);
                     } else {
                         assemble(y, true, lin);
                     }
                     if (!direction(false)) SFEM_ERROR("ALSelfContactSolver: projected tangent not positive definite\n");
-                    slope = al_dot(n, g->data(), pp);
+                    slope = dot(g->data(), pp);
                 }
 
                 real_t r = 1, E1 = INFINITY;
                 {
                     SFEM_TRACE_SCOPE("ALSelfContactSolver::line_search");
                     for (int ls = 0; ls < 40; ++ls) {
-                        for (ptrdiff_t i = 0; i < n; ++i) xs[i] = y[i] + r * pp[i];
+                        axpy_into(y, r, pp, xs);
                         E1 = L(xs);
                         if (E1 <= E0 + real_t(1e-4) * r * slope ||
                             (std::isfinite(E1) && std::abs(E1 - E0) <= real_t(1e-12) * std::max(real_t(1), std::abs(E0)))) {
@@ -1117,7 +1334,7 @@ namespace sfem {
 
                 if (opts.verbose > 1) {
                     printf("    newton %2d E0 %.10e |g| %.6e %s slope %.6e max|p| %.3e r %.4g E1 %.10e\n", it, E0, *gnorm, ok ? "exact" : "proj ", slope,
-                           al_max_abs(n, pp), r, E1);
+                           max_abs(pp), r, E1);
                 }
 
                 if (ok && r < real_t(1) / 64) {
@@ -1128,30 +1345,30 @@ namespace sfem {
                 // A full solve stays within radius of x: the last update is cut back to the boundary (bisection on
                 // its length; radially if y was outside already) and the solve ends
                 if (exact && radius > 0) {
-                    for (ptrdiff_t i = 0; i < n; ++i) xs[i] = y[i] + r * pp[i];
-                    if (distance(xs) > radius) {
-                        if (distance(y) >= radius) {
-                            const real_t s = radius / distance(y);
-                            for (ptrdiff_t i = 0; i < n; ++i) y[i] = x0[i] + s * (y[i] - x0[i]);
+                    axpy_into(y, r, pp, xs);
+                    if (distance(xs, x0) > radius) {
+                        const real_t dy = distance(y, x0);
+                        if (dy >= radius) {
+                            blend(x0, radius / dy, y, y);
                         } else {
                             real_t lo = 0, hi = r;
                             for (int b = 0; b < 30; ++b) {
                                 const real_t mid = (lo + hi) / 2;
-                                for (ptrdiff_t i = 0; i < n; ++i) xs[i] = y[i] + mid * pp[i];
-                                if (distance(xs) <= radius) {
+                                axpy_into(y, mid, pp, xs);
+                                if (distance(xs, x0) <= radius) {
                                     lo = mid;
                                 } else {
                                     hi = mid;
                                 }
                             }
-                            for (ptrdiff_t i = 0; i < n; ++i) y[i] += lo * pp[i];
+                            axpy(lo, pp, y);
                         }
                         *hit = true;
                         return it + 1;
                     }
                 }
 
-                for (ptrdiff_t i = 0; i < n; ++i) y[i] += r * pp[i];
+                axpy(r, pp, y);
                 E0 = E1;
 
                 if (projected && r == 1 && !taken_back) {
@@ -1177,12 +1394,30 @@ namespace sfem {
     std::shared_ptr<ALSelfContactSolver> ALSelfContactSolver::create(const std::shared_ptr<Function>& f, const ALSelfContactOptions& options) {
         SFEM_TRACE_SCOPE("ALSelfContactSolver::create");
 
-        auto mesh = f->space()->mesh();
-        if (f->execution_space() != EXECUTION_SPACE_HOST || mesh->comm()->size() > 1 || mesh->n_blocks() != 1 ||
-            (mesh->element_type(0) != smesh::TET4 && mesh->element_type(0) != smesh::HEX8) || mesh->spatial_dimension() != 3 ||
-            f->space()->block_size() != 3) {
-            fprintf(stderr, "ALSelfContactSolver: a single block of TET4 or HEX8 elements in 3D, on the host and one rank\n");
+        auto       mesh = f->space()->mesh();
+        const auto es   = f->execution_space();
+        if (mesh->comm()->size() > 1 || mesh->n_blocks() != 1 || (mesh->element_type(0) != smesh::TET4 && mesh->element_type(0) != smesh::HEX8) ||
+            mesh->spatial_dimension() != 3 || f->space()->block_size() != 3) {
+            fprintf(stderr, "ALSelfContactSolver: a single block of TET4 or HEX8 elements in 3D, on one rank\n");
             return nullptr;
+        }
+        if (es == EXECUTION_SPACE_DEVICE) {
+#ifndef SFEM_ENABLE_CUDA
+            fprintf(stderr, "ALSelfContactSolver: a device function in a build without CUDA\n");
+            return nullptr;
+#endif
+            if (options.linear == ALSelfContactOptions::Linear::CHOLMOD) {
+                fprintf(stderr, "ALSelfContactSolver: on the device the linear solve is CG (not CHOLMOD)\n");
+                return nullptr;
+            }
+            if (options.lookahead > 1 && options.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE) {
+                fprintf(stderr, "ALSelfContactSolver: on the device the look-ahead is absolute only\n");
+                return nullptr;
+            }
+            if (mesh->element_type(0) == smesh::HEX8 && sizeof(idx_t) != 4) {
+                fprintf(stderr, "ALSelfContactSolver: sccd's device queries on quad skins need 32-bit indices (SFEM_IDX_TYPE int32)\n");
+                return nullptr;
+            }
         }
         if (!(options.delta > 0) || !(options.tol > 0)) {
             fprintf(stderr, "ALSelfContactSolver: the offset delta and the tolerance tol must be positive\n");
@@ -1199,13 +1434,21 @@ namespace sfem {
         auto& impl = *ret->impl_;
         impl.f     = f;
         impl.opts  = options;
+        impl.es    = es;
+        impl.dev   = es == EXECUTION_SPACE_DEVICE;
+        impl.stream = ExecutionContext(es).stream();
+        impl.blas   = sfem::blas<real_t>(ExecutionContext(es, impl.stream));
+#ifdef SFEM_ENABLE_CUDA
+        if (impl.dev) impl.dscratch = std::make_unique<ALDeviceScratch>();
+#endif
         impl.nn    = mesh->n_nodes();
         impl.ne    = mesh->n_elements();
         impl.element_type = mesh->element_type(0);
 
         const ptrdiff_t nn = impl.nn, ne = impl.ne;
-        impl.elements      = mesh->elements(0);
-        impl.X             = create_host_buffer<real_t>(3 * nn);
+        impl.elements_host = mesh->elements(0);
+        impl.X_host        = create_host_buffer<real_t>(3 * nn);
+        impl.X             = impl.X_host;
         {
             const smesh::geom_t* const* const pts = mesh->points()->data();
             real_t* const                     XX  = impl.X->data();
@@ -1214,7 +1457,7 @@ namespace sfem {
         }
         if (impl.element_type == smesh::HEX8) {
             // Positively oriented: the trilinear map's Jacobian at the corners and the centre
-            const idx_t* const* const ev = impl.elements->data();
+            const idx_t* const* const ev = impl.elements_host->data();
             const real_t* const       XX = impl.X->data();
             for (ptrdiff_t e = 0; e < ne; ++e) {
                 real_t xe[8][3];
@@ -1228,8 +1471,9 @@ namespace sfem {
                 }
             }
         } else {
-            impl.Dinv                    = create_host_buffer<real_t>(9 * ne);
-            const idx_t* const* const ev = impl.elements->data();
+            impl.Dinv_host               = create_host_buffer<real_t>(9 * ne);
+            impl.Dinv                    = impl.Dinv_host;
+            const idx_t* const* const ev = impl.elements_host->data();
             const real_t* const       XX = impl.X->data();
             for (ptrdiff_t e = 0; e < ne; ++e) {
                 real_t Dm[9];
@@ -1242,11 +1486,17 @@ namespace sfem {
                 al_inv3(Dm, &impl.Dinv->data()[9 * e]);
             }
         }
-        impl.fixed = create_host_buffer<char>(3 * nn);
+        impl.elements = impl.elements_host;
+        if (impl.dev) {
+            impl.elements = mesh->block(0)->device_elements_SoA();
+            impl.X        = smesh::to_device(impl.X_host);
+            if (impl.Dinv_host) impl.Dinv = smesh::to_device(impl.Dinv_host);
+        }
+        impl.fixed = impl.buffer<char>(3 * nn);
 
-        impl.committed = ALPairs::create(0);
+        impl.committed = ALPairs::create(0, es);
         impl.pairs     = impl.committed;
-        impl.u_n       = create_host_buffer<real_t>(3 * nn);
+        impl.u_n       = impl.buffer<real_t>(3 * nn);
 
         // Surface (skin) and sccd
         impl.surface         = smesh::skin(mesh);
@@ -1257,22 +1507,29 @@ namespace sfem {
             fprintf(stderr, "ALSelfContactSolver: the skin has faces of %d nodes (triangles or quads expected)\n", impl.sv.face_nodes);
             return nullptr;
         }
-        impl.ccd             = sccd::CCD<real_t>::create(impl.surface);
+        impl.ccd             = sccd::CCD<real_t>::create(impl.surface, es);
         impl.ccd->initialize();
         impl.edges      = impl.ccd->edges();
-        impl.sv         = al_surface_view(impl.surface_to_body->data(), impl.faces->data(), impl.edges->data(), (int)impl.faces->extent(0));
+        impl.edges_host = impl.dev ? smesh::to_host(impl.edges) : impl.edges;
+        impl.sv_host    = al_surface_view(impl.surface_to_body->data(), impl.faces->data(), impl.edges_host->data(), (int)impl.faces->extent(0));
+        impl.sv         = impl.sv_host;
+        if (impl.dev) {
+            impl.to_body_dev = smesh::to_device(impl.surface_to_body);
+            impl.faces_dev   = smesh::to_device(impl.faces);
+            impl.sv          = al_surface_view(impl.to_body_dev->data(), impl.faces_dev->data(), impl.edges->data(), impl.sv_host.face_nodes);
+        }
 
         const ptrdiff_t ns = impl.surface->n_nodes();
-        impl.p0            = create_host_buffer<real_t>(3, ns);
-        impl.p1            = create_host_buffer<real_t>(3, ns);
-        impl.vertex_toi    = create_host_buffer<real_t>(ns);
+        impl.p0            = create_buffer<real_t>(3, ns, es);
+        impl.p1            = create_buffer<real_t>(3, ns, es);
+        impl.vertex_toi    = impl.buffer<real_t>(ns);
 
         // Median reference edge length (numpy convention for an even count)
         {
             const ptrdiff_t           n_edges = impl.edges->extent(1);
-            const idx_t* const* const ev      = impl.edges->data();
+            const idx_t* const* const ev      = impl.edges_host->data();
             const idx_t* const        map     = impl.surface_to_body->data();
-            const real_t* const       XX      = impl.X->data();
+            const real_t* const       XX      = impl.X_host->data();
             std::vector<real_t>       len(n_edges);
             for (ptrdiff_t e = 0; e < n_edges; ++e) {
                 real_t s = 0;
@@ -1288,11 +1545,13 @@ namespace sfem {
         impl.newton_cap = impl.h / 4;
         impl.tol_len    = options.tol_len_rel * options.delta;
 
-        for (auto* b : {&impl.g, &impl.p, &impl.rhs, &impl.xtrial, &impl.xh, &impl.xa, &impl.d, &impl.d_prev, &impl.Ap, &impl.pos}) *b = create_host_buffer<real_t>(3 * nn);
+        for (auto* b : {&impl.g, &impl.p, &impl.rhs, &impl.xtrial, &impl.xh, &impl.xa, &impl.d, &impl.d_prev, &impl.Ap, &impl.pos}) *b = impl.buffer<real_t>(3 * nn);
 
         // Direct solves on small systems, CG on large ones (sparse Cholesky fill grows faster than the dofs)
         auto linear = options.linear;
-        if (linear == ALSelfContactOptions::Linear::AUTO) {
+        if (linear == ALSelfContactOptions::Linear::AUTO && impl.dev) {
+            linear = ALSelfContactOptions::Linear::CG;
+        } else if (linear == ALSelfContactOptions::Linear::AUTO) {
 #ifdef SFEM_ENABLE_CHOLMOD
             linear = 3 * nn >= options.cg_min_dofs ? ALSelfContactOptions::Linear::CG : ALSelfContactOptions::Linear::CHOLMOD;
 #else
@@ -1304,7 +1563,7 @@ namespace sfem {
             impl.use_cg  = true;
             impl.qbits   = options.storage == S::QBSR16 ? 16 : options.storage == S::QBSR8 ? 8 : options.storage == S::QBSR32 ? 32 : 0;
             impl.f32     = options.storage == S::F32;
-            impl.fused   = options.fused;
+            impl.fused   = options.fused && !impl.dev;  // the fused CG is the host's team region
         } else {
 #ifdef SFEM_ENABLE_CHOLMOD
             impl.cholmod = CholmodSolver::create();
@@ -1315,7 +1574,7 @@ namespace sfem {
     }
 
     int ALSelfContactSolver::set_start(const real_t* const u) {
-        std::memcpy(impl_->u_n->data(), u, impl_->n_dofs() * sizeof(real_t));
+        impl_->copy(u, impl_->u_n->data());
         return SFEM_SUCCESS;
     }
 
@@ -1339,6 +1598,15 @@ namespace sfem {
         }
 
         // The prescribed dofs, from the function's constraints
+#ifdef SFEM_ENABLE_CUDA
+        if (impl.dev) {
+            if (!impl.constrained) impl.constrained = impl.buffer<real_t>(n);
+            impl.blas->zeros(n, impl.constrained->data());
+            impl.f->set_value_to_constrained_dofs(1, impl.constrained->data());
+            d_al_fixed_from_values(n, impl.constrained->data(), impl.fixed->data(), impl.stream);
+            impl.n_fixed_dofs = d_al_fixed_dofs(n, impl.fixed->data(), *impl.dscratch, impl.fixed_dofs, impl.stream);
+        } else
+#endif
         {
             auto mask = create_host_buffer<mask_t>(mask_count(n));
             std::fill(mask->data(), mask->data() + mask->size(), mask_t(0));
@@ -1348,21 +1616,25 @@ namespace sfem {
         }
 
         // From the committed pairs: a retried step does not see the failed attempt's
-        impl.pairs        = impl.committed->clone();
+        impl.pairs        = impl.committed->clone(impl.stream);
         const real_t* xn  = impl.u_n->data();
         real_t* const x   = impl.pos->data();
         real_t* const xh  = impl.xh->data();
         real_t* const xa  = impl.xa->data();
         real_t* const d   = impl.d->data();
         real_t* const dp  = impl.d_prev->data();
-        std::memcpy(x, xn, n * sizeof(real_t));
-        std::memcpy(xh, u, n * sizeof(real_t));
+        impl.copy(xn, x);
+        impl.copy(u, xh);
 
         // Penalty from the conditioning: C_mu max diag of the projected tangent at the step's start
         real_t mu = 0;
         {
             real_t* const D = impl.block_diagonal_buffer();
-            std::fill(D, D + 6 * impl.nn, real_t(0));
+            if (impl.dev) {
+                impl.blas->zeros(6 * impl.nn, D);
+            } else {
+                std::fill(D, D + 6 * impl.nn, real_t(0));
+            }
             impl.f->set_tangent_projection(true);
             const int err = impl.f->hessian_block_diag_sym(xn, D);
             impl.f->set_tangent_projection(false);
@@ -1371,16 +1643,18 @@ namespace sfem {
                 return report;
             }
             real_t dmax = 0;
-            for (ptrdiff_t a = 0; a < impl.nn; ++a) dmax = std::max({dmax, D[6 * a], D[6 * a + 3], D[6 * a + 5]});
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.dev) dmax = d_al_max_block_diagonal(impl.nn, D, impl.stream);
+#endif
+            for (ptrdiff_t a = 0; !impl.dev && a < impl.nn; ++a) dmax = std::max({dmax, D[6 * a], D[6 * a + 3], D[6 * a + 5]});
             mu = params.C_mu * dmax;
         }
 
         ALSelfContactStats info;
         const long         linear_its0 = impl.linear_its;
         real_t             beta = 1, alpha = 0, prev = INFINITY, mu0 = mu, alpha_prev = 0;
-        bool               free = false, have_prev = false, softened = false;
+        bool               free = false, have_prev = false, softened = false, have_xh_last = false;
         int                floored = 0;
-        std::vector<real_t> xh_prev;
 
         const real_t radius_min = params.delta, radius_max = impl.h;
         real_t       radius     = params.trust_radius > 0 ? params.trust_radius * impl.h : 0;
@@ -1396,14 +1670,23 @@ namespace sfem {
             bool       hit = false;
             const int  nit = impl.subproblem(lin, x, xh, mu, exact, radius, &hit, &gn);
 
-            impl.active = create_host_buffer<int>(std::max<ptrdiff_t>(lin.size, 1));
-            real_t dn, dtn;
-            al_update_multipliers(lin, mu, params.friction, x, xn, xh, &dn, &dtn, impl.active->data());
-            al_store_multipliers(lin, impl.active->data(), params.Gamma, *impl.pairs);
-
+            impl.active = impl.buffer<int>(lin.size);
+            real_t    dn, dtn;
             ptrdiff_t n_active = 0;
             real_t    cmin     = 0;
-            al_gap_stats(lin, impl.active->data(), x, xn, xh, &n_active, &cmin);
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.dev) {
+                const ALLinView v = al_view(lin);
+                d_al_update_multipliers(v, mu, params.friction, x, xn, xh, &dn, &dtn, impl.active->data(), impl.stream);
+                d_al_store_multipliers(v, impl.active->data(), params.Gamma, al_view(*impl.pairs), impl.stream);
+                d_al_gap_stats(v, impl.active->data(), x, xn, xh, &n_active, &cmin, impl.stream);
+            } else
+#endif
+            {
+                al_update_multipliers(lin, mu, params.friction, x, xn, xh, &dn, &dtn, impl.active->data());
+                al_store_multipliers(lin, impl.active->data(), params.Gamma, *impl.pairs);
+                al_gap_stats(lin, impl.active->data(), x, xn, xh, &n_active, &cmin);
+            }
 
             // CCD on x -> xh, then halving on inversion. Look-ahead (times always measured on x -> xh): absolute,
             // CCD on x -> x + s (xh - x); relative, the impacts up to s ETOI, CCD beyond xh only if that is past 1.
@@ -1416,9 +1699,13 @@ namespace sfem {
             ptrdiff_t            n_impacts;
             auto                 ccd_to = [&](const real_t w) {  // CCD on x -> x + w (xh - x), times scaled by w
                 real_t* const xe = impl.xtrial->data();
-                for (ptrdiff_t i = 0; i < n; ++i) xe[i] = x[i] + w * (xh[i] - x[i]);
+                impl.blend(x, w, xh, xe);
                 n_impacts = impl.impacts(x, xe, c_kind, c_first, c_second, c_toi);
-                for (ptrdiff_t c = 0; c < n_impacts; ++c) c_toi->data()[c] *= w;
+                if (impl.dev) {
+                    if (n_impacts) impl.blas->scal(n_impacts, w, c_toi->data());
+                } else {
+                    for (ptrdiff_t c = 0; c < n_impacts; ++c) c_toi->data()[c] *= w;
+                }
             };
             if (!relative && s_ahead > 1) {
                 ccd_to(s_ahead);
@@ -1447,10 +1734,16 @@ namespace sfem {
             }
 
             alpha = 1;
-            for (ptrdiff_t c = 0; c < n_impacts; ++c)
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.dev) {  // the earliest time, if at most 1, is the earliest of those at most 1
+                const real_t t0 = d_al_min(n_impacts, c_toi->data(), INFINITY, impl.stream);
+                if (t0 <= 1) alpha = std::min(alpha, params.ccd_fraction * t0);
+            }
+#endif
+            for (ptrdiff_t c = 0; !impl.dev && c < n_impacts; ++c)
                 if (c_toi->data()[c] <= 1) alpha = std::min(alpha, params.ccd_fraction * c_toi->data()[c]);
             while (alpha > 0) {
-                for (ptrdiff_t i = 0; i < n; ++i) xa[i] = x[i] + alpha * (xh[i] - x[i]);
+                impl.blend(x, alpha, xh, xa);
                 if (impl.min_det_jacobian(xa) > 0) break;
                 alpha /= 2;
             }
@@ -1463,7 +1756,11 @@ namespace sfem {
                 if (params.trust_adaptive) radius = (!free || added > 0) ? std::max(radius / 2, radius_min) : std::min(radius * 2, radius_max);
             }
 
-            for (ptrdiff_t i = 0; i < n; ++i) d[i] = xh[i] - x[i];
+            if (impl.dev) {
+                impl.blas->zaxpby(n, 1, xh, -1, x, d);
+            } else {
+                for (ptrdiff_t i = 0; i < n; ++i) d[i] = xh[i] - x[i];
+            }
 
             // Once caught up, x is a fixed point of x -> xh(x): secant slope sl ~ lambda - 1 along d, alpha = -1 / sl
             // when the map oscillates
@@ -1472,7 +1769,10 @@ namespace sfem {
             bool         clipped   = false;
             if (exact && free && have_prev) {
                 real_t num = 0, den = 0;
-                for (ptrdiff_t i = 0; i < n; ++i) {
+#ifdef SFEM_ENABLE_CUDA
+                if (impl.dev) d_al_secant(n, d, dp, &num, &den, impl.stream);
+#endif
+                for (ptrdiff_t i = 0; !impl.dev && i < n; ++i) {
                     num += (d[i] - dp[i]) * dp[i];
                     den += dp[i] * dp[i];
                 }
@@ -1486,23 +1786,28 @@ namespace sfem {
 
             if (exact && free) {
                 alpha = omega;
-                std::memcpy(dp, d, n * sizeof(real_t));
+                impl.copy(d, dp);
                 alpha_prev = alpha;
                 have_prev  = true;
             } else {
                 have_prev = false;
             }
 
-            real_t caught = 0;
-            for (ptrdiff_t i = 0; i < n; ++i) {
+            real_t caught = 0, ref = 0;
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.dev) {
+                caught = d_al_move_toward(n, x, xh, alpha, impl.stream);
+                ref    = d_al_max(lin.size, lin.lambda->data(), 0, impl.stream);
+            }
+#endif
+            for (ptrdiff_t i = 0; !impl.dev && i < n; ++i) {
                 x[i] += alpha * (xh[i] - x[i]);
                 caught = std::max(caught, std::abs(xh[i] - x[i]));
             }
 
             if (k + 1 >= params.kmin) beta *= 1 - alpha;
 
-            real_t ref = 0;
-            for (ptrdiff_t i = 0; i < lin.size; ++i) ref = std::max(ref, lin.lambda->data()[i]);
+            for (ptrdiff_t i = 0; !impl.dev && i < lin.size; ++i) ref = std::max(ref, lin.lambda->data()[i]);
             ref = std::max(ref, real_t(1e-300));
 
             info.outer = k + 1;
@@ -1536,11 +1841,16 @@ namespace sfem {
             // Exact multiplier steps contract like 1 / (1 + mu sigma) on the soft modes: raise mu when slow
             const real_t cur = change / ref;
             if (params.mu_balance > 0) {
-                const bool have = !xh_prev.empty();
-                if (!have) xh_prev.resize(n);
-                real_t moved = 0;
-                for (ptrdiff_t i = 0; have && i < n; ++i) moved = std::max(moved, std::abs(xh[i] - xh_prev[i]));
-                std::memcpy(xh_prev.data(), xh, n * sizeof(real_t));
+                const bool have = have_xh_last;
+                if (!impl.xh_last) impl.xh_last = impl.buffer<real_t>(n);
+                real_t* const last  = impl.xh_last->data();
+                real_t        moved = 0;
+#ifdef SFEM_ENABLE_CUDA
+                if (impl.dev && have) moved = d_al_max_abs_diff(n, xh, last, impl.stream);
+#endif
+                for (ptrdiff_t i = 0; !impl.dev && have && i < n; ++i) moved = std::max(moved, std::abs(xh[i] - last[i]));
+                impl.copy(xh, last);
+                have_xh_last = true;
 
                 const real_t primal = change / mu, eta = params.mu_balance;
                 real_t       mu_new = mu;
@@ -1574,11 +1884,17 @@ namespace sfem {
 
         info.n_pairs  = impl.pairs->size;
         info.n_active = 0;
-        for (ptrdiff_t i = 0; i < impl.pairs->size; ++i) info.n_active += impl.pairs->lambda->data()[i] > 0;
+#ifdef SFEM_ENABLE_CUDA
+        if (impl.dev) info.n_active = d_al_count_positive(impl.pairs->size, impl.pairs->lambda->data(), impl.stream);
+#endif
+        for (ptrdiff_t i = 0; !impl.dev && i < impl.pairs->size; ++i) info.n_active += impl.pairs->lambda->data()[i] > 0;
         if (impl.pairs->size) {
             auto   lin = impl.linearise(x);
             real_t m   = INFINITY;
-            for (ptrdiff_t i = 0; i < lin.size; ++i) m = std::min(m, lin.c0->data()[i] + params.delta);
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.dev) m = d_al_min(lin.size, lin.c0->data(), INFINITY, impl.stream) + params.delta;
+#endif
+            for (ptrdiff_t i = 0; !impl.dev && i < lin.size; ++i) m = std::min(m, lin.c0->data()[i] + params.delta);
             info.min_distance = m;
         } else {
             info.min_distance = NAN;
@@ -1591,7 +1907,7 @@ namespace sfem {
         impl.stats      = info;
 
         // The step's solution is the path
-        std::memcpy(u, x, n * sizeof(real_t));
+        impl.copy(x, u);
         report.iterations        = info.outer;
         report.linear_iterations = (int)info.linear_its;
         report.status            = info.converged     ? NonlinearReport::Status::CONVERGED
@@ -1607,7 +1923,7 @@ namespace sfem {
         // The system
         ledger.add(C::TANGENT_VALUES, impl.values);
         ledger.add(C::TANGENT_VALUES, impl.values32);
-        if (impl.qstore) ledger.add(C::TANGENT_VALUES, impl.qstore->bytes(), host);
+        if (impl.qstore) ledger.add(C::TANGENT_VALUES, impl.qstore->bytes(), impl.dev ? smesh::MEMORY_SPACE_DEVICE : host);
         if (!impl.elem_graph || impl.node_rowptr != impl.elem_graph->rowptr()) {  // the space's graph is the space's
             ledger.add(C::TANGENT_STRUCTURE, impl.node_rowptr);
             ledger.add(C::TANGENT_STRUCTURE, impl.node_colidx);
@@ -1625,9 +1941,25 @@ namespace sfem {
                    host);
         ledger.add(C::TANGENT_WORK, impl.qdiag);
         ledger.add(C::TANGENT_WORK, impl.pc_u.capacity() * sizeof(real_t), host);
-        // The body's reference geometry
+        // The body's reference geometry (on the device and its host copies)
         ledger.add(C::GEOMETRY, impl.X);
         ledger.add(C::GEOMETRY, impl.Dinv);
+        if (impl.dev) {
+            ledger.add(C::GEOMETRY, impl.X_host);
+            ledger.add(C::GEOMETRY, impl.Dinv_host);
+            ledger.add(C::CONTACT, impl.edges_host);
+            ledger.add(C::CONTACT, impl.to_body_dev);
+            ledger.add(C::CONTACT, impl.faces_dev);
+        }
+        // The device's system: the function's tangent, the pairs' products and slots, the bookkeeping's scratch
+        if (impl.tangent) impl.tangent->account(ledger);
+        ledger.add(C::STEP, impl.constrained);
+        ledger.add(C::STEP, impl.xh_last);
+#ifdef SFEM_ENABLE_CUDA
+        if (impl.dscratch) ledger.add(C::TANGENT_WORK, impl.dscratch->bytes(), smesh::MEMORY_SPACE_DEVICE);
+        ledger.add(C::TANGENT_STRUCTURE, impl.dslots.bytes(), smesh::MEMORY_SPACE_DEVICE);
+        ledger.add(C::STEP, impl.fixed_dofs);
+#endif
         // The step: the preconditioner, the CG's and the Newton's vectors
         for (auto* b : {&impl.block_diag, &impl.jinv, &impl.f_r, &impl.f_z, &impl.f_p, &impl.f_Ap, &impl.M3, &impl.F, &impl.g, &impl.p, &impl.rhs,
                         &impl.xtrial, &impl.xh, &impl.xa, &impl.d, &impl.d_prev, &impl.Ap, &impl.pos}) {
@@ -1657,7 +1989,7 @@ namespace sfem {
 
     int ALSelfContactSolver::commit(const real_t* const u) {
         auto& impl = *impl_;
-        std::memcpy(impl.u_n->data(), u, impl.n_dofs() * sizeof(real_t));
+        impl.copy(u, impl.u_n->data());
         impl.committed = impl.pairs;
         if (!impl.opts.check_intersections) return SFEM_SUCCESS;
         intersections(u, &impl.stats.crossings, &impl.stats.inverted);
@@ -1674,18 +2006,31 @@ namespace sfem {
 
         const auto&               impl    = *impl_;
         const ptrdiff_t           n_faces = impl.faces->extent(1);
-        const ptrdiff_t           n_edges = impl.edges->extent(1);
+        const ptrdiff_t           n_edges = impl.edges_host->extent(1);
+        const real_t              tol     = real_t(1e-9) * impl.h * impl.h * impl.h;  // triangles: on the signed volumes
+        const real_t              qtol    = real_t(1e-12) * impl.h;                   // quads
+
+#ifdef SFEM_ENABLE_CUDA
+        // On the device: the same sweep and tests in kernels, the elements' determinants beside them
+        if (impl.dev) {
+            *n_crossings = d_al_count_crossings(impl.sv, n_faces, n_edges, impl.X->data(), u, tol, qtol, *impl.dscratch, impl.stream);
+            impl.min_det_jacobian(u, n_inverted);
+            return SFEM_SUCCESS;
+        }
+#endif
         const idx_t* const* const fv      = impl.faces->data();
-        const idx_t* const* const ev      = impl.edges->data();
+        const idx_t* const* const ev      = impl.edges_host->data();
         const idx_t* const        map     = impl.surface_to_body->data();
-        const real_t* const       XX      = impl.X->data();
+        const real_t* const       XX      = impl.X_host->data();
+
+        const real_t* const uh = u;
 
         // Positions of the surface's vertices (body numbering, AoS, only those read)
         std::vector<real_t> xs(3 * impl.nn);
         const ptrdiff_t     ns = impl.surface->n_nodes();
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < ns; ++i)
-            for (int d = 0; d < 3; ++d) xs[3 * map[i] + d] = XX[3 * map[i] + d] + u[3 * map[i] + d];
+            for (int d = 0; d < 3; ++d) xs[3 * map[i] + d] = XX[3 * map[i] + d] + uh[3 * map[i] + d];
         const real_t* const x = xs.data();
 
         // The faces' boxes swept along sccd's axis (the largest variance of the centres); an edge meets the faces
@@ -1719,8 +2064,7 @@ namespace sfem {
         std::vector<real_t> sm(n_faces);
         for (ptrdiff_t i = 0; i < n_faces; ++i) sm[i] = fm[ord[i]];
 
-        const real_t tol   = real_t(1e-9) * impl.h * impl.h * impl.h;
-        ptrdiff_t    count = 0;
+        ptrdiff_t count = 0;
 #pragma omp parallel for reduction(+ : count)
         for (ptrdiff_t e = 0; e < n_edges; ++e) {
             const idx_t         a = map[ev[0][e]], b = map[ev[1][e]];
@@ -1744,7 +2088,7 @@ namespace sfem {
                 bool overlap = true;
                 for (int d = 0; d < 3 && overlap; ++d) overlap = !(bx[3 + d][fc] < elo[d] || bx[d][fc] > ehi[d]);
                 if (!overlap) continue;
-                if (nf == 4 ? al_segment_crosses_quad(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], &x[3 * fn[3]], real_t(1e-12) * impl.h)
+                if (nf == 4 ? al_segment_crosses_quad(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], &x[3 * fn[3]], qtol)
                             : al_segment_crosses_triangle(P, Q, &x[3 * fn[0]], &x[3 * fn[1]], &x[3 * fn[2]], tol)) {
                     count++;
                 }
@@ -1752,23 +2096,25 @@ namespace sfem {
         }
 
         *n_crossings = count;
-        impl.min_det_jacobian(u, n_inverted);
+        impl.min_det_jacobian_host(uh, n_inverted);
         return SFEM_SUCCESS;
     }
 
     // ---------------------------------------------------------------------------------------- checkpoints
 
     int ALSelfContactSolver::write_state(Checkpoint& c) const {
-        const auto&     impl = *impl_;
-        const ALPairs&  P    = *impl.committed;
-        const size_t    n = (size_t)impl.n_dofs(), K = (size_t)P.size;
-        const auto      host = MEMORY_SPACE_HOST;
-        int             err  = c.put_numbers("al_self", {{"n_dofs", (double)n}, {"n_pairs", (double)K}});
-        err                  = err || c.put_bytes("al_self.u_n", impl.u_n->data(), n * sizeof(real_t), host);
-        err                  = err || c.put_bytes("al_self.kind", P.kind->data(), K * sizeof(int), host);
-        err                  = err || c.put_bytes("al_self.first", P.first->data(), K * sizeof(idx_t), host);
-        err                  = err || c.put_bytes("al_self.second", P.second->data(), K * sizeof(idx_t), host);
-        err                  = err || c.put_bytes("al_self.lambda", P.lambda->data(), K * sizeof(real_t), host);
+        const auto&    impl = *impl_;
+        const auto     Ph   = impl.committed->to(EXECUTION_SPACE_HOST);  // the device's pairs come over
+        impl_->checkpoint_pairs = Ph;                                       // read when the file is written
+        const ALPairs& P    = *Ph;
+        const size_t   n = (size_t)impl.n_dofs(), K = (size_t)P.size;
+        const auto     host = MEMORY_SPACE_HOST;
+        int            err  = c.put_numbers("al_self", {{"n_dofs", (double)n}, {"n_pairs", (double)K}});
+        err                 = err || c.put_bytes("al_self.u_n", impl.u_n->data(), n * sizeof(real_t), impl.u_n->mem_space());
+        err                 = err || c.put_bytes("al_self.kind", P.kind->data(), K * sizeof(int), host);
+        err                 = err || c.put_bytes("al_self.first", P.first->data(), K * sizeof(idx_t), host);
+        err                 = err || c.put_bytes("al_self.second", P.second->data(), K * sizeof(idx_t), host);
+        err                 = err || c.put_bytes("al_self.lambda", P.lambda->data(), K * sizeof(real_t), host);
         for (int d = 0; d < 3; ++d) err = err || c.put_bytes("al_self.lambda_t" + std::to_string(d), P.lambda_t->data()[d], K * sizeof(real_t), host);
         err = err || c.put_bytes("al_self.gamma", P.gamma->data(), K * sizeof(real_t), host);
         return err ? SFEM_FAILURE : SFEM_SUCCESS;
@@ -1786,7 +2132,7 @@ namespace sfem {
         const ptrdiff_t K    = (ptrdiff_t)np;
         auto            P    = ALPairs::create(K);
         const auto      host = MEMORY_SPACE_HOST;
-        int             err  = c.get_bytes("al_self.u_n", impl.u_n->data(), impl.n_dofs() * sizeof(real_t), host);
+        int             err  = c.get_bytes("al_self.u_n", impl.u_n->data(), impl.n_dofs() * sizeof(real_t), impl.u_n->mem_space());
         err                  = err || c.get_bytes("al_self.kind", P->kind->data(), K * sizeof(int), host);
         err                  = err || c.get_bytes("al_self.first", P->first->data(), K * sizeof(idx_t), host);
         err                  = err || c.get_bytes("al_self.second", P->second->data(), K * sizeof(idx_t), host);
@@ -1794,8 +2140,8 @@ namespace sfem {
         for (int d = 0; d < 3; ++d) err = err || c.get_bytes("al_self.lambda_t" + std::to_string(d), P->lambda_t->data()[d], K * sizeof(real_t), host);
         err = err || c.get_bytes("al_self.gamma", P->gamma->data(), K * sizeof(real_t), host);
         if (err) return SFEM_FAILURE;
-        impl.committed = P;
-        impl.pairs     = P;
+        impl.committed = P->to(impl.es);
+        impl.pairs     = impl.committed;
         return SFEM_SUCCESS;
     }
 

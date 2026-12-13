@@ -7,6 +7,10 @@
 
 #include "sfem_al_pair_kernels.hpp"
 
+#include <memory>
+#include <utility>
+#include <vector>
+
 namespace sfem {
 
     /// Linearises the pairs at the path's displacement x (positions X + x) into lin (sized to pairs.size, its
@@ -93,6 +97,50 @@ namespace sfem {
                                     const real_t* const SFEM_RESTRICT X,
                                     const real_t* const SFEM_RESTRICT x,
                                     ptrdiff_t* const                  n_inverted);
+
+    /// The pairs' node slots by node of lin (ALSlotsView's table): the (node, slot) entries sorted, then per
+    /// node in nodes its slots slot[ptr[k]] .. slot[ptr[k + 1]] - 1, ascending. A slot repeating its pair's
+    /// first node is left out.
+    void al_pair_slots(const ALLinearised&                    lin,
+                       std::vector<std::pair<idx_t, idx_t>>& entries,
+                       std::vector<idx_t>&                   nodes,
+                       std::vector<count_t>&                 ptr,
+                       std::vector<idx_t>&                   slot);
+
+    /// The impacts of a CCD query worth a pair, in the query's order: vertex-face ones (v, f, vf_toi) then
+    /// edge-edge ones (e0, e1, ee_toi) with toi < 1, less those of a vertex on its own face and of edges
+    /// sharing a vertex; an edge-edge pair is (min, max). Into kind, first, second, toi (room for n_vf +
+    /// n_ee); returns their count.
+    ptrdiff_t al_filter_impacts(const ALSurfaceView&              s,
+                                const ptrdiff_t                   n_vf,
+                                const idx_t* const SFEM_RESTRICT  v,
+                                const idx_t* const SFEM_RESTRICT  f,
+                                const real_t* const SFEM_RESTRICT vf_toi,
+                                const ptrdiff_t                   n_ee,
+                                const idx_t* const SFEM_RESTRICT  e0,
+                                const idx_t* const SFEM_RESTRICT  e1,
+                                const real_t* const SFEM_RESTRICT ee_toi,
+                                int* const SFEM_RESTRICT          kind,
+                                idx_t* const SFEM_RESTRICT        first,
+                                idx_t* const SFEM_RESTRICT        second,
+                                real_t* const SFEM_RESTRICT       toi);
+
+    /// Algorithm 3 of the paper: of the n impacts (kind, first, second, toi) not in old, those that are the
+    /// earliest impact of one of their vertices (each vertex's time capped at vertex_cap; all_impacts: all
+    /// of them) join the active set, then the pairs of old with weight below 0.01 leave it. Returns the new
+    /// set, sorted by key, and in *added the count joined. vertex_toi: room for the surface's vertices.
+    std::shared_ptr<ALPairs> al_merge_active_set(const ALPairs&                    old,
+                                                 const ALSurfaceView&              s,
+                                                 const ptrdiff_t                   n,
+                                                 const int* const SFEM_RESTRICT    kind,
+                                                 const idx_t* const SFEM_RESTRICT  first,
+                                                 const idx_t* const SFEM_RESTRICT  second,
+                                                 const real_t* const SFEM_RESTRICT toi,
+                                                 const real_t                      vertex_cap,
+                                                 const bool                        all_impacts,
+                                                 const ptrdiff_t                   n_vertices,
+                                                 real_t* const SFEM_RESTRICT       vertex_toi,
+                                                 ptrdiff_t* const                  added);
 
 }  // namespace sfem
 

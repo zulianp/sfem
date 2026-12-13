@@ -71,7 +71,10 @@ namespace sfem {
 
             const ptrdiff_t n_blocks = d->size() / 6;
             diag                     = d;
-            inv_diag                 = create_buffer<LP>(n_blocks * block_size * block_size, this->execution_space());
+            // Kept from the last set_diag of the same size, as ShiftableBlockSymJacobi does: on the device a
+            // new one is a synchronous allocation each time
+            const ptrdiff_t n_inv = n_blocks * block_size * block_size;
+            if (!inv_diag || (ptrdiff_t)inv_diag->size() != n_inv) inv_diag = create_buffer<LP>(n_inv, this->execution_space());
             impl.sym_diag_to_diag(n_blocks, diag->data(), inv_diag->data());
             impl.apply_mask(n_blocks, constraints_mask->data(), inv_diag->data());
             impl.inplace_invert(n_blocks, inv_diag->data());

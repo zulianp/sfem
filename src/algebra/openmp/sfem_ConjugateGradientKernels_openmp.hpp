@@ -34,6 +34,9 @@ namespace sfem {
         /// `precondition`; z is the same, r.z summed in another order.
         const void *m_blocks{nullptr};
         int         m_blocks_bytes{0};
+        /// Stop at the first p with p.Ap <= 0 (ConjugateGradient::stop_on_negative_curvature): x and r
+        /// are left as they were before it, as the host loop leaves them.
+        bool stop_on_negative_curvature{false};
     };
 
     /// How a run ended. `ran` false: it could not be taken there, and nothing was done.
@@ -41,6 +44,7 @@ namespace sfem {
         bool ran{false};
         int  iterations{0};
         bool converged{false};
+        bool negative_curvature{false};  ///< stopped at a direction of non-positive curvature
     };
 
     /// Backend strategy for fused CG vector updates (OpenMP / CUDA).
