@@ -120,7 +120,10 @@ int test_device_qbsr16_sheet_folds() {
     SFEM_TEST_ASSERT(fold(false, "device", {"contact.al_self.linear={type: cg, storage: qbsr16}"}, &device) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(device.steps >= 36 && device.max_active > 0);
     SFEM_TEST_ASSERT(device.crossings == 0 && device.inverted == 0 && device.dmin > 0);
-    SFEM_TEST_ASSERT(std::abs(device.max_pairs - host.max_pairs) <= 0.2 * host.max_pairs + 2);
+    // Compare the contact (active pairs, closest approach), not the candidates kept in the band: those depend
+    // on the f16 rounding's path, and two host runs of one binary kept 40 and 61 with 10 active each
+    SFEM_TEST_ASSERT(std::abs(device.max_active - host.max_active) <= 0.2 * host.max_active + 2);
+    SFEM_TEST_ASSERT(device.dmin > 0.5 * host.dmin && device.dmin < 2 * host.dmin);
     return SFEM_TEST_SUCCESS;
 }
 
