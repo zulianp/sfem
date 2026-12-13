@@ -6,6 +6,7 @@
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_QuantBSRStore.hpp"
+#include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_TeamOperator.hpp"
 #include "sfem_TeamReduction.hpp"
@@ -15,6 +16,7 @@
 #include "sfem_mask.hpp"
 
 #include "ops/generated/owner_computes.hpp"
+#include "smesh_env.hpp"
 #include "smesh_graph.hpp"
 #include "smesh_mesh.hpp"
 
@@ -154,6 +156,8 @@ namespace sfem {
         std::shared_ptr<Operator<real_t>>                A;
         std::shared_ptr<ConjugateGradient<real_t>>       cg;
         std::shared_ptr<ShiftableBlockSymJacobi<real_t>> jacobi;
+        // On the device with SFEM_AL_JACOBI_F32=1: the inverse blocks in single precision, which CG's fused update reads
+        std::shared_ptr<MixedPrecisionShiftableBlockSymJacobi<real_t, float>> jacobi32;
         SharedBuffer<real_t>                             block_diag;  // 6 per node
         SharedBuffer<mask_t>                             no_mask;
         long                                             linear_its{0};
@@ -890,6 +894,18 @@ namespace sfem {
                 f->set_tangent_projection(false);
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: block diagonal failed\n");
                 d_al_pair_block_diag(al_view(lin), slots(lin), M3 ? M3->data() : nullptr, nn, fixed->data(), D, stream);
+                static const bool f32_blocks = smesh::Env::read("SFEM_AL_JACOBI_F32", 0) != 0;
+                if (f32_blocks) {
+                    if (!jacobi32) {
+                        no_mask = buffer<mask_t>(mask_count(3 * nn));
+                        jacobi32 = MixedPrecisionShiftableBlockSymJacobi<real_t, float>::create(3, block_diag, no_mask, ExecutionContext(es, stream));
+                        jacobi32->set_relaxation_parameter(1);
+                        cg->set_preconditioner_op(jacobi32);
+                    } else {
+                        jacobi32->set_diag(block_diag);
+                    }
+                    return;
+                }
                 if (!jacobi) {
                     no_mask = buffer<mask_t>(mask_count(3 * nn));
                     jacobi  = ShiftableBlockSymJacobi<real_t>::create(3, block_diag, no_mask, ExecutionContext(es, stream));
