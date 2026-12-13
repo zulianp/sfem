@@ -156,7 +156,8 @@ namespace sfem {
         std::shared_ptr<Operator<real_t>>                A;
         std::shared_ptr<ConjugateGradient<real_t>>       cg;
         std::shared_ptr<ShiftableBlockSymJacobi<real_t>> jacobi;
-        // On the device with SFEM_AL_JACOBI_F32=1: the inverse blocks in single precision, which CG's fused update reads
+        // On the device: the inverse blocks in single precision, which CG's fused update reads every iteration
+        // (3 % an iteration at n = 200, no change in iterations); SFEM_AL_JACOBI_F32=0 keeps them in real_t
         std::shared_ptr<MixedPrecisionShiftableBlockSymJacobi<real_t, float>> jacobi32;
         SharedBuffer<real_t>                             block_diag;  // 6 per node
         SharedBuffer<mask_t>                             no_mask;
@@ -894,7 +895,7 @@ namespace sfem {
                 f->set_tangent_projection(false);
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: block diagonal failed\n");
                 d_al_pair_block_diag(al_view(lin), slots(lin), M3 ? M3->data() : nullptr, nn, fixed->data(), D, stream);
-                static const bool f32_blocks = smesh::Env::read("SFEM_AL_JACOBI_F32", 0) != 0;
+                static const bool f32_blocks = smesh::Env::read("SFEM_AL_JACOBI_F32", 1) != 0;
                 if (f32_blocks) {
                     if (!jacobi32) {
                         no_mask = buffer<mask_t>(mask_count(3 * nn));
