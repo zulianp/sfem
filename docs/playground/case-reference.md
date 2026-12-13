@@ -317,9 +317,9 @@ Where each backend applies:
   `contact.nodes: skin`, no obstacle, no torque-controlled rotation. Needs
   SFEM built with `SFEM_ENABLE_SCCD` (and `SFEM_ENABLE_CHOLMOD` for `linear.type: cholmod`).
   With `execution_space: device` (one GPU) every loop of a step runs there: the pairs' linearisation,
-  energy, forces and operator, the active-set merge, CCD (sccd's device queries), the multiplier update
-  and CG; the host keeps the intersection check of each committed step and the checkpoint's copy of
-  the pairs. The linear solve is CG (`linear.storage` f64, f32 or a quantized store), the look-ahead
+  energy, forces and operator, the active-set merge, CCD (sccd's device queries), the multiplier update,
+  CG and the intersection check of each committed step; the host keeps the checkpoint's copy of the
+  pairs. The linear solve is CG (`linear.storage` f64, f32 or a quantized store), the look-ahead
   absolute only, and HEX8 needs 32-bit indices (`SFEM_IDX_TYPE` int32, sccd's quad queries).
 
 ```yaml
