@@ -34,6 +34,7 @@ namespace sfem {
         int    grid{0};
         real_t last_dt{0};
         bool   restarted{false};
+        bool   started{false};  ///< run: the observers have seen the initial state
 
         /// Every observer, whatever another returned: an observer can gather from every rank. Its
         /// outcome is decided by all ranks together, so all stop or none: a failure, else a stop
@@ -125,7 +126,8 @@ namespace sfem {
                            {"grid", (double)impl.grid},
                            {"last_dt", (double)impl.last_dt},
                            {"t0", (double)impl.options.t0},
-                           {"dt", (double)impl.options.dt}})) {
+                           {"dt", (double)impl.options.dt},
+                           {"started", impl.started || impl.restarted ? 1.0 : 0.0}})) {
             return SFEM_FAILURE;
         }
         for (auto &o : impl.observers) {
@@ -154,6 +156,9 @@ namespace sfem {
         impl.grid      = (int)grid;
         impl.last_dt   = (real_t)last_dt;
         impl.restarted = true;
+        // Written before run: the run starts afresh, its observers' initial state reported
+        const auto started = numbers.find("started");
+        if (started != numbers.end() && started->second == 0) impl.restarted = false;
         for (auto &o : impl.observers) {
             if (o->read_state(c) != SFEM_SUCCESS) return SFEM_FAILURE;
         }
@@ -208,6 +213,7 @@ namespace sfem {
             return SFEM_FAILURE;
         }
         blas->copy(ndofs, x, x_n->data());
+        impl.started = true;
         if (impl.notify([&](StepObserver &o) { return o.initial(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
         while (t < t_end - tol) {

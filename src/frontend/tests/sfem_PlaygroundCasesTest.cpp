@@ -955,6 +955,61 @@ int test_checkpoint_stops_and_restarts() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Playground::write_checkpoint before run: from a fresh case, a restart starts the run with its
+// output (mesh, the initial export, the files' headers); from a restarted case, it keeps the output
+// its checkpoint kept. Chained so, the run ends with the straight run's solution and files.
+int test_checkpoint_before_run() {
+    OneThread one;
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_before_run_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    const std::vector<std::string> common = {
+            "regime=dynamic",
+            "dynamics={scheme: bdf2, density: 1}",
+            "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], angle: 0.4, "
+            "profile: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}}]",
+            "output.quantities=true"};
+    auto with = [&](const std::string &out, const char *t_end, std::vector<std::string> more) {
+        more.insert(more.begin(), common.begin(), common.end());
+        more.push_back(std::string("time={dt: 0.25, t_end: ") + t_end + "}");
+        more.push_back("output.history_csv=" + dir + "/" + out + "/history.csv");
+        more.push_back("output.path=" + dir + "/" + out + "/fields");
+        return more;
+    };
+    const auto state = [&](const char *name) { return dir + "/" + name; };
+
+    auto straight = assemble(PRONY_TORSION, with("straight", "3", {}));
+    SFEM_TEST_ASSERT(straight != nullptr && straight->run() == SFEM_SUCCESS);
+
+    auto fresh = assemble(PRONY_TORSION, with("chain", "3", {}));
+    SFEM_TEST_ASSERT(fresh != nullptr && fresh->write_checkpoint(smesh::Path(state("s0"))) == SFEM_SUCCESS);
+    fresh.reset();
+    auto first = assemble(PRONY_TORSION, with("chain", "1.5", {"restart=" + state("s0")}));
+    SFEM_TEST_ASSERT(first != nullptr && first->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(first->write_checkpoint(smesh::Path(state("s1"))) == SFEM_SUCCESS);
+    first.reset();
+    auto restored = assemble(PRONY_TORSION, with("chain", "3", {"restart=" + state("s1")}));
+    SFEM_TEST_ASSERT(restored != nullptr && restored->write_checkpoint(smesh::Path(state("s2"))) == SFEM_SUCCESS);
+    restored.reset();
+    auto last = assemble(PRONY_TORSION, with("chain", "3", {"restart=" + state("s2")}));
+    SFEM_TEST_ASSERT(last != nullptr && last->run() == SFEM_SUCCESS && last->stepper().step() == 12);
+
+    const ptrdiff_t n = straight->function()->space()->n_dofs();
+    SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), last->solution()->data(), n * sizeof(real_t)) == 0);
+    straight.reset();
+    last.reset();
+    for (const char *file : {"/history.csv", "/fields/out/time.txt", "/fields/quantities.yaml",
+                             "/fields/out/disp.0.000000000.float64", "/fields/out/disp.0.000000012.float64"}) {
+        const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/chain" + file);
+        printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
+        SFEM_TEST_ASSERT(!a.empty() && a == b);
+    }
+    SFEM_TEST_ASSERT(std::filesystem::exists(dir + "/chain/fields/mesh"));
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A twist of 0.24 rad in one step moves the corners of the end face by about 2.7 of these
 // elements. Set on the face alone, the increment inverts the layer behind it and the step fails;
 // carried by Newton's first iteration, the interior follows and it converges. The case also has
@@ -1054,6 +1109,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_prony_starts_relaxed);
     SFEM_RUN_TEST(test_restart_matches_straight_run);
     SFEM_RUN_TEST(test_checkpoint_stops_and_restarts);
+    SFEM_RUN_TEST(test_checkpoint_before_run);
     SFEM_RUN_TEST(test_prony_probe);
     SFEM_RUN_TEST(test_history_snapshots);
     SFEM_RUN_TEST(test_boundary_increment_is_carried);

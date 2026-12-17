@@ -179,6 +179,7 @@ namespace sfem {
         /// t, x, v, the pairs and their multipliers, the time scheme's state. read_checkpoint also reads a
         /// version 2 ckpt.bin file (al_twist_io.py), without the scheme's state, and then restarts the scheme
         /// from (x, v) (TimeScheme::set_carried_state: a multistep method restarts as on its first step).
+        /// A version 3 ckpt.bin (al_twist before sfem_Checkpoint) also restores BDF2Scheme's state.
         int write_checkpoint(const char* const                 path,
                              const int                         step,
                              const real_t                      t,
