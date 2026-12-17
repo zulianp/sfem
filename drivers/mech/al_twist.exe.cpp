@@ -335,7 +335,7 @@ int main(int argc, char* argv[]) {
     };
 
     const auto balance = [&](const real_t* const x0, const real_t* const v0, const real_t* const x1, const real_t* const v1,
-                             const real_t h, Balance& b) {
+                             Balance& b) {
         real_t* const g  = gb->data();
         real_t* const g1 = ge->data();
         real_t* const a1 = ab->data();
@@ -456,7 +456,7 @@ int main(int argc, char* argv[]) {
             info            = solver->step(x->data(), hh, t + done, xs->data(), vs->data());
             if (info.converged) {
                 if (AL_ENERGY) {
-                    balance(x->data(), v->data(), xs->data(), vs->data(), hh, bal);
+                    balance(x->data(), v->data(), xs->data(), vs->data(), bal);
                     bal.W_contact += info.work_contact;
                     bal.W_comp += info.work_complementarity;
                     bal.W_offset += info.work_offset;

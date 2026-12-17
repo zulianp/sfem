@@ -1701,7 +1701,6 @@ namespace sfem {
             impl.tol = params.tol > 0 ? params.tol : real_t(1e-6) * std::max(real_t(1), std::sqrt(s));
         }
 
-        const ptrdiff_t ne = body->n_elements();
         impl.g             = create_host_buffer<real_t>(3 * n);
         impl.p             = create_host_buffer<real_t>(3 * n);
         impl.rhs           = create_host_buffer<real_t>(3 * n);
