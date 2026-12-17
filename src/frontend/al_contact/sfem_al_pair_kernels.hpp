@@ -430,8 +430,8 @@ namespace sfem {
     }
 
     /// The smallest det F of the HEX8 elements at the displacement x: the ratio of the Jacobians of the
-    /// trilinear map at x and at the reference X, at the 8 corners and the centre (al_hex8_det_jacobian);
-    /// n_inverted: the elements with a non-positive one
+    /// trilinear map at x and at the reference X, at the 8 corners and the centre (al_hex8_det_jacobian) and at
+    /// the material's Gauss points (al_hex8_det_jacobian_gauss); n_inverted: the elements with a non-positive one
     inline real_t al_min_det_jacobian_hex8(const ptrdiff_t                   n_elements,
                                            const idx_t* const* const         elements,
                                            const real_t* const SFEM_RESTRICT X,
@@ -452,6 +452,14 @@ namespace sfem {
             bool bad = false;
             for (int at = 0; at < 9; ++at) {
                 const real_t J = al_hex8_det_jacobian(cur, at) / al_hex8_det_jacobian(ref, at);
+                m              = std::min(m, J);
+                bad            = bad || !(J > 0);
+            }
+            real_t gc[8], gr[8];
+            al_hex8_det_jacobian_gauss(cur, gc);
+            al_hex8_det_jacobian_gauss(ref, gr);
+            for (int q = 0; q < 8; ++q) {
+                const real_t J = gc[q] / gr[q];
                 m              = std::min(m, J);
                 bad            = bad || !(J > 0);
             }

@@ -342,6 +342,34 @@ int test_hex8_min_det_jacobian() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A unit cube with corner 4 lifted to z = 8 and corner 2 pulled to y = 8: det J >= 1 at the corners and 4.5 at the
+// centre, but -2.236 at the Gauss points q = 6, 7 where the material is evaluated. The element check finds it inverted.
+int test_hex8_inverted_at_gauss_points() {
+    std::vector<real_t> X = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
+    auto                el = sfem::create_host_buffer<idx_t>(8, 1);
+    for (int k = 0; k < 8; ++k) el->data()[k][0] = k;
+    std::vector<real_t> u(X.size(), 0);
+    u[3 * 4 + 2] = 7;
+    u[3 * 2 + 1] = 7;
+
+    real_t x[8][3];
+    for (int k = 0; k < 8; ++k)
+        for (int d = 0; d < 3; ++d) x[k][d] = X[3 * k + d] + u[3 * k + d];
+    for (int at = 0; at < 9; ++at) SFEM_TEST_ASSERT(al_hex8_det_jacobian(x, at) >= real_t(1) - 1e-12);
+
+    // Against det J of the trilinear map at (g[qx], g[qy], g[qz]), g = 1/2 -+ 1/(2 sqrt 3), computed independently
+    const real_t expected[8] = {11.23575314054563, 11.235753140545635, 10 / real_t(3), 17 / real_t(3),
+                                17 / real_t(3),    10 / real_t(3),      -2.2357531405456337, -2.2357531405456337};
+    real_t       gq[8];
+    al_hex8_det_jacobian_gauss(x, gq);
+    for (int q = 0; q < 8; ++q) SFEM_TEST_ASSERT(std::abs(gq[q] - expected[q]) < 1e-12);
+
+    ptrdiff_t    inv = -1;
+    const real_t m   = al_min_det_jacobian_hex8(1, el->data(), X.data(), u.data(), &inv);
+    SFEM_TEST_ASSERT(std::abs(m - expected[6]) < 1e-12 && inv == 1);
+    return SFEM_TEST_SUCCESS;
+}
+
 namespace {
 
     // A thin TET4 sheet, its edges y = -1/2 and y = +1/2 turned about y in opposite senses: it folds
@@ -567,6 +595,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_quad_closest_point_matches_sampling);
     SFEM_RUN_TEST(test_segment_crosses_quad);
     SFEM_RUN_TEST(test_hex8_min_det_jacobian);
+    SFEM_RUN_TEST(test_hex8_inverted_at_gauss_points);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_lookahead_variants_fold_without_crossing);

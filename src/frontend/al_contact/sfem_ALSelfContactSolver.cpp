@@ -1195,18 +1195,20 @@ namespace sfem {
                 for (int d = 0; d < 3; ++d) XX[3 * i + d] = pts[d][i];
         }
         if (impl.element_type == smesh::HEX8) {
-            // Positively oriented: the trilinear map's Jacobian at the corners and the centre
+            // Positively oriented: the trilinear map's Jacobian at the corners and the centre, and at the Gauss points
             const idx_t* const* const ev = impl.elements->data();
             const real_t* const       XX = impl.X->data();
             for (ptrdiff_t e = 0; e < ne; ++e) {
-                real_t xe[8][3];
+                real_t xe[8][3], gq[8];
                 for (int k = 0; k < 8; ++k)
                     for (int d = 0; d < 3; ++d) xe[k][d] = XX[3 * ev[k][e] + d];
-                for (int at = 0; at < 9; ++at) {
-                    if (!(al_hex8_det_jacobian(xe, at) > 0)) {
-                        fprintf(stderr, "ALSelfContactSolver: element %ld is not positively oriented\n", (long)e);
-                        return nullptr;
-                    }
+                al_hex8_det_jacobian_gauss(xe, gq);
+                bool ok = true;
+                for (int at = 0; at < 9; ++at) ok = ok && al_hex8_det_jacobian(xe, at) > 0;
+                for (int q = 0; q < 8; ++q) ok = ok && gq[q] > 0;
+                if (!ok) {
+                    fprintf(stderr, "ALSelfContactSolver: element %ld is not positively oriented\n", (long)e);
+                    return nullptr;
                 }
             }
         } else {

@@ -6,6 +6,7 @@
 // normal, the exact segment-triangle and segment-quad crossing tests and the HEX8 Jacobian. The body's
 // material is the generated operator GeneratedNeoHookeanKelvinVoigt (sfem_ALBody.hpp).
 
+#include "line_p1_q2.hpp"
 #include "sfem_base.hpp"
 
 #include <algorithm>
@@ -408,6 +409,42 @@ namespace sfem {
             }
         }
         return al_det3(J);
+    }
+
+    /// det of the Jacobian of the trilinear HEX8 map through the corners x (as al_hex8_det_jacobian) at the HEX8
+    /// materials' 2 x 2 x 2 Gauss points (ref_line_p1_q2, shape a at point p: N[2 p + a]): det[qx + 2 qy + 4 qz]
+    static SFEM_INLINE void al_hex8_det_jacobian_gauss(const real_t (*const SFEM_RESTRICT x)[3], real_t* const SFEM_RESTRICT det) {
+        const int           idx[2][2][2] = {{{0, 4}, {3, 7}}, {{1, 5}, {2, 6}}};
+        const real_t* const N            = codegen::ref_line_p1_q2<real_t>::shape_1d();
+        // dx/dxi_a is constant along xi_a: g[a][s][t] at the points s, t of the other two axes (in order)
+        real_t g[3][2][2][3];
+        for (int d = 0; d < 3; ++d) {
+            real_t e[3][2][2];
+            for (int u = 0; u < 2; ++u)
+                for (int v = 0; v < 2; ++v) {
+                    e[0][u][v] = x[idx[1][u][v]][d] - x[idx[0][u][v]][d];
+                    e[1][u][v] = x[idx[u][1][v]][d] - x[idx[u][0][v]][d];
+                    e[2][u][v] = x[idx[u][v][1]][d] - x[idx[u][v][0]][d];
+                }
+            for (int a = 0; a < 3; ++a)
+                for (int s = 0; s < 2; ++s)
+                    for (int t = 0; t < 2; ++t) {
+                        real_t acc = 0;
+                        for (int u = 0; u < 2; ++u)
+                            for (int v = 0; v < 2; ++v) acc += N[2 * s + u] * N[2 * t + v] * e[a][u][v];
+                        g[a][s][t][d] = acc;
+                    }
+        }
+        for (int q = 0; q < 8; ++q) {
+            const int px = q % 2, py = (q / 2) % 2, pz = q / 4;
+            real_t    J[9];
+            for (int d = 0; d < 3; ++d) {
+                J[d * 3 + 0] = g[0][py][pz][d];
+                J[d * 3 + 1] = g[1][px][pz][d];
+                J[d * 3 + 2] = g[2][px][py][d];
+            }
+            det[q] = al_det3(J);
+        }
     }
 
 }  // namespace sfem

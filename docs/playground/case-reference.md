@@ -275,7 +275,7 @@ and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
 outer loop of multiplier updates around a Newton solve of the subproblem, every iterate kept
 penetration free by CCD). On a quad skin a vertex pair's closest point on the bilinear face is
 frozen at each linearisation, as the triangle's is, and `check_intersections` tests edges against
-the bilinear faces and checks HEX8 elements for inversion at their corners and centre:
+the bilinear faces and checks HEX8 elements for inversion at their corners, centre and Gauss points:
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
