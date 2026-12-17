@@ -23,6 +23,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <vector>
 
 #ifdef _OPENMP
@@ -566,6 +567,59 @@ int test_packed_decodes_as_the_grid() {
         on_blocks.decode_history(i, p.data(), S_n.data(), S_prev.data());
         SFEM_TEST_ASSERT(std::memcmp(g.data(), p.data(), N_ENTRIES * sizeof(real_t)) == 0);
     }
+    return SFEM_TEST_SUCCESS;
+}
+
+// x y rounded, never fused into a sum after it.
+static real_t rounded_product(const real_t x, const real_t y) {
+    volatile real_t p = x * y;
+    return p;
+}
+
+// The plan and the pack of a host write compute each new value to the same bit
+// (prony::packed_new_value), also within an ulp of a tie between two codes, where rounding alpha
+// H first or fusing it into the sum gives different codes.  H <- alpha H + (S_new - S_n), S_n =
+// 0: alpha H rounded plus S_new is the tie (k + 1/2) step exactly, in block 0 and block 1, and
+// alpha H rounds by more than a quarter of its ulp there; every other value is k - 3, so a pack
+// one code above its plan is outside the block's planned range (pack_packed stops).
+int test_packed_plan_and_pack_agree_on_a_tie() {
+    const ptrdiff_t     n = 2 * sfem::prony::PACKED_BLOCK;
+    const real_t        alpha = real_t(0.9), tol = real_t(1e-4);
+    std::vector<real_t> old(n, real_t(0));
+    for (int side = 0; side < 2; side++) {
+        for (int j = 2458; j < 4014; j++) {  // H in [0.6, 0.98), on a grid of 2^-12
+            const real_t h = real_t(j) / 4096, a = rounded_product(alpha, h), err = std::fma(alpha, h, -a);
+            if ((side == 0 ? err : -err) > std::ldexp(real_t(1), std::ilogb(a) - std::numeric_limits<real_t>::digits - 1)) {
+                old[side * sfem::prony::PACKED_BLOCK] = h;
+                break;
+            }
+        }
+    }
+    SFEM_TEST_ASSERT(old[0] != 0 && old[sfem::prony::PACKED_BLOCK] != 0);
+    sfem::QuadratureState state(1, 1, 1, n, sfem::HistoryStorage::QUANT_BLOCK, sfem::EXECUTION_SPACE_HOST, 0, tol);
+    state.encode(0, old.data());
+    const real_t step = sfem::prony::grid_step(static_cast<real_t>(state.scales()[1]), tol);
+
+    std::vector<real_t> d(n), expected(n);
+    for (int side = 0; side < 2; side++) {
+        const ptrdiff_t p = side * sfem::prony::PACKED_BLOCK;
+        const real_t    a = rounded_product(alpha, old[p]);
+        int64_t         k = (int64_t)std::ceil(a / (2 * step));
+        if ((k & 1) != side) k++;
+        const real_t tie = (real_t(k) + real_t(0.5)) * step;  // in [a/2, a): tie - a is exact
+        d[p]             = tie - a;
+        SFEM_TEST_ASSERT(tie < std::ldexp(real_t(1), std::ilogb(a)) && a + d[p] == tie);
+        SFEM_TEST_ASSERT(std::nearbyint(std::fma(alpha, old[p], d[p]) / step) != std::nearbyint(tie / step));
+        for (ptrdiff_t e = p + 1; e < std::min(n, p + sfem::prony::PACKED_BLOCK); e++) d[e] = real_t(k - 3) * step;
+    }
+    const sfem::prony::PackedTensor H = state.packed(0);
+    auto z = [&](const ptrdiff_t r, const ptrdiff_t e) { return sfem::prony::packed_new_value(H.code(r, e), H.step, alpha, 1, 0, 0, d[e], 0); };
+    for (ptrdiff_t e = 0; e < n; e++) expected[e] = std::nearbyint(z(0, e) / step) * step;
+    state.write_packed(0, z);
+    SFEM_TEST_ASSERT(real_t(state.scales()[0]) == step);
+    std::vector<real_t> back(n);
+    state.decode(0, back.data());
+    for (ptrdiff_t e = 0; e < n; e++) SFEM_TEST_ASSERT(back[e] == expected[e]);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1177,6 +1231,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_quant_grid_tracks_full_storage);
     SFEM_RUN_TEST(test_packed_bytes_follow_the_spread_of_the_codes);
     SFEM_RUN_TEST(test_packed_decodes_as_the_grid);
+    SFEM_RUN_TEST(test_packed_plan_and_pack_agree_on_a_tie);
     SFEM_RUN_TEST(test_packed_bytes_follow_the_variation);
     SFEM_RUN_TEST(test_packed_restart_continues_the_run);
     SFEM_RUN_TEST(test_requested_step_and_rounding_variance);

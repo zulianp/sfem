@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -274,6 +275,111 @@ int test_device_matches_host_packed() {
     return SFEM_TEST_SUCCESS;
 }
 
+// x y rounded, never fused into a sum after it.
+static real_t rounded_product(const real_t x, const real_t y) {
+    volatile real_t p = x * y;
+    return p;
+}
+
+// The old values of a tie test: 0 but at elements 0 and PACKED_BLOCK, where alpha H rounds by
+// more than a quarter of its ulp below (0) and above (PACKED_BLOCK) the exact product.
+static std::vector<real_t> tie_history(const ptrdiff_t n, const real_t alpha) {
+    std::vector<real_t> old(n, real_t(0));
+    for (int side = 0; side < 2; side++) {
+        for (int j = 2458; j < 4014; j++) {  // H in [0.6, 0.98), on a grid of 2^-12
+            const real_t h = real_t(j) / 4096, a = rounded_product(alpha, h), err = std::fma(alpha, h, -a);
+            if ((side == 0 ? err : -err) > std::ldexp(real_t(1), std::ilogb(a) - std::numeric_limits<real_t>::digits - 1)) {
+                old[side * prony::PACKED_BLOCK] = h;
+                break;
+            }
+        }
+    }
+    return old;
+}
+
+// The S_new of H <- alpha H + (S_new - S_n), S_n = 0, on `step`, and its codes: alpha H rounded
+// plus S_new is the tie (k + 1/2) step exactly, k even in block 0 and odd in block 1, and alpha H
+// fused into the sum is the code on the tie's other side; the other values are k - 3.
+static bool tie_increments(const std::vector<real_t> &old, const real_t alpha, const real_t step, std::vector<real_t> &d, std::vector<int64_t> &code) {
+    const ptrdiff_t n = (ptrdiff_t)old.size();
+    d.assign(n, real_t(0));
+    code.assign(n, 0);
+    for (int side = 0; side < 2; side++) {
+        const ptrdiff_t p = side * prony::PACKED_BLOCK;
+        const real_t    a = rounded_product(alpha, old[p]);
+        int64_t         k = (int64_t)std::ceil(a / (2 * step));
+        if ((k & 1) != side) k++;
+        const real_t tie = (real_t(k) + real_t(0.5)) * step;  // in [a/2, a): tie - a is exact
+        d[p]             = tie - a;
+        code[p]          = (int64_t)std::nearbyint(std::fma(alpha, old[p], d[p]) / step);
+        if (tie >= std::ldexp(real_t(1), std::ilogb(a)) || a + d[p] != tie || code[p] == (int64_t)std::nearbyint(tie / step)) return false;
+        for (ptrdiff_t e = p + 1; e < std::min(n, p + prony::PACKED_BLOCK); e++) {
+            d[e]    = real_t(k - 3) * step;
+            code[e] = k - 3;
+        }
+    }
+    return true;
+}
+
+// The plan and the pack of a device write compute each new value to the same bit
+// (prony::packed_new_value), also within an ulp of a tie between two codes, where rounding alpha
+// H first or fusing it into the sum gives different codes.  A pack one code above its plan is
+// outside the block's planned range, below it a wrong code: either way a code differs here.
+int test_device_plan_and_pack_agree_on_a_tie() {
+    const ptrdiff_t n = 2 * prony::PACKED_BLOCK;
+    const real_t    alpha = real_t(0.9), tol = real_t(1e-4);
+    const auto      old   = tie_history(n, alpha);
+    SFEM_TEST_ASSERT(old[0] != 0 && old[prony::PACKED_BLOCK] != 0);
+    QuadratureState state(1, 1, 1, n, HistoryStorage::QUANT_BLOCK, EXECUTION_SPACE_DEVICE, 0, tol);
+    auto            zero = create_host_buffer<real_t>(n), first = create_host_buffer<real_t>(n);
+    std::fill(zero->data(), zero->data() + n, real_t(0));
+    std::copy(old.begin(), old.end(), first->data());
+    const auto S_n = smesh::to_device(zero), S_first = smesh::to_device(first);
+    state.write_packed_device(0, 0, 1, 0, sizeof(real_t), S_n->data(), S_first->data(), nullptr, HistoryRounding::NEAREST, 0, 0, nullptr);
+    SFEM_TEST_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+    SFEM_TEST_ASSERT(std::fmod(old[0], real_t(state.scales()[0])) == 0 && std::fmod(old[prony::PACKED_BLOCK], real_t(state.scales()[0])) == 0);
+
+    const real_t         step = prony::grid_step(static_cast<real_t>(state.scales()[1]), tol);
+    std::vector<real_t>  d;
+    std::vector<int64_t> code;
+    SFEM_TEST_ASSERT(tie_increments(old, alpha, step, d, code));
+    auto second = create_host_buffer<real_t>(n);
+    std::copy(d.begin(), d.end(), second->data());
+    const auto S_second = smesh::to_device(second);
+    state.write_packed_device(0, alpha, 1, 0, sizeof(real_t), S_n->data(), S_second->data(), nullptr, HistoryRounding::NEAREST, 0, 0, nullptr);
+    SFEM_TEST_ASSERT(cudaDeviceSynchronize() == cudaSuccess);
+    SFEM_TEST_ASSERT(real_t(state.scales()[0]) == step);
+
+    const prony::PackedTensor dev = state.packed(0);
+    const ptrdiff_t           nb  = dev.n_blocks();
+    std::vector<int32_t>      base(nb);
+    std::vector<uint8_t>      width(nb);
+    std::vector<uint32_t>     offset(nb);
+    SFEM_TEST_ASSERT(cudaMemcpy(base.data(), dev.base, nb * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess);
+    SFEM_TEST_ASSERT(cudaMemcpy(width.data(), dev.width, nb, cudaMemcpyDeviceToHost) == cudaSuccess);
+    SFEM_TEST_ASSERT(cudaMemcpy(offset.data(), dev.offset, nb * sizeof(uint32_t), cudaMemcpyDeviceToHost) == cudaSuccess);
+    const std::size_t bytes = std::size_t(offset[nb - 1]) * 8 + prony::packed_block_bytes(n - (nb - 1) * prony::PACKED_BLOCK, width[nb - 1]) +
+                              smesh::compression::kSlack;
+    std::vector<uint8_t> codes(bytes);
+    SFEM_TEST_ASSERT(cudaMemcpy(codes.data(), dev.codes, bytes, cudaMemcpyDeviceToHost) == cudaSuccess);
+    prony::PackedTensor h = dev;
+    h.codes               = codes.data();
+    h.base                = base.data();
+    h.width               = width.data();
+    h.offset              = offset.data();
+    int wrong             = 0;
+    for (ptrdiff_t e = 0; e < n; e++) wrong += h.code(0, e) != code[e];
+    printf("  ties: codes %lld and %lld (fused), %d of %td codes wrong, block widths %d %d\n",
+           (long long)h.code(0, 0),
+           (long long)h.code(0, prony::PACKED_BLOCK),
+           wrong,
+           n,
+           (int)width[0],
+           (int)width[1]);
+    SFEM_TEST_ASSERT(wrong == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Any generated energy material on HEX8 goes through the same HEX8 -> PROTEUS_HEX8 forwarding
 // as this one, so the existing modified Mooney-Rivlin is checked on the device too: its gradient
 // against the host's.  If this fails as well, a failure above is the forwarding's, not Prony's.
@@ -457,6 +563,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_device_matches_host_remainder_form);
     SFEM_RUN_TEST(test_device_matches_host_stochastic_rounding);
     SFEM_RUN_TEST(test_device_matches_host_packed);
+    SFEM_RUN_TEST(test_device_plan_and_pack_agree_on_a_tie);
     SFEM_RUN_TEST(test_device_squared_norms_match_the_decoded_history);
     SFEM_RUN_TEST(test_device_error_budget_matches_host);
     SFEM_UNIT_TEST_FINALIZE();
