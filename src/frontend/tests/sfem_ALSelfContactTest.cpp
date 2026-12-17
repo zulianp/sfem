@@ -15,6 +15,8 @@
 #endif
 
 #include "sfem_API.hpp"
+#include "sfem_ALSelfContactSolver.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
 #include "sfem_al_pair_kernels.hpp"
@@ -417,6 +419,59 @@ int test_quantized_cg_preconditions_as_double() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A pair whose weight decayed below 0.01 leaves the active set, unless the CCD finds it colliding
+// again: then it stays, with weight 1. From a checkpoint taken in contact, every pair's weight set
+// to 0.005, one outer iteration (CCD look-ahead 2) keeps inactive pairs (lambda 0) besides the
+// active ones.
+int test_pair_colliding_again_stays_in_the_active_set() {
+    OneThread  one;
+    const auto dir  = temp_dir("sfem_al_self_again_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    auto pg = assemble_twist(mesh, {"time.t_end=0.6"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(pg->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
+    auto ckpt = Checkpoint::open(Communicator::self(), smesh::Path(dir + "/state"));
+    SFEM_TEST_ASSERT(ckpt != nullptr);
+
+    ALSelfContactOptions o;
+    o.delta               = 4e-3;
+    o.tol                 = 1e-3;
+    o.linear              = ALSelfContactOptions::Linear::CHOLMOD;
+    o.max_outer           = 1;
+    o.lookahead           = 2;
+    o.check_intersections = false;
+    auto s                = ALSelfContactSolver::create(pg->function(), o);
+    SFEM_TEST_ASSERT(s != nullptr);
+    SFEM_TEST_ASSERT(s->read_state(*ckpt) == SFEM_SUCCESS);
+    const auto old = s->pairs()->clone();
+    SFEM_TEST_ASSERT(old->size > 0);
+    std::fill(s->pairs()->gamma->data(), s->pairs()->gamma->data() + old->size, real_t(0.005));
+
+    const ptrdiff_t     n = pg->function()->space()->n_dofs();
+    std::vector<real_t> u(pg->solution()->data(), pg->solution()->data() + n);
+    s->solve(StepContext{0.62, 0.02, pg->scheme()}, u.data());
+    SFEM_TEST_ASSERT(s->commit(u.data()) == SFEM_SUCCESS);
+
+    const auto now      = s->pairs();
+    int        kept = 0, inactive = 0;
+    for (ptrdiff_t i = 0; i < now->size; ++i) {
+        bool was = false;
+        for (ptrdiff_t k = 0; k < old->size && !was; ++k)
+            was = old->kind->data()[k] == now->kind->data()[i] && old->first->data()[k] == now->first->data()[i] &&
+                  old->second->data()[k] == now->second->data()[i];
+        if (!was) continue;
+        kept++;
+        inactive += now->lambda->data()[i] == 0;
+        SFEM_TEST_ASSERT(now->gamma->data()[i] == 1);
+    }
+    printf("  %ld pairs, %d kept, %d of them inactive\n", (long)old->size, kept, inactive);
+    SFEM_TEST_ASSERT(inactive > 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // What al_self refuses: Newmark, a consistent mass, and an obstacle.
 int test_refuses_what_it_does_not_support() {
     const auto dir  = temp_dir("sfem_al_self_refuse_");
@@ -438,6 +493,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_inverting_start_retries_from_the_last_state);
+    SFEM_RUN_TEST(test_pair_colliding_again_stays_in_the_active_set);
     SFEM_RUN_TEST(test_quantized_cg_preconditions_as_double);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
     SFEM_UNIT_TEST_FINALIZE();
