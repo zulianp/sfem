@@ -512,7 +512,8 @@ namespace sfem {
             }
         }
 
-        bool contains(const int kind, const idx_t first, const idx_t second) const {
+        /// Index of the pair in the active set, -1 if absent
+        ptrdiff_t find(const int kind, const idx_t first, const idx_t second) const {
             const int* const   k  = pairs->kind->data();
             const idx_t* const f  = pairs->first->data();
             const idx_t* const s  = pairs->second->data();
@@ -526,7 +527,7 @@ namespace sfem {
                 }
             }
 
-            return lo < pairs->size && k[lo] == kind && f[lo] == first && s[lo] == second;
+            return lo < pairs->size && k[lo] == kind && f[lo] == first && s[lo] == second ? lo : -1;
         }
 
         std::shared_ptr<ALLinearisation> linearise(const real_t* const x, const real_t* const xn) const {
@@ -699,8 +700,13 @@ namespace sfem {
             const ptrdiff_t cap   = std::max<ptrdiff_t>(n, 1);
             auto            fresh = create_host_buffer<int>(cap);
             for (ptrdiff_t c = 0; c < n; ++c) {
-                fresh->data()[c] = !contains(kind->data()[c], first->data()[c], second->data()[c]);
-                if (!fresh->data()[c]) continue;
+                const ptrdiff_t at = find(kind->data()[c], first->data()[c], second->data()[c]);
+                fresh->data()[c]   = at < 0;
+                if (!fresh->data()[c]) {
+                    // Colliding again: full weight, so that the merge keeps it (lambda kept)
+                    pairs->gamma->data()[at] = 1;
+                    continue;
+                }
 
                 idx_t v[4];
                 pair_vertices(kind->data()[c], first->data()[c], second->data()[c], v);
