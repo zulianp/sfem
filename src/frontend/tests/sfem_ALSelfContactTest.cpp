@@ -324,6 +324,31 @@ int test_restart_in_contact_matches_straight_run() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The quantized tangent's CG preconditioned as the double one's, the inertia in its block Jacobi:
+// on a soft sheet, where the inertia dominates the diagonal, the f32 store takes the iterations the
+// f64 system does.
+int test_quantized_cg_preconditions_as_double() {
+    const auto dir  = temp_dir("sfem_al_self_qbsr_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::string soft = "material={type: GeneratedNeoHookeanKelvinVoigt, mu: 0.0384615, lmbda: 0.0576923, eta_s: 1e-6, eta_b: 1.6e-6}";
+    double            linear[2];
+    const char *const storage[2] = {"f64", "qbsr32"};
+    for (int k = 0; k < 2; ++k) {
+        const std::string csv = dir + "/history_" + storage[k] + ".csv";
+        auto pg = assemble_twist(mesh, {soft, std::string("contact.al_self.linear={type: cg, storage: ") + storage[k] + "}", "time.t_end=0.2",
+                                        "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        linear[k] = 0;
+        for (auto &row : sfem::test::read_history(csv)) linear[k] += row["linear"];
+    }
+    printf("  CG iterations: f64 %g, qbsr32 %g\n", linear[0], linear[1]);
+    SFEM_TEST_ASSERT(linear[0] > 0 && linear[1] <= 1.2 * linear[0]);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // What al_self refuses: Newmark, a consistent mass, and an obstacle.
 int test_refuses_what_it_does_not_support() {
     const auto dir  = temp_dir("sfem_al_self_refuse_");
@@ -344,6 +369,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_multiplier_update_projects);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
+    SFEM_RUN_TEST(test_quantized_cg_preconditions_as_double);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

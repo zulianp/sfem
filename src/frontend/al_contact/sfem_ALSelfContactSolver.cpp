@@ -550,6 +550,14 @@ namespace sfem {
                     return SFEM_SUCCESS;
                 });
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: quantized BSR update failed\n");
+                if (material_diagonal) {  // the inertia, left out of the store's blocks
+#pragma omp parallel for
+                    for (ptrdiff_t a = 0; a < nn; ++a) {
+                        material_diagonal[6 * a] += qd[3 * a];
+                        material_diagonal[6 * a + 3] += qd[3 * a + 1];
+                        material_diagonal[6 * a + 5] += qd[3 * a + 2];
+                    }
+                }
             } else if (f32) {
                 assemble_into(values32->data(), y, projected, lin, material_diagonal, true);
             } else {
