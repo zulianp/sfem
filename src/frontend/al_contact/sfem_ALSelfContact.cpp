@@ -2275,7 +2275,7 @@ namespace sfem {
 
         FILE* legacy = smesh::Path(path).is_dir() ? nullptr : fopen(path, "rb");
         int   version = 0;
-        if (legacy && (fread(&version, sizeof(int), 1, legacy) != 1 || version != 2)) {
+        if (legacy && (fread(&version, sizeof(int), 1, legacy) != 1 || (version != 2 && version != 3))) {
             fclose(legacy);
             legacy = nullptr;
         }
@@ -2292,8 +2292,58 @@ namespace sfem {
                 for (int d = 0; d < 3; ++d) ok = ok && get(P->lambda_t->data()[d], K * sizeof(real_t));
                 ok = ok && get(P->gamma->data(), K * sizeof(real_t));
             }
+            // Version 3 (al_twist before sfem_Checkpoint): then int scheme and, if 1, BDF2Scheme's state as its
+            // stream writer put it: named numbers (uint64 count; uint64 length, name, double each), then u_n,
+            // u_nm1, v_n, v_nm1 (uint64 bytes, the bytes each)
+            static const char* const bdf2_names[4] = {"bdf2.u_n", "bdf2.u_nm1", "bdf2.v_n", "bdf2.v_nm1"};
+            int                      scheme        = 0;
+            std::map<std::string, double> bdf2_numbers;
+            SharedBuffer<real_t>          bdf2[4];
+            ok = ok && (version == 2 || get(&scheme, sizeof(int)));
+            if (ok && scheme) {
+                uint64_t count = 0;
+                ok             = get(&count, sizeof(count)) && count <= 64;
+                for (uint64_t i = 0; ok && i < count; ++i) {
+                    uint64_t length = 0;
+                    double   value  = 0;
+                    ok              = get(&length, sizeof(length)) && length <= 4096;
+                    std::string name(ok ? length : 0, '\0');
+                    ok = ok && get(name.data(), length) && get(&value, sizeof(value));
+                    if (ok) bdf2_numbers[name] = value;
+                }
+                ok = ok && bdf2_numbers.count("real_bytes") && bdf2_numbers["real_bytes"] == (double)sizeof(real_t);
+                for (int i = 0; ok && i < 4; ++i) {
+                    uint64_t bytes = 0;
+                    bdf2[i]        = create_host_buffer<real_t>(n);
+                    ok             = get(&bytes, sizeof(bytes)) && bytes == n * sizeof(real_t) && get(bdf2[i]->data(), bytes);
+                }
+            }
             fclose(legacy);
-            if (!ok) SFEM_ERROR("ALSelfContact: %s is not a version 2 checkpoint of this mesh\n", path);
+            if (!ok) SFEM_ERROR("ALSelfContact: %s is not a version 2 or 3 checkpoint of this mesh\n", path);
+            if (scheme) {
+                // Into a checkpoint of its own beside the file, which the scheme reads as any other
+                CheckpointOptions o;
+                o.path  = smesh::Path(std::string(path) + ".bdf2");
+                o.keep  = 1;
+                o.async = false;
+                auto w  = Checkpoint::create(Communicator::self(), o, *step, *t);
+                int  err = !w;
+                if (w) {
+                    double dt_n = 0, started = 0;
+                    err = checkpoint_number(bdf2_numbers, "dt_n", &dt_n) || checkpoint_number(bdf2_numbers, "started", &started);
+                    err = err || w->put_numbers("bdf2", {{"dt_n", dt_n}, {"started", started}});
+                    for (int i = 0; i < 4; ++i) err = err || w->put(bdf2_names[i], bdf2[i]);
+                    err = err || w->write() || w->finish();
+                }
+                auto r = err ? nullptr : Checkpoint::open(Communicator::self(), o.path);
+                if (!r || impl.scheme->read_state(*r) != SFEM_SUCCESS) {
+                    SFEM_ERROR("ALSelfContact: the time scheme's state in %s does not fit this run\n", path);
+                }
+                r->file().remove();
+                (o.path / "latest").remove();
+                o.path.remove();
+                restored = true;
+            }
         } else {
             auto c = Checkpoint::open(Communicator::self(), smesh::Path(path));
             if (!c) SFEM_ERROR("ALSelfContact: no checkpoint in %s\n", path);
