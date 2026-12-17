@@ -135,7 +135,7 @@ namespace sfem {
         real_t                    median_edge_length() const;
 
         /// Exact self-intersection test at the displacement u: surface edge-face crossings (no shared vertex;
-        /// a quad face is its bilinear patch) and inverted elements (HEX8: at the corners and the centre)
+        /// a quad face is its bilinear patch) and inverted elements (HEX8: at the corners, the centre and the Gauss points)
         int intersections(const real_t* const u, ptrdiff_t* const n_crossings, ptrdiff_t* const n_inverted) const;
 
     private:
