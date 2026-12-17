@@ -319,6 +319,72 @@ int test_grow_after() {
     return SFEM_TEST_SUCCESS;
 }
 
+// grow_after's step lengths, from a solver failing the attempts given: off the grid t0 + k dt
+// (dt = 0.1, t0 = 0.0123), so a length taken from a remainder would show in the last bits.
+//   failures 1, 2: dt/4, dt/4, dt/2, dt, dt (the level drops where a longer step ends, so after the
+//   remainder there is no jump from dt/4 to dt);
+//   failures 1, 3: dt/2, then the second dt/2 fails and is retried at dt/4 (not again at dt/2).
+// Every accepted step is dt / 2^j to the bit and at most twice the last; every retry is at most half
+// the failed attempt, from the same start; the run ends on t0 + steps dt.
+int test_grow_after_bounds() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+
+    struct Solve {
+        real_t t, dt;
+        bool   ok;
+    };
+    class ScriptedSolver final : public sfem::NonlinearSolver {
+    public:
+        explicit ScriptedSolver(std::vector<int> failures) : failures_(std::move(failures)) {}
+        sfem::NonlinearReport solve(const sfem::StepContext &context, real_t *const) override {
+            const bool ok = std::find(failures_.begin(), failures_.end(), ++attempt_) == failures_.end();
+            solves.push_back({context.t, context.dt, ok});
+            sfem::NonlinearReport report;
+            report.status     = ok ? sfem::NonlinearReport::Status::CONVERGED : sfem::NonlinearReport::Status::LINE_SEARCH_FAILED;
+            report.iterations = 1;
+            return report;
+        }
+        int                commit(const real_t *const) override { return SFEM_SUCCESS; }
+        std::vector<Solve> solves;
+
+    private:
+        std::vector<int> failures_;
+        int              attempt_{0};
+    };
+
+    sfem::StepperOptions options;
+    options.t0           = real_t(0.0123);
+    options.dt           = real_t(0.1);
+    options.steps        = 3;
+    options.max_cutbacks = 3;
+    options.max_growth   = 2;
+    options.grow_after   = 1;
+    const std::vector<std::vector<int>> scripts = {{1, 2}, {1, 3}};
+    const std::vector<std::vector<real_t>> expected = {{0.25, 0.25, 0.5, 1, 1}, {0.5, 0.25, 0.25, 0.5, 0.5, 1}};
+    for (size_t s = 0; s < scripts.size(); ++s) {
+        auto          solver = std::make_shared<ScriptedSolver>(scripts[s]);
+        sfem::Stepper stepper(p.f, solver, options);
+        SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(stepper.t() == options.t0 + options.steps * options.dt);
+
+        std::vector<real_t> accepted;
+        const auto         &solves = solver->solves;
+        for (size_t i = 0; i < solves.size(); ++i) {
+            if (solves[i].ok) {
+                accepted.push_back(solves[i].dt);
+                continue;
+            }
+            SFEM_TEST_ASSERT(i + 1 < solves.size());
+            SFEM_TEST_ASSERT(solves[i + 1].t == solves[i].t);
+            SFEM_TEST_ASSERT(solves[i + 1].dt <= solves[i].dt / 2);
+        }
+        for (size_t i = 1; i < accepted.size(); ++i) SFEM_TEST_ASSERT(accepted[i] <= options.max_growth * accepted[i - 1]);
+        SFEM_TEST_ASSERT(accepted.size() == expected[s].size());
+        for (size_t i = 0; i < accepted.size(); ++i) SFEM_TEST_ASSERT(accepted[i] == expected[s][i] * options.dt);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_release() {
     auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0.1));
 
@@ -400,6 +466,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_cutback_returns_to_the_grid);
     SFEM_RUN_TEST(test_cutbacks_leave_no_sliver);
     SFEM_RUN_TEST(test_grow_after);
+    SFEM_RUN_TEST(test_grow_after_bounds);
     SFEM_RUN_TEST(test_release);
     SFEM_RUN_TEST(test_newmark_carried_state);
     SFEM_RUN_TEST(test_bdf2_carried_state);
