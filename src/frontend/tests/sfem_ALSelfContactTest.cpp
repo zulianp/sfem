@@ -324,6 +324,74 @@ int test_restart_in_contact_matches_straight_run() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A start that inverts an element (a predictor's, right after an impact) is not solved from: the
+// solve reports it, and the step is solved again from the last state with the step's prescribed
+// values, as with time.predictor last.
+int test_inverting_start_retries_from_the_last_state() {
+    OneThread  one;
+    const auto dir  = temp_dir("sfem_al_self_invert_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+
+    auto last = assemble_twist(mesh, {"time.t_end=0.1", "time.predictor=last"});
+    SFEM_TEST_ASSERT(last != nullptr);
+    SFEM_TEST_ASSERT(last->run() == SFEM_SUCCESS);
+
+    auto pg = assemble_twist(mesh, {"time.t_end=0.1"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    auto            m   = pg->function()->space()->mesh();
+    auto            el  = m->elements(0)->data();
+    auto            xyz = m->points()->data();
+    const ptrdiff_t ne  = m->n_elements();
+    // The element nearest the centre (away from the prescribed faces); its first node is reflected
+    // through the plane of the other three
+    ptrdiff_t e = 0;
+    real_t    best = INFINITY;
+    for (ptrdiff_t k = 0; k < ne; ++k) {
+        real_t c[3] = {0, 0, 0};
+        for (int a = 0; a < 4; ++a)
+            for (int d = 0; d < 3; ++d) c[d] += xyz[d][el[a][k]] / 4;
+        const real_t r = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+        if (r < best) best = r, e = k;
+    }
+    idx_t v[4];
+    for (int a = 0; a < 4; ++a) v[a] = el[a][e];
+    const ptrdiff_t ndofs    = pg->function()->space()->n_dofs();
+    int             inverted = 0;
+    pg->stepper().set_predictor([&, v](const StepContext &, const real_t *const x_n, real_t *const x) {
+        std::copy(x_n, x_n + ndofs, x);
+        real_t q[4][3];
+        for (int a = 0; a < 4; ++a)
+            for (int d = 0; d < 3; ++d) q[a][d] = xyz[d][v[a]] + x_n[3 * v[a] + d];
+        real_t e1[3], e2[3];
+        for (int d = 0; d < 3; ++d) e1[d] = q[2][d] - q[1][d], e2[d] = q[3][d] - q[1][d];
+        real_t nrm[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const real_t l = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+        real_t       s = 0;
+        for (int d = 0; d < 3; ++d) s += (q[0][d] - q[1][d]) * nrm[d] / l;
+        for (int d = 0; d < 3; ++d) x[3 * v[0] + d] -= 2 * s * nrm[d] / l;
+        inverted++;
+        return SFEM_SUCCESS;
+    });
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(inverted > 0);
+
+    const real_t *a = last->solution()->data();
+    const real_t *b = pg->solution()->data();
+    std::vector<real_t> held(b, b + ndofs);
+    SFEM_TEST_ASSERT(pg->function()->apply_constraints(held.data()) == SFEM_SUCCESS);
+    real_t diff = 0, moved = 0, off = 0;
+    for (ptrdiff_t i = 0; i < ndofs; ++i) {
+        diff  = std::max(diff, std::abs(a[i] - b[i]));
+        moved = std::max(moved, std::abs(b[i]));
+        off   = std::max(off, std::abs(held[i] - b[i]));
+    }
+    printf("  %d inverting starts, max |x - x_last| %g, max |x| %g, off the prescribed values %g\n", inverted, (double)diff, (double)moved, (double)off);
+    SFEM_TEST_ASSERT(moved > 0 && off == 0 && diff == 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The quantized tangent's CG preconditioned as the double one's, the inertia in its block Jacobi:
 // on a soft sheet, where the inertia dominates the diagonal, the f32 store takes the iterations the
 // f64 system does.
@@ -369,6 +437,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_multiplier_update_projects);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
+    SFEM_RUN_TEST(test_inverting_start_retries_from_the_last_state);
     SFEM_RUN_TEST(test_quantized_cg_preconditions_as_double);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
     SFEM_UNIT_TEST_FINALIZE();

@@ -1260,6 +1260,14 @@ namespace sfem {
             for (ptrdiff_t i = 0; i < n; ++i) fx[i] = mask_get(i, mask->data()) ? 1 : 0;
         }
 
+        // The start with the step's prescribed values; one that inverts an element is NON_FINITE after no
+        // iterations, which the Stepper retries from the last state
+        impl.f->apply_constraints(u);
+        if (!(impl.min_det_jacobian(u) > 0)) {
+            report.status = NonlinearReport::Status::NON_FINITE;
+            return report;
+        }
+
         // From the committed pairs: a retried step does not see the failed attempt's
         impl.pairs        = impl.committed->clone();
         const real_t* xn  = impl.u_n->data();
