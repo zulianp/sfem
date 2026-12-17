@@ -85,8 +85,9 @@ namespace sfem {
             return ftell(file);
         }
 
-        int put_length(Checkpoint &c, const char *const name, FILE *const file) {
-            return c.put_numbers(name, {{"bytes", (double)written_bytes(file)}});
+        /// The length of `file`, or before `initial` opened it the length read back (-1: none).
+        int put_length(Checkpoint &c, const char *const name, const bool started, FILE *const file, const long restart_bytes) {
+            return c.put_numbers(name, {{"bytes", (double)(started ? written_bytes(file) : restart_bytes)}});
         }
 
         int get_length(const Checkpoint &c, const char *const name, long *const bytes) {
@@ -397,7 +398,11 @@ namespace sfem {
         return impl.write(record);
     }
 
-    int FieldExport::write_state(Checkpoint &c) const { return c.put_numbers("field_export", {{"index", (double)impl_->index}}); }
+    int FieldExport::write_state(Checkpoint &c) const {
+        // The exports it counts are written before the checkpoint is
+        if (impl_->drain() != SFEM_SUCCESS) return impl_->failed_to("write the output");
+        return c.put_numbers("field_export", {{"index", (double)impl_->index}});
+    }
 
     int FieldExport::read_state(const Checkpoint &c) {
         std::map<std::string, double> numbers;
@@ -425,6 +430,7 @@ namespace sfem {
         smesh::Path                          path;
         FILE                                *file{nullptr};
         long                                 restart_bytes{-1};  ///< read_state: the file's length then
+        bool                                 started{false};     ///< initial
         SharedBuffer<real_t>                 reaction;
         std::vector<mask_t>                  mask;
 
@@ -459,6 +465,7 @@ namespace sfem {
         }
         if (!restarted) fprintf(impl.file, "material_objective_history:\n");
         fflush(impl.file);
+        impl.started = true;
 
         const ptrdiff_t ndofs = impl.f->space()->n_dofs();
         impl.mask.assign(mask_count(ndofs), 0);
@@ -466,7 +473,9 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    int Quantities::write_state(Checkpoint &c) const { return put_length(c, "quantities", impl_->file); }
+    int Quantities::write_state(Checkpoint &c) const {
+        return put_length(c, "quantities", impl_->started, impl_->file, impl_->restart_bytes);
+    }
     int Quantities::read_state(const Checkpoint &c) { return get_length(c, "quantities", &impl_->restart_bytes); }
 
     int Quantities::committed(const StepRecord &record) {
@@ -922,6 +931,7 @@ namespace sfem {
     public:
         std::string                         csv_path;
         long                                restart_bytes{-1};  ///< read_state: the file's length then
+        bool                                started{false};     ///< initial
         FILE                               *csv{nullptr};
         bool                                verbose{true};
         std::vector<std::shared_ptr<Probe>> probes;
@@ -992,7 +1002,9 @@ namespace sfem {
 
     void StepHistory::add_probe(const std::shared_ptr<Probe> &probe) { impl_->probes.push_back(probe); }
 
-    int StepHistory::write_state(Checkpoint &c) const { return put_length(c, "step_history", impl_->csv); }
+    int StepHistory::write_state(Checkpoint &c) const {
+        return put_length(c, "step_history", impl_->started, impl_->csv, impl_->restart_bytes);
+    }
     int StepHistory::read_state(const Checkpoint &c) { return get_length(c, "step_history", &impl_->restart_bytes); }
 
     int StepHistory::initial(const StepRecord &record) {
@@ -1009,6 +1021,7 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
         }
+        impl.started = true;
         if (restarted) return SFEM_SUCCESS;
         if (impl.csv) {
             fprintf(impl.csv, "step,t,dt,status,attempts,newton,linear,capped,reference,final,min_alpha,projections,curvature_caps,shifted,max_shift,linearized_references");
