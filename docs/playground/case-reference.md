@@ -210,7 +210,7 @@ node numbering.
 | `steps` | int | | Number of steps; takes precedence over `t_end`. |
 | `t_end` | real | | Final time; `steps = round(t_end / dt)`. One of `steps` or `t_end` is **required**. |
 | `max_cutbacks` | int | `4` | A failed step is retried with half its length, this many times; the rest of its interval follows in steps of at most that length, so the run reaches the same times `t0 + k dt`. |
-| `grow_after` | int | `0` (off) | Halvings kept from step to step: the steps are `dt / 2^level`; a failed step raises the level (at most `max_cutbacks`), `grow_after` steps accepted in a row lower it by one, and a step that would pass `t0 + k dt` ends there. For runs of hard steps (contact): the run stays at the length it needed instead of halving every interval anew. |
+| `grow_after` | int | `0` (off) | Halvings kept from step to step: the steps are `dt / 2^level`; a failed step raises the level (at most `max_cutbacks`), after `grow_after` steps accepted in a row it drops by one where a step of the longer length ends (so a step is at most twice the last), a retry is at most half the failed step, and a step that would pass `t0 + k dt` ends there. For runs of hard steps (contact): the run stays at the length it needed instead of halving every interval anew. |
 | `predictor` | `scheme`, `last`, `constraint_blend` | `scheme` | Where each step's solve starts. `scheme`: the time scheme's start (the last state without one); `last`: the last state; `constraint_blend`: with two `rotation` constraints about one axis and center, every node of the last state turned by their angle increments over the step, blended linearly along the axis between the two faces (a twisted bar: the twist's rigid part), constrained values set. Host only. |
 
 ## dynamics
