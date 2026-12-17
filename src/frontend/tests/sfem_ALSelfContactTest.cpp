@@ -8,6 +8,7 @@
 #include <cstring>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -19,6 +20,7 @@
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
 #include "sfem_ALPairOps.hpp"
+#include "sfem_ALSelfContactSolver.hpp"
 #include "sfem_playground_test_history.hpp"
 #include "sfem_test.hpp"
 
@@ -685,6 +687,96 @@ int test_hex8_sheet_folds_without_crossing() {
     return SFEM_TEST_SUCCESS;
 }
 
+namespace {
+
+    // Two HEX8 blocks of 2 x 2 x 2 elements in one mesh block, the upper one shifted by a quarter in x and
+    // y and `gap` above the lower one, and its initial velocity -v along z (components v0, v1, v2 in dir)
+    std::string write_two_blocks(const std::string &dir, const geom_t gap, const double v) {
+        auto lo = smesh::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 0.5);
+        auto hi = smesh::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 2, 2, 0.25, 0.25, 0.5 + gap, 1.25, 1.25, 1 + gap);
+        if (!lo || !hi) return "";
+        const ptrdiff_t nn = lo->n_nodes(), ne = lo->n_elements();
+        auto            points   = sfem::create_host_buffer<geom_t>(3, 2 * nn);
+        auto            elements = sfem::create_host_buffer<idx_t>(8, 2 * ne);
+        for (int d = 0; d < 3; ++d)
+            for (ptrdiff_t i = 0; i < nn; ++i) {
+                points->data()[d][i]      = lo->points()->data()[d][i];
+                points->data()[d][nn + i] = hi->points()->data()[d][i];
+            }
+        for (int k = 0; k < 8; ++k)
+            for (ptrdiff_t e = 0; e < ne; ++e) {
+                elements->data()[k][e]      = lo->elements(0)->data()[k][e];
+                elements->data()[k][ne + e] = hi->elements(0)->data()[k][e] + (idx_t)nn;
+            }
+        auto              m    = std::make_shared<smesh::Mesh>(sfem::Communicator::self(), smesh::HEX8, elements, points);
+        const std::string path = dir + "/two_blocks";
+        if (m->write(smesh::Path(path)) != SFEM_SUCCESS) return "";
+        for (int d = 0; d < 3; ++d) {
+            std::ofstream file(dir + "/v" + std::to_string(d) + ".float64", std::ios::binary);
+            for (ptrdiff_t i = 0; i < 2 * nn; ++i) {
+                const double vi = d == 2 && i >= nn ? -v : 0;
+                file.write(reinterpret_cast<const char *>(&vi), sizeof(vi));
+            }
+        }
+        return path;
+    }
+
+}  // namespace
+
+// Quad faces that start within the face-face witness distance (ccd_witness delta) and move into each
+// other: the upper block falls onto the fixed lower one. The witness is relative to the start distance
+// (sccd reports when the gap halves, not 0), so the path advances, the faces become pairs, every step
+// converges without a cut-back and nothing crosses.
+int test_faces_starting_within_the_witness_do_not_stall() {
+    const auto   dir  = temp_dir("sfem_al_self_close_faces_");
+    const real_t gap  = 1.5e-3;  // below 0.5 delta
+    const auto   mesh = write_two_blocks(dir, gap, 0.225);  // 3 gap a step
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::string csv  = dir + "/history.csv";
+    const std::string yaml = R"(
+material: {type: GeneratedNeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: bottom, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 20}
+time: {dt: 0.02, t_end: 0.06}
+contact:
+  backend: al_self
+  al_self: {delta: 4e-3, tol: 1e-3, linear: {type: cholmod}}
+output:
+  probes: [{type: contact}]
+)";
+    auto config = sfem::ElasticityCase::parse(yaml,
+                                              "",
+                                              {"mesh={path: " + mesh +
+                                                       ", sidesets: [{name: bottom, plane: {axis: z, at: min}}]}",
+                                               "initial_conditions={velocity: {components: [" + dir + "/v0.float64, " + dir + "/v1.float64, " + dir +
+                                                       "/v2.float64]}}",
+                                               "output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(config != nullptr);
+    auto pg = sfem::Playground::create(sfem::Communicator::world(), *config);
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+
+    double max_pairs = 0, max_outer = 0, crossings = 0, dmin = 1;
+    int    steps = 0;
+    for (auto &row : sfem::test::read_history(csv)) {
+        if (row["step"] < 1) continue;
+        SFEM_TEST_ASSERT(row["status"] >= 0 && row["attempts"] == 1);
+        steps++;
+        max_pairs = std::max(max_pairs, row["al_pairs"]);
+        max_outer = std::max(max_outer, row["al_outer"]);
+        crossings += row["al_crossings"] + row["al_inverted"];
+        if (row["al_pairs"] > 0) dmin = std::min(dmin, row["al_min_distance"]);
+    }
+    printf("  %d steps, up to %g pairs, %g outer iterations, smallest distance %g\n", steps, max_pairs, max_outer, dmin);
+    SFEM_TEST_ASSERT(steps == 3);
+    SFEM_TEST_ASSERT(max_pairs > 0 && max_outer < ALSelfContactOptions().max_outer);
+    SFEM_TEST_ASSERT(crossings == 0 && dmin > 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The pair selections and look-ahead windows all fold the sheet without crossing: the paper's
 // (earliest impacts, no look-ahead, the default), every impact with the absolute window 2, and the
 // relative window 2 with either selection.
@@ -800,6 +892,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_hex8_min_det_jacobian);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
+    SFEM_RUN_TEST(test_faces_starting_within_the_witness_do_not_stall);
     SFEM_RUN_TEST(test_lookahead_variants_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
