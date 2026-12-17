@@ -210,7 +210,12 @@ namespace sfem {
         const bool levels   = opts.grow_after > 0;
         int       &level    = impl.level;
         int       &streak   = impl.streak;
-        auto       at_level = [&](const real_t rest) { return std::min(std::ldexp(opts.dt, -level), rest); };
+        // The level's length to the bit, so a run at level 0 takes steps of dt itself; the rest only
+        // where it is shorter than the snap allows (a run not on the level's grid).
+        auto at_level = [&](const real_t rest) {
+            const real_t h = std::ldexp(opts.dt, -level);
+            return rest < h - snap ? rest : h;
+        };
 
         StepRecord record;
         record.t      = t;
@@ -283,11 +288,15 @@ namespace sfem {
                     if (levels) {
                         // The level persists: the steps after this one keep it until they grow.
                         streak = 0;
-                        if (level == opts.max_cutbacks) {
-                            blas->copy(ndofs, x_n->data(), x);
-                            return SFEM_FAILURE;
-                        }
-                        level++;
+                        // At most half the failed step: the same length from the same start fails again.
+                        const real_t failed = dt;
+                        do {
+                            if (level == opts.max_cutbacks) {
+                                blas->copy(ndofs, x_n->data(), x);
+                                return SFEM_FAILURE;
+                            }
+                            level++;
+                        } while (std::ldexp(opts.dt, -level) > failed / 2);
                         dt = at_level(rest);
                         continue;
                     }
@@ -322,7 +331,10 @@ namespace sfem {
             grid += on_grid;
             last_dt = dt;
             step++;
-            if (levels && ++streak >= opts.grow_after && level > 0) {
+            // Lowered only where a step of the longer length ends (t a multiple of it from the
+            // interval's start): the steps stay on their level's grid, none more than twice the last.
+            if (levels && ++streak >= opts.grow_after && level > 0 &&
+                std::llround((t - (opts.t0 + grid * opts.dt)) / std::ldexp(opts.dt, -level)) % 2 == 0) {
                 level--;
                 streak = 0;
             }

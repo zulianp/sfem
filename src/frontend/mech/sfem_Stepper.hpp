@@ -30,8 +30,9 @@ namespace sfem {
         /// to dt: a multistep scheme stays stable only for a bounded ratio (BDF2, 1 + sqrt(2)).
         real_t max_growth{std::numeric_limits<real_t>::infinity()};
         /// > 0: steps of dt / 2^level, the level kept from step to step. A failed step raises it
-        /// (at most max_cutbacks), and grow_after steps in a row accepted at a level lower it by
-        /// one; the step that would pass the grid ends on it. A run that cannot get past a hard
+        /// (at most max_cutbacks) until the retry is at most half the failed step, and grow_after
+        /// steps in a row accepted at a level lower it by one where a step of the longer length
+        /// ends; the step that would pass the grid ends on it. A run that cannot get past a hard
         /// stretch takes it at the level it needed, rather than halving each interval anew and
         /// growing back within it (contact: a run of impacts). max_growth does not apply: the
         /// lengths at most double.
