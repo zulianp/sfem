@@ -162,8 +162,8 @@ namespace sfem {
         for (int k = 0; k < s.nodes_per_pair(); ++k) v[k] = s.to_body[v[k]];
     }
 
-    /// Whether the pairs (sorted by key) hold the pair (kind, first, second): binary search
-    SFEM_HOST_DEVICE SFEM_INLINE bool al_pairs_contain(const ALPairsView& p, const int kind, const idx_t first, const idx_t second) {
+    /// Index of the pair (kind, first, second) in the pairs (sorted by key), -1 if absent: binary search
+    SFEM_HOST_DEVICE SFEM_INLINE ptrdiff_t al_pairs_find(const ALPairsView& p, const int kind, const idx_t first, const idx_t second) {
         ptrdiff_t lo = 0, hi = p.size;
         while (lo < hi) {
             const ptrdiff_t mid = (lo + hi) / 2;
@@ -173,7 +173,7 @@ namespace sfem {
                 hi = mid;
             }
         }
-        return lo < p.size && p.kind[lo] == kind && p.first[lo] == first && p.second[lo] == second;
+        return lo < p.size && p.kind[lo] == kind && p.first[lo] == first && p.second[lo] == second ? lo : -1;
     }
 
     /// Whether a vertex-face impact at time t is worth a pair: t < 1, and v not a corner of face f

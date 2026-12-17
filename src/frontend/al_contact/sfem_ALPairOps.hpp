@@ -129,7 +129,8 @@ namespace sfem {
     /// earliest impact of one of their vertices (each vertex's time capped at vertex_cap; all_impacts: all
     /// of them) join the active set, then the pairs of old with weight below 0.01 leave it. Returns the new
     /// set, sorted by key, and in *added the count joined. vertex_toi: room for the surface's vertices.
-    std::shared_ptr<ALPairs> al_merge_active_set(const ALPairs&                    old,
+    /// The pairs of old among the impacts regain weight 1 (in old), so they stay.
+    std::shared_ptr<ALPairs> al_merge_active_set(ALPairs&                          old,
                                                  const ALSurfaceView&              s,
                                                  const ptrdiff_t                   n,
                                                  const int* const SFEM_RESTRICT    kind,
