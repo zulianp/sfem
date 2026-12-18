@@ -318,6 +318,246 @@ namespace sfem {
         *t_out = t;
     }
 
+    // ------------------------------------------------------------------------------------ closest points of patches
+    //
+    // Edge-face and face-face pairs (quad skins) need the closest points of a segment and a bilinear quad, and
+    // of two bilinear quads. Both are one problem: minimise f = |Sa(x0, x1) - Sb(x2, x3)|^2 / 2 over [0, 1]^4,
+    // Sa and Sb wound quads (al_bilinear_point), a segment P0 P1 being the quad P0 P1 P1 P0 with its second
+    // parameter held at 0. f is not convex on curved quads; its minimum over the closed box is the least of
+    // the minima of its faces, so the routines below take the best of the lower-dimensional problems (vertex-
+    // quad, edge-edge: exact or nearly) and refine it, and the box centre, by projected Newton, which moves
+    // into an edge-face or face-face interior where the gradient points there.
+
+    /// Point S and tangents Ss, St of the wound quad q (al_bilinear_point) at (s, t)
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_quad_frame(const real_t (*const SFEM_RESTRICT q)[3],
+                                                           const real_t                       s,
+                                                           const real_t                       t,
+                                                           real_t* const SFEM_RESTRICT        S,
+                                                           real_t* const SFEM_RESTRICT        Ss,
+                                                           real_t* const SFEM_RESTRICT        St) {
+        al_bilinear_point(q[0], q[1], q[2], q[3], s, t, S);
+        for (int d = 0; d < 3; ++d) {
+            Ss[d] = (1 - t) * (q[1][d] - q[0][d]) + t * (q[2][d] - q[3][d]);
+            St[d] = (1 - s) * (q[3][d] - q[0][d]) + s * (q[2][d] - q[1][d]);
+        }
+    }
+
+    /// |Sa(x0, x1) - Sb(x2, x3)|^2 / 2
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_patch_pair_value(const real_t (*const SFEM_RESTRICT qa)[3],
+                                                                   const real_t (*const SFEM_RESTRICT qb)[3],
+                                                                   const real_t* const SFEM_RESTRICT  x) {
+        real_t A[3], B[3];
+        al_bilinear_point(qa[0], qa[1], qa[2], qa[3], x[0], x[1], A);
+        al_bilinear_point(qb[0], qb[1], qb[2], qb[3], x[2], x[3], B);
+        real_t f = 0;
+        for (int d = 0; d < 3; ++d) f += (A[d] - B[d]) * (A[d] - B[d]);
+        return f / 2;
+    }
+
+    /// Projected Newton on f = |Sa(x0, x1) - Sb(x2, x3)|^2 / 2 over [0, 1]^4 from x (in place): variables
+    /// whose bit is set in `held` stay put, and so does a variable on a bound the gradient pushes against.
+    /// The exact Hessian where it is positive definite on the free variables, else Gauss-Newton; a
+    /// backtracking step; at most 12 iterations. Returns f at x.
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_patch_pair_newton(const real_t (*const SFEM_RESTRICT qa)[3],
+                                                                    const real_t (*const SFEM_RESTRICT qb)[3],
+                                                                    const int                          held,
+                                                                    real_t* const SFEM_RESTRICT        x) {
+        real_t ka[3], kb[3];  // the twists: d2 S / ds dt
+        for (int d = 0; d < 3; ++d) {
+            ka[d] = qa[0][d] - qa[1][d] + qa[2][d] - qa[3][d];
+            kb[d] = qb[0][d] - qb[1][d] + qb[2][d] - qb[3][d];
+        }
+        real_t f = al_patch_pair_value(qa, qb, x);
+        for (int it = 0; it < 12; ++it) {
+            real_t A[3], As[3], At[3], B[3], Bs[3], Bt[3], r[3];
+            al_quad_frame(qa, x[0], x[1], A, As, At);
+            al_quad_frame(qb, x[2], x[3], B, Bs, Bt);
+            for (int d = 0; d < 3; ++d) {
+                r[d] = A[d] - B[d];
+                Bs[d] = -Bs[d];
+                Bt[d] = -Bt[d];
+            }
+            const real_t* const c[4] = {As, At, Bs, Bt};
+            real_t              g[4], H[4][4], trace = 0;
+            bool                fr[4];
+            int                 n_free = 0;
+            for (int i = 0; i < 4; ++i) {
+                g[i] = al_dot3(c[i], r);
+                for (int j = 0; j < 4; ++j) H[i][j] = al_dot3(c[i], c[j]);
+                trace += H[i][i];
+                fr[i] = !((held >> i) & 1) && !((x[i] <= 0 && g[i] > 0) || (x[i] >= 1 && g[i] < 0));
+                n_free += fr[i];
+            }
+            if (!n_free) break;
+
+            // Exact Hessian (the twists), else Gauss-Newton; on the free variables, regularised
+            real_t       dx[4] = {0, 0, 0, 0};
+            const real_t reg   = real_t(1e-12) * trace + real_t(1e-300);
+            bool         ok    = false;
+            for (int pass = 0; pass < 2 && !ok; ++pass) {
+                real_t L[4][4], y[4];
+                for (int i = 0; i < 4; ++i) {
+                    for (int j = 0; j < 4; ++j) L[i][j] = (fr[i] && fr[j]) ? H[i][j] : (i == j ? real_t(1) : real_t(0));
+                    if (fr[i]) L[i][i] += reg;
+                    y[i] = fr[i] ? -g[i] : real_t(0);
+                }
+                if (pass == 0) {
+                    const real_t ta = al_dot3(r, ka), tb = -al_dot3(r, kb);
+                    if (fr[0] && fr[1]) L[0][1] = L[1][0] = L[0][1] + ta;
+                    if (fr[2] && fr[3]) L[2][3] = L[3][2] = L[2][3] + tb;
+                }
+                // Cholesky; a non-positive pivot: not positive definite
+                ok = true;
+                for (int k = 0; k < 4 && ok; ++k) {
+                    real_t dk = L[k][k];
+                    for (int m = 0; m < k; ++m) dk -= L[k][m] * L[k][m];
+                    if (!(dk > 0)) {
+                        ok = false;
+                        break;
+                    }
+                    L[k][k] = sqrt(dk);
+                    for (int i = k + 1; i < 4; ++i) {
+                        real_t v = L[i][k];
+                        for (int m = 0; m < k; ++m) v -= L[i][m] * L[k][m];
+                        L[i][k] = v / L[k][k];
+                    }
+                }
+                if (!ok) continue;
+                for (int i = 0; i < 4; ++i) {
+                    real_t v = y[i];
+                    for (int m = 0; m < i; ++m) v -= L[i][m] * y[m];
+                    y[i] = v / L[i][i];
+                }
+                for (int i = 3; i >= 0; --i) {
+                    real_t v = y[i];
+                    for (int m = i + 1; m < 4; ++m) v -= L[m][i] * dx[m];
+                    dx[i] = v / L[i][i];
+                }
+            }
+            if (!ok) break;
+
+            real_t lambda = 1, xn[4], fn = f;
+            for (int ls = 0; ls < 20; ++ls) {
+                for (int i = 0; i < 4; ++i) xn[i] = fr[i] ? al_clamp01(x[i] + lambda * dx[i]) : x[i];
+                fn = al_patch_pair_value(qa, qb, xn);
+                if (fn <= f) break;
+                lambda /= 2;
+            }
+            if (!(fn <= f)) break;
+            real_t step = 0;
+            for (int i = 0; i < 4; ++i) {
+                step = fmax(step, fabs(xn[i] - x[i]));
+                x[i] = xn[i];
+            }
+            f = fn;
+            if (step <= real_t(1e-14)) break;
+        }
+        return f;
+    }
+
+    /// The candidate y replaces x if it is closer
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_patch_pair_keep(const real_t (*const SFEM_RESTRICT qa)[3],
+                                                                const real_t (*const SFEM_RESTRICT qb)[3],
+                                                                const real_t* const SFEM_RESTRICT  y,
+                                                                real_t* const SFEM_RESTRICT        x,
+                                                                real_t* const SFEM_RESTRICT        f) {
+        const real_t fy = al_patch_pair_value(qa, qb, y);
+        if (fy < *f) {
+            for (int i = 0; i < 4; ++i) x[i] = y[i];
+            *f = fy;
+        }
+    }
+
+    /// The sides of a wound quad: t = 0 (A B), s = 1 (B C), t = 1 (D C), s = 0 (A D); (corner of u = 0, of u = 1)
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_quad_side(const int e, int* const c0, int* const c1) {
+        const int k[4][2] = {{0, 1}, {1, 2}, {3, 2}, {0, 3}};
+        *c0               = k[e][0];
+        *c1               = k[e][1];
+    }
+
+    /// Parameters (s, t) of side e of a wound quad at u along it (al_quad_side)
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_quad_side_point(const int e, const real_t u, real_t* const s, real_t* const t) {
+        *s = e == 1 ? real_t(1) : e == 3 ? real_t(0) : u;
+        *t = e == 0 ? real_t(0) : e == 2 ? real_t(1) : u;
+    }
+
+    /// Parameters of the closest points of segment P0 P1 (a) and the wound bilinear quad q (s, t): the best of
+    /// the endpoints against the quad and the segment against the quad's sides, then projected Newton from it
+    /// and from the centre (al_patch_pair_newton)
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_segment_quad_parameters(const real_t* const SFEM_RESTRICT  P0,
+                                                                        const real_t* const SFEM_RESTRICT  P1,
+                                                                        const real_t (*const SFEM_RESTRICT q)[3],
+                                                                        real_t* const SFEM_RESTRICT        a,
+                                                                        real_t* const SFEM_RESTRICT        s,
+                                                                        real_t* const SFEM_RESTRICT        t) {
+        real_t seg[4][3];
+        for (int d = 0; d < 3; ++d) {
+            seg[0][d] = seg[3][d] = P0[d];
+            seg[1][d] = seg[2][d] = P1[d];
+        }
+        real_t x[4] = {0, 0, 0, 0}, f;
+        al_point_quad_parameters(P0, q[0], q[1], q[2], q[3], &x[2], &x[3]);
+        f = al_patch_pair_value(seg, q, x);
+        {
+            real_t y[4] = {1, 0, 0, 0};
+            al_point_quad_parameters(P1, q[0], q[1], q[2], q[3], &y[2], &y[3]);
+            al_patch_pair_keep(seg, q, y, x, &f);
+        }
+        for (int e = 0; e < 4; ++e) {
+            int c0, c1;
+            al_quad_side(e, &c0, &c1);
+            real_t y[4] = {0, 0, 0, 0}, u;
+            al_edge_edge_parameters(P0, P1, q[c0], q[c1], &y[0], &u);
+            al_quad_side_point(e, u, &y[2], &y[3]);
+            al_patch_pair_keep(seg, q, y, x, &f);
+        }
+        const int held = 2;  // the segment's second parameter
+        real_t    c[4] = {real_t(0.5), 0, real_t(0.5), real_t(0.5)};
+        f              = al_patch_pair_newton(seg, q, held, x);
+        if (al_patch_pair_newton(seg, q, held, c) < f) {
+            for (int i = 0; i < 4; ++i) x[i] = c[i];
+        }
+        *a = x[0];
+        *s = x[2];
+        *t = x[3];
+    }
+
+    /// Parameters x = (s1, t1, s2, t2) of the closest points of the wound bilinear quads qa and qb: the best of
+    /// each one's corners against the other and of their sides pairwise, then projected Newton from it and
+    /// from the centre (al_patch_pair_newton)
+    static SFEM_HOST_DEVICE SFEM_INLINE void al_quad_quad_parameters(const real_t (*const SFEM_RESTRICT qa)[3],
+                                                                     const real_t (*const SFEM_RESTRICT qb)[3],
+                                                                     real_t* const SFEM_RESTRICT        x) {
+        const real_t cs[4] = {0, 1, 1, 0}, ct[4] = {0, 0, 1, 1};  // the wound corners' parameters
+        real_t       f     = INFINITY;
+        for (int k = 0; k < 4; ++k) {
+            real_t y[4] = {cs[k], ct[k], 0, 0};
+            al_point_quad_parameters(qa[k], qb[0], qb[1], qb[2], qb[3], &y[2], &y[3]);
+            al_patch_pair_keep(qa, qb, y, x, &f);
+            real_t z[4] = {0, 0, cs[k], ct[k]};
+            al_point_quad_parameters(qb[k], qa[0], qa[1], qa[2], qa[3], &z[0], &z[1]);
+            al_patch_pair_keep(qa, qb, z, x, &f);
+        }
+        for (int ea = 0; ea < 4; ++ea) {
+            int a0, a1;
+            al_quad_side(ea, &a0, &a1);
+            for (int eb = 0; eb < 4; ++eb) {
+                int b0, b1;
+                al_quad_side(eb, &b0, &b1);
+                real_t ua, ub, y[4];
+                al_edge_edge_parameters(qa[a0], qa[a1], qb[b0], qb[b1], &ua, &ub);
+                al_quad_side_point(ea, ua, &y[0], &y[1]);
+                al_quad_side_point(eb, ub, &y[2], &y[3]);
+                al_patch_pair_keep(qa, qb, y, x, &f);
+            }
+        }
+        real_t c[4] = {real_t(0.5), real_t(0.5), real_t(0.5), real_t(0.5)};
+        f           = al_patch_pair_newton(qa, qb, 0, x);
+        if (al_patch_pair_newton(qa, qb, 0, c) < f) {
+            for (int i = 0; i < 4; ++i) x[i] = c[i];
+        }
+    }
+
     /// Whether segment PQ crosses the bilinear quad ABCD (al_bilinear_point): the line through P and Q meets
     /// it at parameters in [0, 1]^2 (projected along PQ, the quad is a planar bilinear map, inverted at the
     /// line's trace by a quadratic), within the segment. Segments shorter than tol are not tested.

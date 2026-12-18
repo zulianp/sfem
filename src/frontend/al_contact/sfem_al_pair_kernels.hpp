@@ -8,9 +8,10 @@
 // same code. The unknowns are displacements u (AoS, 3 per node): the gaps and slips of the linearisation read
 // differences of displacements only, the closest points the positions X + u.
 //
-// A pair has 4 node slots on a triangle skin (TET4: vertex-triangle, edge-edge) and 5 on a quad skin (HEX8:
-// vertex-quad; edge-edge pairs leave the fifth slot at their first node with weight 0, so it adds nothing).
-// The per-pair loops are templated on that count (the _n kernels), and dispatched on it.
+// A pair has 4 node slots on a triangle skin (TET4: vertex-triangle, edge-edge) and 8 on a quad skin (HEX8:
+// face-face; vertex-quad, edge-edge and edge-face pairs fill 5, 4 and 6 of them and leave the rest at their
+// first node with weight 0, so they add nothing). The per-pair loops are templated on that count (the _n
+// kernels), and dispatched on it (AL_DISPATCH_NPP).
 
 #include "sfem_ALPairs.hpp"
 #include "sfem_al_kernels.hpp"
@@ -19,11 +20,26 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace sfem {
 
-    /// The most node slots of a pair (vertex-quad)
-    static constexpr int AL_MAX_PAIR_NODES = 5;
+    /// The most node slots of a pair (face-face on a quad skin)
+    static constexpr int AL_MAX_PAIR_NODES = 8;
+
+/// Calls BODY with the compile-time constant NPP_ (4 or 8) equal to npp; anything else is an error (ERR)
+#define AL_DISPATCH_NPP(npp, ERR, BODY) \
+    do {                                \
+        if ((npp) == 8) {               \
+            constexpr int NPP_ = 8;     \
+            BODY;                       \
+        } else if ((npp) == 4) {        \
+            constexpr int NPP_ = 4;     \
+            BODY;                       \
+        } else {                        \
+            ERR;                        \
+        }                               \
+    } while (0)
 
     /// The pairs of the active set linearised at the path x (proto9.Lin): per pair `nodes_per_pair` body
     /// nodes with weights w (the closest-point combination: the gap's gradient is n sum_j w_j e_j), the
@@ -31,7 +47,7 @@ namespace sfem {
     /// SoA, `size` pairs.
     struct ALLinearised {
         ptrdiff_t             size{0};
-        int                   nodes_per_pair{4};  // 4: triangle skin, 5: quad skin
+        int                   nodes_per_pair{4};  // 4: triangle skin, 8: quad skin
         SharedBuffer<idx_t*>  nodes;     // nodes_per_pair x size
         SharedBuffer<real_t*> w;         // nodes_per_pair x size
         SharedBuffer<real_t*> frame;     // 9 x size: normal, t1, t2
@@ -117,8 +133,8 @@ namespace sfem {
         const idx_t* const* edges{nullptr};  // 2 rows
         int                 face_nodes{3};
 
-        /// Node slots of a pair on this surface
-        SFEM_HOST_DEVICE int nodes_per_pair() const { return face_nodes + 1; }
+        /// Node slots of a pair on this surface: 4 on triangles, 8 on quads (face-face)
+        SFEM_HOST_DEVICE int nodes_per_pair() const { return face_nodes == 4 ? 8 : 4; }
     };
 
     /// The view of a surface: body nodes of its vertices, its faces (face_nodes rows) and edges (2 rows)
@@ -133,7 +149,7 @@ namespace sfem {
 
     /// The pairs' node slots by node (the node -> pair-slot CSR of a linearisation): row k is node nodes[k],
     /// its slots slot[ptr[k]] .. slot[ptr[k + 1]] - 1, each npp * pair + slot, ascending. A slot repeating its
-    /// pair's first node (an edge-edge pair's fifth on a quad skin, weight 0) is not listed.
+    /// pair's first node (the padding of a pair with fewer nodes than slots, weight 0) is not listed.
     struct ALSlotsView {
         ptrdiff_t      rows{0};
         const idx_t*   nodes{nullptr};
@@ -141,19 +157,37 @@ namespace sfem {
         const idx_t*   slot{nullptr};
     };
 
-    /// The surface vertices of a pair, s.nodes_per_pair() of them (an edge-edge pair's fifth slot repeats its
-    /// first vertex)
-    SFEM_HOST_DEVICE SFEM_INLINE void al_pair_vertices(const ALSurfaceView& s, const int kind, const idx_t first, const idx_t second, idx_t* const v) {
-        if (kind == ALPairs::VERTEX_FACE) {
-            v[0] = first;
-            for (int k = 0; k < s.face_nodes; ++k) v[1 + k] = s.faces[k][second];
-        } else {
-            v[0] = s.edges[0][first];
-            v[1] = s.edges[1][first];
-            v[2] = s.edges[0][second];
-            v[3] = s.edges[1][second];
-            if (s.face_nodes == 4) v[4] = v[0];
+    /// The surface vertices of a pair, s.nodes_per_pair() of them: its first feature's, then its second's,
+    /// the slots left over repeating the first vertex. The first feature holds *n_first of them.
+    SFEM_HOST_DEVICE SFEM_INLINE int al_pair_vertices(const ALSurfaceView& s, const int kind, const idx_t first, const idx_t second, idx_t* const v) {
+        int n = 0, n_first = 0;
+        switch (kind) {
+            case ALPairs::VERTEX_FACE:
+                v[n++]  = first;
+                n_first = n;
+                for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][second];
+                break;
+            case ALPairs::EDGE_EDGE:
+                v[n++]  = s.edges[0][first];
+                v[n++]  = s.edges[1][first];
+                n_first = n;
+                v[n++]  = s.edges[0][second];
+                v[n++]  = s.edges[1][second];
+                break;
+            case ALPairs::EDGE_FACE:
+                v[n++]  = s.edges[0][first];
+                v[n++]  = s.edges[1][first];
+                n_first = n;
+                for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][second];
+                break;
+            default:  // FACE_FACE
+                for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][first];
+                n_first = n;
+                for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][second];
+                break;
         }
+        for (; n < s.nodes_per_pair(); ++n) v[n] = v[0];
+        return n_first;
     }
 
     /// The body nodes of a pair (al_pair_vertices)
@@ -191,8 +225,33 @@ namespace sfem {
         return !(ev[0][a] == ev[0][b] || ev[0][a] == ev[1][b] || ev[1][a] == ev[0][b] || ev[1][a] == ev[1][b]);
     }
 
+    /// Typed impacts, as the face-face query of a quad skin gives them (sccd CCD::find_face_face_impacts): per
+    /// candidate a kind (ALPairs::Kind, -1 for none), the pair's (first, second) and its time. The arrays are
+    /// in the memory of the filter they go to.
+    struct ALTypedImpacts {
+        ptrdiff_t           n{0};
+        const int8_t*       kind{nullptr};
+        const idx_t*        first{nullptr};
+        const idx_t*        second{nullptr};
+        const real_t*       toi{nullptr};
+    };
+
+    /// Whether an impact of the face-face query (sccd CCD::find_face_face_impacts: kind -1 for none) at time
+    /// t is worth a pair: a kind, t < 1, and its two features sharing no vertex
+    SFEM_HOST_DEVICE SFEM_INLINE bool al_typed_impact(const ALSurfaceView& s, const int kind, const idx_t first, const idx_t second, const real_t t) {
+        if (kind < 0 || kind > ALPairs::FACE_FACE || !(t < 1)) return false;
+        if (s.face_nodes != 4 && kind >= ALPairs::EDGE_FACE) return false;  // triangles are flat
+        idx_t     v[AL_MAX_PAIR_NODES];
+        const int n1 = al_pair_vertices(s, kind, first, second, v);
+        const int n  = kind == ALPairs::VERTEX_FACE ? 1 + s.face_nodes : kind == ALPairs::EDGE_EDGE ? 4 : kind == ALPairs::EDGE_FACE ? 2 + s.face_nodes : 2 * s.face_nodes;
+        for (int i = 0; i < n1; ++i)
+            for (int j = n1; j < n; ++j)
+                if (v[i] == v[j]) return false;
+        return true;
+    }
+
     /// Linearises pair i at the path's displacement x (positions X + x) into lin: closest points (vertex-
-    /// triangle, vertex-quad with its parameters frozen, edge-edge), frame, c0 = distance - delta, and the
+    /// triangle, edge-edge; on quads vertex-quad, segment-quad and quad-quad, their parameters frozen), frame, c0 = distance - delta, and the
     /// multipliers, the friction one projected on the new tangent plane
     SFEM_HOST_DEVICE SFEM_INLINE void al_linearise_pair(const ALPairsView&                pairs,
                                                         const ALSurfaceView&              s,
@@ -210,8 +269,9 @@ namespace sfem {
         for (int j = 0; j < npp; ++j)
             for (int d = 0; d < 3; ++d) p[j][d] = X[3 * bn[j] + d] + x[3 * bn[j] + d];
 
-        real_t r[3], wj[AL_MAX_PAIR_NODES] = {0, 0, 0, 0, 0};
-        if (kind == ALPairs::VERTEX_FACE && npp == 5) {
+        real_t    r[3], wj[AL_MAX_PAIR_NODES] = {0, 0, 0, 0, 0, 0, 0, 0};
+        const bool quad = s.face_nodes == 4;
+        if (kind == ALPairs::VERTEX_FACE && quad) {
             real_t ps, pt, S[3];
             al_point_quad_parameters(p[0], p[1], p[2], p[3], p[4], &ps, &pt);
             al_bilinear_point(p[1], p[2], p[3], p[4], ps, pt, S);
@@ -229,7 +289,7 @@ namespace sfem {
             wj[1] = -bc[0];
             wj[2] = -bc[1];
             wj[3] = -bc[2];
-        } else {
+        } else if (kind == ALPairs::EDGE_EDGE) {
             real_t sa, tb;
             al_edge_edge_parameters(p[0], p[1], p[2], p[3], &sa, &tb);
             for (int d = 0; d < 3; ++d) r[d] = (p[0][d] + sa * (p[1][d] - p[0][d])) - (p[2][d] + tb * (p[3][d] - p[2][d]));
@@ -237,6 +297,31 @@ namespace sfem {
             wj[1] = sa;
             wj[2] = -(1 - tb);
             wj[3] = -tb;
+        } else if (kind == ALPairs::EDGE_FACE) {
+            real_t a, ps, pt, S[3];
+            al_segment_quad_parameters(p[0], p[1], &p[2], &a, &ps, &pt);
+            al_bilinear_point(p[2], p[3], p[4], p[5], ps, pt, S);
+            for (int d = 0; d < 3; ++d) r[d] = (p[0][d] + a * (p[1][d] - p[0][d])) - S[d];
+            wj[0] = 1 - a;
+            wj[1] = a;
+            wj[2] = -(1 - ps) * (1 - pt);
+            wj[3] = -ps * (1 - pt);
+            wj[4] = -ps * pt;
+            wj[5] = -(1 - ps) * pt;
+        } else {  // FACE_FACE
+            real_t y[4], A[3], B[3];
+            al_quad_quad_parameters(&p[0], &p[4], y);
+            al_bilinear_point(p[0], p[1], p[2], p[3], y[0], y[1], A);
+            al_bilinear_point(p[4], p[5], p[6], p[7], y[2], y[3], B);
+            for (int d = 0; d < 3; ++d) r[d] = A[d] - B[d];
+            wj[0] = (1 - y[0]) * (1 - y[1]);
+            wj[1] = y[0] * (1 - y[1]);
+            wj[2] = y[0] * y[1];
+            wj[3] = (1 - y[0]) * y[1];
+            wj[4] = -(1 - y[2]) * (1 - y[3]);
+            wj[5] = -y[2] * (1 - y[3]);
+            wj[6] = -y[2] * y[3];
+            wj[7] = -(1 - y[2]) * y[3];
         }
 
         for (int j = 0; j < npp; ++j) {
@@ -299,8 +384,8 @@ namespace sfem {
                                                       real_t* const                     c,
                                                       real_t* const                     s1,
                                                       real_t* const                     s2) {
-        if (lin.npp == 5) {
-            al_gap_and_slip_n<5>(lin, i, x, xn, y, c, s1, s2);
+        if (lin.npp == 8) {
+            al_gap_and_slip_n<8>(lin, i, x, xn, y, c, s1, s2);
         } else {
             al_gap_and_slip_n<4>(lin, i, x, xn, y, c, s1, s2);
         }

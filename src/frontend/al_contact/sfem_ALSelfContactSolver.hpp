@@ -38,6 +38,14 @@ namespace sfem {
         real_t tol_len_rel{1e-2};     ///< Caught-up path and complementarity: tol_len_rel delta
         int    ccd_max_depth{69};     ///< sccd narrow phase
         real_t ccd_tol{1e-8};         ///< sccd narrow phase
+        /// Quad skins (HEX8): also the face-face query, which finds the contacts vertex-face and edge-edge miss
+        /// on curved quads (an edge inside a face, two faces inside both), as typed pairs, and the commit check
+        /// counts intersecting faces. Off: vertex-face and edge-edge only, as on triangles (incomplete).
+        bool   ccd_face_face{true};
+        /// Its witness distance, times delta: two faces that come within it report that time (never later than
+        /// their contact). Tangential first contacts cost the exact search ~ curvature L^2 / tol boxes; the
+        /// constraint keeps the surfaces delta apart, so pairs found within a fraction of delta are pairs anyway.
+        real_t ccd_witness{0.5};
         bool   all_impacts{false};    ///< New pairs: every impact (else the earliest of each vertex, the paper's)
         /// Pairs found ahead of the path (preemptive), from the CCD's times of impact measured on x -> xh:
         /// ABSOLUTE: CCD on x -> x + s (xh - x), every impact up to s (the vertex filter capped at 1, so with
@@ -105,8 +113,10 @@ namespace sfem {
     /// the step's prescribed values). A solve starts from the committed pairs, so a retried step (shorter)
     /// does not see the failed attempt's.
     ///
-    /// Host, one rank, a single block of TET4 (a triangle skin) or HEX8 (a quad skin: vertex-quad pairs at the
-    /// bilinear face's closest point, its parameters frozen in the linearisation).
+    /// Host, one rank, a single block of TET4 (a triangle skin) or HEX8 (a quad skin: the faces are bilinear
+    /// patches, so beside vertex-quad and edge-edge pairs, sccd's face-face query finds edge-face and
+    /// face-face contacts; every pair at its features' closest points, their parameters frozen in the
+    /// linearisation).
     class ALSelfContactSolver final : public NonlinearSolver {
     public:
         static std::shared_ptr<ALSelfContactSolver> create(const std::shared_ptr<Function>& f, const ALSelfContactOptions& options);
@@ -135,8 +145,13 @@ namespace sfem {
         real_t                    median_edge_length() const;
 
         /// Exact self-intersection test at the displacement u: surface edge-face crossings (no shared vertex;
-        /// a quad face is its bilinear patch) and inverted elements (HEX8: at the corners, the centre and the Gauss points)
+        /// a quad face is its bilinear patch), on quad skins with ccd_face_face also pairs of faces that
+        /// intersect (face_intersections), and inverted elements (HEX8: at the corners, the centre and the Gauss points)
         int intersections(const real_t* const u, ptrdiff_t* const n_crossings, ptrdiff_t* const n_inverted) const;
+
+        /// Pairs of surface faces sharing no node that intersect at the displacement u (quad skins with
+        /// ccd_face_face; 0 otherwise), undecided ones included
+        ptrdiff_t face_intersections(const real_t* const u) const;
 
     private:
         class Impl;

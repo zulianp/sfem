@@ -129,6 +129,8 @@ namespace sfem {
                 "contact.al_self.verbose",
                 "contact.al_self.ccd.max_depth",
                 "contact.al_self.ccd.tol",
+                "contact.al_self.ccd.face_face",
+                "contact.al_self.ccd.witness",
                 "contact.al_self.linear.type",
                 "contact.al_self.linear.cg_min_dofs",
                 "contact.al_self.linear.rtol",
