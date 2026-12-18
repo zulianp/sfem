@@ -56,6 +56,10 @@ namespace sfem {
         ~UnconstrainedStep() override;
 
         const char *name() const override { return "unconstrained"; }
+        /// It carries nothing from one step to the next: its tangent and preconditioner are built
+        /// at each linearisation.
+        int         write_state(Checkpoint &) const override { return SFEM_SUCCESS; }
+        int         read_state(const Checkpoint &) override { return SFEM_SUCCESS; }
         StepMeasure measure(const real_t *const x, const real_t *const r) override;
         int         linearize(const real_t *const x, const real_t *const r) override;
         int         solve(const real_t *const x, const real_t *const r, real_t *const dx) override;

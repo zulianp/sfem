@@ -90,6 +90,9 @@ namespace sfem {
 
         NonlinearReport solve(const StepContext &context, real_t *const x) override;
         int             commit(const real_t *const x) override;
+        /// Its step's (LinearizedStep::write_state).
+        int             write_state(Checkpoint &checkpoint) const override;
+        int             read_state(const Checkpoint &checkpoint) override;
 
         /// Called at every iterate, including the last one measured.
         void add_monitor(const std::function<void(const NewtonIteration &)> &monitor);

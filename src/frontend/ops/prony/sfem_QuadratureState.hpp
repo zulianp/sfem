@@ -11,6 +11,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     /// Tensors stored at the integration points of a block of elements.
     ///
     /// `n_tensors` tensors of `n_components` each, at `n_qp` points of
@@ -160,8 +162,8 @@ namespace sfem {
 
         /// The store as it is (values, scales, means) into files `prefix`.values, .scales and
         /// .means, and back into a store of the same shape and format (a restart).
-        int write_state(const std::string &prefix) const;
-        int read_state(const std::string &prefix);
+        int write_state(Checkpoint &checkpoint, const std::string &prefix) const;
+        int read_state(const Checkpoint &checkpoint, const std::string &prefix);
 
     private:
         int                               n_tensors_;

@@ -13,6 +13,7 @@
 
 #include "sfem_test.hpp"
 
+#include "sfem_Checkpoint.hpp"
 #include "sfem_HistoryStorage.hpp"
 #include "sfem_PronyRelaxation.hpp"
 #include "sfem_QuadratureState.hpp"
@@ -605,9 +606,18 @@ int test_packed_restart_continues_the_run() {
     sfem::PronyRelaxation first(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
     const auto            head = uniform_grid(3, 10);
     drive(first, head, real_t(5));
-    SFEM_TEST_ASSERT(first.write_state(dir + "/prony") == SFEM_SUCCESS);
+    {
+        sfem::CheckpointOptions o;
+        o.path  = smesh::Path(dir);
+        o.async = false;
+        auto c  = sfem::Checkpoint::create(sfem::Communicator::self(), o, 0, 3);
+        SFEM_TEST_ASSERT(c && first.write_state(*c, "prony") == SFEM_SUCCESS && c->write() == SFEM_SUCCESS && c->finish() == SFEM_SUCCESS);
+    }
     sfem::PronyRelaxation second(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
-    SFEM_TEST_ASSERT(second.read_state(dir + "/prony") == SFEM_SUCCESS);
+    {
+        auto c = sfem::Checkpoint::open(sfem::Communicator::self(), smesh::Path(dir));
+        SFEM_TEST_ASSERT(c && second.read_state(*c, "prony") == SFEM_SUCCESS);
+    }
 
     // Both on from t = 3: the same steps, the same stresses.
     std::vector<real_t> tail{0};

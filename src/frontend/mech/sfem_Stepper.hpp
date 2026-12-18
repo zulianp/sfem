@@ -15,6 +15,7 @@ namespace sfem {
 
     class Function;
     class Constraint;
+    class Checkpoint;
 
     struct StepperOptions {
         real_t t0{0};
@@ -40,6 +41,9 @@ namespace sfem {
         int                         attempts{0};
         /// The step that ends the run.
         bool                        last{false};
+        /// The run goes on from a checkpoint (Stepper::read_state): `initial` sees its state, which
+        /// the run that wrote it already reported.
+        bool                        restarted{false};
         std::shared_ptr<TimeScheme> scheme;
     };
 
@@ -52,6 +56,8 @@ namespace sfem {
         /// the step's.
         virtual int converged(const StepRecord &) { return SFEM_SUCCESS; }
         /// After the step is committed and the scheme has carried its state out of it.
+        /// SFEM_STOPPED_FOR_RESTART (sfem_Checkpoint.hpp) ends the run there, with that status: a
+        /// checkpoint was written and the run is to be continued from it.
         virtual int committed(const StepRecord &) { return SFEM_SUCCESS; }
         /// A step that could not be solved, after its last attempt.
         virtual int failed(const StepRecord &) { return SFEM_SUCCESS; }
@@ -60,6 +66,10 @@ namespace sfem {
         /// iterates the step with it (ldp_fsi's coupling iterations: the fluid's drag on the solid,
         /// recomputed from the velocity the solid just reached).
         virtual bool resolve(const StepRecord &) { return false; }
+        /// What it carries over a restart (a counter, the length of a file it appends to) into a
+        /// checkpoint and back (Stepper::write_state). Read before `initial` of the restarted run.
+        virtual int write_state(Checkpoint &) const { return SFEM_SUCCESS; }
+        virtual int read_state(const Checkpoint &) { return SFEM_SUCCESS; }
     };
 
     /// The one place the step sequence of a time-dependent elasticity problem is written:
@@ -90,8 +100,20 @@ namespace sfem {
         void add_observer(const std::shared_ptr<StepObserver> &observer);
 
         /// Runs every step from the state in x, which it leaves at the last solution.
-        /// SFEM_FAILURE when a step could not be solved.
+        /// SFEM_FAILURE when a step could not be solved, SFEM_STOPPED_FOR_RESTART when an observer
+        /// stopped the run after a checkpoint.
         int run(real_t *const x);
+
+        /// Where the run is: the time and the count of the last committed step (t0 and 0 before the
+        /// first).
+        real_t t() const;
+        int    step() const;
+
+        /// The position in the run (time, step count, the grid interval, the last step's length)
+        /// into a checkpoint and back: a run that reads it goes on from there, on the grid of
+        /// t0 + k dt, as the run that wrote it would have.
+        int write_state(Checkpoint &checkpoint) const;
+        int read_state(const Checkpoint &checkpoint);
 
         const StepperOptions &options() const;
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <iosfwd>
+
 #include <memory>
 #include <string>
 
@@ -11,6 +11,7 @@
 
 namespace sfem {
     class MemoryLedger;
+    class Checkpoint;
 
     class Op;
 
@@ -99,17 +100,11 @@ namespace sfem {
         /// The state it carries between steps (SCHEME).
         virtual void account(MemoryLedger & /*ledger*/) const {}
 
-        /// The state the method carries from one step to the next, into the folder `dir` (which
-        /// must exist) and back: a run restarted from it takes the next step as this one would
-        /// (Playground::write_state, a restart). Unsupported by default.
-        virtual int write_state(const std::string & /*dir*/) const { return SFEM_FAILURE; }
-        virtual int read_state(const std::string & /*dir*/) { return SFEM_FAILURE; }
-
-        /// The same state into a stream of the caller's and back (sfem_StateFiles), for a caller
-        /// that keeps it inside a file of its own: a checkpoint that is one file, written aside and
-        /// renamed, instead of a folder beside it. Unsupported by default.
-        virtual int write_state(std::ostream & /*out*/) const { return SFEM_FAILURE; }
-        virtual int read_state(std::istream & /*in*/) { return SFEM_FAILURE; }
+        /// The state the method carries from one step to the next, into a checkpoint and back (its
+        /// sections are named after the method): a run restarted from it takes the next step as this
+        /// one would. Unsupported by default.
+        virtual int write_state(Checkpoint & /*checkpoint*/) const { return SFEM_FAILURE; }
+        virtual int read_state(const Checkpoint & /*checkpoint*/) { return SFEM_FAILURE; }
 
         /// The derived states this method implies at an arbitrary `x`, without
         /// advancing the step.

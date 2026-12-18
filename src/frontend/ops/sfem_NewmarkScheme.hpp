@@ -56,6 +56,9 @@ namespace sfem {
         real_t        weight(const char *name) const override;
         void          begin_step(real_t t, real_t dt) override;
         void          advance(const real_t *const x) override;
+        /// u_n, v_n, a_n, into a checkpoint and back.
+        int           write_state(Checkpoint &checkpoint) const override;
+        int           read_state(const Checkpoint &checkpoint) override;
 
         std::shared_ptr<Op> inertia_op() const override;
 

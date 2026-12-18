@@ -3,11 +3,13 @@
 
 #include <map>
 
-#include "sfem_StateFiles.hpp"
+#include "sfem_Checkpoint.hpp"
 
 #ifdef SFEM_ENABLE_RYAML
 
 #include <algorithm>
+#include <chrono>
+#include <csignal>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -198,6 +200,13 @@ namespace sfem {
         }
     }  // namespace
 
+    namespace {
+        // SIGTERM (a job's time limit, scancel): the run writes a checkpoint at its next committed
+        // step and stops (CheckpointWriter).
+        volatile std::sig_atomic_t terminate_requested = 0;
+        extern "C" void            request_terminate(int) { terminate_requested = 1; }
+    }  // namespace
+
     class Playground::Impl {
     public:
         ExecutionSpace                                     es{EXECUTION_SPACE_HOST};
@@ -210,9 +219,13 @@ namespace sfem {
         std::shared_ptr<NonlinearSolver>                   nonlinear;
         std::unique_ptr<Stepper>                           stepper;
         SharedBuffer<real_t>                               x;
-        /// restart: the folder of a saved state (Playground::write_state), read after the initial
-        /// conditions.
-        std::string                                        restart_dir;
+        /// restart: the checkpoint the run goes on from (a checkpoint file, or a folder of them),
+        /// read after the initial conditions and the observers.
+        std::shared_ptr<Checkpoint>                        restart;
+        /// output.checkpoint: when the run writes its checkpoints; none without.
+        bool                                               checkpointing{false};
+        bool                                               restarted{false};
+        CheckpointOptions                                  checkpoint_options;
         SidesetLookup                                      lookup;
         bool                                               verbose{true};
         bool                                               packed{true};
@@ -625,31 +638,138 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        /// The state Playground::write_state saved: the solution, the scheme's state, the history.
-        /// The initial conditions have run; this replaces what they set.
-        int read_state(const std::string &dir) {
-            std::map<std::string, double> numbers;
-            double                        n_dofs = 0;
-            if (read_state_numbers(smesh::Path(dir) / "playground.txt", numbers) || state_number(numbers, "n_dofs", &n_dofs)) {
+        /// output.checkpoint: a checkpoint every `every_steps` committed steps, or at the first
+        /// one `every_seconds` after the last, and at the end; at the first committed step after
+        /// `wall_limit` seconds or a SIGTERM, a checkpoint and the run stops
+        /// (SFEM_STOPPED_FOR_RESTART). Added after every other observer, so the files they append
+        /// to are at this step when their lengths are saved. With `async` the file is written while
+        /// the run goes on, and completed at the next checkpoint or at the end.
+        class CheckpointWriter final : public StepObserver {
+        public:
+            explicit CheckpointWriter(const Impl &impl)
+                : impl_(impl), start_(std::chrono::steady_clock::now()), last_(start_) {
+                terminate_requested = 0;
+                previous_           = std::signal(SIGTERM, request_terminate);
+            }
+
+            ~CheckpointWriter() override {
+                if (pending_) pending_->finish();  // collective: every rank releases its playground
+                std::signal(SIGTERM, previous_ == SIG_ERR ? SIG_DFL : previous_);
+            }
+
+            int committed(const StepRecord &record) override {
+                const auto &o    = impl_.checkpoint_options;
+                const auto  now  = std::chrono::steady_clock::now();
+                const auto  secs = [&](const std::chrono::steady_clock::time_point a) {
+                    return std::chrono::duration<double>(now - a).count();
+                };
+                // Decided by all ranks together: one rank's signal or clock stops every rank.
+                int due[3] = {terminate_requested != 0,
+                              o.wall_limit > 0 && secs(start_) >= (double)o.wall_limit,
+                              o.every_seconds > 0 && secs(last_) >= (double)o.every_seconds};
+                auto comm = impl_.mesh->comm();
+                if (comm->size() > 1) comm->max(due, 3, smesh::TypeToEnum<int>::value());
+                // The last step ends the run anyway: its checkpoint is written, nothing stops.
+                const bool stop = (due[0] || due[1]) && !record.last;
+                const bool write =
+                        stop || due[2] || record.last || (o.every_steps > 0 && record.step % o.every_steps == 0);
+                if (!write) return SFEM_SUCCESS;
+
+                if (pending_) {
+                    const int err = pending_->finish();
+                    pending_.reset();
+                    if (err != SFEM_SUCCESS) return SFEM_FAILURE;
+                }
+                auto c = Checkpoint::create(comm, o, record.step, record.t);
+                if (!c) return SFEM_FAILURE;
+                int err = impl_.write_state(*c) != SFEM_SUCCESS;
+                if (comm->size() > 1) err = comm->max(err);
+                if (err || c->write() != SFEM_SUCCESS) return SFEM_FAILURE;
+                last_ = now;
+                if (o.async && !stop && !record.last) {
+                    pending_ = c;
+                } else if (c->finish() != SFEM_SUCCESS) {
+                    return SFEM_FAILURE;
+                }
+                if (comm->rank() == 0 && log_enabled(LOG_SOLID, LOG_NORMAL)) {
+                    log_printf(LOG_SOLID, LOG_NORMAL, LOG_SUMMARY, "checkpoint %s (step %d, t = %g)%s", c->file().c_str(), record.step,
+                               (double)record.t, stop ? (due[0] ? ", stopping on SIGTERM" : ", stopping at the wall limit") : "");
+                }
+                return stop ? SFEM_STOPPED_FOR_RESTART : SFEM_SUCCESS;
+            }
+
+            int failed(const StepRecord &) override {
+                // The step is retried or the run ends: the last checkpoint is completed either way.
+                if (!pending_) return SFEM_SUCCESS;
+                const int err = pending_->finish();
+                pending_.reset();
+                return err;
+            }
+
+        private:
+            const Impl                                &impl_;
+            std::chrono::steady_clock::time_point      start_, last_;
+            std::shared_ptr<Checkpoint>                pending_;
+            void                                     (*previous_)(int){SIG_DFL};
+        };
+
+        /// The state a checkpoint carries: what this rank holds, then the stepper's position and
+        /// its observers'. A part that does not save itself fails the checkpoint.
+        int write_state(Checkpoint &c) const {
+            const uint64_t ids = node_ids_hash();
+            if (c.put_numbers("playground", {{"n_dofs", (double)fs->n_dofs()}, {"node_ids_hash", (double)(ids >> 11)}}) ||
+                c.put("x", x)) {
                 return SFEM_FAILURE;
             }
-            if ((ptrdiff_t)n_dofs != fs->n_dofs() || mesh->comm()->size() > 1) {
-                fprintf(stderr, "Playground: the restart state in %s has %g dofs (this case %td) or the run has several ranks\n",
-                        dir.c_str(), n_dofs, fs->n_dofs());
-                return SFEM_FAILURE;
-            }
-            if (read_state_buffer(smesh::Path(dir) / "x.raw", x)) return SFEM_FAILURE;
-            if (scheme && scheme->read_state(dir) != SFEM_SUCCESS) {
-                fprintf(stderr, "Playground: the time scheme cannot read its state from %s\n", dir.c_str());
+            if (scheme && scheme->write_state(c) != SFEM_SUCCESS) {
+                fprintf(stderr, "Playground: the time scheme cannot save its state\n");
                 return SFEM_FAILURE;
             }
             if (auto history = std::dynamic_pointer_cast<HistoryDependent>(material)) {
-                if (history->read_history(dir) != SFEM_SUCCESS) return SFEM_FAILURE;
+                if (history->write_history(c) != SFEM_SUCCESS) return SFEM_FAILURE;
             }
-            if (mesh->comm()->rank() == 0 && log_enabled(LOG_SETUP, LOG_NORMAL)) {
-                log_printf(LOG_SETUP, LOG_NORMAL, LOG_SUMMARY, "Playground: restarted from %s", dir.c_str());
+            if (nonlinear->write_state(c) != SFEM_SUCCESS) return SFEM_FAILURE;
+            return stepper->write_state(c);
+        }
+
+        /// The state a checkpoint carries, in place of what the initial conditions set; on the same
+        /// ranks, each with the nodes it had.
+        int read_state(const Checkpoint &c) {
+            std::map<std::string, double> numbers;
+            double                        n_dofs = 0, ids = 0;
+            int                           err = c.get_numbers("playground", numbers) || checkpoint_number(numbers, "n_dofs", &n_dofs) ||
+                      checkpoint_number(numbers, "node_ids_hash", &ids);
+            if (!err && ((ptrdiff_t)n_dofs != fs->n_dofs() || (uint64_t)ids != (node_ids_hash() >> 11))) {
+                fprintf(stderr, "Playground: rank %d: the checkpoint %s holds %g dofs of other nodes (this rank: %td)\n",
+                        mesh->comm()->rank(), c.file().c_str(), n_dofs, fs->n_dofs());
+                err = 1;
+            }
+            err = err || c.get("x", x);
+            if (!err && scheme && scheme->read_state(c) != SFEM_SUCCESS) {
+                fprintf(stderr, "Playground: the time scheme cannot read its state from %s\n", c.file().c_str());
+                err = 1;
+            }
+            if (!err) {
+                if (auto history = std::dynamic_pointer_cast<HistoryDependent>(material)) err = history->read_history(c) != SFEM_SUCCESS;
+            }
+            err = err || nonlinear->read_state(c) != SFEM_SUCCESS;
+            err = err || stepper->read_state(c) != SFEM_SUCCESS;
+            auto comm = mesh->comm();
+            if (comm->size() > 1) err = comm->max(int(err));
+            if (err) return SFEM_FAILURE;
+            if (comm->rank() == 0 && log_enabled(LOG_SETUP, LOG_NORMAL)) {
+                log_printf(LOG_SETUP, LOG_NORMAL, LOG_SUMMARY, "Playground: restarted from %s at t = %g (step %d)", c.file().c_str(),
+                           (double)stepper->t(), stepper->step());
             }
             return SFEM_SUCCESS;
+        }
+
+        /// This rank's nodes, by their ids in the file (its global ids): a checkpoint is read back on
+        /// ranks that hold the same nodes in the same order.
+        uint64_t node_ids_hash() const {
+            auto ids = mesh->node_mapping();
+            if (!ids) return (uint64_t)mesh->n_nodes();
+            return checkpoint_hash(ids->data(), ids->size() * sizeof(*ids->data()));
         }
 
         int initial_conditions(const ElasticityCase &config) {
@@ -1286,25 +1406,43 @@ namespace sfem {
                 if (std::dynamic_pointer_cast<BDF2Scheme>(scheme)) options.max_growth = 2;
             }
 
-            // A restart (restart: <dir>, Playground::write_state) starts at the saved time and runs
-            // on to the case's end; the Prony remainder horizon stays the whole run's.
+            // A restart (restart: <checkpoint>) goes on from the checkpoint's step to the case's
+            // end, on the same grid; the Prony remainder horizon stays the whole run's.
             const real_t run_length = options.steps * options.dt;
-            if (has(config.root(), "restart") && regime != "steady") {
-                const auto                    dir = config.resolve(read_string(config.root(), "restart", ""));
-                std::map<std::string, double> numbers;
-                double                        t = 0, step = 0;
-                if (read_state_numbers(smesh::Path(dir) / "playground.txt", numbers) || state_number(numbers, "t", &t) ||
-                    state_number(numbers, "step", &step)) {
-                    fprintf(stderr, "Playground: cannot read the restart state in %s\n", dir.c_str());
+            if (has(config.root(), "restart")) {
+                if (regime == "steady") {
+                    fprintf(stderr, "Playground: restart needs a time-dependent regime\n");
                     return SFEM_FAILURE;
                 }
-                options.t0    = (real_t)t;
-                options.steps = (int)std::llround((run_length - options.t0) / options.dt);
-                if (options.steps <= 0) {
-                    fprintf(stderr, "Playground: the restart state is at t = %g, past the end %g\n", t, (double)run_length);
+                const smesh::Path path(config.resolve(read_string(config.root(), "restart", "")));
+                restart = Checkpoint::open(mesh->comm(), path);
+                if (!restart) return SFEM_FAILURE;
+                if (restart->t() >= options.t0 + run_length - real_t(1e-10) * options.dt) {
+                    fprintf(stderr, "Playground: the checkpoint is at t = %g, the end of this case's run (%g)\n", (double)restart->t(),
+                            (double)(options.t0 + run_length));
                     return SFEM_FAILURE;
                 }
-                restart_dir = dir;
+            }
+            if (has(child(config.root(), "output"), "checkpoint") && regime != "steady") {
+                auto node     = child(child(config.root(), "output"), "checkpoint");
+                auto &o       = checkpoint_options;
+                o.path        = smesh::Path(config.resolve(read_string(node, "path", "checkpoint")));
+                o.every_steps = read<int>(node, "every_steps", 0);
+                o.every_seconds = read<real_t>(node, "every_seconds", 0);
+                o.keep        = read<int>(node, "keep", 2);
+                o.wall_limit  = read<real_t>(node, "wall_limit", 0);
+                o.async       = read<bool>(node, "async", true);
+                const std::string io = read_string(node, "io", "posix");
+                if (io != "posix" && io != "mpiio") {
+                    fprintf(stderr, "Playground: output.checkpoint.io: posix or mpiio, not %s\n", io.c_str());
+                    return SFEM_FAILURE;
+                }
+                o.io = io == "mpiio" ? CheckpointOptions::MPIIO : CheckpointOptions::POSIX;
+                if (o.every_steps < 0 || o.every_seconds < 0 || o.keep < 1 || o.wall_limit < 0) {
+                    fprintf(stderr, "Playground: output.checkpoint: every_steps, every_seconds, wall_limit >= 0, keep >= 1\n");
+                    return SFEM_FAILURE;
+                }
+                checkpointing = true;
             }
 
             stepper = std::make_unique<Stepper>(f, nonlinear, options);
@@ -1568,8 +1706,16 @@ namespace sfem {
 
         impl.x = create_buffer<real_t>(impl.fs->n_dofs(), impl.es);
         if (impl.initial_conditions(config) != SFEM_SUCCESS) return nullptr;
-        if (!impl.restart_dir.empty() && impl.read_state(impl.restart_dir) != SFEM_SUCCESS) return nullptr;
-        if (impl.release_from_start) impl.contact->capture_penetration(impl.x->data());
+        // The checkpoint writer after every other observer (CheckpointWriter); a restart reads the
+        // state the checkpoint carries, observers' included, over what the initial conditions set.
+        if (impl.checkpointing) impl.stepper->add_observer(std::make_shared<Impl::CheckpointWriter>(impl));
+        if (impl.restart) {
+            if (impl.read_state(*impl.restart) != SFEM_SUCCESS) return nullptr;
+            impl.restart.reset();
+            impl.restarted = true;
+        }
+        // A restart has the penetration still to release in its checkpoint (NodeObstacleStep).
+        if (impl.release_from_start && !impl.restarted) impl.contact->capture_penetration(impl.x->data());
         // The problem size, whatever the Newton verbosity: a timing is read against it. Over the
         // ranks, the owned elements and dofs.
         ptrdiff_t n_elements = impl.mesh->n_elements(), n_dofs = impl.fs->n_dofs();
@@ -1595,20 +1741,18 @@ namespace sfem {
 
     int Playground::run() { return impl_->stepper->run(impl_->x->data()); }
 
-    int Playground::write_state(const std::string &dir, const real_t t, const int step) const {
-        auto &impl = *impl_;
-        if (impl.mesh->comm()->size() > 1) {
-            fprintf(stderr, "Playground::write_state: one rank only\n");
-            return SFEM_FAILURE;
-        }
-        if (smesh::create_directory(smesh::Path(dir)) != SFEM_SUCCESS) return SFEM_FAILURE;
-        if (write_state_buffer(smesh::Path(dir) / "x.raw", impl.x)) return SFEM_FAILURE;
-        if (impl.scheme && impl.scheme->write_state(dir) != SFEM_SUCCESS) return SFEM_FAILURE;
-        if (auto history = std::dynamic_pointer_cast<HistoryDependent>(impl.material)) {
-            if (history->write_history(dir) != SFEM_SUCCESS) return SFEM_FAILURE;
-        }
-        return write_state_numbers(smesh::Path(dir) / "playground.txt",
-                                   {{"t", (double)t}, {"step", (double)step}, {"n_dofs", (double)impl.fs->n_dofs()}});
+    int Playground::write_checkpoint(const smesh::Path &dir) const {
+        auto             &impl = *impl_;
+        CheckpointOptions o;
+        o.path  = dir;
+        o.async = false;
+        o.keep  = 1 << 30;
+        auto c  = Checkpoint::create(impl.mesh->comm(), o, impl.stepper->step(), impl.stepper->t());
+        if (!c) return SFEM_FAILURE;
+        int err = impl.write_state(*c) != SFEM_SUCCESS;
+        if (impl.mesh->comm()->size() > 1) err = impl.mesh->comm()->max(err);
+        if (err || c->write() != SFEM_SUCCESS) return SFEM_FAILURE;
+        return c->finish();
     }
 
     std::shared_ptr<Function>   Playground::function() const { return impl_->f; }

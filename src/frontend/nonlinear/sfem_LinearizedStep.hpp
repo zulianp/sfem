@@ -68,6 +68,18 @@ namespace sfem {
         /// What it keeps between steps: its tangent and its solver's vectors (MemoryLedger).
         virtual void account(MemoryLedger & /*ledger*/) const {}
 
+        /// What it carries from one step to the next and reads again (a reference stiffness, an
+        /// estimate's vector) into a checkpoint and back. A step that does not say fails: one that
+        /// carries nothing says so.
+        virtual int write_state(Checkpoint &) const {
+            fprintf(stderr, "%s: this step cannot save its state in a checkpoint\n", name());
+            return SFEM_FAILURE;
+        }
+        virtual int read_state(const Checkpoint &) {
+            fprintf(stderr, "%s: this step cannot read its state from a checkpoint\n", name());
+            return SFEM_FAILURE;
+        }
+
         /// Inner iterations of the last `solve`.
         virtual int iterations() const = 0;
 

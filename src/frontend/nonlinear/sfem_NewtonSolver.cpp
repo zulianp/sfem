@@ -1,4 +1,5 @@
 #include "sfem_NewtonSolver.hpp"
+#include "sfem_Checkpoint.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -106,6 +107,8 @@ namespace sfem {
     }
 
     int NewtonSolver::commit(const real_t *const x) { return impl_->step->end_step(x); }
+    int NewtonSolver::write_state(Checkpoint &c) const { return impl_->step->write_state(c); }
+    int NewtonSolver::read_state(const Checkpoint &c) { return impl_->step->read_state(c); }
 
     const NewtonOptions &NewtonSolver::options() const { return impl_->options; }
 

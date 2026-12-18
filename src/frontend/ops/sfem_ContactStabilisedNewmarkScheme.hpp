@@ -54,6 +54,9 @@ namespace sfem {
 
         /// Newmark's advance, then the material acceleration and the projected velocity.
         void advance(const real_t *const x) override;
+        /// The Newmark state it carries (the projected velocity, the acceleration without the reaction).
+        int  write_state(Checkpoint &checkpoint) const override;
+        int  read_state(const Checkpoint &checkpoint) override;
 
         void reconstruct(const real_t *const x,
                          real_t *const       velocity,

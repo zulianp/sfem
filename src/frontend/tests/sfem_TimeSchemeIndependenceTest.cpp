@@ -16,6 +16,7 @@
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_BDF2Scheme.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_BackwardEulerScheme.hpp"
 #include "sfem_ContactStabilisedNewmarkScheme.hpp"
 #include "sfem_NewmarkScheme.hpp"
@@ -24,7 +25,8 @@
 #include <algorithm>
 #include <cmath>
 #include <memory>
-#include <sstream>
+#include <chrono>
+#include <filesystem>
 #include <vector>
 
 namespace {
@@ -1253,36 +1255,44 @@ int test_contact_stabilisation_carries_the_material_acceleration() {
     return SFEM_TEST_SUCCESS;
 }
 
-// The state written into a stream (a checkpoint that is one file) restores a scheme that takes the next step
-// as the one it was written from: the same shift, history and start, after a step of a new length.
-int test_bdf2_state_round_trips_through_a_stream() {
+// The state a scheme writes into a checkpoint restores a scheme that takes the next step as the one
+// it was written from, to the bit: the same shift, history and start, after a step of a new length.
+// A damaged checkpoint (its file cut short) is refused.
+template <class Make>
+int state_round_trips(const char *const name, Make &&make) {
     auto            fixture = make_fixture();
     const ptrdiff_t n       = fixture.ndofs;
     const real_t    dt      = real_t(0.05);
+    const auto      dir     = smesh::Path((std::filesystem::temp_directory_path() /
+                                     ("sfem_ckpt_" + std::string(name) + "_" +
+                                      std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                                            .string());
 
-    auto first = std::make_shared<sfem::BDF2Scheme>(fixture.space);
-    SFEM_TEST_ASSERT(first->initialize() == SFEM_SUCCESS);
-    seed_state(n, 0, first->state()->data());
-    seed_state(n, 1, first->velocity()->data());
-    auto x = sfem::create_host_buffer<real_t>(n);
-    for (int k = 0; k < 2; ++k) {
+    auto first = make(fixture);
+    SFEM_TEST_ASSERT(first != nullptr);
+    auto x     = sfem::create_host_buffer<real_t>(n);
+    for (int k = 0; k < 3; ++k) {
         first->begin_step((k + 1) * dt, dt);
         seed_state(n, 3 + k, x->data());
         first->advance(x->data());
     }
 
-    std::stringstream stream;
-    SFEM_TEST_ASSERT(first->write_state(stream) == SFEM_SUCCESS);
+    sfem::CheckpointOptions o;
+    o.path  = dir;
+    o.async = false;
+    auto w  = sfem::Checkpoint::create(sfem::Communicator::self(), o, 3, 3 * dt);
+    SFEM_TEST_ASSERT(w && first->write_state(*w) == SFEM_SUCCESS && w->write() == SFEM_SUCCESS && w->finish() == SFEM_SUCCESS);
 
-    auto second = std::make_shared<sfem::BDF2Scheme>(fixture.space);
-    SFEM_TEST_ASSERT(second->initialize() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(second->read_state(stream) == SFEM_SUCCESS);
+    auto r      = sfem::Checkpoint::open(sfem::Communicator::self(), dir);
+    auto second = make(fixture);
+    SFEM_TEST_ASSERT(second != nullptr);
+    SFEM_TEST_ASSERT(r && r->step() == 3 && r->t() == 3 * dt);
+    SFEM_TEST_ASSERT(second->read_state(*r) == SFEM_SUCCESS);
 
     const real_t h = dt / 2;
-    first->begin_step(2 * dt + h, h);
-    second->begin_step(2 * dt + h, h);
+    first->begin_step(3 * dt + h, h);
+    second->begin_step(3 * dt + h, h);
     SFEM_TEST_ASSERT(first->shift() == second->shift());
-    SFEM_TEST_ASSERT(first->multistep_terms() == 2 && second->multistep_terms() == 2);
     auto s1 = sfem::create_host_buffer<real_t>(n);
     auto s2 = sfem::create_host_buffer<real_t>(n);
     first->start(s1->data());
@@ -1292,14 +1302,38 @@ int test_bdf2_state_round_trips_through_a_stream() {
         SFEM_TEST_ASSERT(s1->data()[i] == s2->data()[i]);
     }
 
-    // A stream cut short is refused
-    std::stringstream whole;
-    SFEM_TEST_ASSERT(first->write_state(whole) == SFEM_SUCCESS);
-    const std::string bytes = whole.str();
-    std::stringstream cut(bytes.substr(0, bytes.size() / 2));
-    auto              third = std::make_shared<sfem::BDF2Scheme>(fixture.space);
-    SFEM_TEST_ASSERT(third->initialize() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(third->read_state(cut) != SFEM_SUCCESS);
+    // Cut short: the scheme's sections are past the end, or the file is no checkpoint.
+    const smesh::Path file = r->file();
+    r.reset();
+    std::filesystem::resize_file(file.to_string(), std::filesystem::file_size(file.to_string()) / 2);
+    auto cut   = sfem::Checkpoint::open(sfem::Communicator::self(), file);
+    auto third = make(fixture);
+    SFEM_TEST_ASSERT(!cut || third->read_state(*cut) != SFEM_SUCCESS);
+    cut.reset();
+    std::filesystem::remove_all(dir.to_string());
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_scheme_state_round_trips_through_a_checkpoint() {
+    SFEM_TEST_ASSERT(state_round_trips("bdf2", [](Fixture &fixture) {
+                         auto s = std::make_shared<sfem::BDF2Scheme>(fixture.space);
+                         if (s->initialize() != SFEM_SUCCESS) s.reset();
+                         if (s) seed_state(fixture.ndofs, 0, s->state()->data());
+                         if (s) seed_state(fixture.ndofs, 1, s->velocity()->data());
+                         return s;
+                     }) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(state_round_trips("newmark", [](Fixture &fixture) {
+                         auto s = std::make_shared<sfem::NewmarkScheme>(fixture.space);
+                         s->set_density(real_t(2));
+                         if (s->initialize() != SFEM_SUCCESS) s.reset();
+                         if (s) seed_state(fixture.ndofs, 0, s->state()->data());
+                         return s;
+                     }) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(state_round_trips("backward_euler", [](Fixture &fixture) {
+                         auto s = std::make_shared<sfem::BackwardEulerScheme>(fixture.space);
+                         if (s->initialize() != SFEM_SUCCESS) s.reset();
+                         return s;
+                     }) == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1312,7 +1346,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_a_first_order_scheme_runs_the_same_material);
     SFEM_RUN_TEST(test_bdf2_matches_the_hand_written_algebra);
     SFEM_RUN_TEST(test_bdf2_takes_steps_of_varying_length);
-    SFEM_RUN_TEST(test_bdf2_state_round_trips_through_a_stream);
+    SFEM_RUN_TEST(test_scheme_state_round_trips_through_a_checkpoint);
     SFEM_RUN_TEST(test_the_schemes_have_the_order_they_claim);
     SFEM_RUN_TEST(test_the_diagnostic_matches_the_scheme);
     SFEM_RUN_TEST(test_the_schemes_potential_differentiates_to_its_residual);

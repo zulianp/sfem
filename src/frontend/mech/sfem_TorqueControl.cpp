@@ -1,4 +1,5 @@
 #include "sfem_TorqueControl.hpp"
+#include "sfem_Checkpoint.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -121,6 +122,23 @@ namespace sfem {
     }
 
     int TorqueControl::commit(const real_t *const x) { return impl_->inner->commit(x); }
+
+    int TorqueControl::write_state(Checkpoint &c) const {
+        if (c.put_numbers("torque_control", {{"theta", (double)impl_->theta}, {"slope", (double)impl_->slope}})) return SFEM_FAILURE;
+        return impl_->inner->write_state(c);
+    }
+
+    int TorqueControl::read_state(const Checkpoint &c) {
+        std::map<std::string, double> numbers;
+        double                        theta = 0, slope = 0;
+        if (c.get_numbers("torque_control", numbers) || checkpoint_number(numbers, "theta", &theta) ||
+            checkpoint_number(numbers, "slope", &slope)) {
+            return SFEM_FAILURE;
+        }
+        impl_->theta = (real_t)theta;
+        impl_->slope = (real_t)slope;
+        return impl_->inner->read_state(c);
+    }
 
     // ---------------------------------------------------------------------------------------------
 
