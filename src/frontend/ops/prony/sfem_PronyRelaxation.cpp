@@ -1,8 +1,9 @@
 #include "sfem_PronyRelaxation.hpp"
-#include "sfem_StateFiles.hpp"
+#include "sfem_Checkpoint.hpp"
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <limits>
 #include <type_traits>
 #include <vector>
@@ -79,6 +80,16 @@ namespace sfem {
         if (options_.execution_space != EXECUTION_SPACE_HOST && is_grid(options_.history_storage) &&
             !is_packed(options_.history_storage)) {
             SFEM_ERROR("PronyRelaxation: %s is host only; quant_block runs on the device\n", to_string(options_.history_storage));
+        }
+        if (!(options_.history_error_budget >= 0) || !std::isfinite(options_.history_error_budget)) {
+            SFEM_ERROR("PronyRelaxation: the history's error budget %g must be a finite non-negative stress\n",
+                       (double)options_.history_error_budget);
+        }
+        if (options_.history_error_budget > 0 &&
+            (!is_packed(options_.history_storage) || options_.history_rounding != HistoryRounding::STOCHASTIC)) {
+            SFEM_ERROR("PronyRelaxation: an error budget needs quant_block with stochastic rounding, not %s with %s rounding\n",
+                       to_string(options_.history_storage),
+                       options_.history_rounding == HistoryRounding::STOCHASTIC ? "stochastic" : "nearest");
         }
         zero_history();
     }
@@ -158,24 +169,28 @@ namespace sfem {
                 const prony::PackedTensor H  = H_->packed(s);
                 const real_t              a  = alpha[j], bj = b[j], be = beta ? beta[j] : real_t(0);
                 const uint64_t            sd = 0x5851f42d4c957f2dull * ++writes_;
+                const bool                budget = options_.history_error_budget > 0;
+                if (budget) H_->request_step(s, budget_step(s));
                 if (options_.execution_space == EXECUTION_SPACE_DEVICE) {
                     H_->write_packed_device(s, a, bj, be, (int)sizeof(S_t), S_n, S_new, R, options_.history_rounding, sd,
                                             static_cast<uint64_t>(s) * rows * n, options_.stream);
+                    if (budget) slot_variance_[s] = a * a * slot_variance_[s] + H_->rounding_variance(s);
                     continue;
                 }
                 H_->write_packed(
                         s,
                         [&](const ptrdiff_t r, const ptrdiff_t e) {
+                            // Both passes of the write call this and must get the same bits
+                            // (prony::packed_new_value).
                             const ptrdiff_t k  = r * n + e;
                             const real_t    sp = static_cast<real_t>(S_n[k]), sn = static_cast<real_t>(S_new[k]);
-                            const real_t    inc =
-                                    be == 0 ? bj * (sn - sp)
-                                            : (a * be - bj) * (sp - static_cast<real_t>(R[k])) + (bj - be) * (sn - static_cast<real_t>(R[k]));
-                            return a * H.value(r, e) + inc;
+                            const real_t    Rk = be == 0 ? real_t(0) : static_cast<real_t>(R[k]);
+                            return prony::packed_new_value(H.code(r, e), H.step, a, bj, be, sp, sn, Rk);
                         },
                         options_.history_rounding,
                         sd,
                         static_cast<uint64_t>(s) * rows * n);
+                if (budget) slot_variance_[s] = a * a * slot_variance_[s] + H_->rounding_variance(s);
             }
             return;
         }
@@ -240,6 +255,8 @@ namespace sfem {
         term_of_slot_[s] = i;
         slot_beta_.resize(n_live_);
         slot_beta_[s] = beta_[i];
+        slot_variance_.resize(n_live_);
+        slot_variance_[s] = 0;
         H_->zero_tensor(s, options_.stream);
         const real_t c = coefficient_[i];
         if (c == 0 && beta_[i] == 0) return;
@@ -261,10 +278,12 @@ namespace sfem {
             term_of_slot_[s]             = term_of_slot_[last];
             slot_[term_of_slot_[s]]      = s;
             slot_beta_[s]                = slot_beta_[last];
+            slot_variance_[s]            = slot_variance_[last];
         }
         slot_[i] = -1;
         term_of_slot_.resize(n_live_);
         slot_beta_.resize(n_live_);
+        slot_variance_.resize(n_live_);
     }
 
     bool PronyRelaxation::holds_coefficients() const {
@@ -287,19 +306,19 @@ namespace sfem {
         return false;
     }
 
-    void PronyRelaxation::begin_step(const real_t,
+    void PronyRelaxation::begin_step(const real_t        t,
                                      const real_t        dt,
                                      const real_t *const relaxed_stress_n,
                                      const real_t *const relaxed_stress_prev) {
-        begin_step_typed(dt, relaxed_stress_n, relaxed_stress_prev);
+        begin_step_typed(t, dt, relaxed_stress_n, relaxed_stress_prev);
     }
 
 #if SFEM_REAL_T_IS_FLOAT64
-    void PronyRelaxation::begin_step(const real_t,
+    void PronyRelaxation::begin_step(const real_t       t,
                                      const real_t       dt,
                                      const float *const relaxed_stress_n,
                                      const float *const relaxed_stress_prev) {
-        begin_step_typed(dt, relaxed_stress_n, relaxed_stress_prev);
+        begin_step_typed(t, dt, relaxed_stress_n, relaxed_stress_prev);
     }
 #endif
 
@@ -314,7 +333,7 @@ namespace sfem {
 #endif
 
     template <typename S_t>
-    void PronyRelaxation::begin_step_typed(const real_t dt, const S_t *const relaxed_stress_n, const S_t *const relaxed_stress_prev) {
+    void PronyRelaxation::begin_step_typed(const real_t t, const real_t dt, const S_t *const relaxed_stress_n, const S_t *const relaxed_stress_prev) {
         SFEM_TRACE_SCOPE("PronyRelaxation::begin_step");
 
         if (!(dt > 0)) {
@@ -346,6 +365,15 @@ namespace sfem {
             beta_[i]    = remainder && !relaxed_[i] && series_.tau(i) * a_T > options_.remainder_horizon ? series_.g(i) : real_t(0);
             any_beta    = any_beta || beta_[i] != 0;
             if (!relaxed_[i] && slot_[i] < 0) n_stored++;
+        }
+        // The error budget's projection: the terms that share it, and the steps of this length
+        // left after this one (t is the time this step ends at).
+        budget_terms_ = 0;
+        for (int i = 0; i < series_.n_terms(); i++) budget_terms_ += relaxed_[i] ? 0 : 1;
+        steps_left_ = -1;
+        if (options_.history_error_horizon >= 0) {
+            const double left = (static_cast<double>(options_.history_error_horizon) - static_cast<double>(t)) / static_cast<double>(dt);
+            steps_left_       = std::max(0.0, std::ceil(left - 1e-6));
         }
         if (any_beta && !reference<S_t>()) take_reference(relaxed_stress_n);
         reserve(n_stored);
@@ -479,9 +507,51 @@ namespace sfem {
         // The history is zero again: the next step's stress is the new R.
         reference_full_.reset();
         reference_narrow_.reset();
+        slot_variance_.clear();
         zero_history();
         gamma_     = 1;
         step_open_ = false;
+    }
+
+    real_t PronyRelaxation::budget_step(const int s) const {
+        const double E = static_cast<double>(options_.history_error_budget);
+        const int    i = term_of_slot_[s];
+        const double a = static_cast<double>(alpha_[i]);
+        if (!(E > 0) || relaxed_[i] || !(a > 0) || budget_terms_ == 0) return 0;
+        // Term i's share of E^2, as the stress reads it (alpha_i H_i), against the variance it
+        // holds decayed to the horizon and what this write and the r after it add at a step h:
+        //     a^(2(r+1)) V + h^2 / 6 sum_{k<=r} a^(2k) <= E^2 / (K a^2).
+        const double share = E * E / (budget_terms_ * a * a);
+        const double la2   = 2 * std::log(a);  // log a^2, <= 0
+        double       decay = 0, gain = 0;
+        if (la2 == 0) {
+            decay = 1;
+            gain  = steps_left_ < 0 ? std::numeric_limits<double>::infinity() : steps_left_ + 1;
+        } else if (steps_left_ < 0) {
+            gain = 1 / -std::expm1(la2);
+        } else {
+            decay = std::exp((steps_left_ + 1) * la2);
+            gain  = std::expm1((steps_left_ + 1) * la2) / std::expm1(la2);
+        }
+        const double room = share - decay * static_cast<double>(slot_variance_[s]);
+        const double h    = std::sqrt(6 * std::max(room, 0.0) / gain);
+        // The largest power of two at most h; the finest normal one when nothing is left, which
+        // the store raises to its finest step (prony::write_step).
+        if (!(h >= std::numeric_limits<real_t>::min())) return std::numeric_limits<real_t>::min();
+        return static_cast<real_t>(std::ldexp(1.0, std::ilogb(h)));
+    }
+
+    real_t PronyRelaxation::rounding_variance(const int i) const {
+        return slot_[i] >= 0 && slot_[i] < (int)slot_variance_.size() ? slot_variance_[slot_[i]] : real_t(0);
+    }
+
+    real_t PronyRelaxation::stress_error_estimate() const {
+        double sum = 0;
+        for (int s = 0; s < (int)slot_variance_.size() && s < n_live_; s++) {
+            const double a = static_cast<double>(alpha_[term_of_slot_[s]]);
+            sum += a * a * static_cast<double>(slot_variance_[s]);
+        }
+        return static_cast<real_t>(std::sqrt(sum));
     }
 
     void PronyRelaxation::decode_history(const int           i,
@@ -637,7 +707,7 @@ namespace sfem {
 
     std::size_t PronyRelaxation::frozen_bytes() const { return history_->size() * sizeof(real_t); }
 
-    int PronyRelaxation::write_state(const std::string &prefix) const {
+    int PronyRelaxation::write_state(Checkpoint &c, const std::string &prefix) const {
         if (step_open_) {
             fprintf(stderr, "PronyRelaxation::write_state: a step is open\n");
             return SFEM_FAILURE;
@@ -662,19 +732,20 @@ namespace sfem {
         for (size_t s = 0; s < term_of_slot_.size(); s++) {
             numbers.push_back({"term_of_slot_" + std::to_string(s), (double)term_of_slot_[s]});
             numbers.push_back({"slot_beta_" + std::to_string(s), (double)slot_beta_[s]});
+            if (s < slot_variance_.size()) numbers.push_back({"slot_variance_" + std::to_string(s), (double)slot_variance_[s]});
         }
         numbers.push_back({"n_slot_terms", (double)term_of_slot_.size()});
-        if (write_state_numbers(smesh::Path(prefix + ".txt"), numbers)) return SFEM_FAILURE;
-        if (H_ && H_->n_tensors() > 0 && H_->write_state(prefix + "_H")) return SFEM_FAILURE;
-        if (reference_full_ && write_state_buffer(smesh::Path(prefix + "_R.raw"), reference_full_)) return SFEM_FAILURE;
-        if (reference_narrow_ && write_state_buffer(smesh::Path(prefix + "_R.float32"), reference_narrow_)) return SFEM_FAILURE;
+        if (c.put_numbers(prefix, numbers)) return SFEM_FAILURE;
+        if (H_ && H_->n_tensors() > 0 && H_->write_state(c, prefix + "_H")) return SFEM_FAILURE;
+        if (reference_full_ && c.put(prefix + "_R", reference_full_)) return SFEM_FAILURE;
+        if (reference_narrow_ && c.put(prefix + "_R.narrow", reference_narrow_)) return SFEM_FAILURE;
         return SFEM_SUCCESS;
     }
 
-    int PronyRelaxation::read_state(const std::string &prefix) {
+    int PronyRelaxation::read_state(const Checkpoint &c, const std::string &prefix) {
         std::map<std::string, double> numbers;
-        if (read_state_numbers(smesh::Path(prefix + ".txt"), numbers)) return SFEM_FAILURE;
-        auto get = [&](const std::string &name, double *const v) { return state_number(numbers, name.c_str(), v); };
+        if (c.get_numbers(prefix, numbers)) return SFEM_FAILURE;
+        auto get = [&](const std::string &name, double *const v) { return checkpoint_number(numbers, name.c_str(), v); };
         double n_terms = 0, n_components = 0, n_qp = 0, n_elements = 0, storage = 0, temperature = 0, n_live = 0,
                n_tensors = 0, ref_full = 0, ref_narrow = 0, n_slot_terms = 0;
         if (get("n_terms", &n_terms) || get("n_components", &n_components) || get("n_qp", &n_qp) ||
@@ -702,6 +773,14 @@ namespace sfem {
             term_of_slot_[s] = (int)t;
             slot_beta_[s]    = (real_t)b;
         }
+        // The error budget's variances; states saved before it, or without one, had none.
+        slot_variance_.assign((size_t)n_slot_terms, 0);
+        for (size_t s = 0; s < slot_variance_.size(); s++) {
+            double v = 0;
+            const std::string name = "slot_variance_" + std::to_string(s);
+            if (numbers.count(name)) get(name, &v);
+            slot_variance_[s] = (real_t)v;
+        }
         temperature_ = (real_t)temperature;
         n_live_      = (int)n_live;
         // The stochastic rounding's seed goes on from where it was; states saved before it had none.
@@ -719,18 +798,18 @@ namespace sfem {
                                                    options_.history_elements_per_mean,
                                                    options_.history_tolerance,
                                                    options_.stream);
-            if (H_->read_state(prefix + "_H")) return SFEM_FAILURE;
+            if (H_->read_state(c, prefix + "_H")) return SFEM_FAILURE;
         }
         const ptrdiff_t n = static_cast<ptrdiff_t>(n_components_) * n_qp_ * n_elements_;
         reference_full_.reset();
         reference_narrow_.reset();
         if (ref_full != 0) {
             reference_full_ = create_buffer<real_t>(n, options_.execution_space);
-            if (read_state_buffer(smesh::Path(prefix + "_R.raw"), reference_full_)) return SFEM_FAILURE;
+            if (c.get(prefix + "_R", reference_full_)) return SFEM_FAILURE;
         }
         if (ref_narrow != 0) {
             reference_narrow_ = create_buffer<float>(n, options_.execution_space);
-            if (read_state_buffer(smesh::Path(prefix + "_R.float32"), reference_narrow_)) return SFEM_FAILURE;
+            if (c.get(prefix + "_R.narrow", reference_narrow_)) return SFEM_FAILURE;
         }
         step_open_ = false;
         return SFEM_SUCCESS;

@@ -6,6 +6,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     class RelaxationGroups;
 
     /// An `Op` whose material carries integration-point history -- a Prony
@@ -46,11 +48,11 @@ namespace sfem {
         /// not a Prony series's.
         virtual RelaxationGroups *relaxation_state() { return nullptr; }
 
-        /// The committed history into the folder `dir` (which must exist) and back, between steps
-        /// (a restart). By default the relaxation state's (RelaxationGroups::write_state); a
-        /// history without one is unsupported.
-        virtual int write_history(const std::string &dir);
-        virtual int read_history(const std::string &dir);
+        /// The committed history into a checkpoint and back, between steps (a restart). By default
+        /// the relaxation state's (RelaxationGroups::write_state); a history without one is
+        /// unsupported.
+        virtual int write_history(Checkpoint &checkpoint);
+        virtual int read_history(const Checkpoint &checkpoint);
     };
 
 }  // namespace sfem

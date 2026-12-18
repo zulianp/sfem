@@ -67,12 +67,17 @@ namespace sfem {
     // remainder form with beta and R; it takes two steps, because the new code area's size is
     // known only once every block's width is:
     //   cu_prony_packed_plan   on the device: the largest |new value|, the running maximum and
-    //                          the grid's step from it, every block's least code and width into
+    //                          the grid's step from it (prony::write_step: the tolerance's, or
+    //                          `requested_step` if positive), every block's least code and width into
     //                          base and width, and the blocks' offsets in 8-byte units (an
     //                          exclusive sum of their sizes) into `offset`; then the step, the
     //                          maximum and the code area's size to the host, the write's one wait
     //   cu_prony_packed_pack   the codes, as the plan rounded them, into a zeroed code area of
-    //                          that size
+    //                          that size; a code outside its block's planned range (the device
+    //                          rounding the same value two ways, or memory changed between the
+    //                          two steps) is not written but counted in the device counter
+    //                          `out_of_range`, which the next plan copies to the host with its
+    //                          own result
     // `old` is the tensor before the write, read by both; its codes and headers stay until the
     // caller swaps in the new ones.  Stochastic rounding (`stochastic`, `seed`, the values
     // numbered from k0) draws prony::uniform's numbers, as the host's write does.
@@ -82,6 +87,8 @@ namespace sfem {
         real_t   max_abs{0};  ///< the running maximum after this write
         real_t   step{1};     ///< the grid's step for this write
         uint64_t units{0};    ///< the code area, in 8-byte units, kSlack not included
+        unsigned int out_of_range{0};  ///< `out_of_range` when the plan ran: codes earlier packs did not write
+        real_t   variance{0}; ///< stochastic rounding: the variance it added, averaged over the values
     };
 
     /// The weights of one tensor's write.
@@ -99,12 +106,14 @@ namespace sfem {
                              const void *const          ref,
                              const real_t               running_max,
                              const real_t               tolerance,
+                             const real_t               requested_step,
                              const int                  stochastic,
                              const uint64_t             seed,
                              const uint64_t             k0,
                              int32_t *const             base,
                              uint8_t *const             width,
                              uint32_t *const            offset,
+                             const unsigned int *const  out_of_range,
                              PackedPlan *const          plan,
                              void *const                stream);
 
@@ -122,6 +131,7 @@ namespace sfem {
                              const uint8_t *const       width,
                              const uint32_t *const      offset,
                              uint8_t *const             codes,
+                             unsigned int *const        out_of_range,
                              void *const                stream);
 
     /// prony::frozen_history_packed: out = -b_sum S_n + sum_i alpha_i (H_i + beta_i (S_n - R)),

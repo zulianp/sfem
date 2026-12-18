@@ -62,6 +62,7 @@ MATERIALS = (
     "linear_elasticity",
     "laplace",
     "neohookean_ogden",
+    "neohookean_kelvin_voigt",
     "mooney_rivlin_kelvin_voigt",
     "body_force",
     "neumann",
