@@ -10,6 +10,7 @@ namespace sfem {
   void register_GeneratedMooneyRivlinKelvinVoigt_cuda_generated_op();
   void register_GeneratedMooneyRivlinProny_cuda_generated_op();
   void register_GeneratedNavierStokes_cuda_generated_op();
+  void register_GeneratedNeoHookeanKelvinVoigt_cuda_generated_op();
   void register_GeneratedNeoHookeanOgden_cuda_generated_op();
   void register_GeneratedNeumann_cuda_generated_op();
   void register_GeneratedNeumannGeneral_cuda_generated_op();
@@ -27,6 +28,7 @@ namespace sfem {
     register_GeneratedMooneyRivlinKelvinVoigt_cuda_generated_op();
     register_GeneratedMooneyRivlinProny_cuda_generated_op();
     register_GeneratedNavierStokes_cuda_generated_op();
+    register_GeneratedNeoHookeanKelvinVoigt_cuda_generated_op();
     register_GeneratedNeoHookeanOgden_cuda_generated_op();
     register_GeneratedNeumann_cuda_generated_op();
     register_GeneratedNeumannGeneral_cuda_generated_op();

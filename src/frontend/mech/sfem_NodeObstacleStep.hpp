@@ -68,6 +68,10 @@ namespace sfem {
         const char *name() const override { return "node_obstacle"; }
 
         int                    begin_step(const StepContext &context) override;
+        /// The reference stiffness, the step length and shift it was assembled for, the power
+        /// method's vector, and the contact's penetration still to release.
+        int                    write_state(Checkpoint &checkpoint) const override;
+        int                    read_state(const Checkpoint &checkpoint) override;
         StepMeasure            measure(const real_t *const x, const real_t *const r) override;
         int                    linearize(const real_t *const x, const real_t *const r) override;
         int                    solve(const real_t *const x, const real_t *const r, real_t *const dx) override;

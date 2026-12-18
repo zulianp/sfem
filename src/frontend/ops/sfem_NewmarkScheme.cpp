@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "sfem_Checkpoint.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_blas_factory.hpp"
@@ -119,6 +120,18 @@ namespace sfem {
 
         if (acceleration) blas->zaxpby(ndofs, alpha_a, x, -alpha_a, impl_->u_hat->data(), acceleration);
         blas->zaxpby(ndofs, impl_->shift, x, 1, impl_->z->data(), velocity);
+    }
+
+    int NewmarkScheme::write_state(Checkpoint &c) const {
+        auto &impl = *impl_;
+        return (c.put("newmark.u_n", impl.u_n) || c.put("newmark.v_n", impl.v_n) || c.put("newmark.a_n", impl.a_n)) ? SFEM_FAILURE
+                                                                                                                    : SFEM_SUCCESS;
+    }
+
+    int NewmarkScheme::read_state(const Checkpoint &c) {
+        auto &impl = *impl_;
+        return (c.get("newmark.u_n", impl.u_n) || c.get("newmark.v_n", impl.v_n) || c.get("newmark.a_n", impl.a_n)) ? SFEM_FAILURE
+                                                                                                                    : SFEM_SUCCESS;
     }
 
     void NewmarkScheme::advance(const real_t *const x) {

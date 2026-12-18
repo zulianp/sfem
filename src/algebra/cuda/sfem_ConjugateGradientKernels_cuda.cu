@@ -11,6 +11,14 @@
 
 #define SFEM_CG_N_WARPS_PER_BLOCK 4
 
+// CUDA 12.4's conditional graph nodes: the device run's loop as one launch (a while node). HIP and older CUDA
+// launch the loop's batches from the host.
+#if !defined(__HIPCC__) && !defined(__HIP_PLATFORM_AMD__) && !defined(__HIP_PLATFORM_SPIRV__) && defined(CUDART_VERSION) && CUDART_VERSION >= 12040
+#define SFEM_CG_RUN_WHILE 1
+#else
+#define SFEM_CG_RUN_WHILE 0
+#endif
+
 namespace sfem {
 
     namespace {
@@ -206,6 +214,14 @@ namespace sfem {
             if (s[RUN_ITER] >= T(max_it)) s[RUN_STOP] = T(2);
         }
 
+#if SFEM_CG_RUN_WHILE
+        // The while node's condition: its body runs again until the run has stopped.
+        template <typename T>
+        __global__ void run_continue_kernel(const T* const SFEM_RESTRICT s, const cudaGraphConditionalHandle handle) {
+            cudaGraphSetConditional(handle, s[RUN_STOP] == T(0) ? 1u : 0u);
+        }
+#endif
+
         // update_p_kernel's p = z + beta p, beta = rtz_new / rtz; p.Ap's word zeroed, and Ap (dead
         // until the product adds into it), `allocation` entries.
         template <typename T>
@@ -227,18 +243,30 @@ namespace sfem {
             }
         }
 
+        // The curvature stop (CGDeviceRun::stop_on_negative_curvature), in the x and r update that reads
+        // p.Ap anyway: every block sees the same p.Ap and skips the update, the first marks the stop
+        // (RUN_STOP 3), after which the decision and the batch's later iterations do nothing.
+        template <typename T>
+        __device__ inline bool run_negative_curvature(T* const SFEM_RESTRICT s, const bool stop_on_negative_curvature) {
+            if (!stop_on_negative_curvature || s[RUN_PTAP] > T(0)) return false;
+            if (!blockIdx.x && !threadIdx.x) s[RUN_STOP] = T(3);
+            return true;
+        }
+
         // update_x_r_kernel's x += alpha p, r -= alpha Ap, alpha = rtz_new / p.Ap; z (dead until the
         // preconditioner adds into it) zeroed, `allocation` entries.
         template <typename T>
         __global__ void run_update_x_r_kernel(const ptrdiff_t              n,
                                               const ptrdiff_t              allocation,
-                                              const T* const SFEM_RESTRICT s,
+                                              T* const SFEM_RESTRICT       s,
                                               const T* const SFEM_RESTRICT p,
                                               const T* const SFEM_RESTRICT Ap,
                                               T* const SFEM_RESTRICT       x,
                                               T* const SFEM_RESTRICT       r,
-                                              T* const SFEM_RESTRICT       z) {
+                                              T* const SFEM_RESTRICT       z,
+                                              const bool                   stop_on_negative_curvature) {
             if (s[RUN_STOP] != T(0)) return;
+            if (run_negative_curvature(s, stop_on_negative_curvature)) return;
             const T alpha = s[RUN_RTZ_NEW] / s[RUN_PTAP];
             for (ptrdiff_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
                 x[i] += alpha * p[i];
@@ -266,8 +294,10 @@ namespace sfem {
                                          const T* const SFEM_RESTRICT Ap,
                                          T* const SFEM_RESTRICT       x,
                                          T* const SFEM_RESTRICT       r,
-                                         T* const SFEM_RESTRICT       z) {
+                                         T* const SFEM_RESTRICT       z,
+                                         const bool                   stop_on_negative_curvature) {
             if (s[RUN_STOP] != T(0)) return;
+            if (run_negative_curvature(s, stop_on_negative_curvature)) return;
             const T alpha = s[RUN_RTZ_NEW] / s[RUN_PTAP];
 
             T acc = 0;
@@ -314,8 +344,9 @@ namespace sfem {
         template <typename T>
         // Owned by device_thread_scratch, allocated at the thread's first run.
         struct RunScalars {
-            T* device{nullptr};
-            T* host{nullptr};  // pinned: RUN_ITER, RUN_STOP
+            T*              device{nullptr};
+            T*              host{nullptr};  // pinned: RUN_ITER, RUN_STOP
+            cudaGraphExec_t loop{nullptr};  // the last run's while graph, updated in place by the next
             RunScalars()                             = default;
             RunScalars(const RunScalars&)            = delete;
             RunScalars& operator=(const RunScalars&) = delete;
@@ -324,18 +355,46 @@ namespace sfem {
                     release();
                     std::swap(device, other.device);
                     std::swap(host, other.host);
+                    std::swap(loop, other.loop);
                 }
                 return *this;
             }
             ~RunScalars() { release(); }
 
             void release() {
+                if (loop) cudaGraphExecDestroy(loop);
                 if (device) cudaFree(device);
                 if (host) cudaFreeHost(host);
+                loop   = nullptr;
                 device = nullptr;
                 host   = nullptr;
             }
         };
+
+#if SFEM_CG_RUN_WHILE
+        // SFEM_CG_RUN_WHILE_LOOP: the device run's loop as one while graph (1, the default) or the host's batches (0).
+        static bool run_while_enabled() {
+            static int enabled = -1;
+            if (enabled < 0) {
+                int SFEM_CG_RUN_WHILE_LOOP = 1;
+                SFEM_READ_ENV(SFEM_CG_RUN_WHILE_LOOP, atoi);
+                enabled = SFEM_CG_RUN_WHILE_LOOP;
+            }
+            return enabled != 0;
+        }
+
+        // SFEM_CG_RUN_BODY: the iterations in the while node's body (default 4): one continuation node per
+        // body against at most body - 1 products spent after the stop.
+        static int run_body() {
+            static int body = -1;
+            if (body < 0) {
+                int SFEM_CG_RUN_BODY = 4;
+                SFEM_READ_ENV(SFEM_CG_RUN_BODY, atoi);
+                body = std::max(1, std::min(SFEM_CG_RUN_BODY, 64));
+            }
+            return body;
+        }
+#endif
 
         template <typename T>
         static CGDeviceRunResult run_precond(const CGDeviceRun<T>& run) {
@@ -366,10 +425,10 @@ namespace sfem {
             auto update_x_r_m3 = [&]() {
                 if (run.m_blocks_bytes == int(sizeof(float))) {
                     run_update_x_r_m3_kernel<T, float><<<m3_n_blocks, RUN_M3_BLOCK_SIZE, 0, stream>>>(
-                            m3_blocks, s, static_cast<const float*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z);
+                            m3_blocks, s, static_cast<const float*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z, run.stop_on_negative_curvature);
                 } else {
                     run_update_x_r_m3_kernel<T, double><<<m3_n_blocks, RUN_M3_BLOCK_SIZE, 0, stream>>>(
-                            m3_blocks, s, static_cast<const double*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z);
+                            m3_blocks, s, static_cast<const double*>(run.m_blocks), run.p, run.Ap, run.x, run.r, run.z, run.stop_on_negative_curvature);
                 }
             };
             const bool m3 = run.m_blocks && (run.m_blocks_bytes == int(sizeof(float)) || run.m_blocks_bytes == int(sizeof(double)));
@@ -389,7 +448,8 @@ namespace sfem {
                 run_update_p_kernel<T><<<n_blocks, block_size, 0, stream>>>(run.n, allocation, s, run.z, run.p, run.Ap);
                 run.product(run.p, run.Ap);
                 run_dot_kernel<T><<<dot_blocks, RUN_DOT_BLOCK_SIZE, 0, stream>>>(run.n, s, RUN_PTAP, run.p, run.Ap);
-                run_update_x_r_kernel<T><<<n_blocks, block_size, 0, stream>>>(run.n, allocation, s, run.p, run.Ap, run.x, run.r, run.z);
+                run_update_x_r_kernel<T><<<n_blocks, block_size, 0, stream>>>(run.n, allocation, s, run.p, run.Ap, run.x, run.r, run.z,
+                                                                              run.stop_on_negative_curvature);
                 run_decide_kernel<T><<<1, 1, 0, stream>>>(s, run.rtz0, run.atol, run.rtol, run.max_it);
             };
             // While capturing, a call the capture cannot take invalidates it and every later one fails:
@@ -411,6 +471,79 @@ namespace sfem {
                 run_dot_kernel<T><<<dot_blocks, RUN_DOT_BLOCK_SIZE, 0, stream>>>(run.n, s, RUN_RTZ_NEW, run.r, run.z);
             }
             SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
+
+            auto result_of = [&]() {
+                CGDeviceRunResult result;
+                result.ran                = true;
+                result.iterations         = int(scalars.host[0]);
+                result.converged          = scalars.host[1] == T(1);
+                result.negative_curvature = scalars.host[1] == T(3);
+                return result;
+            };
+
+#if SFEM_CG_RUN_WHILE
+            // The whole loop as one launch: a while node whose body is run_body() iterations and the
+            // continuation, captured into the node's body graph; at most run_body() - 1 products after
+            // the stop, and no host round trip per batch. The executable graph is kept and updated in
+            // place by the next run where it has the same nodes (the same operators, other arguments),
+            // else instantiated anew. Where the body cannot be captured, the batches below.
+            if (run_while_enabled()) {
+                cudaGraph_t                graph  = nullptr;
+                cudaGraph_t                body   = nullptr;
+                cudaGraphConditionalHandle handle = 0;
+                bool ok = cudaGraphCreate(&graph, 0) == cudaSuccess &&
+                          cudaGraphConditionalHandleCreate(&handle, graph, 1, cudaGraphCondAssignDefault) == cudaSuccess;
+                if (ok) {
+                    cudaGraphNodeParams params = {};
+                    params.type                = cudaGraphNodeTypeConditional;
+                    params.conditional.handle  = handle;
+                    params.conditional.type    = cudaGraphCondTypeWhile;
+                    params.conditional.size    = 1;
+                    cudaGraphNode_t node       = nullptr;
+                    ok                         = cudaGraphAddNode(&node, graph, nullptr, 0, &params) == cudaSuccess;
+                    if (ok) body = params.conditional.phGraph_out[0];
+                }
+                if (ok && cudaStreamBeginCaptureToGraph(stream, body, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal) == cudaSuccess) {
+                    for (int k = 0; k < run_body(); ++k) iteration();
+                    run_continue_kernel<T><<<1, 1, 0, stream>>>(s, handle);
+                    cudaGraph_t       captured = nullptr;
+                    const cudaError_t ended    = cudaStreamEndCapture(stream, &captured);
+                    ok                         = ended == cudaSuccess && cudaGetLastError() == cudaSuccess;
+                } else {
+                    ok = false;
+                }
+                cudaGetLastError();
+                if (ok) {
+                    bool updated = false;
+                    if (scalars.loop) {
+                        // An update that would change the while node's handle is refused (NotSupported) and the
+                        // run instantiates; each graph's one handle has the same value, so updates are accepted.
+                        cudaGraphExecUpdateResultInfo info;
+                        updated = cudaGraphExecUpdate(scalars.loop, graph, &info) == cudaSuccess;
+                        cudaGetLastError();
+                        if (!updated) {
+                            cudaGraphExecDestroy(scalars.loop);
+                            scalars.loop = nullptr;
+                        }
+                    }
+                    if (!updated) {
+                        SFEM_TRACE_SCOPE("ConjugateGradient::device_run::instantiate");
+                        if (cudaGraphInstantiate(&scalars.loop, graph, 0) != cudaSuccess) {
+                            cudaGetLastError();
+                            scalars.loop = nullptr;
+                            ok           = false;
+                        }
+                    }
+                }
+                if (graph) cudaGraphDestroy(graph);
+                if (ok) {
+                    SFEM_CUDA_CHECK(cudaGraphLaunch(scalars.loop, stream));
+                    SFEM_CUDA_CHECK(cudaMemcpyAsync(scalars.host, s + RUN_ITER, 2 * sizeof(T), cudaMemcpyDeviceToHost, stream));
+                    SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
+                    return result_of();
+                }
+            }
+#endif
 
             // The batch as one graph, captured from the run's own launches; launched as they are
             // where it cannot be captured.
@@ -444,11 +577,7 @@ namespace sfem {
             if (exec) cudaGraphExecDestroy(exec);
             if (graph) cudaGraphDestroy(graph);
 
-            CGDeviceRunResult result;
-            result.ran        = true;
-            result.iterations = int(scalars.host[0]);
-            result.converged  = scalars.host[1] == T(1);
-            return result;
+            return result_of();
         }
 
         // SFEM_CG_DEVICE_RUN: the preconditioned loop on the device (1, the default) or the host's (0).

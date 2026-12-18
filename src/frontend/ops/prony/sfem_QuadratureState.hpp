@@ -11,6 +11,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     /// Tensors stored at the integration points of a block of elements.
     ///
     /// `n_tensors` tensors of `n_components` each, at `n_qp` points of
@@ -171,8 +173,8 @@ namespace sfem {
 
         /// The store as it is (values, scales, means) into files `prefix`.values, .scales and
         /// .means, and back into a store of the same shape and format (a restart).
-        int write_state(const std::string &prefix) const;
-        int read_state(const std::string &prefix);
+        int write_state(Checkpoint &checkpoint, const std::string &prefix) const;
+        int read_state(const Checkpoint &checkpoint, const std::string &prefix);
 
     private:
         int                               n_tensors_;
@@ -197,6 +199,9 @@ namespace sfem {
             std::shared_ptr<Buffer<uint32_t>> offset;
         };
         std::vector<Packed> packed_;
+        //! A packed store on the device: the codes its packs found outside their blocks' planned
+        //! range (one unsigned int, cu_prony_packed_pack), checked by every plan.
+        std::shared_ptr<Buffer<uint8_t>> out_of_range_;
         //! Per tensor of a packed store: the requested step (0: none) and its last write's
         //! rounding variance.
         std::vector<real_t> requested_;
