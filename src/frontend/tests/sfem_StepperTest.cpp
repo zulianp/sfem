@@ -321,6 +321,43 @@ int test_steps_on_the_grid_are_dt() {
     return SFEM_TEST_SUCCESS;
 }
 
+// After a cut the run is back on steps of dt to the bit, whichever way the rest of the cut interval
+// (a difference of times) rounds: max_growth times it may fall an ulp short of dt.
+int test_steps_after_a_cut_are_dt() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    int  off_bit = 0;
+    for (int k = 0; k < 64; ++k) {
+        Log                  log;
+        sfem::StepperOptions options;
+        options.t0           = real_t(0.0123) * (k + 1) + real_t(1e-3) * k * k;
+        options.dt           = real_t(6.25e-7) * (1 + real_t(0.37) * k);
+        options.steps        = 6;
+        options.max_cutbacks = 2;
+        options.max_growth   = 2;
+        // The third step is cut: dt / 2 twice, then full steps.
+        sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(log, std::vector<int>{3}), options);
+        class Steps final : public sfem::StepObserver {
+        public:
+            std::vector<real_t> dt;
+            int                 converged(const sfem::StepRecord &r) override {
+                dt.push_back(r.dt);
+                return SFEM_SUCCESS;
+            }
+        };
+        auto steps = std::make_shared<Steps>();
+        stepper.add_observer(steps);
+        SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(steps->dt.size() == size_t(options.steps + 1));
+        for (size_t i = 0; i < steps->dt.size(); ++i) {
+            if (i == 2 || i == 3) continue;
+            off_bit += steps->dt[i] != options.dt;
+        }
+    }
+    if (off_bit) printf("  %d steps after a cut differ from dt\n", off_bit);
+    SFEM_TEST_ASSERT(off_bit == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A run restarted from a checkpoint written within an interval (after a cut step) takes the rest of
 // that interval, not a whole dt: being on the grid is read from where the run is, not assumed at
 // the start of run().
@@ -578,6 +615,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_grow_after);
     SFEM_RUN_TEST(test_grow_after_bounds);
     SFEM_RUN_TEST(test_steps_on_the_grid_are_dt);
+    SFEM_RUN_TEST(test_steps_after_a_cut_are_dt);
     SFEM_RUN_TEST(test_restart_within_an_interval_takes_its_rest);
     SFEM_RUN_TEST(test_release);
     SFEM_RUN_TEST(test_newmark_carried_state);

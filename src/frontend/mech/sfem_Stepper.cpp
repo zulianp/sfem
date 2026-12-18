@@ -252,7 +252,9 @@ namespace sfem {
             // coefficients from the ratio of the steps (LDP24A: 85,591 changes in 132,414 steps).
             // On the grid means a whole interval left (rest within snap of dt), which holds after a
             // restart as well; grow_after's lengths are dt / 2^level to the bit already (at_level).
-            if (!levels && allowed == opts.dt && std::fabs(rest - opts.dt) <= snap) dt = opts.dt;
+            // A full step allowed within snap too: after a cut, last_dt is a difference of times and
+            // max_growth times it falls an ulp short of dt about half the time.
+            if (!levels && allowed >= opts.dt - snap && std::fabs(rest - opts.dt) <= snap) dt = opts.dt;
             int cuts = 0;
 
             NonlinearReport report;
