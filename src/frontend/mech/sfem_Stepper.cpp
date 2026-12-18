@@ -245,7 +245,17 @@ namespace sfem {
             const real_t allowed = std::min(opts.dt, opts.max_growth * last_dt);
             const real_t rest    = target - t;
             real_t       dt      = levels ? at_level(rest) : rest / std::max(real_t(1), std::ceil(rest / allowed - real_t(1e-6)));
-            int          cuts    = 0;
+            // On the grid with a full step allowed, the step is dt itself. rest carries the rounding
+            // of t0 + k dt and of t, so its length would differ from dt in the last bits from one
+            // step to the next, and what is set up per step length would follow that noise: the
+            // contact's scale, assembled again whenever it changes (a tangent per step), and BDF2's
+            // coefficients from the ratio of the steps (LDP24A: 85,591 changes in 132,414 steps).
+            // On the grid means a whole interval left (rest within snap of dt), which holds after a
+            // restart as well; grow_after's lengths are dt / 2^level to the bit already (at_level).
+            // A full step allowed within snap too: after a cut, last_dt is a difference of times and
+            // max_growth times it falls an ulp short of dt about half the time.
+            if (!levels && allowed >= opts.dt - snap && std::fabs(rest - opts.dt) <= snap) dt = opts.dt;
+            int cuts = 0;
 
             NonlinearReport report;
             int             attempts = 0;
