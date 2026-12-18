@@ -209,15 +209,54 @@ namespace sfem {
         auto       base   = prony::persistent_buffer<int32_t>(headers, es_, stream_);
         auto       width  = prony::persistent_buffer<uint8_t>(headers, es_, stream_);
         auto       offset = prony::persistent_buffer<uint32_t>(headers, es_, stream_);
-        PackedPlan plan;
-        if (cu_prony_packed_plan(old, u, stress_bytes, S_n, S_new, ref, static_cast<real_t>(scales_->data()[2 * t + 1]), tolerance_,
-                                 rounding == HistoryRounding::STOCHASTIC, seed, k0, base->data(), width->data(), offset->data(), &plan,
+        if (!out_of_range_) out_of_range_ = prony::persistent_buffer<uint8_t>(sizeof(unsigned int), es_, stream_);
+        auto *const out_of_range = reinterpret_cast<unsigned int *>(out_of_range_->data());
+        PackedPlan  plan;
+        if (cu_prony_packed_plan(old,
+                                 u,
+                                 stress_bytes,
+                                 S_n,
+                                 S_new,
+                                 ref,
+                                 static_cast<real_t>(scales_->data()[2 * t + 1]),
+                                 tolerance_,
+                                 rounding == HistoryRounding::STOCHASTIC,
+                                 seed,
+                                 k0,
+                                 base->data(),
+                                 width->data(),
+                                 offset->data(),
+                                 out_of_range,
+                                 &plan,
                                  stream) != SFEM_SUCCESS) {
             SFEM_ERROR("QuadratureState::write_packed_device: the plan failed\n");
         }
+        // A pack that met codes outside their blocks' planned range left those values wrong (the
+        // pack does not write them, so their neighbours are intact); this plan is the first wait
+        // after it.
+        if (plan.out_of_range != 0) {
+            SFEM_ERROR(
+                    "QuadratureState::write_packed_device: an earlier packed write of this store found %u codes outside "
+                    "their blocks' planned range and did not store them: the history is wrong\n",
+                    plan.out_of_range);
+        }
         auto codes = prony::persistent_buffer<uint8_t>(static_cast<ptrdiff_t>(plan.units * 8 + smesh::compression::kSlack), es_, stream_);
-        if (cu_prony_packed_pack(old, u, stress_bytes, S_n, S_new, ref, plan.step, rounding == HistoryRounding::STOCHASTIC, seed, k0,
-                                 base->data(), width->data(), offset->data(), codes->data(), stream) != SFEM_SUCCESS) {
+        if (cu_prony_packed_pack(old,
+                                 u,
+                                 stress_bytes,
+                                 S_n,
+                                 S_new,
+                                 ref,
+                                 plan.step,
+                                 rounding == HistoryRounding::STOCHASTIC,
+                                 seed,
+                                 k0,
+                                 base->data(),
+                                 width->data(),
+                                 offset->data(),
+                                 codes->data(),
+                                 out_of_range,
+                                 stream) != SFEM_SUCCESS) {
             SFEM_ERROR("QuadratureState::write_packed_device: packing failed\n");
         }
         // The old codes and headers go back to the pool in `stream`, after the kernels that read them.
