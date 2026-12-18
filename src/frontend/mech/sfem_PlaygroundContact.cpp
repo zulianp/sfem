@@ -14,7 +14,7 @@ namespace sfem {
     using namespace case_read;
 
     namespace {
-        const char *const BACKENDS[] = {"node_sdf", "ssmgc"};
+        const char *const BACKENDS[] = {"node_sdf", "ssmgc", "al_self"};
     }
 
     int build_contact(const ContactBuild &build, ContactSetup *setup) {
@@ -31,14 +31,16 @@ namespace sfem {
             err = build_contact_node_sdf(build, setup);
         } else if (backend == "ssmgc") {
             err = build_contact_ssmgc(build, setup);
+        } else if (backend == "al_self") {
+            err = build_contact_al_self(build, setup);
         } else {
-            // al_self (augmented-Lagrangian self-contact) and mpgp (frictional, MPGP) come here.
-            fprintf(stderr, "Playground: unknown contact.backend \"%s\" (node_sdf, ssmgc)\n", backend.c_str());
+            // mpgp (frictional contact by MPGP on the De Saxce cone) comes here.
+            fprintf(stderr, "Playground: unknown contact.backend \"%s\" (node_sdf, ssmgc, al_self)\n", backend.c_str());
             return SFEM_FAILURE;
         }
         if (err != SFEM_SUCCESS) return SFEM_FAILURE;
-        if (!setup->step) {
-            fprintf(stderr, "Playground: the %s contact backend built no step\n", backend.c_str());
+        if (!setup->step && !setup->solver) {
+            fprintf(stderr, "Playground: the %s contact backend built no step and no solver\n", backend.c_str());
             return SFEM_FAILURE;
         }
         return SFEM_SUCCESS;

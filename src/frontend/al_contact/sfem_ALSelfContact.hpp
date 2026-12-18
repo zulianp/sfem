@@ -2,6 +2,7 @@
 #define SFEM_AL_SELF_CONTACT_HPP
 
 #include "sfem_ALBody.hpp"
+#include "sfem_ALPairs.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
 
@@ -95,25 +96,6 @@ namespace sfem {
         real_t    work_offset{0};
         real_t    work_curvature{0};
         ptrdiff_t n_start_inside{0};  ///< Pairs with lambda > 0 and c(xn) < 0
-    };
-
-    /// The active set: primitive pairs of the surface sorted by (kind, first, second), with their normal
-    /// multiplier, friction multiplier (3D, in the tangent plane of the last linearisation) and weight.
-    /// Vertex-face: first is a surface vertex, second a surface face; edge-edge: first < second are edges of
-    /// ALSelfContact::surface_edges.
-    struct ALPairs {
-        enum Kind : int { VERTEX_FACE = 0, EDGE_EDGE = 1 };
-
-        ptrdiff_t             size{0};
-        SharedBuffer<int>     kind;
-        SharedBuffer<idx_t>   first;
-        SharedBuffer<idx_t>   second;
-        SharedBuffer<real_t>  lambda;
-        SharedBuffer<real_t*> lambda_t;  // 3 x size
-        SharedBuffer<real_t>  gamma;
-
-        static std::shared_ptr<ALPairs> create(const ptrdiff_t size);
-        std::shared_ptr<ALPairs>        clone() const;
     };
 
     /// Penetration-free self-contact with implicit Coulomb friction by an augmented Lagrangian over

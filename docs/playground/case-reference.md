@@ -71,6 +71,7 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
 | `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |
+| `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4. |
 | `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
 
 For the generated materials:
@@ -230,13 +231,13 @@ With an obstacle (`contact`), Newmark becomes the contact-stabilised Newmark sch
 
 Contact, solved by one backend (`contact.backend`). Each backend checks what it supports and
 refuses the rest, naming the key; keys of another backend's block (`contact.<backend>`) are
-refused. The backends so far: a rigid obstacle the body must not penetrate, which needs a 3D mesh
+refused. `node_sdf` and `ssmgc`: a rigid obstacle the body must not penetrate, which needs a 3D mesh
 and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
-`contact.obstacle.direction`, from its positive side.
+`contact.obstacle.direction`, from its positive side. `al_self`: the body's skin against itself.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `backend` | `node_sdf`, `ssmgc` | `node_sdf` | `node_sdf`: every contact node against the SDF's cubic B-spline, a projected-gradient QP (MPRGP) per Newton step. `ssmgc`: the shifted-penalty multigrid on a semi-structured mesh. |
+| `backend` | `node_sdf`, `ssmgc`, `al_self` | `node_sdf` | `node_sdf`: every contact node against the SDF's cubic B-spline, a projected-gradient QP (MPRGP) per Newton step. `ssmgc`: the shifted-penalty multigrid on a semi-structured mesh. `al_self`: self-contact with friction by the augmented Lagrangian over surface pairs found by continuous collision detection (sccd); it solves the steps itself, in place of Newton (`solver.*` is not read). |
 | `nodes` | `skin` or a sideset name | `skin` | The contact nodes. `node_sdf` with a sideset needs `mesh.packed: false` or `mesh.renumber: false`. |
 | `obstacle.direction` | `x`, `y`, `z` | `z` | |
 | `obstacle.sdf.file` | path | | An SDF grid folder (`meta.yaml` + samples), instead of `shape`. `node_sdf` also takes a list, `sdf: [{file: a}, {file: b}]`, their union. |
@@ -270,11 +271,48 @@ and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
 | `gap_tol` | length | `1e-8` × extent | Admitted penetration. |
 | `solver` | map | | Passed through to SSMGC (e.g. `penalty_param`, `coarse_op_type`, `nlsmooth_steps`), over the step's own settings. |
 
+`contact.al_self` (Zheng, Luo and Li's incremental-potential augmented Lagrangian: each step an
+outer loop of multiplier updates around a Newton solve of the subproblem, every iterate kept
+penetration free by CCD):
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `delta` | length | **required** | The contact offset: the distance the surfaces keep. |
+| `tol` | real | **required** | The subproblems' gradient tolerance (absolute). |
+| `friction` | real | `0` | Coulomb's coefficient. |
+| `C_mu` | real | `0.1` | The penalty mu0: `C_mu` times the largest diagonal entry of the projected tangent at the step's start. |
+| `mu_slow`, `mu_grow` | real | `0.5`, `32` | mu doubles when the multiplier change shrinks by less than `mu_slow`, up to `mu_grow` mu0. |
+| `mu_stall`, `mu_stall_factor`, `mu_stall_max` | int, real, real | `5`, `2`, `1024` | A cycling outer loop (its damping on the floor `mu_stall` iterations; `0`: off) scales mu by `mu_stall_factor`: above 1 up to `mu_stall_max` mu0, below 1 down to `mu_balance_min` mu0. |
+| `mu_balance`, `mu_balance_min` | real | `0` (off), `0.0625` | Residual balancing of mu with this factor, in place of the `mu_slow` rule; its lower bound times mu0. |
+| `pair_growth` | real | `0` (off) | A step is given up (and retried shorter) once its pairs exceed `pair_growth` times the larger of its starting pairs and 10⁴. |
+| `Gamma` | real | `0.9` | The decay of an inactive pair's weight; pairs leave below 0.01. |
+| `ccd_fraction` | real in (0, 1] | `0.9` | The fraction of the earliest time of impact a step of the path takes. |
+| `new_pairs` | `earliest`, `all` | `earliest` | The impacts that join the active set: each vertex's earliest, or all. |
+| `lookahead` | real >= 1 | `1` (off) | CCD on x → x + s (x̂ − x): pairs found before the path reaches them. |
+| `eps`, `kmin` | real, int | `1e-3`, `2` | The outer loop ends once the product of (1 − α_k) over the iterations from `kmin` on (α_k: the path's advance) is below `eps`, ... |
+| `converge`, `tol_rel`, `tol_len_rel` | bool, real, real | `true`, `1e-2`, `1e-2` | ... and, with `converge`, the step has settled: the multipliers change by at most `tol_rel` of the largest, the path has caught up and complementarity holds to `tol_len_rel delta` (`false`: the paper's inexact scheme). |
+| `max_outer`, `max_newton` | int | `300`, `30` | |
+| `trust_radius`, `trust_adaptive` | real, bool | `0` (off), `true` | Full solves stay within `trust_radius` h of the path (h: the median surface edge length); adaptive: halved or doubled at the next CCD, within [delta, h]. |
+| `ccd.max_depth`, `ccd.tol` | int, real | `69`, `1e-8` | sccd's root finding. |
+| `check_intersections` | bool | `true` | Every committed step is checked for a surface crossing and an inverted element; either fails the run. |
+| `linear.type` | `auto`, `cholmod`, `cg` | `auto` | The Newton systems: `auto` takes CHOLMOD below `cg_min_dofs` (default `10000`), CG (block Jacobi) above. |
+| `linear.rtol`, `linear.atol`, `linear.max_it` | | `1e-6`, `1e-10`, `1000` | CG's. |
+| `linear.storage` | `f64`, `f32`, `qbsr16`, `qbsr8`, `qbsr32` | `f64` | CG's tangent: double, single, or the material's quantized BSR beside the contact blocks. |
+| `linear.fused` | bool | `false` | A fused CG pass. |
+| `verbose` | int | `0` | `1`: outer iterations, `2`: Newton, `3`: CG residuals. |
+
+Its history columns (`output.probes: [{type: contact}]`): `al_outer`, `al_newton`, `al_pairs`,
+`al_active`, `al_added`, `al_mu`, `al_beta`, `al_linear_its`, `al_trust_hits`, `al_mu_stalls`,
+`al_mu_balanced`, `al_min_distance`, `al_crossings`, `al_inverted`.
+
 Where each backend applies:
 
 - `node_sdf`: every regime. In `dynamic`, with Newmark or BDF2.
 - `ssmgc`: `dynamic` with Newmark, one rank, `mesh.refine >= 2` with the `micro` basis, and a
   linear material.
+- `al_self`: `dynamic` with `bdf2` (`max_order: 1` for backward Euler) and the lumped mass, one
+  rank, the host, TET4, `contact.nodes: skin`, no obstacle, no torque-controlled rotation. Needs
+  SFEM built with `SFEM_ENABLE_SCCD` and `SFEM_ENABLE_CHOLMOD`.
 
 ```yaml
 contact:
@@ -282,6 +320,12 @@ contact:
   obstacle:
     direction: z
     shape: {type: hemisphere, plane: 0, radius: 0.25}
+```
+
+```yaml
+contact:
+  backend: al_self
+  al_self: {delta: 2e-3, tol: 1e-3, friction: 0.2, linear: {type: cholmod}}
 ```
 
 ## solver

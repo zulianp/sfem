@@ -561,6 +561,9 @@ if(SFEM_ENABLE_TESTING)
         if(TEST_DRIVER_NAME STREQUAL "sfem_TwoBodyContactTest" AND NOT SFEM_ENABLE_SCCD)
             continue()
         endif()
+        if(TEST_DRIVER_NAME STREQUAL "sfem_ALSelfContactTest" AND NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD AND SFEM_ENABLE_RYAML))
+            continue()
+        endif()
         # Tests that sample SDF obstacles (sresample).
         if(NOT SFEM_ENABLE_SRESAMPLE AND TEST_DRIVER_NAME MATCHES
            "^sfem_(SDFSampling|NodeObstacleContact|PlaygroundContact|MGSDFContact|CudaContact)Test$")

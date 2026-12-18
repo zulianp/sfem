@@ -8,7 +8,7 @@
 // there, naming the key.
 //
 //   contact:
-//     backend: node_sdf             # node_sdf (default) or ssmgc
+//     backend: node_sdf             # node_sdf (default), ssmgc or al_self (self-contact)
 //     nodes: skin                   # the body's contact surface: skin, or a named sideset
 //     obstacle:                     # the rigid obstacle
 //       direction: z                #   the axis its normal is closest to
@@ -16,9 +16,10 @@
 //     node_sdf: {...}               # the keys of the chosen backend only
 //     ssmgc: {...}
 //
-// A later backend (self-contact by the augmented Lagrangian, al_self; the frictional MPGP step
-// with the De Saxce cone) returns the same struct: a step solving the linearised constraint set
-// B u <= g in its contact frames, a nonlinear solver around Newton when it has an outer loop.
+// al_self (self-contact by the augmented Lagrangian) hands a nonlinear solver of its own and no
+// step. A later backend (the frictional MPGP step with the De Saxce cone) returns the same struct:
+// a step solving the linearised constraint set B u <= g in its contact frames (al_self's pairs,
+// ALLinearised, are that set).
 
 
 #include "sfem_ElasticityCase.hpp"
@@ -94,6 +95,9 @@ namespace sfem {
     /// The backends (sfem_Contact<Backend>.cpp).
     int build_contact_node_sdf(const ContactBuild &build, ContactSetup *setup);
     int build_contact_ssmgc(const ContactBuild &build, ContactSetup *setup);
+    /// Self-contact of the body's skin by the augmented Lagrangian (sfem_ContactALSelf.cpp): its own
+    /// nonlinear solver, no step.
+    int build_contact_al_self(const ContactBuild &build, ContactSetup *setup);
 
     /// contact.obstacle, the rigid obstacle: the axis of its normal, its signed-distance grids
     /// (each rank's part; node_sdf takes a list, their union) and the whole of the first on one

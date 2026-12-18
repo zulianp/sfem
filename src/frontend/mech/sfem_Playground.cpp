@@ -33,6 +33,7 @@
 #include "sfem_CaseRead.hpp"
 #include "sfem_PlaygroundContact.hpp"
 #include "sfem_MemoryLedger.hpp"
+#include "sfem_MultistepStrainRate.hpp"
 #include "sfem_Observers.hpp"
 #include "sfem_RelaxationGroups.hpp"
 #include "sfem_Rotation.hpp"
@@ -1031,6 +1032,16 @@ namespace sfem {
         }
 
         int build_solver() {
+            if (has_contact && contact.solver) {
+                // The backend's own nonlinear solver (al_self's outer loop and its Newton): solver.* is
+                // not read.
+                if (torque_controlled) {
+                    fprintf(stderr, "Playground: a torque-controlled rotation needs Newton; the contact backend solves its steps itself\n");
+                    return SFEM_FAILURE;
+                }
+                nonlinear = contact.solver;
+                return SFEM_SUCCESS;
+            }
             std::shared_ptr<LinearizedStep> step = has_contact ? contact.step : UnconstrainedStep::create(f, es, linear);
             if (!step) return SFEM_FAILURE;
             if (newton_options.tangent_projection != TangentProjection::NONE && !step->tangent_projection_supported()) {
@@ -1042,10 +1053,6 @@ namespace sfem {
             }
             newton = std::make_shared<NewtonSolver>(f, step, newton_options);
             nonlinear = newton;
-            if (contact.solver) {
-                fprintf(stderr, "Playground: a contact backend's own nonlinear solver is not supported yet\n");
-                return SFEM_FAILURE;
-            }
             if (torque_controlled) {
                 nonlinear = std::make_shared<TorqueControl>(f, newton, torque_controlled, material, torque_control);
             }
@@ -1252,6 +1259,17 @@ namespace sfem {
                 if (auto *relaxations = history->relaxation_state()) {
                     relaxations->set_default_remainder_horizon(run_length);
                 }
+            }
+            // A viscosity in the rate of C (neohookean_kelvin_voigt) reads the step's shift and the
+            // scheme's past C, set at each step's start.
+            if (has_multistep_strain_rate(*material, *mesh)) {
+                if (!scheme || newmark) {
+                    fprintf(stderr, "Playground: material %s reads the strain rate of a multistep scheme: regime dynamic, dynamics.scheme bdf2 or backward_euler\n", material->name());
+                    return SFEM_FAILURE;
+                }
+                auto op = material;
+                auto m  = mesh;
+                stepper->add_step_start([op, m](const StepContext &context) { return set_multistep_strain_rate(*op, *context.scheme, *m); });
             }
             for (auto &set : time_dependent) stepper->add_time_dependent(set);
             for (auto &release : releases) stepper->add_release(release.first, release.second);
