@@ -82,6 +82,9 @@ namespace sfem {
                 case HistoryStorage::QUANT_GRID:
                     // Host only for now: PronyRelaxation refuses it on the device.
                     return SFEM_FAILURE;
+                case HistoryStorage::QUANT_BLOCK:
+                    // Packed codes, no codec's array: the cu_prony_packed_* kernels serve it.
+                    return SFEM_FAILURE;
             }
             return SFEM_FAILURE;
         }

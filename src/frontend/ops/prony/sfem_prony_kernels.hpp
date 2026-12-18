@@ -139,7 +139,7 @@ namespace sfem {
                         }
                     }
                 }
-                if constexpr (COUNT) SFEM_PRONY_COMMIT_COUNTS;
+                if constexpr (COUNT) { SFEM_PRONY_COMMIT_COUNTS; }
 
                 for (ptrdiff_t l = 0; l < nb; l++) scales[e0 + l] = scale[l];
                 for (ptrdiff_t c = 0; c < nc; c++) {

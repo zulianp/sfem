@@ -63,8 +63,8 @@ namespace sfem {
           temperature_(options_.temperature),
           slot_(series_.n_terms(), -1),
           coefficient_(series_.n_terms(), 0),
-          relaxed_(series_.n_terms(), 0),
           beta_(series_.n_terms(), 0),
+          relaxed_(series_.n_terms(), 0),
           history_(create_buffer<real_t>(static_cast<ptrdiff_t>(n_components) * n_qp * n_elements, options_.execution_space)),
           alpha_(series_.n_terms(), 0),
           b_(series_.n_terms(), 0) {
