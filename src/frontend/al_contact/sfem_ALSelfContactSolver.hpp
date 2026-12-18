@@ -146,7 +146,7 @@ namespace sfem {
 
         /// Exact self-intersection test at the displacement u: surface edge-face crossings (no shared vertex;
         /// a quad face is its bilinear patch), on quad skins with ccd_face_face also pairs of faces that
-        /// intersect (face_intersections), and inverted elements (HEX8: at the corners and the centre)
+        /// intersect (face_intersections), and inverted elements (HEX8: at the corners, the centre and the Gauss points)
         int intersections(const real_t* const u, ptrdiff_t* const n_crossings, ptrdiff_t* const n_inverted) const;
 
         /// Pairs of surface faces sharing no node that intersect at the displacement u (quad skins with

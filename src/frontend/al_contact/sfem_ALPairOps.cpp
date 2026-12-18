@@ -268,7 +268,7 @@ namespace sfem {
         return n;
     }
 
-    std::shared_ptr<ALPairs> al_merge_active_set(const ALPairs&                    old,
+    std::shared_ptr<ALPairs> al_merge_active_set(ALPairs&                          old,
                                                  const ALSurfaceView&              s,
                                                  const ptrdiff_t                   n,
                                                  const int* const SFEM_RESTRICT    kind,
@@ -287,8 +287,13 @@ namespace sfem {
 
         std::vector<char> fresh(std::max<ptrdiff_t>(n, 1));
         for (ptrdiff_t c = 0; c < n; ++c) {
-            fresh[c] = !al_pairs_contain(ov, kind[c], first[c], second[c]);
-            if (!fresh[c]) continue;
+            const ptrdiff_t at = al_pairs_find(ov, kind[c], first[c], second[c]);
+            fresh[c]           = at < 0;
+            if (!fresh[c]) {
+                // Colliding again: full weight, so that the merge keeps it (lambda kept)
+                ov.gamma[at] = 1;
+                continue;
+            }
             idx_t v[AL_MAX_PAIR_NODES];
             al_pair_vertices(s, kind[c], first[c], second[c], v);
             for (int j = 0; j < npp; ++j) vt[v[j]] = std::min(vt[v[j]], toi[c]);

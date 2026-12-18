@@ -809,6 +809,14 @@ namespace sfem {
                     return SFEM_SUCCESS;
                 });
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: quantized BSR update failed\n");
+                if (material_diagonal) {  // the inertia, left out of the store's blocks
+#pragma omp parallel for
+                    for (ptrdiff_t a = 0; a < nn; ++a) {
+                        material_diagonal[6 * a] += qd[3 * a];
+                        material_diagonal[6 * a + 3] += qd[3 * a + 1];
+                        material_diagonal[6 * a + 5] += qd[3 * a + 2];
+                    }
+                }
             } else if (f32) {
                 assemble_into(values32->data(), y, projected, lin, material_diagonal, true);
             } else {
@@ -1474,18 +1482,20 @@ namespace sfem {
                 for (int d = 0; d < 3; ++d) XX[3 * i + d] = pts[d][i];
         }
         if (impl.element_type == smesh::HEX8) {
-            // Positively oriented: the trilinear map's Jacobian at the corners and the centre
+            // Positively oriented: the trilinear map's Jacobian at the corners and the centre, and at the Gauss points
             const idx_t* const* const ev = impl.elements_host->data();
             const real_t* const       XX = impl.X->data();
             for (ptrdiff_t e = 0; e < ne; ++e) {
-                real_t xe[8][3];
+                real_t xe[8][3], gq[8];
                 for (int k = 0; k < 8; ++k)
                     for (int d = 0; d < 3; ++d) xe[k][d] = XX[3 * ev[k][e] + d];
-                for (int at = 0; at < 9; ++at) {
-                    if (!(al_hex8_det_jacobian(xe, at) > 0)) {
-                        fprintf(stderr, "ALSelfContactSolver: element %ld is not positively oriented\n", (long)e);
-                        return nullptr;
-                    }
+                al_hex8_det_jacobian_gauss(xe, gq);
+                bool ok = true;
+                for (int at = 0; at < 9; ++at) ok = ok && al_hex8_det_jacobian(xe, at) > 0;
+                for (int q = 0; q < 8; ++q) ok = ok && gq[q] > 0;
+                if (!ok) {
+                    fprintf(stderr, "ALSelfContactSolver: element %ld is not positively oriented\n", (long)e);
+                    return nullptr;
                 }
             }
         } else {
@@ -1631,6 +1641,14 @@ namespace sfem {
             impl.f->constraints_mask(mask->data());
             char* const fx = impl.fixed->data();
             for (ptrdiff_t i = 0; i < n; ++i) fx[i] = mask_get(i, mask->data()) ? 1 : 0;
+        }
+
+        // The start with the step's prescribed values; one that inverts an element is NON_FINITE after no
+        // iterations, which the Stepper retries from the last state
+        impl.f->apply_constraints(u);
+        if (!(impl.min_det_jacobian(u) > 0)) {
+            report.status = NonlinearReport::Status::NON_FINITE;
+            return report;
         }
 
         // From the committed pairs: a retried step does not see the failed attempt's

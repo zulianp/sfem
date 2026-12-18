@@ -3,8 +3,12 @@
 // loop does -- the same iteration, the same negative-curvature flag, x as it was before the direction of
 // non-positive curvature -- and on a positive definite one converges as the host's loop.
 
+#include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <thread>
 #include <vector>
 
 #include "sfem_API.hpp"
@@ -116,10 +120,77 @@ int test_run_converges_with_the_stop_on() {
     return SFEM_TEST_SUCCESS;
 }
 
+namespace {
+    /// Exits the process when the scope is not left within `seconds`: a device run that never stops hangs
+    /// in its stream synchronisation.
+    struct Watchdog {
+        std::atomic<bool> done{false};
+        std::thread       thread;
+        explicit Watchdog(const int seconds) {
+            thread = std::thread([this, seconds] {
+                const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
+                while (!done && std::chrono::steady_clock::now() < end)
+                    std::this_thread::sleep_for(std::chrono::milliseconds(50));
+                if (!done) {
+                    fflush(stdout);
+                    fprintf(stderr, "device CG runs did not return within %d s\n", seconds);
+                    std::_Exit(EXIT_FAILURE);
+                }
+            });
+        }
+        ~Watchdog() {
+            done = true;
+            thread.join();
+        }
+    };
+}  // namespace
+
+// Consecutive runs on one thread reuse its while graph, updated in place: each, with its own right-hand
+// side, size or stop, returns where the host's loop does.
+int test_consecutive_runs_end_as_the_host() {
+    Watchdog watchdog(120);
+    struct Case {
+        ptrdiff_t nodes;
+        int       negative;
+        real_t    phase;
+        bool      stop;
+    };
+    const Case cases[] = {{20000, 0, 0, true},
+                          {20000, 0, 1.3, true},
+                          {20000, 0, 2.9, false},
+                          {7000, 0, 0.4, true},
+                          {20000, 3, 0.7, true},
+                          {7000, 2, 5.1, true},
+                          {20000, 0, 4.2, false}};
+    for (const Case &c : cases) {
+        std::vector<real_t> d, blocks, b;
+        problem(c.nodes, c.negative, d, blocks, b);
+        for (size_t i = 0; i < b.size(); ++i)
+            b[i] = std::sin(real_t(0.37) * real_t(i) + c.phase) + real_t(0.1) * std::cos(c.phase);
+        const auto host   = solve(sfem::EXECUTION_SPACE_HOST, d, blocks, b, c.stop);
+        const auto device = solve(sfem::EXECUTION_SPACE_DEVICE, d, blocks, b, c.stop);
+        printf("  %td nodes, %d negative, phase %.1f: host %d iterations (negative %d), device %d (negative %d), |dx|/|x| %.2e\n",
+               c.nodes,
+               c.negative,
+               (double)c.phase,
+               host.iterations,
+               (int)host.negative,
+               device.iterations,
+               (int)device.negative,
+               rel_diff(device.x, host.x));
+        SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(host.negative == device.negative);
+        SFEM_TEST_ASSERT(std::abs(host.iterations - device.iterations) <= (host.negative ? 0 : 1));
+        SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_run_stops_on_negative_curvature_as_the_host);
     SFEM_RUN_TEST(test_run_converges_with_the_stop_on);
+    SFEM_RUN_TEST(test_consecutive_runs_end_as_the_host);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

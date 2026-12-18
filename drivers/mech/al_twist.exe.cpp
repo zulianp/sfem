@@ -49,6 +49,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <string>
 #include <vector>
 
 #ifdef _OPENMP
@@ -336,7 +337,7 @@ int main(int argc, char* argv[]) {
     };
 
     const auto balance = [&](const real_t* const x0, const real_t* const v0, const real_t* const x1, const real_t* const v1,
-                             const real_t h, Balance& b) {
+                             Balance& b) {
         real_t* const g  = gb->data();
         real_t* const g1 = ge->data();
         real_t* const a1 = ab->data();
@@ -382,17 +383,18 @@ int main(int argc, char* argv[]) {
         // Keep the frames up to the checkpoint
         FILE*     ft       = fopen(times_path, "r");
         ptrdiff_t n_frames = 0;
-        double    tt;
-        char      kept[1 << 16];
-        size_t    len = 0;
+        double      tt;
+        std::string kept;
         while (ft && fscanf(ft, "%lf", &tt) == 1 && tt <= t + 1e-9) {
-            len += snprintf(kept + len, sizeof(kept) - len, "%.17g\n", tt);
+            char line[32];
+            snprintf(line, sizeof(line), "%.17g\n", tt);
+            kept += line;
             n_frames++;
         }
         if (ft) fclose(ft);
 
         ft = fopen(times_path, "w");
-        fwrite(kept, 1, len, ft);
+        fwrite(kept.data(), 1, kept.size(), ft);
         fclose(ft);
 
         // A restart into a new folder (a converted checkpoint) starts the frames at the checkpoint
@@ -461,7 +463,7 @@ int main(int argc, char* argv[]) {
             info            = solver->step(x->data(), hh, t + done, xs->data(), vs->data());
             if (info.converged) {
                 if (AL_ENERGY) {
-                    balance(x->data(), v->data(), xs->data(), vs->data(), hh, bal);
+                    balance(x->data(), v->data(), xs->data(), vs->data(), bal);
                     bal.W_contact += info.work_contact;
                     bal.W_comp += info.work_complementarity;
                     bal.W_offset += info.work_offset;

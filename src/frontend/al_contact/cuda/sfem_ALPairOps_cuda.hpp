@@ -240,7 +240,7 @@ namespace sfem {
     /// al_merge_active_set on the device (old a device set; the result one too): the vertices' earliest times by
     /// atomic minima, the joining pairs sorted by their key and made unique, then merged with the kept ones by
     /// their ranks. The same set, in the same order.
-    std::shared_ptr<ALPairs> d_al_merge_active_set(const ALPairs&       old,
+    std::shared_ptr<ALPairs> d_al_merge_active_set(ALPairs&             old,
                                                    const ALSurfaceView& s,
                                                    const ptrdiff_t      n,
                                                    const int* const     kind,

@@ -39,6 +39,7 @@ namespace sfem {
         int    level{0};
         int    streak{0};
         bool   restarted{false};
+        bool   started{false};  ///< run: the observers have seen the initial state
 
         /// Every observer, whatever another returned: an observer can gather from every rank. Its
         /// outcome is decided by all ranks together, so all stop or none: a failure, else a stop
@@ -134,7 +135,8 @@ namespace sfem {
                            {"level", (double)impl.level},
                            {"streak", (double)impl.streak},
                            {"t0", (double)impl.options.t0},
-                           {"dt", (double)impl.options.dt}})) {
+                           {"dt", (double)impl.options.dt},
+                           {"started", impl.started || impl.restarted ? 1.0 : 0.0}})) {
             return SFEM_FAILURE;
         }
         for (auto &o : impl.observers) {
@@ -166,6 +168,9 @@ namespace sfem {
         impl.level     = (int)level;
         impl.streak    = (int)streak;
         impl.restarted = true;
+        // Written before run: the run starts afresh, its observers' initial state reported
+        const auto started = numbers.find("started");
+        if (started != numbers.end() && started->second == 0) impl.restarted = false;
         for (auto &o : impl.observers) {
             if (o->read_state(c) != SFEM_SUCCESS) return SFEM_FAILURE;
         }
@@ -212,7 +217,12 @@ namespace sfem {
         const bool levels   = opts.grow_after > 0;
         int       &level    = impl.level;
         int       &streak   = impl.streak;
-        auto       at_level = [&](const real_t rest) { return std::min(std::ldexp(opts.dt, -level), rest); };
+        // The level's length to the bit, so a run at level 0 takes steps of dt itself; the rest only
+        // where it is shorter than the snap allows (a run not on the level's grid).
+        auto at_level = [&](const real_t rest) {
+            const real_t h = std::ldexp(opts.dt, -level);
+            return rest < h - snap ? rest : h;
+        };
 
         StepRecord record;
         record.t      = t;
@@ -227,6 +237,7 @@ namespace sfem {
             return SFEM_FAILURE;
         }
         blas->copy(ndofs, x, x_n->data());
+        impl.started = true;
         if (impl.notify([&](StepObserver &o) { return o.initial(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
         while (t < t_end - tol) {
@@ -288,11 +299,15 @@ namespace sfem {
                     if (levels) {
                         // The level persists: the steps after this one keep it until they grow.
                         streak = 0;
-                        if (level == opts.max_cutbacks) {
-                            blas->copy(ndofs, x_n->data(), x);
-                            return SFEM_FAILURE;
-                        }
-                        level++;
+                        // At most half the failed step: the same length from the same start fails again.
+                        const real_t failed = dt;
+                        do {
+                            if (level == opts.max_cutbacks) {
+                                blas->copy(ndofs, x_n->data(), x);
+                                return SFEM_FAILURE;
+                            }
+                            level++;
+                        } while (std::ldexp(opts.dt, -level) > failed / 2);
                         dt = at_level(rest);
                         continue;
                     }
@@ -327,7 +342,10 @@ namespace sfem {
             grid += on_grid;
             last_dt = dt;
             step++;
-            if (levels && ++streak >= opts.grow_after && level > 0) {
+            // Lowered only where a step of the longer length ends (t a multiple of it from the
+            // interval's start): the steps stay on their level's grid, none more than twice the last.
+            if (levels && ++streak >= opts.grow_after && level > 0 &&
+                std::llround((t - (opts.t0 + grid * opts.dt)) / std::ldexp(opts.dt, -level)) % 2 == 0) {
                 level--;
                 streak = 0;
             }

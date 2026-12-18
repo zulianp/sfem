@@ -516,6 +516,8 @@ namespace sfem {
                 if (ok) {
                     bool updated = false;
                     if (scalars.loop) {
+                        // An update that would change the while node's handle is refused (NotSupported) and the
+                        // run instantiates; each graph's one handle has the same value, so updates are accepted.
                         cudaGraphExecUpdateResultInfo info;
                         updated = cudaGraphExecUpdate(scalars.loop, graph, &info) == cudaSuccess;
                         cudaGetLastError();

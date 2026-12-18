@@ -17,6 +17,8 @@
 #endif
 
 #include "sfem_API.hpp"
+#include "sfem_ALSelfContactSolver.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
 #include "sfem_ALPairOps.hpp"
@@ -570,6 +572,34 @@ int test_hex8_min_det_jacobian() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A unit cube with corner 4 lifted to z = 8 and corner 2 pulled to y = 8: det J >= 1 at the corners and 4.5 at the
+// centre, but -2.236 at the Gauss points q = 6, 7 where the material is evaluated. The element check finds it inverted.
+int test_hex8_inverted_at_gauss_points() {
+    std::vector<real_t> X = {0, 0, 0, 1, 0, 0, 1, 1, 0, 0, 1, 0, 0, 0, 1, 1, 0, 1, 1, 1, 1, 0, 1, 1};
+    auto                el = sfem::create_host_buffer<idx_t>(8, 1);
+    for (int k = 0; k < 8; ++k) el->data()[k][0] = k;
+    std::vector<real_t> u(X.size(), 0);
+    u[3 * 4 + 2] = 7;
+    u[3 * 2 + 1] = 7;
+
+    real_t x[8][3];
+    for (int k = 0; k < 8; ++k)
+        for (int d = 0; d < 3; ++d) x[k][d] = X[3 * k + d] + u[3 * k + d];
+    for (int at = 0; at < 9; ++at) SFEM_TEST_ASSERT(al_hex8_det_jacobian(x, at) >= real_t(1) - 1e-12);
+
+    // Against det J of the trilinear map at (g[qx], g[qy], g[qz]), g = 1/2 -+ 1/(2 sqrt 3), computed independently
+    const real_t expected[8] = {11.23575314054563, 11.235753140545635, 10 / real_t(3), 17 / real_t(3),
+                                17 / real_t(3),    10 / real_t(3),      -2.2357531405456337, -2.2357531405456337};
+    real_t       gq[8];
+    al_hex8_det_jacobian_gauss(x, gq);
+    for (int q = 0; q < 8; ++q) SFEM_TEST_ASSERT(std::abs(gq[q] - expected[q]) < 1e-12);
+
+    ptrdiff_t    inv = -1;
+    const real_t m   = al_min_det_jacobian_hex8(1, el->data(), X.data(), u.data(), &inv);
+    SFEM_TEST_ASSERT(std::abs(m - expected[6]) < 1e-12 && inv == 1);
+    return SFEM_TEST_SUCCESS;
+}
+
 namespace {
 
     // A thin TET4 sheet, its edges y = -1/2 and y = +1/2 turned about y in opposite senses: it folds
@@ -866,6 +896,152 @@ int test_restart_in_contact_matches_straight_run() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A start that inverts an element (a predictor's, right after an impact) is not solved from: the
+// solve reports it, and the step is solved again from the last state with the step's prescribed
+// values, as with time.predictor last.
+int test_inverting_start_retries_from_the_last_state() {
+    OneThread  one;
+    const auto dir  = temp_dir("sfem_al_self_invert_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+
+    auto last = assemble_twist(mesh, {"time.t_end=0.1", "time.predictor=last"});
+    SFEM_TEST_ASSERT(last != nullptr);
+    SFEM_TEST_ASSERT(last->run() == SFEM_SUCCESS);
+
+    auto pg = assemble_twist(mesh, {"time.t_end=0.1"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    auto            m   = pg->function()->space()->mesh();
+    auto            el  = m->elements(0)->data();
+    auto            xyz = m->points()->data();
+    const ptrdiff_t ne  = m->n_elements();
+    // The element nearest the centre (away from the prescribed faces); its first node is reflected
+    // through the plane of the other three
+    ptrdiff_t e = 0;
+    real_t    best = INFINITY;
+    for (ptrdiff_t k = 0; k < ne; ++k) {
+        real_t c[3] = {0, 0, 0};
+        for (int a = 0; a < 4; ++a)
+            for (int d = 0; d < 3; ++d) c[d] += xyz[d][el[a][k]] / 4;
+        const real_t r = c[0] * c[0] + c[1] * c[1] + c[2] * c[2];
+        if (r < best) best = r, e = k;
+    }
+    idx_t v[4];
+    for (int a = 0; a < 4; ++a) v[a] = el[a][e];
+    const ptrdiff_t ndofs    = pg->function()->space()->n_dofs();
+    int             inverted = 0;
+    pg->stepper().set_predictor([&, v](const StepContext &, const real_t *const x_n, real_t *const x) {
+        std::copy(x_n, x_n + ndofs, x);
+        real_t q[4][3];
+        for (int a = 0; a < 4; ++a)
+            for (int d = 0; d < 3; ++d) q[a][d] = xyz[d][v[a]] + x_n[3 * v[a] + d];
+        real_t e1[3], e2[3];
+        for (int d = 0; d < 3; ++d) e1[d] = q[2][d] - q[1][d], e2[d] = q[3][d] - q[1][d];
+        real_t nrm[3] = {e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]};
+        const real_t l = std::sqrt(nrm[0] * nrm[0] + nrm[1] * nrm[1] + nrm[2] * nrm[2]);
+        real_t       s = 0;
+        for (int d = 0; d < 3; ++d) s += (q[0][d] - q[1][d]) * nrm[d] / l;
+        for (int d = 0; d < 3; ++d) x[3 * v[0] + d] -= 2 * s * nrm[d] / l;
+        inverted++;
+        return SFEM_SUCCESS;
+    });
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(inverted > 0);
+
+    const real_t *a = last->solution()->data();
+    const real_t *b = pg->solution()->data();
+    std::vector<real_t> held(b, b + ndofs);
+    SFEM_TEST_ASSERT(pg->function()->apply_constraints(held.data()) == SFEM_SUCCESS);
+    real_t diff = 0, moved = 0, off = 0;
+    for (ptrdiff_t i = 0; i < ndofs; ++i) {
+        diff  = std::max(diff, std::abs(a[i] - b[i]));
+        moved = std::max(moved, std::abs(b[i]));
+        off   = std::max(off, std::abs(held[i] - b[i]));
+    }
+    printf("  %d inverting starts, max |x - x_last| %g, max |x| %g, off the prescribed values %g\n", inverted, (double)diff, (double)moved, (double)off);
+    SFEM_TEST_ASSERT(moved > 0 && off == 0 && diff == 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The quantized tangent's CG preconditioned as the double one's, the inertia in its block Jacobi:
+// on a soft sheet, where the inertia dominates the diagonal, the f32 store takes the iterations the
+// f64 system does.
+int test_quantized_cg_preconditions_as_double() {
+    const auto dir  = temp_dir("sfem_al_self_qbsr_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::string soft = "material={type: GeneratedNeoHookeanKelvinVoigt, mu: 0.0384615, lmbda: 0.0576923, eta_s: 1e-6, eta_b: 1.6e-6}";
+    double            linear[2];
+    const char *const storage[2] = {"f64", "qbsr32"};
+    for (int k = 0; k < 2; ++k) {
+        const std::string csv = dir + "/history_" + storage[k] + ".csv";
+        auto pg = assemble_twist(mesh, {soft, std::string("contact.al_self.linear={type: cg, storage: ") + storage[k] + "}", "time.t_end=0.2",
+                                        "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        linear[k] = 0;
+        for (auto &row : sfem::test::read_history(csv)) linear[k] += row["linear"];
+    }
+    printf("  CG iterations: f64 %g, qbsr32 %g\n", linear[0], linear[1]);
+    SFEM_TEST_ASSERT(linear[0] > 0 && linear[1] <= 1.2 * linear[0]);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A pair whose weight decayed below 0.01 leaves the active set, unless the CCD finds it colliding
+// again: then it stays, with weight 1. From a checkpoint taken in contact, every pair's weight set
+// to 0.005, one outer iteration (CCD look-ahead 2) keeps inactive pairs (lambda 0) besides the
+// active ones.
+int test_pair_colliding_again_stays_in_the_active_set() {
+    OneThread  one;
+    const auto dir  = temp_dir("sfem_al_self_again_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    auto pg = assemble_twist(mesh, {"time.t_end=0.6"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(pg->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
+    auto ckpt = Checkpoint::open(Communicator::self(), smesh::Path(dir + "/state"));
+    SFEM_TEST_ASSERT(ckpt != nullptr);
+
+    ALSelfContactOptions o;
+    o.delta               = 4e-3;
+    o.tol                 = 1e-3;
+    o.linear              = ALSelfContactOptions::Linear::CHOLMOD;
+    o.max_outer           = 1;
+    o.lookahead           = 2;
+    o.check_intersections = false;
+    auto s                = ALSelfContactSolver::create(pg->function(), o);
+    SFEM_TEST_ASSERT(s != nullptr);
+    SFEM_TEST_ASSERT(s->read_state(*ckpt) == SFEM_SUCCESS);
+    const auto old = s->pairs()->clone();
+    SFEM_TEST_ASSERT(old->size > 0);
+    std::fill(s->pairs()->gamma->data(), s->pairs()->gamma->data() + old->size, real_t(0.005));
+
+    const ptrdiff_t     n = pg->function()->space()->n_dofs();
+    std::vector<real_t> u(pg->solution()->data(), pg->solution()->data() + n);
+    s->solve(StepContext{0.62, 0.02, pg->scheme()}, u.data());
+    SFEM_TEST_ASSERT(s->commit(u.data()) == SFEM_SUCCESS);
+
+    const auto now      = s->pairs();
+    int        kept = 0, inactive = 0;
+    for (ptrdiff_t i = 0; i < now->size; ++i) {
+        bool was = false;
+        for (ptrdiff_t k = 0; k < old->size && !was; ++k)
+            was = old->kind->data()[k] == now->kind->data()[i] && old->first->data()[k] == now->first->data()[i] &&
+                  old->second->data()[k] == now->second->data()[i];
+        if (!was) continue;
+        kept++;
+        inactive += now->lambda->data()[i] == 0;
+        SFEM_TEST_ASSERT(now->gamma->data()[i] == 1);
+    }
+    printf("  %ld pairs, %d kept, %d of them inactive\n", (long)old->size, kept, inactive);
+    SFEM_TEST_ASSERT(inactive > 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // What al_self refuses: Newmark, a consistent mass, and an obstacle.
 int test_refuses_what_it_does_not_support() {
     const auto dir  = temp_dir("sfem_al_self_refuse_");
@@ -890,11 +1066,15 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_typed_impacts_filter);
     SFEM_RUN_TEST(test_segment_crosses_quad);
     SFEM_RUN_TEST(test_hex8_min_det_jacobian);
+    SFEM_RUN_TEST(test_hex8_inverted_at_gauss_points);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_faces_starting_within_the_witness_do_not_stall);
     SFEM_RUN_TEST(test_lookahead_variants_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
+    SFEM_RUN_TEST(test_inverting_start_retries_from_the_last_state);
+    SFEM_RUN_TEST(test_pair_colliding_again_stays_in_the_active_set);
+    SFEM_RUN_TEST(test_quantized_cg_preconditions_as_double);
     SFEM_RUN_TEST(test_refuses_what_it_does_not_support);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

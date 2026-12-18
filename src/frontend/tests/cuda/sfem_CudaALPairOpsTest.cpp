@@ -212,6 +212,33 @@ namespace {
                vec_of(h.gamma, n) == vec_of(d.gamma, n);
     }
 
+    /// The pairs of old (a host set) among the n impacts are in set with weight 1 and old's multipliers;
+    /// *decayed: how many of them had weight below 0.01 in old
+    bool keeps_pairs_colliding_again(const ALPairs &old, const ALPairs &set, const ptrdiff_t n, const int *const kind, const idx_t *const first,
+                                     const idx_t *const second, ptrdiff_t *const decayed) {
+        const ptrdiff_t m = set.size;
+        auto            k = vec_of(set.kind, m);
+        auto            f = vec_of(set.first, m), sc = vec_of(set.second, m);
+        const auto      lambda = vec_of(set.lambda, m), lambda_t = rows_of(set.lambda_t, 3, m), gamma = vec_of(set.gamma, m);
+        ALPairsView     sv;
+        sv.size              = m;
+        sv.kind              = k.data();
+        sv.first             = f.data();
+        sv.second            = sc.data();
+        const ALPairsView ov = al_view(old);
+        *decayed             = 0;
+        for (ptrdiff_t c = 0; c < n; ++c) {
+            const ptrdiff_t i = al_pairs_find(ov, kind[c], first[c], second[c]);
+            if (i < 0) continue;
+            const ptrdiff_t j = al_pairs_find(sv, kind[c], first[c], second[c]);
+            if (j < 0 || gamma[j] != 1 || lambda[j] != ov.lambda[i]) return false;
+            for (int d = 0; d < 3; ++d)
+                if (lambda_t[d * m + j] != ov.lambda_t[d][i]) return false;
+            *decayed += !(ov.gamma[i] >= real_t(0.01));
+        }
+        return true;
+    }
+
     std::vector<real_t> random_field(const ptrdiff_t n, const real_t amplitude, Rng &rng) {
         std::vector<real_t> x(n);
         for (auto &v : x) v = (rng.uniform() - real_t(0.5)) * 2 * amplitude;
@@ -493,6 +520,7 @@ int test_element_and_vector_loops_match_the_host() {
 // A CCD query's impacts filtered, then merged into the active set: on-face and shared-vertex impacts,
 // times at and past 1, repeats, pairs already in the set and weights below 0.01. The device's set, its
 // order, multipliers and the count joined are the host's; so are the vertices' earliest times.
+// Pairs of the set among the impacts stay with weight 1, decayed ones too.
 int test_impacts_and_active_set_match_the_host() {
     for (const bool hex : {false, true}) {
         for (const int variant : {0, 1, 2}) {  // earliest with cap 1, all impacts, earliest with cap 0.4
@@ -500,6 +528,8 @@ int test_impacts_and_active_set_match_the_host() {
             Rng             rng;
             rng.r     = 777 + variant;
             auto old  = random_pairs(s, 400, rng);
+            // Pairs the impacts below hit again with a decayed weight and a multiplier
+            for (ptrdiff_t c = 0; c < 900; c += 30) old->gamma->data()[c % old->size] = real_t(0.005), old->lambda->data()[c % old->size] = real_t(0.5);
             auto dold = to_device(*old);
 
             // Raw impacts: some from the old set's keys, some repeated, some degenerate
@@ -589,6 +619,7 @@ int test_impacts_and_active_set_match_the_host() {
             std::vector<real_t> vtoi(s.ns);
             auto                dvtoi = device_of(std::vector<real_t>(s.ns));
             ptrdiff_t           added = -1, dadded = -1;
+            const auto          before = old->clone();
             auto merged  = al_merge_active_set(*old, s.sv, n, kind.data(), first.data(), second.data(), toi.data(), cap, all, s.ns, vtoi.data(), &added);
             auto dmerged = d_al_merge_active_set(*dold, s.d_sv, n, dkind->data(), dfirst->data(), dsecond->data(), dtoi->data(), cap, all, s.ns, dvtoi->data(),
                                                  &dadded, scratch, nullptr);
@@ -597,8 +628,13 @@ int test_impacts_and_active_set_match_the_host() {
             SFEM_TEST_ASSERT(dmerged->execution_space() == EXECUTION_SPACE_DEVICE);
             SFEM_TEST_ASSERT(same_pairs(*merged, *dmerged));
             SFEM_TEST_ASSERT(host_of(dvtoi->data(), s.ns) == vtoi);
-            printf("  %s variant %d: %ld impacts, %ld worth a pair, %ld joined, %ld -> %ld pairs\n", hex ? "HEX8" : "TET4", variant, (long)N, (long)n,
-                   (long)added, (long)old->size, (long)merged->size);
+            // The old pairs colliding again stay, weight 1, multipliers kept: some had decayed below 0.01
+            ptrdiff_t decayed = 0, ddecayed = 0;
+            SFEM_TEST_ASSERT(keeps_pairs_colliding_again(*before, *merged, n, kind.data(), first.data(), second.data(), &decayed));
+            SFEM_TEST_ASSERT(keeps_pairs_colliding_again(*before, *dmerged, n, kind.data(), first.data(), second.data(), &ddecayed));
+            SFEM_TEST_ASSERT(decayed > 0 && ddecayed == decayed);
+            printf("  %s variant %d: %ld impacts, %ld worth a pair, %ld joined, %ld colliding again below 0.01, %ld -> %ld pairs\n", hex ? "HEX8" : "TET4",
+                   variant, (long)N, (long)n, (long)added, (long)decayed, (long)old->size, (long)merged->size);
         }
     }
     return SFEM_TEST_SUCCESS;
