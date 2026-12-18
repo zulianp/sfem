@@ -7150,6 +7150,7 @@ def _mixed_affine_function(
             kernel_constant("N_FIELD_STREAMS", layout.total_streams, indent="  "),
             *_width_constant_lines(vector_size),
             discard_unused("nnodes", indent="  "),
+            discard_unused("nelements", indent="  "),
         ]
     )
     if not publishes_kernel(dependencies):
@@ -7339,6 +7340,7 @@ def _mixed_isoparametric_function(
             kernel_constant("N_FIELD_STREAMS", layout.total_streams, indent="  "),
             *_width_constant_lines(vector_size),
             discard_unused("nnodes", indent="  "),
+            discard_unused("nelements", indent="  "),
         ]
     )
     if not publishes_kernel(dependencies):
@@ -8158,6 +8160,7 @@ def _mesh_operator_source(
             kernel_constant("NC", n_fields, indent="  "),
             *_width_constant_lines(vector_size),
             discard_unused("nnodes", indent="  "),
+            discard_unused("nelements", indent="  "),
         ]
     )
     fast_path_body = _simplex_metric_scalar_affine_fast_path_body(
@@ -10257,6 +10260,7 @@ def _isoparametric_mesh_operator_source(
             kernel_constant("NC", n_fields, indent="  "),
             *_width_constant_lines(vector_size),
             discard_unused("nnodes", indent="  "),
+            discard_unused("nelements", indent="  "),
         ]
     )
     lines.extend(_mesh_reference_alias_lines(prefix, rule, ISOPARAMETRIC_MODE))
