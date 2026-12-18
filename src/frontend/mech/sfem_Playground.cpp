@@ -1269,6 +1269,8 @@ namespace sfem {
                 // A Prony term slower than the run is stored as a remainder (PronyRelaxation).
                 if (auto *relaxations = history->relaxation_state()) {
                     relaxations->set_default_remainder_horizon(run_length);
+                    // An error budget on the history holds at the run's end.
+                    relaxations->set_default_error_horizon(run_length);
                 }
             }
             // A viscosity in the rate of C (neohookean_kelvin_voigt) reads the step's shift and the
