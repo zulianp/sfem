@@ -161,32 +161,36 @@ namespace sfem {
     /// the slots left over repeating the first vertex. The first feature holds *n_first of them.
     SFEM_HOST_DEVICE SFEM_INLINE int al_pair_vertices(const ALSurfaceView& s, const int kind, const idx_t first, const idx_t second, idx_t* const v) {
         int n = 0, n_first = 0;
+        // The first vertex, which pads the slots left over (kept here, not read back from v[0]:
+        // GCC cannot tell v[0] is written when the face loop could run no times).
+        idx_t v0;
         switch (kind) {
             case ALPairs::VERTEX_FACE:
-                v[n++]  = first;
+                v[n++]  = v0 = first;
                 n_first = n;
                 for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][second];
                 break;
             case ALPairs::EDGE_EDGE:
-                v[n++]  = s.edges[0][first];
+                v[n++]  = v0 = s.edges[0][first];
                 v[n++]  = s.edges[1][first];
                 n_first = n;
                 v[n++]  = s.edges[0][second];
                 v[n++]  = s.edges[1][second];
                 break;
             case ALPairs::EDGE_FACE:
-                v[n++]  = s.edges[0][first];
+                v[n++]  = v0 = s.edges[0][first];
                 v[n++]  = s.edges[1][first];
                 n_first = n;
                 for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][second];
                 break;
             default:  // FACE_FACE
+                v0 = s.faces[0][first];
                 for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][first];
                 n_first = n;
                 for (int k = 0; k < s.face_nodes; ++k) v[n++] = s.faces[k][second];
                 break;
         }
-        for (; n < s.nodes_per_pair(); ++n) v[n] = v[0];
+        for (; n < s.nodes_per_pair(); ++n) v[n] = v0;
         return n_first;
     }
 

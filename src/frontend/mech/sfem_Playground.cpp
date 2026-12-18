@@ -1165,7 +1165,9 @@ namespace sfem {
             v.c1              = a->center()[v.a1];
             auto  rot         = rotations;
             auto  fn          = f;
-            void *stream      = ExecutionContext(es).stream();
+#ifdef SFEM_ENABLE_CUDA
+            void *stream = ExecutionContext(es).stream();
+#endif
             stepper->set_predictor([=](const StepContext &context, const real_t *const x_n, real_t *const x) {
                 RotationBlendView w = v;
                 const real_t      t1 = context.t + context.dt;
