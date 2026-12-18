@@ -492,10 +492,10 @@ namespace sfem {
                 // apply is kernels alone: the run captures it into a graph, where a preconditioner that
                 // waits on the stream (an inner solve's dot read on the host) would fail the capture
                 // inside its own error check. Fusion off (the separate-BLAS baseline) and max_it <= 0
-                // (the loop below then takes no iteration) keep the host's loop.
+                // (the loop below then takes no iteration) keep the host's loop. The curvature stop is
+                // the run's own (CGDeviceRun::stop_on_negative_curvature).
                 auto shiftable = shiftable_preconditioner();
-                if (impl.run_precond && use_fusion() && max_it > 0 && shiftable && !verbose && !interceptor &&
-                    !stop_on_negative_curvature && !e.across_ranks()) {
+                if (impl.run_precond && use_fusion() && max_it > 0 && shiftable && !verbose && !interceptor && !e.across_ranks()) {
                     CGDeviceRun<T> run;
                     run.n            = n;
                     run.x            = x;
@@ -508,6 +508,7 @@ namespace sfem {
                     run.atol         = atol;
                     run.rtol         = rtol;
                     run.max_it       = max_it;
+                    run.stop_on_negative_curvature = stop_on_negative_curvature;
                     run.precondition = [&](const T* const in, T* const out) { e.apply(M, in, out, true); };
                     run.product      = [&](const T* const in, T* const out) { e.apply(A, in, out, true); };
                     run.allocation   = e.allocation();
@@ -524,6 +525,10 @@ namespace sfem {
                     const CGDeviceRunResult ran = impl.run_precond(run);
                     if (ran.ran) {
                         iterations_ = ran.iterations;
+                        if (ran.negative_curvature) {
+                            negative_curvature_ = true;
+                            return SFEM_SUCCESS;
+                        }
                         return ran.converged ? SFEM_SUCCESS : SFEM_FAILURE;
                     }
                 }
