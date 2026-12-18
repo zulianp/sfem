@@ -32,6 +32,10 @@ namespace sfem {
                 return "line_search_failed";
             case NonlinearReport::Status::STEP_FAILED:
                 return "step_failed";
+            case NonlinearReport::Status::FULL_STEP:
+                return "full_step";
+            case NonlinearReport::Status::BOUNDED:
+                return "bounded";
         }
         return "unknown";
     }
@@ -296,6 +300,7 @@ namespace sfem {
                 }
 
                 report.min_alpha = std::min(report.min_alpha, log.line_search.alpha);
+                if (impl.step->bound(dx, log.line_search.alpha, x)) return NonlinearReport::Status::BOUNDED;
                 impl.blas->axpy(ndofs, log.line_search.alpha, dx, x);
                 if (projected && !taken_back && opts.tangent_projection == TangentProjection::ON_FAILURE &&
                     log.line_search.alpha == 1) {
@@ -305,6 +310,7 @@ namespace sfem {
                     taken_back = true;
                     impl.step->set_tangent_projection(false);
                 }
+                if (opts.stop_after_full_step && log.line_search.alpha == 1) return NonlinearReport::Status::FULL_STEP;
                 solved = linear && !log.linear_capped && log.line_search.alpha == 1;
                 known  = merit && merit->residual_at(log.line_search.alpha, r);
             }
@@ -418,8 +424,11 @@ namespace sfem {
             log.discarded          = false;
 
             const auto status = iterate(linear && !log.linear_capped);
+            // A fraction ended by the outer loop's rule (FULL_STEP, BOUNDED) is done as far as
+            // Newton goes: the next fraction follows, and the last one's status is the solve's.
             if (status == NonlinearReport::Status::CONVERGED || status == NonlinearReport::Status::CONVERGED_AT_RESOLUTION ||
-                status == NonlinearReport::Status::ITERATIONS_DONE) {
+                status == NonlinearReport::Status::ITERATIONS_DONE || status == NonlinearReport::Status::FULL_STEP ||
+                status == NonlinearReport::Status::BOUNDED) {
                 done += s;
                 if (done == 1) {
                     report.status = status;

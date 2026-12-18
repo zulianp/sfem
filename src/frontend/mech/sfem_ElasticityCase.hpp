@@ -101,8 +101,12 @@ namespace sfem {
     /// regime: quasi_static                   # steady | quasi_static | dynamic
     /// time: {dt: 0.1, t_end: 1, max_cutbacks: 4}      # or steps instead of t_end; cutbacks
     ///                                        # halve a failed step, 0 and the only choice with bdf2
+    ///   grow_after: 0                        # > 0: halvings kept, undone one per grow_after steps
+    ///   predictor: scheme                    # last | constraint_blend (two rotations' twist,
+    ///                                        # blended along their axis)
     /// dynamics: {scheme: newmark, density: 1, beta: 0.25, gamma: 0.5}  # newmark | bdf2 | backward_euler
     ///   mass: lumped                         # or consistent (GeneratedVectorMass), Newmark and BDF2
+    ///   max_order: 2                         # bdf2: 1 is the elastodynamic backward Euler
     /// solver:
     ///   newton: {max_it: 30, atol: 1e-9, rtol: 1e-8, divergence_factor: 1e4, merit: auto,
     ///            line_search: {enabled: true, steps: [1, 0.5, 0.25], c1: 1e-4, batched: true}}
@@ -115,6 +119,8 @@ namespace sfem {
     ///                                        # project_below_alpha: 0.1 (on_failure, in [0, 1))
     ///                                        # also projects after a step shortened below 0.1
     ///   linear: {type: cg, format: BSR, preconditioner: jacobi, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///                                        # type: bcgs, or cholmod (direct; BSR in real_t, host,
+    ///                                        # one rank, SFEM_ENABLE_CHOLMOD)
     ///                                        # storage_bytes: 4 stores the BSR tangent in single
     ///                                        # precision, node_sdf's too (8 by default; 2, half,
     ///                                        # for an unconstrained step on the host)
@@ -126,7 +132,7 @@ namespace sfem {
     ///                                        # iterations at debug)
     /// output:
     ///   path: output
-    ///   export_freq: 1
+    ///   export_freq: 1                       # or export_dt: 0.1, a frame per multiple of it
     ///   history_csv: history.csv
     ///   history_snapshots: {times: [0.01, 0.02], path: history}   # the Prony history at those
     ///                                        # times, per element (one rank; path/history by default)

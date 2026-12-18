@@ -33,7 +33,13 @@ namespace sfem {
             NON_FINITE,
             LINE_SEARCH_FAILED,
             /// The linearisation or the step's inner solve failed outright.
-            STEP_FAILED
+            STEP_FAILED,
+            /// NewtonOptions::stop_after_full_step: the first step taken whole ended the solve (an
+            /// outer loop's inexact phase).
+            FULL_STEP,
+            /// The step's own region bounded the update (LinearizedStep::bound): the iterate is
+            /// on its boundary.
+            BOUNDED
         };
 
         Status status{Status::STEP_FAILED};
@@ -58,6 +64,9 @@ namespace sfem {
         bool converged() const { return status == Status::CONVERGED || status == Status::CONVERGED_AT_RESOLUTION; }
         /// The step's state stands: converged, or the end of a fixed-iteration scheme.
         bool accepted() const { return converged() || status == Status::ITERATIONS_DONE; }
+        /// Ended by a rule an outer loop set (FULL_STEP, BOUNDED): neither converged nor failed, the
+        /// outer loop judges the iterate.
+        bool stopped_by_rule() const { return status == Status::FULL_STEP || status == Status::BOUNDED; }
     };
 
     const char *to_string(const NonlinearReport::Status status);

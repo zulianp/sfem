@@ -16,6 +16,11 @@
 #include "sfem_bcgs.hpp"
 #include "sfem_cg.hpp"
 
+#ifdef SFEM_ENABLE_CHOLMOD
+#include "sfem_CholmodSolver.hpp"
+#include "smesh_graph.hpp"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -124,6 +129,49 @@ namespace sfem {
         SharedBuffer<real_t>                              probe_w, probe_e;
         int                                               iterations{0};
         bool                                              negative_curvature{false};
+
+#ifdef SFEM_ENABLE_CHOLMOD
+        // type cholmod: the factorisation, on the scalar pattern of the BSR graph; which dofs are
+        // constrained (1) at the last linearisation; K x_c of the solve's constrained values.
+        std::shared_ptr<CholmodSolver> cholmod;
+        SharedBuffer<real_t>           constrained, eliminated;
+        bool                           factorised{false};
+
+        /// The BSR tangent into CHOLMOD's values, in place: the constrained rows and columns the
+        /// identity, the rest as assembled. Dirichlet makes a constrained row the identity but keeps
+        /// its column (CG never reads it); CHOLMOD reads one triangle of a symmetric matrix, so the
+        /// column goes here, and its coupling to the prescribed values moves to the right-hand
+        /// side (solve).
+        void fill_cholmod_values() {
+            const ptrdiff_t      nb    = tangent->block_rows();
+            const int            bs    = tangent->block_size();
+            const count_t *const rp    = tangent->rowptr();
+            const idx_t *const   ci    = tangent->colidx();
+            const real_t *const  v     = (const real_t *)tangent->values();
+            const real_t *const  mask  = constrained->data();
+            real_t *const        out   = cholmod->values();
+            const int            bs2   = bs * bs;
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < nb; ++i) {
+                const count_t begin = rp[i];
+                const count_t ncols = rp[i + 1] - begin;
+                for (int a = 0; a < bs; ++a) {
+                    const ptrdiff_t row  = i * bs + a;
+                    const bool      cr   = mask[row] != 0;
+                    // crs_graph_block_to_scalar: row bs i + a holds, block by block, its bs columns.
+                    real_t *const   dest = out + (ptrdiff_t)bs2 * begin + (ptrdiff_t)ncols * bs * a;
+                    for (count_t k = begin; k < begin + ncols; ++k) {
+                        const real_t *const block = v + (ptrdiff_t)bs2 * k + a * bs;
+                        real_t *const       d     = dest + (ptrdiff_t)(k - begin) * bs;
+                        for (int b = 0; b < bs; ++b) {
+                            const ptrdiff_t col = (ptrdiff_t)ci[k] * bs + b;
+                            d[b] = (cr || mask[col] != 0) ? real_t(row == col) : block[b];
+                        }
+                    }
+                }
+            }
+        }
+#endif
 
         /// The probe's line for this solve: the largest ratio over the Krylov directions, the ratio on
         /// the step's free part, and ||b - K d|| / ||b - K d0|| on the exact tangent K (d0 the start,
@@ -235,6 +283,28 @@ namespace sfem {
             }
         }
 
+        if (options.type == "cholmod") {
+#ifdef SFEM_ENABLE_CHOLMOD
+            static_assert(std::is_same<real_t, double>::value, "solver.linear.type cholmod needs real_t double");
+            if (es != EXECUTION_SPACE_HOST || f->space()->mesh()->comm()->size() > 1 || !impl.is_bsr() ||
+                options.storage_bytes != (int)sizeof(real_t) || options.error_probe) {
+                fprintf(stderr,
+                        "UnconstrainedStep: solver.linear.type cholmod needs format BSR stored in real_t (storage_bytes "
+                        "%d), a vector problem on the host and one rank, and no error_probe\n",
+                        (int)sizeof(real_t));
+                return nullptr;
+            }
+            impl.tangent = BSRTangent::create(f, es, options.storage_bytes);
+            if (!impl.tangent) return nullptr;
+            impl.constrained = create_host_buffer<real_t>(impl.ndofs);
+            impl.eliminated  = create_host_buffer<real_t>(impl.ndofs);
+            return ret;
+#else
+            fprintf(stderr, "UnconstrainedStep: solver.linear.type cholmod needs SFEM built with SFEM_ENABLE_CHOLMOD\n");
+            return nullptr;
+#endif
+        }
+
         if (options.preconditioner == "jacobi") {
             impl.diag   = create_buffer<real_t>(impl.ndofs, es);
             impl.jacobi = create_shiftable_jacobi(impl.diag, es);
@@ -277,6 +347,36 @@ namespace sfem {
 
         auto &impl = *impl_;
         impl.blas->copy(impl.ndofs, x, impl.state->data());
+
+#ifdef SFEM_ENABLE_CHOLMOD
+        if (impl.options.type == "cholmod") {
+            if (impl.tangent->assemble(x) != SFEM_SUCCESS) return SFEM_FAILURE;
+            impl.op = impl.tangent->op();
+            if (!impl.cholmod) {
+                // The pattern is the graph's, fixed: ordered and analysed once.
+                const ptrdiff_t nb     = impl.tangent->block_rows();
+                const int       bs     = impl.tangent->block_size();
+                const count_t   nnzb   = impl.tangent->rowptr()[nb];
+                auto            rowptr = create_host_buffer<count_t>(nb * bs + 1);
+                auto            colidx = create_host_buffer<idx_t>((ptrdiff_t)nnzb * bs * bs);
+                smesh::crs_graph_block_to_scalar<idx_t, count_t>(
+                        nb, bs, impl.tangent->rowptr(), impl.tangent->colidx(), rowptr->data(), colidx->data());
+                impl.cholmod = CholmodSolver::create();
+                if (impl.cholmod->analyse(nb * bs, rowptr, colidx) != SFEM_SUCCESS) return SFEM_FAILURE;
+            }
+            // Which dofs are constrained now (a release frees some).
+            impl.blas->zeros(impl.ndofs, impl.constrained->data());
+            impl.f->set_value_to_constrained_dofs(1, impl.constrained->data());
+            impl.fill_cholmod_values();
+            // Indefinite: reported as negative curvature (Newton's tangent_projection on_failure
+            // projects), and the LDL^T direction for a line search to judge.
+            impl.negative_curvature = !impl.cholmod->factorise_cholesky();
+            impl.factorised         = !impl.negative_curvature;
+            // cholmod_factorize leaves the matrix as it is: the same values.
+            if (impl.negative_curvature) impl.factorised = impl.cholmod->factorise_ldlt();
+            return SFEM_SUCCESS;
+        }
+#endif
 
         if (impl.tangent) {
             if (impl.tangent->assemble(x) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -360,6 +460,24 @@ namespace sfem {
         SFEM_TRACE_SCOPE("UnconstrainedStep::solve");
 
         auto &impl = *impl_;
+#ifdef SFEM_ENABLE_CHOLMOD
+        if (impl.cholmod) {
+            // K x = -r with the constrained entries of x prescribed (dx's): their columns move to
+            // the right-hand side, b_f = -r_f - K_fc dx_c, and their rows are the identity.
+            real_t *const b = impl.rhs->data();
+            real_t *const w = impl.eliminated->data();
+            impl.blas->zeros(impl.ndofs, w);
+            impl.f->copy_constrained_dofs(dx, w);
+            impl.blas->copy(impl.ndofs, r, b);
+            // Only in the solve that carries a prescribed increment: b = -(r + K w).
+            if (impl.blas->norm2(impl.ndofs, w) > 0) impl.op->apply(w, b);
+            impl.blas->scal(impl.ndofs, -1, b);
+            impl.f->copy_constrained_dofs(dx, b);
+            impl.iterations = 1;
+            if (!impl.factorised) return SFEM_FAILURE;
+            return impl.cholmod->solve(b, dx);
+        }
+#endif
         // The constrained rows are the identity: their right-hand side is the increment dx
         // arrives with, and a Krylov start that already holds it keeps the iteration on the
         // interior, which follows the increment through the tangent's coupling.

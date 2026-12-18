@@ -25,6 +25,12 @@ namespace sfem {
         int  analyse(const ptrdiff_t n, const SharedBuffer<count_t>& rowptr, const SharedBuffer<idx_t>& colidx);
         bool factorise_cholesky(const real_t* const SFEM_RESTRICT values);
         bool factorise_ldlt(const real_t* const SFEM_RESTRICT values);
+
+        /// The matrix's values in CHOLMOD's own array, in the order of the analysed pattern: filled
+        /// there by the caller (a conversion from another format), then factorised without a copy.
+        real_t* values();
+        bool    factorise_cholesky();
+        bool    factorise_ldlt();
         int  solve(const real_t* const SFEM_RESTRICT b, real_t* const SFEM_RESTRICT x);
 
     private:

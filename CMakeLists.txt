@@ -139,6 +139,11 @@ if(SFEM_ENABLE_SSDF)
     list(APPEND SFEM_MODULES frontend/distances frontend/contact)
 endif()
 
+# CHOLMOD (SuiteSparse): the sparse direct solver of solver.linear.type cholmod
+if(SFEM_ENABLE_CHOLMOD)
+    list(APPEND SFEM_MODULES algebra/cholmod)
+endif()
+
 # Augmented-Lagrangian self-contact with CCD (tet4, friction): sccd for the times of impact, CHOLMOD
 # for the Newton systems
 if(SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD)

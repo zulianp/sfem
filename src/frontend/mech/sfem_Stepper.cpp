@@ -26,6 +26,7 @@ namespace sfem {
         std::vector<std::function<int(const real_t)>>   time_dependent;
         std::vector<Release>                            releases;
         std::vector<std::shared_ptr<StepObserver>>      observers;
+        Predictor                                       predictor;
 
         /// The run's position: the time and count of the last committed step, the grid interval
         /// it is in, the last step's length (0: dt).
@@ -33,6 +34,9 @@ namespace sfem {
         int    step{0};
         int    grid{0};
         real_t last_dt{0};
+        /// grow_after: the steps are dt / 2^level; `streak` steps accepted in a row at it.
+        int    level{0};
+        int    streak{0};
         bool   restarted{false};
         bool   started{false};  ///< run: the observers have seen the initial state
 
@@ -112,6 +116,7 @@ namespace sfem {
         impl_->releases.push_back({constraint, t, false});
     }
     void Stepper::add_observer(const std::shared_ptr<StepObserver> &observer) { impl_->observers.push_back(observer); }
+    void Stepper::set_predictor(const Predictor &predictor) { impl_->predictor = predictor; }
 
     const StepperOptions &Stepper::options() const { return impl_->options; }
 
@@ -125,6 +130,8 @@ namespace sfem {
                            {"step", (double)impl.step},
                            {"grid", (double)impl.grid},
                            {"last_dt", (double)impl.last_dt},
+                           {"level", (double)impl.level},
+                           {"streak", (double)impl.streak},
                            {"t0", (double)impl.options.t0},
                            {"dt", (double)impl.options.dt},
                            {"started", impl.started || impl.restarted ? 1.0 : 0.0}})) {
@@ -139,9 +146,10 @@ namespace sfem {
     int Stepper::read_state(const Checkpoint &c) {
         auto                         &impl = *impl_;
         std::map<std::string, double> numbers;
-        double                        t = 0, step = 0, grid = 0, last_dt = 0, t0 = 0, dt = 0;
+        double                        t = 0, step = 0, grid = 0, last_dt = 0, level = 0, streak = 0, t0 = 0, dt = 0;
         if (c.get_numbers("stepper", numbers) || checkpoint_number(numbers, "t", &t) || checkpoint_number(numbers, "step", &step) ||
             checkpoint_number(numbers, "grid", &grid) || checkpoint_number(numbers, "last_dt", &last_dt) ||
+            checkpoint_number(numbers, "level", &level) || checkpoint_number(numbers, "streak", &streak) ||
             checkpoint_number(numbers, "t0", &t0) || checkpoint_number(numbers, "dt", &dt)) {
             return SFEM_FAILURE;
         }
@@ -155,6 +163,8 @@ namespace sfem {
         impl.step      = (int)step;
         impl.grid      = (int)grid;
         impl.last_dt   = (real_t)last_dt;
+        impl.level     = (int)level;
+        impl.streak    = (int)streak;
         impl.restarted = true;
         // Written before run: the run starts afresh, its observers' initial state reported
         const auto started = numbers.find("started");
@@ -189,6 +199,8 @@ namespace sfem {
             impl.step    = 0;
             impl.grid    = 0;
             impl.last_dt = opts.dt;
+            impl.level   = 0;
+            impl.streak  = 0;
         }
         real_t &t    = impl.t;
         int    &step = impl.step;
@@ -199,6 +211,16 @@ namespace sfem {
         int    &grid    = impl.grid;
         real_t &last_dt = impl.last_dt;
         bool    on_grid = true;
+        // grow_after: the level's length, the rest of the interval if that is shorter.
+        const bool levels   = opts.grow_after > 0;
+        int       &level    = impl.level;
+        int       &streak   = impl.streak;
+        // The level's length to the bit, so a run at level 0 takes steps of dt itself; the rest only
+        // where it is shorter than the snap allows (a run not on the level's grid).
+        auto at_level = [&](const real_t rest) {
+            const real_t h = std::ldexp(opts.dt, -level);
+            return rest < h - snap ? rest : h;
+        };
 
         StepRecord record;
         record.t      = t;
@@ -220,7 +242,7 @@ namespace sfem {
             const real_t target  = opts.t0 + (grid + 1) * opts.dt;
             const real_t allowed = std::min(opts.dt, opts.max_growth * last_dt);
             const real_t rest    = target - t;
-            real_t       dt      = rest / std::max(real_t(1), std::ceil(rest / allowed - real_t(1e-6)));
+            real_t       dt      = levels ? at_level(rest) : rest / std::max(real_t(1), std::ceil(rest / allowed - real_t(1e-6)));
             int          cuts    = 0;
 
             NonlinearReport report;
@@ -238,10 +260,15 @@ namespace sfem {
 
                     const StepContext context{t, dt, impl.scheme};
 
-                    // The scheme's start, and the last state if the start cannot be evaluated: right
-                    // after an impact the predicted start can invert elements the last state does not.
-                    const bool predicted = impl.scheme != nullptr;
-                    if (predicted) {
+                    // The predictor's or the scheme's start, and the last state if the start cannot be
+                    // evaluated: right after an impact the predicted start can invert elements the
+                    // last state does not.
+                    const bool predicted = impl.scheme != nullptr || impl.predictor;
+                    if (impl.predictor) {
+                        if (impl.agree(impl.predictor(context, x_n->data(), x) == SFEM_SUCCESS, "the predictor failed") != SFEM_SUCCESS) {
+                            return SFEM_FAILURE;
+                        }
+                    } else if (predicted) {
                         impl.scheme->start(x);
                     } else {
                         blas->copy(ndofs, x_n->data(), x);
@@ -264,6 +291,21 @@ namespace sfem {
                     record.attempts = attempts;
                     impl.notify([&](StepObserver &o) { return o.failed(record); });
 
+                    if (levels) {
+                        // The level persists: the steps after this one keep it until they grow.
+                        streak = 0;
+                        // At most half the failed step: the same length from the same start fails again.
+                        const real_t failed = dt;
+                        do {
+                            if (level == opts.max_cutbacks) {
+                                blas->copy(ndofs, x_n->data(), x);
+                                return SFEM_FAILURE;
+                            }
+                            level++;
+                        } while (std::ldexp(opts.dt, -level) > failed / 2);
+                        dt = at_level(rest);
+                        continue;
+                    }
                     if (cuts == opts.max_cutbacks) {
                         blas->copy(ndofs, x_n->data(), x);
                         return SFEM_FAILURE;
@@ -295,6 +337,13 @@ namespace sfem {
             grid += on_grid;
             last_dt = dt;
             step++;
+            // Lowered only where a step of the longer length ends (t a multiple of it from the
+            // interval's start): the steps stay on their level's grid, none more than twice the last.
+            if (levels && ++streak >= opts.grow_after && level > 0 &&
+                std::llround((t - (opts.t0 + grid * opts.dt)) / std::ldexp(opts.dt, -level)) % 2 == 0) {
+                level--;
+                streak = 0;
+            }
 
             record.step     = step;
             record.t        = t;
