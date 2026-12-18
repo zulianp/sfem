@@ -1106,7 +1106,7 @@ namespace codegen {
 
 template <typename s_t, typename g_t>
 static SFEM_INLINE int linear_kelvin_voigt_total_tet10_jacobian_action_a_msoa_impl(
-    const ptrdiff_t nelements,
+    const ptrdiff_t,
     const ptrdiff_t element_begin,
     const ptrdiff_t element_end,
     const ptrdiff_t,
@@ -1301,7 +1301,7 @@ namespace codegen {
 
 template <typename s_t>
 static SFEM_INLINE int linear_kelvin_voigt_total_tet10_jacobian_action_i_msoa_impl(
-    const ptrdiff_t nelements,
+    const ptrdiff_t,
     const ptrdiff_t element_begin,
     const ptrdiff_t element_end,
     const ptrdiff_t,

@@ -1267,6 +1267,7 @@ extern "C" int cu_saint_venant_kirchhoff_proteus_hex64_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
       switch (values_bytes) {

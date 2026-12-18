@@ -107,7 +107,8 @@ int sshex8_stencil_element_matrix_apply_hyteg_team(const int                    
     const int nxe = sshex8_nxe(level);
 
     {
-        scalar_t      *eu = (scalar_t *)malloc(nxe * sizeof(scalar_t));
+        // calloc: GCC cannot see the element loop fill all nxe entries before the stencil reads them.
+        scalar_t      *eu = (scalar_t *)calloc(nxe, sizeof(scalar_t));
         idx_t         *ev = (idx_t *)malloc(nxe * sizeof(idx_t));
         accumulator_t *v  = (accumulator_t *)malloc(nxe * sizeof(accumulator_t));
 

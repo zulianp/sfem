@@ -414,7 +414,7 @@ namespace codegen {
 
 template <typename s_t, typename g_t>
 static SFEM_INLINE int two_phase_flow_form_2_p_w_p_w_tri3_jacobian_action_a_msoa_impl(
-    const ptrdiff_t nelements,
+    const ptrdiff_t,
     const ptrdiff_t element_begin,
     const ptrdiff_t element_end,
     const ptrdiff_t,
