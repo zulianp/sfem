@@ -32,7 +32,7 @@ Defaults: case cantilever, output-dir workflows/mooney_rivlin_gravity/output/<ca
 
 Examples:
   run.sh contact out mesh.box.n=[24,24,24]          refine the block
-  run.sh contact out obstacle.shape.type=slope      plane, slope, staircase or hemisphere
+  run.sh contact out contact.obstacle.shape.type=slope      plane, slope, staircase or hemisphere
   run.sh cantilever out time.t_end=1
 
 Useful environment:

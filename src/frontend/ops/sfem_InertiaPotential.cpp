@@ -491,5 +491,6 @@ namespace sfem {
     std::shared_ptr<Buffer<real_t>> InertiaPotential::mass() const { return impl_->mass; }
 
     std::shared_ptr<Buffer<real_t>> InertiaPotential::u_hat() const { return impl_->u_hat; }
+    real_t                          InertiaPotential::alpha() const { return impl_->alpha; }
 
 }  // namespace sfem

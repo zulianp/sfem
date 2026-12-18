@@ -1256,6 +1256,7 @@ extern "C" int cu_modified_mooney_rivlin_proteus_hex64_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
       switch (values_bytes) {

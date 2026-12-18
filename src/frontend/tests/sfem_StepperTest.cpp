@@ -3,11 +3,14 @@
 
 #include <algorithm>
 #include <cmath>
+#include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
 
 #include "sfem_BDF2Scheme.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_NewmarkScheme.hpp"
 #include "sfem_Stepper.hpp"
 #include "sfem_elasticity_test_problem.hpp"
@@ -272,8 +275,263 @@ int test_cutbacks_leave_no_sliver() {
     return SFEM_TEST_SUCCESS;
 }
 
+// LDP24A's strokes (2026-12-10): on the grid every step is dt to the bit, before a cut and after the
+// run is back on the grid. As t0 + (k + 1) dt - t, the step's length differed from dt in its last bits
+// on most steps (85,591 changes in 132,414 steps), and NodeObstacleStep assembled the tangent again
+// for its scale at each change: about 20% of the run.
+int test_steps_on_the_grid_are_dt() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    Log  log;
+
+    sfem::StepperOptions options;
+    options.t0           = real_t(0.0123);
+    options.dt           = real_t(6.25e-7);
+    options.steps        = 4000;
+    options.max_cutbacks = 2;
+    options.max_growth   = 2;
+    // One cut at step 1000: the rest of its interval in two steps of dt / 2, then full steps again.
+    sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(log, std::vector<int>{1000}), options);
+
+    class Steps final : public sfem::StepObserver {
+    public:
+        std::vector<real_t> t, dt;
+        int                 converged(const sfem::StepRecord &r) override {
+            t.push_back(r.t);
+            dt.push_back(r.dt);
+            return SFEM_SUCCESS;
+        }
+    };
+    auto steps = std::make_shared<Steps>();
+    stepper.add_observer(steps);
+
+    SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(steps->t.size() == size_t(options.steps + 1));
+    int full = 0;
+    for (size_t i = 0; i < steps->t.size(); ++i) {
+        if (i == 999 || i == 1000) {
+            // The cut step, then the rest of its interval (a difference of times).
+            SFEM_TEST_ASSERT(std::fabs(steps->dt[i] - options.dt / 2) < real_t(1e-9) * options.dt);
+            continue;
+        }
+        SFEM_TEST_ASSERT(steps->dt[i] == options.dt);
+        full++;
+    }
+    SFEM_TEST_ASSERT(full == options.steps - 1);
+    SFEM_TEST_ASSERT(steps->t.back() == options.t0 + options.steps * options.dt);
+    return SFEM_TEST_SUCCESS;
+}
+
+// After a cut the run is back on steps of dt to the bit, whichever way the rest of the cut interval
+// (a difference of times) rounds: max_growth times it may fall an ulp short of dt.
+int test_steps_after_a_cut_are_dt() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    int  off_bit = 0;
+    for (int k = 0; k < 64; ++k) {
+        Log                  log;
+        sfem::StepperOptions options;
+        options.t0           = real_t(0.0123) * (k + 1) + real_t(1e-3) * k * k;
+        options.dt           = real_t(6.25e-7) * (1 + real_t(0.37) * k);
+        options.steps        = 6;
+        options.max_cutbacks = 2;
+        options.max_growth   = 2;
+        // The third step is cut: dt / 2 twice, then full steps.
+        sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(log, std::vector<int>{3}), options);
+        class Steps final : public sfem::StepObserver {
+        public:
+            std::vector<real_t> dt;
+            int                 converged(const sfem::StepRecord &r) override {
+                dt.push_back(r.dt);
+                return SFEM_SUCCESS;
+            }
+        };
+        auto steps = std::make_shared<Steps>();
+        stepper.add_observer(steps);
+        SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(steps->dt.size() == size_t(options.steps + 1));
+        for (size_t i = 0; i < steps->dt.size(); ++i) {
+            if (i == 2 || i == 3) continue;
+            off_bit += steps->dt[i] != options.dt;
+        }
+    }
+    if (off_bit) printf("  %d steps after a cut differ from dt\n", off_bit);
+    SFEM_TEST_ASSERT(off_bit == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A run restarted from a checkpoint written within an interval (after a cut step) takes the rest of
+// that interval, not a whole dt: being on the grid is read from where the run is, not assumed at
+// the start of run().
+int test_restart_within_an_interval_takes_its_rest() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+
+    sfem::StepperOptions options;
+    options.t0           = real_t(0.0123);
+    options.dt           = real_t(0.1);
+    options.steps        = 3;
+    options.max_cutbacks = 2;
+    options.max_growth   = 2;
+
+    // Stops the run after its first accepted step.
+    class StopAfterFirst final : public sfem::StepObserver {
+    public:
+        int committed(const sfem::StepRecord &) override { return SFEM_FAILURE; }
+    };
+    Log           log1;
+    sfem::Stepper first(p.f, std::make_shared<RecordingSolver>(log1, std::vector<int>{1}), options);
+    first.add_observer(std::make_shared<StopAfterFirst>());
+    SFEM_TEST_ASSERT(first.run(p.x->data()) != SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(std::fabs(first.t() - (options.t0 + options.dt / 2)) < real_t(1e-9) * options.dt);
+
+    const auto dir = smesh::Path((std::filesystem::temp_directory_path() /
+                                  ("sfem_stepper_restart_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                                         .string());
+    sfem::CheckpointOptions o;
+    o.path  = dir;
+    o.async = false;
+    auto w  = sfem::Checkpoint::create(sfem::Communicator::self(), o, 1, first.t());
+    SFEM_TEST_ASSERT(w && first.write_state(*w) == SFEM_SUCCESS && w->write() == SFEM_SUCCESS && w->finish() == SFEM_SUCCESS);
+    auto r = sfem::Checkpoint::open(sfem::Communicator::self(), dir);
+    SFEM_TEST_ASSERT(r != nullptr);
+
+    Log           log2;
+    auto          solver = std::make_shared<RecordingSolver>(log2, std::vector<int>{});
+    sfem::Stepper second(p.f, solver, options);
+    class Steps final : public sfem::StepObserver {
+    public:
+        std::vector<real_t> dt;
+        int                 converged(const sfem::StepRecord &rec) override {
+            dt.push_back(rec.dt);
+            return SFEM_SUCCESS;
+        }
+    };
+    auto steps = std::make_shared<Steps>();
+    second.add_observer(steps);
+    SFEM_TEST_ASSERT(second.read_state(*r) == SFEM_SUCCESS);
+    r.reset();
+    std::filesystem::remove_all(dir.to_string());
+    SFEM_TEST_ASSERT(second.run(p.x->data()) == SFEM_SUCCESS);
+
+    // The rest of interval 1 (a difference of times), then whole steps of dt to the bit.
+    SFEM_TEST_ASSERT(steps->dt.size() == 3);
+    SFEM_TEST_ASSERT(std::fabs(steps->dt[0] - options.dt / 2) < real_t(1e-9) * options.dt);
+    SFEM_TEST_ASSERT(steps->dt[1] == options.dt && steps->dt[2] == options.dt);
+    SFEM_TEST_ASSERT(second.t() == options.t0 + options.steps * options.dt);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A released constraint leaves the function at the first step ending at or after its time: the
 // pulled face is constrained in steps 1 (t = 1) and not in steps 2 and 3.
+// grow_after 2: two failures take the level to 2 (steps of 0.25), kept over the next steps; two
+// accepted steps lower it to 1 (0.5), two more to 0, whose first step ends on the grid (t = 2, 0.5
+// long), and the last is whole: t = 0.25, 0.5, 1, 1.5, 2, 3. More failures than max_cutbacks end
+// the run.
+int test_grow_after() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    Log  log;
+
+    sfem::StepperOptions options;
+    options.dt           = 1;
+    options.steps        = 3;
+    options.max_cutbacks = 3;
+    options.grow_after   = 2;
+    sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(log, std::vector<int>{1, 2}), options);
+    stepper.add_observer(std::make_shared<RecordingObserver>(log));
+
+    SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+    Log converged;
+    for (auto &entry : log) {
+        if (entry.rfind("converged", 0) == 0 || entry.rfind("solve", 0) == 0) converged.push_back(entry);
+    }
+    SFEM_TEST_ASSERT(same(converged,
+                          {"solve(0,1)",
+                           "solve(0,0.5)",
+                           "solve(0,0.25)",
+                           "converged(0.25,1)",
+                           "solve(0.25,0.25)",
+                           "converged(0.5,2)",
+                           "solve(0.5,0.5)",
+                           "converged(1,3)",
+                           "solve(1,0.5)",
+                           "converged(1.5,4)",
+                           "solve(1.5,0.5)",
+                           "converged(2,5)",
+                           "solve(2,1)",
+                           "converged(3,6)"}));
+
+    Log                  log2;
+    sfem::StepperOptions strict = options;
+    strict.max_cutbacks         = 1;
+    sfem::Stepper failing(p.f, std::make_shared<RecordingSolver>(log2, std::vector<int>{1, 2}), strict);
+    SFEM_TEST_ASSERT(failing.run(p.x->data()) == SFEM_FAILURE);
+    return SFEM_TEST_SUCCESS;
+}
+
+// grow_after's step lengths, from a solver failing the attempts given: off the grid t0 + k dt
+// (dt = 0.1, t0 = 0.0123), so a length taken from a remainder would show in the last bits.
+//   failures 1, 2: dt/4, dt/4, dt/2, dt, dt (the level drops where a longer step ends, so after the
+//   remainder there is no jump from dt/4 to dt);
+//   failures 1, 3: dt/2, then the second dt/2 fails and is retried at dt/4 (not again at dt/2).
+// Every accepted step is dt / 2^j to the bit and at most twice the last; every retry is at most half
+// the failed attempt, from the same start; the run ends on t0 + steps dt.
+int test_grow_after_bounds() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+
+    struct Solve {
+        real_t t, dt;
+        bool   ok;
+    };
+    class ScriptedSolver final : public sfem::NonlinearSolver {
+    public:
+        explicit ScriptedSolver(std::vector<int> failures) : failures_(std::move(failures)) {}
+        sfem::NonlinearReport solve(const sfem::StepContext &context, real_t *const) override {
+            const bool ok = std::find(failures_.begin(), failures_.end(), ++attempt_) == failures_.end();
+            solves.push_back({context.t, context.dt, ok});
+            sfem::NonlinearReport report;
+            report.status     = ok ? sfem::NonlinearReport::Status::CONVERGED : sfem::NonlinearReport::Status::LINE_SEARCH_FAILED;
+            report.iterations = 1;
+            return report;
+        }
+        int                commit(const real_t *const) override { return SFEM_SUCCESS; }
+        std::vector<Solve> solves;
+
+    private:
+        std::vector<int> failures_;
+        int              attempt_{0};
+    };
+
+    sfem::StepperOptions options;
+    options.t0           = real_t(0.0123);
+    options.dt           = real_t(0.1);
+    options.steps        = 3;
+    options.max_cutbacks = 3;
+    options.max_growth   = 2;
+    options.grow_after   = 1;
+    const std::vector<std::vector<int>> scripts = {{1, 2}, {1, 3}};
+    const std::vector<std::vector<real_t>> expected = {{0.25, 0.25, 0.5, 1, 1}, {0.5, 0.25, 0.25, 0.5, 0.5, 1}};
+    for (size_t s = 0; s < scripts.size(); ++s) {
+        auto          solver = std::make_shared<ScriptedSolver>(scripts[s]);
+        sfem::Stepper stepper(p.f, solver, options);
+        SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(stepper.t() == options.t0 + options.steps * options.dt);
+
+        std::vector<real_t> accepted;
+        const auto         &solves = solver->solves;
+        for (size_t i = 0; i < solves.size(); ++i) {
+            if (solves[i].ok) {
+                accepted.push_back(solves[i].dt);
+                continue;
+            }
+            SFEM_TEST_ASSERT(i + 1 < solves.size());
+            SFEM_TEST_ASSERT(solves[i + 1].t == solves[i].t);
+            SFEM_TEST_ASSERT(solves[i + 1].dt <= solves[i].dt / 2);
+        }
+        for (size_t i = 1; i < accepted.size(); ++i) SFEM_TEST_ASSERT(accepted[i] <= options.max_growth * accepted[i - 1]);
+        SFEM_TEST_ASSERT(accepted.size() == expected[s].size());
+        for (size_t i = 0; i < accepted.size(); ++i) SFEM_TEST_ASSERT(accepted[i] == expected[s][i] * options.dt);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_release() {
     auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0.1));
 
@@ -354,6 +612,11 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_cutback);
     SFEM_RUN_TEST(test_cutback_returns_to_the_grid);
     SFEM_RUN_TEST(test_cutbacks_leave_no_sliver);
+    SFEM_RUN_TEST(test_grow_after);
+    SFEM_RUN_TEST(test_grow_after_bounds);
+    SFEM_RUN_TEST(test_steps_on_the_grid_are_dt);
+    SFEM_RUN_TEST(test_steps_after_a_cut_are_dt);
+    SFEM_RUN_TEST(test_restart_within_an_interval_takes_its_rest);
     SFEM_RUN_TEST(test_release);
     SFEM_RUN_TEST(test_newmark_carried_state);
     SFEM_RUN_TEST(test_bdf2_carried_state);

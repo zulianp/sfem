@@ -249,7 +249,7 @@ def _team_region_entry_point_lines(public_name, declared, indent, parameter_line
 
 
 def runtime_typed_entry_point_lines(
-    public_name, params, call, indent="  ", parameter_lines=None, team=None
+    public_name, params, call, indent="  ", parameter_lines=None, team=None, discards=()
 ):
     """One `extern "C"` entry point that selects its scalar at run time.
 
@@ -268,6 +268,10 @@ def runtime_typed_entry_point_lines(
     `_team` twin (ABI_TEAM_TAIL), the call from inside a region, and the plain
     name opens the region around it -- on a target that has regions; elsewhere
     the plain entry point is the only one.
+
+    `discards`: parameters of `params` no arm's `call` reads, declared all the same
+    because the ABI carries them.  A plain `(void)name;`, not `kernel_prologue.discard_unused`:
+    an entry point keeps its parameters' names, which the C ABI recovery reads back.
     """
     declared = runtime_typed_parameters(params) + current_target().entry_point_suffix_parameters()
     team = current_target().team_body if team is None else team
@@ -277,6 +281,7 @@ def runtime_typed_entry_point_lines(
     # The `_team` twin first: the region-opening name calls it, and not every
     # source that defines both includes the header declaring them.
     lines = _entry_point_head(public_name + ABI_TEAM_TAIL if team else public_name, declared, parameter_lines)
+    lines.extend("%s(void)%s;" % (indent, name) for name in discards)
     lines.append("%sswitch (%s) {" % (indent, RUNTIME_TYPE_ARGUMENT))
     values = has_values(params)
     for scalar_type in RUNTIME_SCALAR_TYPES:

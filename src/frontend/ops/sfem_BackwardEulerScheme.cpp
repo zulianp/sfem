@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include "sfem_Checkpoint.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_blas_factory.hpp"
@@ -67,12 +68,39 @@ namespace sfem {
         impl_->blas->scal(ndofs, -impl_->shift, impl_->z->data());
     }
 
+    int BackwardEulerScheme::write_state(Checkpoint &c) const {
+        auto &impl = *impl_;
+        return (c.put_numbers("backward_euler", {{"stepped", impl.stepped ? 1.0 : 0.0}}) || c.put("backward_euler.u_n", impl.u_n))
+                       ? SFEM_FAILURE
+                       : SFEM_SUCCESS;
+    }
+
+    int BackwardEulerScheme::read_state(const Checkpoint &c) {
+        auto                         &impl = *impl_;
+        std::map<std::string, double> numbers;
+        double                        stepped = 0;
+        if (c.get_numbers("backward_euler", numbers) || checkpoint_number(numbers, "stepped", &stepped) ||
+            c.get("backward_euler.u_n", impl.u_n)) {
+            return SFEM_FAILURE;
+        }
+        impl.stepped = stepped != 0;
+        return SFEM_SUCCESS;
+    }
+
     void BackwardEulerScheme::advance(const real_t *const x) {
         SFEM_TRACE_SCOPE("BackwardEulerScheme::advance");
 
         impl_->blas->copy(impl_->space->n_dofs(), x, impl_->u_n->data());
         impl_->stepped = true;
     }
+
+    int BackwardEulerScheme::set_carried_state(const real_t *const u, const real_t *const, const real_t *const) {
+        impl_->blas->copy(impl_->space->n_dofs(), u, impl_->u_n->data());
+        return SFEM_SUCCESS;
+    }
+
+    real_t        BackwardEulerScheme::multistep_coefficient(const int k) const { return k == 0 ? -impl_->shift : 0; }
+    const real_t *BackwardEulerScheme::multistep_state(const int k) const { return k == 0 ? impl_->u_n->data() : nullptr; }
 
     void BackwardEulerScheme::start(real_t *const x) const {
         impl_->blas->copy(impl_->space->n_dofs(), impl_->u_n->data(), x);

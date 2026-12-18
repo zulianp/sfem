@@ -16,7 +16,7 @@ in the subtrees marked *passed through* below, which their own readers interpret
 - [initial_conditions](#initial_conditions)
 - [time](#time)
 - [dynamics](#dynamics)
-- [obstacle](#obstacle)
+- [contact](#contact)
 - [solver](#solver)
 - [output](#output)
 - [Profiles](#profiles)
@@ -29,6 +29,7 @@ in the subtrees marked *passed through* below, which their own readers interpret
 | `execution_space` | `host`, `device` | `host` | `device` runs on the GPU; needs a CUDA build. |
 | `nccl` | bool | `false` | With `device` and more than one rank: the exchange and the contact QP's reductions within a node go through NCCL. Its set-up costs about 3 s once and pays off from about 90,000 QP iterations (measured on Alps). Needs a build with `SFEM_ENABLE_NCCL` that found NCCL. |
 | `regime` | `steady`, `quasi_static`, `dynamic` | `steady` | `steady` is one solve (`dt = 1`, one step). `quasi_static` steps through time without inertia; `dynamic` with it (see [dynamics](#dynamics)). |
+| `restart` | path | none | Go on from a checkpoint (`output.checkpoint`): a checkpoint folder (its newest, named in `latest`) or a `step_<n>.ckpt` file. The run continues from the checkpoint's step on the same time grid to this case's `t_end`, its output and history appended after the checkpoint. Needs the ranks the checkpoint was written on, each holding the same nodes (the same mesh and partition). Not with `steady`. |
 
 ## mesh
 
@@ -70,6 +71,7 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
 | `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |
+| `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
 | `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
 
 For the generated materials:
@@ -102,6 +104,10 @@ material:
                                     # | quant_block (quant_grid's codes packed per block of 128 elements)
       history_tolerance: 1e-5       # quant_grid, quant_block: rounding error at most this times each term's running max
       history_rounding: nearest     # integer formats: nearest | stochastic (unbiased; hashed, repeatable)
+      history_error_budget: 0       # quant_block with stochastic rounding: the RMS stress error (stress units)
+                                    # the store may add by the horizon; each term's step is then chosen from it
+                                    # and the variance its rounding has added so far, not from history_tolerance
+      history_error_horizon: 0.08   # the time that budget holds at; default the run's end
       history_elements_per_mean: 16 # *_md on one-point elements: the elements a mean is taken over (power of two, <= 64)
       stress_storage: full          # the relaxed stresses (evaluated at each step's ends, not kept) and R: full | float32
       remainder_horizon: 0.18       # reduced history_storage: the terms with tau a_T above it (s) are stored
@@ -208,6 +214,8 @@ node numbering.
 | `steps` | int | | Number of steps; takes precedence over `t_end`. |
 | `t_end` | real | | Final time; `steps = round(t_end / dt)`. One of `steps` or `t_end` is **required**. |
 | `max_cutbacks` | int | `4` | A failed step is retried with half its length, this many times; the rest of its interval follows in steps of at most that length, so the run reaches the same times `t0 + k dt`. |
+| `grow_after` | int | `0` (off) | Halvings kept from step to step: the steps are `dt / 2^level`; a failed step raises the level (at most `max_cutbacks`), after `grow_after` steps accepted in a row it drops by one where a step of the longer length ends (so a step is at most twice the last), a retry is at most half the failed step, and a step that would pass `t0 + k dt` ends there. For runs of hard steps (contact): the run stays at the length it needed instead of halving every interval anew. |
+| `predictor` | `scheme`, `last`, `constraint_blend` | `scheme` | Where each step's solve starts. `scheme`: the time scheme's start (the last state without one); `last`: the last state; `constraint_blend`: with two `rotation` constraints about one axis and center, every node of the last state turned by their angle increments over the step, blended linearly along the axis between the two faces (a twisted bar: the twist's rigid part), constrained values set. Host only. |
 
 ## dynamics
 
@@ -217,51 +225,123 @@ Used when `regime: dynamic`.
 |---|---|---|---|
 | `scheme` | `newmark`, `bdf2`, `backward_euler` | `newmark` | |
 | `density` | real | `1` | |
-| `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with an obstacle. |
+| `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with contact. |
+| `max_order` | `1`, `2` | `2` | `bdf2` only: `1` makes every step BDF2's startup step, the elastodynamic backward Euler (`backward_euler` is first order without inertia). |
 | `beta`, `gamma` | real | `0.25`, `0.5` | Newmark parameters; `gamma >= 0.5` and `beta >= gamma / 2` are required. `beta = (gamma + 1/2)^2 / 4` damps high frequencies. |
 
-With an obstacle, Newmark becomes the contact-stabilised Newmark scheme.
+With an obstacle (`contact`), Newmark becomes the contact-stabilised Newmark scheme.
 
-## obstacle
+## contact
 
-A rigid obstacle the body must not penetrate. Needs a 3D mesh and an SFEM built with
-`SFEM_ENABLE_SRESAMPLE`. The body approaches along `-direction`.
+Contact, solved by one backend (`contact.backend`). Each backend checks what it supports and
+refuses the rest, naming the key; keys of another backend's block (`contact.<backend>`) are
+refused. `node_sdf` and `ssmgc`: a rigid obstacle the body must not penetrate, which needs a 3D mesh
+and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
+`contact.obstacle.direction`, from its positive side. `al_self`: the body's skin against itself.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
-| `backend` | `node_sdf`, `ssmgc` | `node_sdf` | `node_sdf`: every contact node against the SDF's cubic B-spline, a projected-gradient QP (MPRGP) per Newton step. `ssmgc`: the shifted-penalty multigrid on a semi-structured mesh. |
+| `backend` | `node_sdf`, `ssmgc`, `al_self` | `node_sdf` | `node_sdf`: every contact node against the SDF's cubic B-spline, a projected-gradient QP (MPRGP) per Newton step. `ssmgc`: the shifted-penalty multigrid on a semi-structured mesh. `al_self`: self-contact with friction by the augmented Lagrangian over surface pairs found by continuous collision detection (sccd); it solves the steps itself, in place of Newton (`solver.*` is not read). |
 | `nodes` | `skin` or a sideset name | `skin` | The contact nodes. `node_sdf` with a sideset needs `mesh.packed: false` or `mesh.renumber: false`. |
-| `direction` | `x`, `y`, `z` | `z` | |
-| `sdf.file` | path | | An SDF grid folder (`meta.yaml` + samples), instead of `shape`. |
-| `shape.type` | `plane`, `slope`, `staircase`, `hemisphere` | `hemisphere` | An analytic obstacle, sampled to a grid. |
-| `shape.plane` | real | `0` | The plane's height, or the top of the hemisphere. |
-| `shape.slope`, `shape.slope_axis` | real, axis | `0.2`, the first tangential axis | `slope`. |
-| `shape.step_width`, `shape.step_drop` | real | `0.25`, `-0.05` | `staircase` (`step_drop < 0`). |
-| `shape.radius`, `shape.center` | real, `[x, y, z]` | a quarter of the footprint's smaller side; under the body | `hemisphere`. |
-| `shape.fillet` | real | the step depth (staircase), `radius / 2` (otherwise) | Rounds edges. |
-| `shape.grid_cells` | int | `128` | Grid resolution along the longest side (finer if the fillet needs it). |
-| `gap` | `nodal`, `dual_weighted` | `nodal` | `ssmgc`: the gap at each node, or weighted over its surface patch. |
-| `curvature` | bool | `true` (`node_sdf`); `true` with the nodal gap (`ssmgc`) | The obstacle's curvature in the Newton tangent. |
-| `gap_tol` | length | `1e-10` × extent (`node_sdf`), `1e-8` × extent (`ssmgc`) | Admitted penetration. |
-| `shift` | real | `0` | `node_sdf`: a clearance kept from the obstacle. |
-| `cutoff` | real | `10000` | `node_sdf`: no contact for a node farther than this. |
-| `release` | [profile](#profiles) | | `node_sdf`: a start inside the obstacle is let out of it as the profile goes from 0 to 1. |
-| `qp.max_it`, `qp.rtol` | int, real | `20000`, `1e-10` | `node_sdf`'s QP. |
+| `obstacle.direction` | `x`, `y`, `z` | `z` | |
+| `obstacle.sdf.file` | path | | An SDF grid folder (`meta.yaml` + samples), instead of `shape`. `node_sdf` also takes a list, `sdf: [{file: a}, {file: b}]`, their union. |
+| `obstacle.shape.type` | `plane`, `slope`, `staircase`, `hemisphere` | `hemisphere` | An analytic obstacle, sampled to a grid. |
+| `obstacle.shape.plane` | real | `0` | The plane's height, or the top of the hemisphere. |
+| `obstacle.shape.slope`, `obstacle.shape.slope_axis` | real, axis | `0.2`, the first tangential axis | `slope`. |
+| `obstacle.shape.step_width`, `obstacle.shape.step_drop` | real | `0.25`, `-0.05` | `staircase` (`step_drop < 0`). |
+| `obstacle.shape.radius`, `obstacle.shape.center` | real, `[x, y, z]` | a quarter of the footprint's smaller side; under the body | `hemisphere`. |
+| `obstacle.shape.fillet` | real | the step depth (staircase), `radius / 2` (otherwise) | Rounds edges. |
+| `obstacle.shape.grid_cells` | int | `128` | Grid resolution along the longest side (finer if the fillet needs it). |
+
+`contact.node_sdf`:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `curvature` | bool | `true` | The obstacle's curvature in the Newton tangent. |
+| `gap_tol` | length | `1e-10` × extent | Admitted penetration. |
+| `shift` | real | `0` | A clearance kept from the obstacle. |
+| `cutoff` | real | `10000` | No contact for a node farther than this. |
+| `release` | [profile](#profiles) | | A start inside the obstacle is let out of it as the profile goes from 0 to 1. |
+| `qp.max_it`, `qp.rtol` | int, real | `20000`, `1e-10` | The QP's limits. |
 | `qp.accept_capped` | bool | `false` | Accept a QP stopped by `max_it` as the step. |
 | `qp.capped_projects` | bool | `false` | With `solver.newton.tangent_projection: on_failure`: a QP that `max_it` stopped on the tangent itself counts as negative curvature, and Newton repeats the iteration on the projected tangent (MPRGP can stall on an indefinite tangent without meeting a direction of negative curvature). It comes before `accept_capped`, which then takes a capped QP on the projected tangent. The step that carries a prescribed boundary increment, which Newton takes whole, falls back as without it (curvature capped, diagonal shifted). Ignored, with a message, without `on_failure`. |
-| `ssmgc` | map | | Passed through to SSMGC (e.g. `penalty_param`, `coarse_op_type`, `nlsmooth_steps`), over the step's own settings. |
+
+`contact.ssmgc`:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `gap` | `nodal`, `dual_weighted` | `nodal` | The gap at each node, or weighted over its surface patch. |
+| `curvature` | bool | `true` with the nodal gap | The obstacle's curvature in the Newton tangent (nodal gap only). |
+| `gap_tol` | length | `1e-8` × extent | Admitted penetration. |
+| `solver` | map | | Passed through to SSMGC (e.g. `penalty_param`, `coarse_op_type`, `nlsmooth_steps`), over the step's own settings. |
+
+`contact.al_self` (Zheng, Luo and Li's incremental-potential augmented Lagrangian: each step an
+outer loop of multiplier updates around a Newton solve of the subproblem, every iterate kept
+penetration free by CCD). On a quad skin a vertex pair's closest point on the bilinear face is
+frozen at each linearisation, as the triangle's is, and `check_intersections` tests edges against
+the bilinear faces and checks HEX8 elements for inversion at their corners, centre and Gauss points:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `delta` | length | **required** | The contact offset: the distance the surfaces keep. |
+| `tol` | real | **required** | The subproblems' gradient tolerance (absolute). |
+| `friction` | real | `0` | Coulomb's coefficient. |
+| `C_mu` | real | `0.1` | The penalty mu0: `C_mu` times the largest diagonal entry of the projected tangent at the step's start. |
+| `mu_slow`, `mu_grow` | real | `0.5`, `32` | mu doubles when the multiplier change shrinks by less than `mu_slow`, up to `mu_grow` mu0. |
+| `mu_stall`, `mu_stall_factor`, `mu_stall_max` | int, real, real | `5`, `2`, `1024` | A cycling outer loop (its damping on the floor `mu_stall` iterations; `0`: off) scales mu by `mu_stall_factor`: above 1 up to `mu_stall_max` mu0, below 1 down to `mu_balance_min` mu0. |
+| `mu_balance`, `mu_balance_min` | real | `0` (off), `0.0625` | Residual balancing of mu with this factor, in place of the `mu_slow` rule; its lower bound times mu0. |
+| `pair_growth` | real | `0` (off) | A step is given up (and retried shorter) once its pairs exceed `pair_growth` times the larger of its starting pairs and 10⁴. |
+| `Gamma` | real | `0.9` | The decay of an inactive pair's weight; pairs leave below 0.01. |
+| `ccd_fraction` | real in (0, 1] | `0.9` | The fraction of the earliest time of impact a step of the path takes. |
+| `new_pairs` | `earliest`, `all` | `earliest` | The impacts that join the active set: each vertex's earliest, or all. |
+| `lookahead.mode`, `lookahead.factor` | `absolute`, `relative`; real >= 1 | `absolute`, `1` (off) | Pairs found ahead of the path (preemptive), times measured on x → x̂. `absolute`: CCD on x → x + factor (x̂ − x), every impact up to `factor` (with `new_pairs: earliest` none beyond x̂ joins). `relative`: the impacts up to `factor` times the earliest one on x → x̂ (CCD past x̂ only if that is beyond it), the per-vertex filter within that window (host only). `absolute` with `factor: 1` is the paper's, no look-ahead: the default, because pairs taken ahead of the path are harmful. |
+| `eps`, `kmin` | real, int | `1e-3`, `2` | The outer loop ends once the product of (1 − α_k) over the iterations from `kmin` on (α_k: the path's advance) is below `eps`, ... |
+| `converge`, `tol_rel`, `tol_len_rel` | bool, real, real | `true`, `1e-2`, `1e-2` | ... and, with `converge`, the step has settled: the multipliers change by at most `tol_rel` of the largest, the path has caught up and complementarity holds to `tol_len_rel delta` (`false`: the paper's inexact scheme). |
+| `max_outer`, `max_newton` | int | `300`, `30` | |
+| `trust_radius`, `trust_adaptive` | real, bool | `0` (off), `true` | Full solves stay within `trust_radius` h of the path (h: the median surface edge length); adaptive: halved or doubled at the next CCD, within [delta, h]. |
+| `ccd.max_depth`, `ccd.tol` | int, real | `69`, `1e-8` | sccd's root finding. |
+| `ccd.face_face` | bool | `true` | Quad skins (HEX8): also sccd's face-face query. Bilinear faces are curved, so an edge can first touch a face, or a face a face, inside both, where vertex-face and edge-edge see nothing; the query finds those contacts and names them by their closest features (vertex-face, edge-edge, edge-face, face-face pairs). `false`: vertex-face and edge-edge only (incomplete on curved faces). |
+| `ccd.witness` | real >= 0 | `0.5` | The face-face query's witness distance, times `delta`: two faces coming within it report that time (never later than their contact). Exact search for tangential first contacts costs ~ curvature L^2 / `ccd.tol` boxes; the constraint keeps the surfaces `delta` apart, so a pair found within a fraction of `delta` is a pair anyway. |
+| `check_intersections` | bool | `true` | Every committed step is checked for a surface crossing (an edge through a face; on quad skins with `ccd.face_face`, also two faces cutting each other along a loop no edge crosses) and an inverted element; either fails the run. |
+| `linear.type` | `auto`, `cholmod`, `cg` | `auto` | The Newton systems: `auto` takes CHOLMOD below `cg_min_dofs` (default `10000`), CG (block Jacobi) above; CG always in a build without `SFEM_ENABLE_CHOLMOD`, and on the device (`cholmod` is refused there). |
+| `linear.rtol`, `linear.atol`, `linear.max_it` | | `1e-6`, `1e-10`, `1000` | CG's. |
+| `linear.storage` | `f64`, `f32`, `qbsr16`, `qbsr8`, `qbsr32` | `f64` | CG's tangent: double, single, or the material's quantized BSR beside the contact blocks. On the device: the function's BSR tangent (f64, f32) or the device's quantized store, the pairs' operator matrix-free beside it. |
+| `linear.fused` | bool | `false` | A fused CG pass (host only; ignored on the device, whose CG runs batches of iterations as one graph). |
+| `verbose` | int | `0` | `1`: outer iterations, `2`: Newton, `3`: CG residuals. |
+
+Its history columns (`output.probes: [{type: contact}]`): `al_outer`, `al_newton`, `al_pairs`,
+`al_active`, `al_added`, `al_mu`, `al_beta`, `al_linear_its`, `al_trust_hits`, `al_mu_stalls`,
+`al_mu_balanced`, `al_min_distance`, `al_crossings`, `al_inverted`.
 
 Where each backend applies:
 
 - `node_sdf`: every regime. In `dynamic`, with Newmark or BDF2.
 - `ssmgc`: `dynamic` with Newmark, one rank, `mesh.refine >= 2` with the `micro` basis, and a
-  linear material. `shift`, `cutoff` and `release` are not available.
+  linear material.
+- `al_self`: `dynamic` with `bdf2` (`max_order: 1` for backward Euler) and the lumped mass, one
+  rank, TET4 (triangle skin) or HEX8 (quad skin: vertex-quad, edge-edge, edge-face and face-face pairs on
+  the bilinear faces),
+  `contact.nodes: skin`, no obstacle, no torque-controlled rotation. Needs
+  SFEM built with `SFEM_ENABLE_SCCD` (and `SFEM_ENABLE_CHOLMOD` for `linear.type: cholmod`).
+  With `execution_space: device` (one GPU) every loop of a step runs there: the pairs' linearisation,
+  energy, forces and operator, the active-set merge, CCD (sccd's device queries), the multiplier update,
+  CG and the intersection check of each committed step; the host keeps the checkpoint's copy of the
+  pairs. The linear solve is CG (`linear.storage` f64, f32 or a quantized store; the block Jacobi's inverse
+  blocks in single precision, `SFEM_AL_JACOBI_F32=0` for real_t), the look-ahead
+  absolute only, and HEX8 needs 32-bit indices (`SFEM_IDX_TYPE` int32, sccd's quad queries).
 
 ```yaml
-obstacle:
+contact:
   backend: node_sdf
-  direction: z
-  shape: {type: hemisphere, plane: 0, radius: 0.25}
+  obstacle:
+    direction: z
+    shape: {type: hemisphere, plane: 0, radius: 0.25}
+```
+
+```yaml
+contact:
+  backend: al_self
+  al_self: {delta: 2e-3, tol: 1e-3, friction: 0.2, linear: {type: cholmod}}
 ```
 
 ## solver
@@ -273,7 +353,7 @@ obstacle:
 | `newton.divergence_factor` | `1e4` | |
 | `newton.merit` | `auto` | `auto`, `energy`, `residual`. |
 | `newton.fixed_iterations` | `false` | `true` accepts the state after `max_it` iterations. |
-| `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `obstacle.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and GeneratedMooneyRivlinProny; host or device. |
+| `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `contact.node_sdf.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and GeneratedMooneyRivlinProny; host or device. |
 | `newton.project_below_alpha` | `0` | With `tangent_projection: on_failure`: a step the line search shortened below this fraction (in [0, 1)) is not taken, and the iteration is repeated on the projected tangent, as for no decrease. On an indefinite tangent Newton's direction can stay a direction of descent only barely, and Newton then creeps on with tiny steps. The iteration's line reads `discarded, projected`. With `fixed_iterations` the short step of the last iteration is taken, no iteration being left to repeat it. `0`: off. Ignored, with a message, without `on_failure` and under `line_search.rule: damped`, whose step length does not measure the merit. Above the largest of `line_search.steps` it would discard every step, and is refused. |
 | `newton.verbose` | `true` | One line per Newton iteration. |
 | `newton.line_search.enabled` | on for nonlinear materials | |
@@ -282,7 +362,7 @@ obstacle:
 | `newton.line_search.nonmonotone` | `5` | Where no step of the schedule decreases the merit, Armijo against the largest merit of the step's last this-many iterates (Grippo-Lampariello-Lucidi); every other step is the monotone rule's. `1` is the monotone rule. |
 | `newton.line_search.batched` | `true` | |
 | `newton.line_search.rule` | `armijo` | Or `damped`: `damping` (in (0, 1]) times the step, shortened only past an inverted element. |
-| `linear.type` | `cg` | Or `bcgs`. |
+| `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. |
 | `linear.format` | `BSR` | The tangent's format: `MF` (matrix-free), `BSR`, `BSR_SYM`, `CRS`, `CRS_SYM`, `SPLITCRS`, `ALIGNEDCRS`, `DIA`, `COO_SYM`, `SPLITDACRS`, `SELL`, `INEXACT`. `SELL` on a vector problem is the assembled tangent in SELL-C-σ of 3×3 blocks (`linear.sell`), in the difference form: host C = 16, σ = 512 (a symmetric tangent's pairs stored once), device C = 32, σ = 1024; on a scalar problem the scalar SELL-C. |
 | `linear.preconditioner` | `jacobi` | Or `none`. |
 | `linear.rtol` | `1e-3` (nonlinear), `newton.rtol` (linear) | |
@@ -333,11 +413,13 @@ solver:
 |---|---|---|
 | `path` | none: no field output | Where the mesh, fields and obstacle grid go. Needed by `fields` and `quantities`. |
 | `export_freq` | `1` | Write every k-th step (the initial and the last state always). |
+| `export_dt` | | Instead of `export_freq`: write at every step that passes a multiple of this time (and the last), so the frames are evenly spaced in time whatever the step lengths. |
 | `history_csv` | none | A CSV row per step: status, iterations and probe values. Independent of `path`. |
 | `fields` | `[]` | Written beside the displacement: `velocity`, `acceleration` (dynamic), `material_reaction`, `gap`, `contact_force` (with an obstacle). |
 | `quantities` | `false` | `path/quantities.yaml`: objective and reaction resultants per step; one rank only. |
 | `history_snapshots` | none | `{times: [...], path}`: the Prony history at those step times, per block and group the history the kernels read and each stored term, averaged per element (`<path>/<k>/<block>.<group>.{Shist,H<i>}.float64`, [component][element]; `path` defaults to `path/history`). One rank, a Prony material. |
 | `probes` | `[]` | Columns of the history; see below. |
+| `checkpoint` | none | `{path, every_steps, every_seconds, keep, wall_limit, async, io}`: checkpoints a run can be restarted from (`restart`); see below. Not with `steady`. |
 
 Probes, each with a `type` and an optional `name` that prefixes its columns:
 
@@ -345,15 +427,49 @@ Probes, each with a `type` and an optional `name` that prefixes its columns:
 |---|---|---|
 | `control_point` | `at: [x, y, z]` (the nearest node), `rates` (default `true` in `dynamic`) | `ux, uy, uz`, and `vx..vz, ax..az` with rates |
 | `torque` | `constraint` (index into `constraints`, default 0) | `angle, released, torque` |
-| `contact` | | `reaction_x, reaction_y, reaction_z, touched` (with an obstacle) |
+| `contact` | | `reaction_x, reaction_y, reaction_z, touched` (with an obstacle); `al_outer, al_newton, al_pairs, ...` (`al_self`, see [contact](#contact)) |
+| `timing` | | `seconds`: the wall-clock time of the step's solve on rank 0 (from the last row to its solution, attempts and predictor included, its output not); 0 on the first row, step 0 or the first after a restart |
 | `prony` | | `<group>_gamma`, `<group>_H<k>`, `<group>_stored` (terms holding a tensor), `bytes_history, bytes_reference, bytes_frozen, bytes_previous` (persistent bytes over all ranks, `bytes_previous` the displacement the last step started from, held while a term relaxed completely in it; with a Prony material), `bytes_history_packed` (what the history's integer codes would take packed by frame of reference in blocks of 128 elements; host stores, else 0); `updates, updates_lost` when built with `SFEM_ENABLE_PRONY_DIAGNOSTICS` (history values `advance` meant to change, and those the storage format rounded away; cumulative, host only) |
-| `memory` | | `host_peak_rss, device_used_peak, device_used_now` (bytes over all ranks; the device's total minus free, at step ends), `device_pool_peak` (the stream-ordered pool's high-water mark: buffers an update holds only while it runs), and what the solve keeps between steps by category, `bytes_<category>` on the host and `bytes_<category>_device`: `mesh, geometry, graph, tangent_values, tangent_structure, tangent_work, step, contact, obstacle_grid, scheme, newton` (the Prony state is the `prony` probe's) |
+| `memory` | | `host_peak_rss, device_used_peak, device_used_now` (bytes over all ranks; the device's total minus free, at step ends), `device_pool_peak` (the stream-ordered pool's high-water mark: buffers an update holds only while it runs), and what the solve keeps between steps by category, `bytes_<category>` on the host and `bytes_<category>_device`: `mesh, geometry, graph, tangent_values, tangent_structure, tangent_work, step, contact, obstacle_grid, scheme, newton` (the Prony state is the `prony` probe's; with `contact.backend: al_self` its system, vectors, surface and pairs fill `tangent_*`, `geometry`, `step` and `contact`, without the CCD's and CHOLMOD's own allocations) |
 
 See [outputs](outputs.md) for the files.
 
+### Checkpoints
+
+| Key | Default | Meaning |
+|---|---|---|
+| `path` | `checkpoint` | Folder of `step_<n>.ckpt` files and `latest`, the names of those kept, newest last. |
+| `every_steps` | `0` | A checkpoint every this many committed steps (0: not by steps). |
+| `every_seconds` | `0` | A checkpoint at the first committed step this many wall-clock seconds after the last (0: not by time). |
+| `keep` | `2` | The newest this many are kept; older ones are removed once a new one is complete. |
+| `wall_limit` | `0` | After this many wall-clock seconds, a checkpoint at the next committed step and the run stops with exit status 3 (0: no limit). SIGTERM (a job's time limit, `scancel`) does the same. |
+| `async` | `true` | The file is written while the run goes on, from one copy of the state (as much memory again as the checkpoint); completed at the next checkpoint or at the end. |
+| `io` | `posix` | How each rank writes its part of the file. `posix`: by itself with POSIX I/O; with `async`, a thread of the rank (no MPI calls), which overlaps with any MPI library. `mpiio`: collective MPI-IO; with `async`, a nonblocking collective write, which overlaps only where the MPI library moves it in the background (Open MPI, not MPICH or Cray MPICH, where the run waits for the whole write). Without MPI both are POSIX I/O. |
+
+A checkpoint is also written at the last step. It holds every rank's state in one file: the
+solution, the time scheme's state, the material's history, the solver's carried state (the
+obstacle step's reference stiffness, the torque control's estimate), the stepper's position, and
+the lengths of the files the run appends to. It is written as `.tmp` and renamed when complete, so a
+job killed while writing keeps the previous one. A job script that starts from the checkpoint
+when there is one and resubmits itself while the run stops at its limit:
+
+```sh
+restart=""; [ -f checkpoint/latest ] && restart="--set restart=checkpoint"
+srun playground case.yaml $restart
+[ $? -eq 3 ] && sbatch job.sh
+```
+
+On Lustre, stripe the checkpoint folder before the run (`lfs setstripe -c 16 -S 4M checkpoint`):
+on Alps (capstor) a file on one storage target takes about 3.5 GB/s whatever the node count; striped
+over 16, four nodes wrote 32 GiB at 14 GB/s. With `async` a run waits only for the copy (0.4 s for
+8 GiB per node).
+
+A restarted run reproduces the run it continues to the bit on one thread; with OpenMP threads,
+any two runs differ in the last bits (threaded sums).
+
 ## Profiles
 
-Every `profile` (and `loads.profile`, `obstacle.release`) is a map with a **required** `type`:
+Every `profile` (and `loads.profile`, `contact.node_sdf.release`) is a map with a **required** `type`:
 
 | `type` | Keys (default) | Value at time t |
 |---|---|---|
@@ -370,7 +486,7 @@ Every `profile` (and `loads.profile`, `obstacle.release`) is a map with a **requ
 **Under MPI** (more than one rank):
 
 - `mesh.refine` and `mesh.promote_to_p2` are not available;
-- `obstacle.backend: ssmgc` is not available;
+- `contact.backend: ssmgc` is not available;
 - `output.path` needs `mesh.path`, because rank 0 gathers the fields onto the file's mesh;
 - `output.quantities` is not available;
 - `initial_conditions` need the mesh's node ids.

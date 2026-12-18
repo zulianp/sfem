@@ -11,6 +11,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     /// Tensors stored at the integration points of a block of elements.
     ///
     /// `n_tensors` tensors of `n_components` each, at `n_qp` points of
@@ -93,9 +95,20 @@ namespace sfem {
         /// Tensor `t` of a packed store, to read.
         prony::PackedTensor packed(const int t) const;
 
+        /// The step of tensor `t`'s next writes, in place of the tolerance's: a power of two, or 0
+        /// for the tolerance's again.  No write takes a step finer than
+        /// prony::MIN_GRID_TOLERANCE of the tensor's running maximum (prony::write_step).  A
+        /// packed store only.
+        void request_step(const int t, const real_t step);
+
+        /// The variance that the stochastic rounding of tensor `t`'s last write added to its
+        /// values, averaged over them: step^2 f (1 - f) for a value f steps above a grid point,
+        /// its expectation.  A packed store written with stochastic rounding only; 0 otherwise.
+        real_t rounding_variance(const int t) const { return variance_.empty() ? real_t(0) : variance_[t]; }
+
         /// Write tensor `t` of a host packed store from the values z(r, e), r a row
         /// (component and point) and e an element, on a step from the tolerance and the tensor's
-        /// running maximum, rounded as `rounding` says (stochastic: from `seed`, the values
+        /// running maximum, or the requested one (`request_step`), rounded as `rounding` says (stochastic: from `seed`, the values
         /// numbered from `k0`).  z may read the tensor through `packed(t)`: its old codes stay
         /// until the new ones are written.
         template <class Z>
@@ -160,8 +173,8 @@ namespace sfem {
 
         /// The store as it is (values, scales, means) into files `prefix`.values, .scales and
         /// .means, and back into a store of the same shape and format (a restart).
-        int write_state(const std::string &prefix) const;
-        int read_state(const std::string &prefix);
+        int write_state(Checkpoint &checkpoint, const std::string &prefix) const;
+        int read_state(const Checkpoint &checkpoint, const std::string &prefix);
 
     private:
         int                               n_tensors_;
@@ -186,6 +199,13 @@ namespace sfem {
             std::shared_ptr<Buffer<uint32_t>> offset;
         };
         std::vector<Packed> packed_;
+        //! A packed store on the device: the codes its packs found outside their blocks' planned
+        //! range (one unsigned int, cu_prony_packed_pack), checked by every plan.
+        std::shared_ptr<Buffer<uint8_t>> out_of_range_;
+        //! Per tensor of a packed store: the requested step (0: none) and its last write's
+        //! rounding variance.
+        std::vector<real_t> requested_;
+        std::vector<real_t> variance_;
         //! The store's stream, shared with its persistent buffers' deleters (set_stream).
         std::shared_ptr<void *> stream_;
         void                reset_packed(const int t, void *const stream);
@@ -202,9 +222,12 @@ namespace sfem {
         for (ptrdiff_t r = 0; r < rows; r++) {
             for (ptrdiff_t e = 0; e < n; e++) max_abs = std::max(max_abs, std::abs(z(r, e)));
         }
-        const real_t step       = prony::grid_step(max_abs, tolerance_);
+        const real_t step       = prony::write_step(max_abs, tolerance_, requested_[t]);
         const bool   stochastic = rounding == HistoryRounding::STOCHASTIC;
-        auto         layout     = prony::plan_packed(rows, n, step, z, stochastic, seed, k0);
+        double       variance   = 0;
+        auto         layout     = prony::plan_packed(rows, n, step, z, stochastic, seed, k0, stochastic ? &variance : nullptr);
+        const double values     = static_cast<double>(rows) * static_cast<double>(n);
+        variance_[t]            = values > 0 ? static_cast<real_t>(static_cast<double>(step) * step * variance / values) : real_t(0);
         auto         codes      = create_host_buffer<uint8_t>(static_cast<ptrdiff_t>(layout.bytes));
         std::memset(codes->data(), 0, layout.bytes);
         prony::pack_packed(rows, n, step, z, stochastic, seed, k0, layout, codes->data());

@@ -133,6 +133,13 @@ namespace sfem {
                 (void)team, (void)x, (void)y;
                 SFEM_ERROR("inexact: this bsr store has no team apply\n");
             }
+            /// y = A x (`overwrite`) or y += A x by the threads of a region, as team_apply; with `dot`, the
+            /// calling thread adds to *dot its share of x . y, over the rows it completed while they are in its
+            /// cache (a Krylov method's p . Ap without a pass of its own; the threads' shares sum to x . y).
+            virtual void team_apply(const Team &team, const real_t *const x, real_t *const y, const bool overwrite, real_t *const dot) const {
+                (void)team, (void)x, (void)y, (void)overwrite, (void)dot;
+                SFEM_ERROR("inexact: this bsr store has no team apply with overwrite or dot\n");
+            }
             virtual void        add_diagonal(real_t *const diag) const                 = 0;
             /// A diagonal added in the store's own pass, y_i += d_i x_i per dof (a lumped inertia beside
             /// the material's tangent), where the store's vectors live; null: none. Kept by pointer and

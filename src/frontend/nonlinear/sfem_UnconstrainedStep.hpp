@@ -13,7 +13,10 @@ namespace sfem {
     class Function;
 
     struct LinearSolverOptions {
-        /// "cg" or "bcgs".
+        /// "cg", "bcgs", or "cholmod": the sparse direct solver (SFEM_ENABLE_CHOLMOD), on format BSR
+        /// stored in real_t, host, one rank. It factorises each linearisation (supernodal LL^T; an
+        /// indefinite tangent is reported as negative curvature and solved by LDL^T if it can be),
+        /// so `preconditioner`, `rtol`, `atol` and `max_it` do not apply.
         std::string type{"cg"};
         /// An `op_type`: "BSR" assembles into one `BSRTangent`, "MF" applies the function,
         /// "INEXACT" applies the stored tangent `Function::inexact_update` builds, and the other
@@ -56,6 +59,10 @@ namespace sfem {
         ~UnconstrainedStep() override;
 
         const char *name() const override { return "unconstrained"; }
+        /// It carries nothing from one step to the next: its tangent and preconditioner are built
+        /// at each linearisation.
+        int         write_state(Checkpoint &) const override { return SFEM_SUCCESS; }
+        int         read_state(const Checkpoint &) override { return SFEM_SUCCESS; }
         StepMeasure measure(const real_t *const x, const real_t *const r) override;
         int         linearize(const real_t *const x, const real_t *const r) override;
         int         solve(const real_t *const x, const real_t *const r, real_t *const dx) override;

@@ -27,6 +27,11 @@ namespace sfem {
         FieldExport(const std::shared_ptr<Function> &f, const smesh::Path &path, const int export_freq);
         ~FieldExport() override;
 
+        /// Exports at every step that passes a multiple of `dt` in time (and the last), in place of
+        /// every export_freq-th step: frames evenly spaced in time whatever the step lengths (cut
+        /// back, grown).
+        void set_export_dt(const real_t dt);
+
         /// A field filled at each export, n_dofs entries in the function's execution space.
         void add_field(const std::string &name, const std::function<int(const StepRecord &, real_t *const)> &fill);
 
@@ -42,6 +47,9 @@ namespace sfem {
         int initial(const StepRecord &record) override;
         int committed(const StepRecord &record) override;
         int failed(const StepRecord &record) override;
+        /// The export count: a restarted run goes on numbering its exports and time.txt from it.
+        int write_state(Checkpoint &checkpoint) const override;
+        int read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;
@@ -70,6 +78,9 @@ namespace sfem {
 
         int initial(const StepRecord &record) override;
         int committed(const StepRecord &record) override;
+        /// The file's length: a restarted run keeps the entries up to the checkpoint and appends.
+        int write_state(Checkpoint &checkpoint) const override;
+        int read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;
@@ -124,6 +135,10 @@ namespace sfem {
     std::shared_ptr<Probe> create_memory_probe(const std::shared_ptr<Communicator>      &comm,
                                                const std::function<void(MemoryLedger &)> &account = {});
 
+    /// The wall-clock seconds of each step's solve (`seconds`, rank 0's): from the last row to the
+    /// step's solution, its attempts and predictor included, the output written after it not.
+    std::shared_ptr<Probe> create_timing_probe();
+
     /// The same probe with its columns prefixed by `name` and an underscore, so that several of a
     /// kind can share one history.
     std::shared_ptr<Probe> create_named_probe(const std::string &name, const std::shared_ptr<Probe> &probe);
@@ -142,6 +157,9 @@ namespace sfem {
         int converged(const StepRecord &record) override;
         int committed(const StepRecord &record) override;
         int failed(const StepRecord &record) override;
+        /// The file's length: a restarted run keeps the rows up to the checkpoint and appends.
+        int write_state(Checkpoint &checkpoint) const override;
+        int read_state(const Checkpoint &checkpoint) override;
 
     private:
         class Impl;

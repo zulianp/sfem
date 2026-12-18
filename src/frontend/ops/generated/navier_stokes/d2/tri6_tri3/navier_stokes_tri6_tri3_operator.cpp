@@ -556,7 +556,7 @@ namespace codegen {
 
 template <typename s_t, typename g_t>
 static SFEM_INLINE int navier_stokes_tri6_tri3_jacobian_action_affine_mesh_mixed_impl(
-    const ptrdiff_t nelements,
+    const ptrdiff_t,
     const ptrdiff_t element_begin,
     const ptrdiff_t element_end,
     const ptrdiff_t,
@@ -774,7 +774,7 @@ namespace codegen {
 
 template <typename s_t>
 static SFEM_INLINE int navier_stokes_tri6_tri3_jacobian_action_isoparametric_mesh_mixed_impl(
-    const ptrdiff_t nelements,
+    const ptrdiff_t,
     const ptrdiff_t element_begin,
     const ptrdiff_t element_end,
     const ptrdiff_t,

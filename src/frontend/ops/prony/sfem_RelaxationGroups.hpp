@@ -14,6 +14,8 @@
 
 namespace sfem {
 
+    class Checkpoint;
+
     /// What a generated material declares about one relaxation group: the
     /// names its kernels use for the group's history input and stress output,
     /// and the number of stored components (6 in 3D, 3 in 2D).
@@ -72,6 +74,9 @@ namespace sfem {
     ///         history_elements_per_mean: 16  # *_md on one-point elements (QuadratureState)
     ///         history_tolerance: 1e-5    # quant_grid, quant_block: relative to each term's running maximum
     ///         history_rounding: nearest  # integer formats: nearest or stochastic
+    ///         history_error_budget: 0    # quant_block, stochastic: the stress error the store may
+    ///                                    # add (RMS over the points), its steps chosen from it
+    ///         history_error_horizon: 1   # the time that budget holds at (default: the run's end)
     ///         stress_storage: full       # the relaxed stresses and R: full or float32
     ///
     /// An entry overrides only the keys it names, so a block can change the
@@ -110,6 +115,10 @@ namespace sfem {
         /// The remainder form's horizon (`PronyRelaxation::Options::remainder_horizon`) of every
         /// group that has none set: the span of time the caller is about to simulate.
         void set_default_remainder_horizon(const real_t horizon);
+
+        /// The error budget's horizon (`PronyRelaxation::Options::history_error_horizon`) of every
+        /// group that has none set: the time the run ends at.
+        void set_default_error_horizon(const real_t t_end);
 
         /// Term `i` of `group`'s committed history on `block`, decoded on the host into
         /// `values` (laid out [c][q][e]); `x_n` is the displacement the next step starts from,
@@ -173,10 +182,10 @@ namespace sfem {
         void reset(const real_t *const x);
 
         /// The committed state, every block's groups (PronyRelaxation::write_state) and the
-        /// displacement the last step started from if a term needs it, into the folder `dir` and
-        /// back (a restart).  The relaxed stresses are evaluated again from the displacements.
-        int write_state(const std::string &dir);
-        int read_state(const std::string &dir);
+        /// displacement the last step started from if a term needs it, into a checkpoint and back
+        /// (a restart).  The relaxed stresses are evaluated again from the displacements.
+        int write_state(Checkpoint &checkpoint);
+        int read_state(const Checkpoint &checkpoint);
 
         /// Whether any group has a non-empty series; an operator with none
         /// need not evaluate stresses at all.

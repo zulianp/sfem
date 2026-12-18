@@ -517,7 +517,7 @@ namespace codegen {
 
 template <typename s_t, typename g_t, int VS>
 static SFEM_INLINE int neohookean_ogden_proteus_quad4_apply_i_msoa_impl(
-        const ptrdiff_t nelements,
+        const ptrdiff_t,
         const ptrdiff_t element_begin,
         const ptrdiff_t element_end,
         const ptrdiff_t,

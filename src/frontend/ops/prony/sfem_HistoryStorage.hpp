@@ -117,6 +117,20 @@ namespace sfem {
             return static_cast<real_t>(smesh::compression::pow2i(L));
         }
 
+        /// The finest tolerance a grid store takes: its codes stay within 32 bits.
+        constexpr double MIN_GRID_TOLERANCE = 1.0 / 1073741824.0;  // 2^-30
+
+        /// The step of a grid store's write: `requested`, a power of two (an error budget's,
+        /// PronyRelaxation::Options::history_error_budget), but no finer than MIN_GRID_TOLERANCE of
+        /// the running maximum; with no request (0), the tolerance's.
+        SFEM_DEVICE_INLINE real_t write_step(const real_t max_abs, const real_t tolerance, const real_t requested) {
+            if (requested > 0) {
+                const real_t finest = grid_step(max_abs, static_cast<real_t>(MIN_GRID_TOLERANCE));
+                return requested > finest ? requested : finest;
+            }
+            return grid_step(max_abs, tolerance);
+        }
+
         /// The running maximum as a grid store keeps it, in a scaling_t: rounded up, never below
         /// the value, so the step taken from it at the next write is never finer than this
         /// write's (rounded to nearest, it could fall below a power of two that `max_abs` was

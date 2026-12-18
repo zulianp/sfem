@@ -1,4 +1,8 @@
 #include "sfem_NodeObstacleStep.hpp"
+
+#include <map>
+
+#include "sfem_Checkpoint.hpp"
 #include "sfem_log.hpp"
 
 #include <algorithm>
@@ -118,8 +122,11 @@ namespace sfem {
                 power->norm2 = [owned](const std::ptrdiff_t, const real_t *const v) { return owned->norm2(v); };
                 power->scal  = [b](const std::ptrdiff_t n, const real_t alpha, real_t *const v) { b->scal(n, alpha, v); };
                 power->zeros = [b](const std::size_t n, real_t *const v) { b->zeros(n, v); };
+                eigen_work = create_buffer<real_t>(ndofs, f->execution_space());
+            }
+            // From ones the first time; from where the last estimate left it after (a restart reads it).
+            if (!eigen_vector) {
                 eigen_vector = create_buffer<real_t>(ndofs, f->execution_space());
-                eigen_work   = create_buffer<real_t>(ndofs, f->execution_space());
                 blas->values(ndofs, 1, eigen_vector->data());
             }
             auto         op     = qp_op;
@@ -298,9 +305,14 @@ namespace sfem {
         // only scales, so it is assembled again only when the step's length or the scheme's shift
         // changes: a material with a history is as stiff as its relaxation over the step leaves it,
         // glassy before its first step, and the inertia follows the shift (BDF2's with the ratio
-        // of the step to the last, and its backward-Euler start).
-        const real_t shift = context.scheme ? context.scheme->shift() : real_t(0);
-        if (context.dt != impl.k_ref_dt || shift != impl.k_ref_shift) {
+        // of the step to the last, and its backward-Euler start). A change in the last bits (a
+        // length computed as a difference of times, a shift from the ratio of two such lengths)
+        // leaves the scale as it is: the two are compared to a relative 1e-12.
+        const real_t shift   = context.scheme ? context.scheme->shift() : real_t(0);
+        auto         changed = [](const real_t a, const real_t b) {
+            return std::fabs(a - b) > real_t(1e-12) * std::max(std::fabs(a), std::fabs(b));
+        };
+        if (changed(context.dt, impl.k_ref_dt) || changed(shift, impl.k_ref_shift)) {
             auto       reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
             // A failure on one rank reaches every rank through k_max's max, as +inf.
             const bool assembled = impl.tangent->assemble(reference->data()) == SFEM_SUCCESS &&
@@ -490,6 +502,51 @@ namespace sfem {
         impl_->projection_managed = true;
         impl_->tangent_projected  = on;
         impl_->f->set_tangent_projection(on);
+    }
+
+    int NodeObstacleStep::write_state(Checkpoint &c) const {
+        auto      &impl = *impl_;
+        auto       p0   = impl.contact->penetration_to_release();
+        const bool eig  = impl.eigen_vector != nullptr;
+        if (c.put_numbers("node_obstacle",
+                          {{"k_max", (double)impl.k_max},
+                           {"k_ref_dt", (double)impl.k_ref_dt},
+                           {"k_ref_shift", (double)impl.k_ref_shift},
+                           {"eigen_vector", eig ? 1.0 : 0.0},
+                           {"p0", p0 ? 1.0 : 0.0}})) {
+            return SFEM_FAILURE;
+        }
+        if (c.put("node_obstacle.k_ref", impl.k_ref)) return SFEM_FAILURE;
+        if (eig && c.put("node_obstacle.eigen_vector", impl.eigen_vector)) return SFEM_FAILURE;
+        if (p0 && c.put("node_obstacle.p0", p0)) return SFEM_FAILURE;
+        return SFEM_SUCCESS;
+    }
+
+    int NodeObstacleStep::read_state(const Checkpoint &c) {
+        auto                         &impl = *impl_;
+        std::map<std::string, double> numbers;
+        double                        k_max = 0, k_ref_dt = 0, k_ref_shift = 0, eig = 0, p0 = 0;
+        if (c.get_numbers("node_obstacle", numbers) || checkpoint_number(numbers, "k_max", &k_max) ||
+            checkpoint_number(numbers, "k_ref_dt", &k_ref_dt) || checkpoint_number(numbers, "k_ref_shift", &k_ref_shift) ||
+            checkpoint_number(numbers, "eigen_vector", &eig) || checkpoint_number(numbers, "p0", &p0) ||
+            c.get("node_obstacle.k_ref", impl.k_ref)) {
+            return SFEM_FAILURE;
+        }
+        impl.k_max       = (real_t)k_max;
+        impl.k_ref_dt    = (real_t)k_ref_dt;
+        impl.k_ref_shift = (real_t)k_ref_shift;
+        impl.eigen_vector.reset();
+        if (eig != 0) {
+            impl.eigen_vector = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
+            if (c.get("node_obstacle.eigen_vector", impl.eigen_vector)) return SFEM_FAILURE;
+        }
+        SharedBuffer<real_t> release;
+        if (p0 != 0) {
+            release = create_buffer<real_t>(impl.contact->size(), impl.f->execution_space());
+            if (c.get("node_obstacle.p0", release)) return SFEM_FAILURE;
+        }
+        impl.contact->set_penetration_to_release(release);
+        return SFEM_SUCCESS;
     }
 
     void NodeObstacleStep::account(MemoryLedger &ledger) const {

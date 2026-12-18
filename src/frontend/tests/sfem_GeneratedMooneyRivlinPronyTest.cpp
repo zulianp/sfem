@@ -32,6 +32,7 @@
 #include "sfem_API.hpp"
 #include "sfem_BDF2Scheme.hpp"
 #include "sfem_BSR.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_BackwardEulerScheme.hpp"
 #include "sfem_ContactStabilisedNewmarkScheme.hpp"
 #include "sfem_NewmarkScheme.hpp"
@@ -713,9 +714,18 @@ int test_a_returning_term_survives_a_restart() {
     for (const real_t v : held) held_norm = std::max(held_norm, std::abs(v));
     SFEM_TEST_ASSERT(held_norm > 0);
 
-    SFEM_TEST_ASSERT(b.generated->write_history(dir) == SFEM_SUCCESS);
+    {
+        sfem::CheckpointOptions o;
+        o.path  = smesh::Path(dir);
+        o.async = false;
+        auto c  = sfem::Checkpoint::create(sfem::Communicator::self(), o, 2, 2 * test_dt);
+        SFEM_TEST_ASSERT(c && b.generated->write_history(*c) == SFEM_SUCCESS && c->write() == SFEM_SUCCESS && c->finish() == SFEM_SUCCESS);
+    }
     Setup restarted = make_setup(3, 0, 0.15, 0, smesh::HEX8, &material);
-    SFEM_TEST_ASSERT(restarted.generated->read_history(dir) == SFEM_SUCCESS);
+    {
+        auto c = sfem::Checkpoint::open(sfem::Communicator::self(), smesh::Path(dir));
+        SFEM_TEST_ASSERT(c && restarted.generated->read_history(*c) == SFEM_SUCCESS);
+    }
 
     // The cut-back step brings term 0 back in both.
     const real_t short_dt = test_dt / 64;

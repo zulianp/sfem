@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "sfem_base.hpp"
+#include "sfem_InexactSellStructure.hpp"
 #include "sfem_cuda_InexactSetup.cuh"
 
 namespace sfem {
@@ -589,46 +590,14 @@ namespace sfem {
                     /// SELL-C-sigma: the rows sorted by their off-diagonal count, longest first, within windows
                     /// of sigma rows, C side by side, each group padded to its longest row. Returns the slots.
                     size_t sell_structure(const count_t *const rp, const idx_t *const ci) {
-                        constexpr ptrdiff_t  C = SELL_C;
-                        std::vector<int32_t> len((size_t)n_);
-                        for (ptrdiff_t i = 0; i < n_; ++i) len[(size_t)i] = (int32_t)(rp[i + 1] - rp[i] - 1);
-                        std::vector<idx_t> order((size_t)n_);
-                        for (ptrdiff_t i = 0; i < n_; ++i) order[(size_t)i] = (idx_t)i;
-#pragma omp parallel for
-                        for (ptrdiff_t w = 0; w < n_; w += SELL_SIGMA)
-                            std::stable_sort(order.begin() + w, order.begin() + std::min(n_, w + SELL_SIGMA),
-                                             [&](const idx_t x, const idx_t y) { return len[(size_t)x] > len[(size_t)y]; });
-                        n_groups_ = (n_ + C - 1) / C;
-                        std::vector<idx_t> rows((size_t)n_groups_ * C, -1), pos((size_t)n_);
-                        std::copy(order.begin(), order.end(), rows.begin());
-                        for (ptrdiff_t p = 0; p < n_; ++p) pos[(size_t)order[(size_t)p]] = (idx_t)p;
-                        std::vector<int64_t> gp((size_t)n_groups_ + 1, 0);
-                        for (ptrdiff_t g = 0; g < n_groups_; ++g) {
-                            int32_t m = 0;
-                            for (ptrdiff_t l = 0; l < C; ++l) {
-                                const idx_t i = rows[(size_t)(g * C + l)];
-                                if (i >= 0) m = std::max(m, len[(size_t)i]);
-                            }
-                            gp[(size_t)g + 1] = gp[(size_t)g] + m;
-                        }
-                        const size_t       slots = (size_t)gp[(size_t)n_groups_] * C;
-                        std::vector<idx_t> cols(slots);
-#pragma omp parallel for schedule(dynamic, 64)
-                        for (ptrdiff_t g = 0; g < n_groups_; ++g)
-                            for (ptrdiff_t l = 0; l < C; ++l) {
-                                const idx_t i    = rows[(size_t)(g * C + l)];
-                                size_t      step = (size_t)gp[(size_t)g];
-                                if (i >= 0)
-                                    for (count_t k = rp[i]; k < rp[i + 1]; ++k)
-                                        if (ci[k] != i) cols[step++ * C + (size_t)l] = ci[k];
-                                const idx_t self = i >= 0 ? i : rows[(size_t)(g * C)];
-                                for (; step < (size_t)gp[(size_t)g + 1]; ++step) cols[step * C + (size_t)l] = self;
-                            }
-                        rows_ = DeviceArray<idx_t>::from(rows);
-                        gp_   = DeviceArray<int64_t>::from(gp);
-                        cols_ = DeviceArray<idx_t>::from(cols);
-                        pos_  = DeviceArray<idx_t>::from(pos);
-                        return slots;
+                        // On the host, in parallel: sfem_InexactSellStructure.cpp.
+                        const SellStructure s = inexact::sell_structure(n_, rp, ci, SELL_C, SELL_SIGMA);
+                        n_groups_ = s.n_groups;
+                        rows_     = DeviceArray<idx_t>::from(s.rows);
+                        gp_       = DeviceArray<int64_t>::from(s.gp);
+                        cols_     = DeviceArray<idx_t>::from(s.cols);
+                        pos_      = DeviceArray<idx_t>::from(s.pos);
+                        return s.cols.size();
                     }
 
                     /// The product: the difference form alone where no row has a correction (an operator

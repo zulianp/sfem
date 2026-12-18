@@ -139,6 +139,18 @@ if(SFEM_ENABLE_SSDF)
     list(APPEND SFEM_MODULES frontend/distances frontend/contact)
 endif()
 
+# CHOLMOD (SuiteSparse): the sparse direct solver of solver.linear.type cholmod
+if(SFEM_ENABLE_CHOLMOD)
+    list(APPEND SFEM_MODULES algebra/cholmod)
+endif()
+
+# Augmented-Lagrangian self-contact with CCD (TET4, HEX8, friction): sccd for the times of impact. Its
+# Newton systems by CG, or CHOLMOD where enabled; the standalone solver of the al_twist driver
+# (sfem_ALSelfContact.cpp) needs CHOLMOD and is left out without it.
+if(SFEM_ENABLE_SCCD)
+    list(APPEND SFEM_MODULES frontend/al_contact)
+endif()
+
 if(SFEM_ENABLE_SRESAMPLE)
     list(APPEND SFEM_MODULES frontend/sdf_contact)
 endif()
@@ -162,6 +174,10 @@ if(SFEM_ENABLE_CUDA)
         frontend/ops/prony/cuda
         frontend/ops/inexact/cuda
     )
+
+    if(SFEM_ENABLE_SCCD)
+        list(APPEND SFEM_MODULES frontend/al_contact/cuda)
+    endif()
 
     if(SFEM_ENABLE_AMG)
         list(APPEND SFEM_MODULES amg/cuda amg/vector_amg)
@@ -193,6 +209,11 @@ foreach(MODULE ${SFEM_MODULES})
         list(APPEND SFEM_KERNEL_HEADERS "${SFEM_MODULE_KERNEL_HEADERS}")
     endif()
 endforeach(MODULE)
+
+if(NOT SFEM_ENABLE_CHOLMOD)
+    list(FILTER SFEM_SOURCES EXCLUDE REGEX "/sfem_ALSelfContact\\.cpp$")
+    list(FILTER SFEM_HEADERS EXCLUDE REGEX "/sfem_ALSelfContact\\.hpp$")
+endif()
 
 file(GLOB_RECURSE SFEM_GENERATED_SOURCES CONFIGURE_DEPENDS
      "${SFEM_SRC_DIR}/frontend/ops/generated/*.cpp")
@@ -399,6 +420,11 @@ if(NOT SFEM_ENABLE_MINIMAL)
         list(APPEND SFEM_EXCLUDED_EXEC "playground")
     endif()
 
+    if(NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD))
+        # The augmented-Lagrangian self-contact drivers need frontend/al_contact.
+        list(APPEND SFEM_EXCLUDED_EXEC "al_twist")
+    endif()
+
     if(SFEM_ENABLE_RESAMPLING)
         file(GLOB RESAMPLING_C_EXAMPLES CONFIGURE_DEPENDS "drivers/resampling/*.c")
         file(GLOB RESAMPLING_CXX_EXAMPLES CONFIGURE_DEPENDS "drivers/resampling/*.cpp")
@@ -545,6 +571,16 @@ if(SFEM_ENABLE_TESTING)
         if(TEST_DRIVER_NAME STREQUAL "sfem_TwoBodyContactTest" AND NOT SFEM_ENABLE_SCCD)
             continue()
         endif()
+        # Its sheet folds solve with CHOLMOD (on CG the HEX8 sheet's buckling step stalls)
+        if(TEST_DRIVER_NAME STREQUAL "sfem_ALSelfContactTest" AND NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD AND SFEM_ENABLE_RYAML))
+            continue()
+        endif()
+        if(TEST_DRIVER_NAME STREQUAL "sfem_CudaALPairOpsTest" AND NOT SFEM_ENABLE_SCCD)
+            continue()
+        endif()
+        if(TEST_DRIVER_NAME STREQUAL "sfem_CudaALSelfContactTest" AND NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_RYAML))
+            continue()
+        endif()
         # Tests that sample SDF obstacles (sresample).
         if(NOT SFEM_ENABLE_SRESAMPLE AND TEST_DRIVER_NAME MATCHES
            "^sfem_(SDFSampling|NodeObstacleContact|PlaygroundContact|MGSDFContact|CudaContact)Test$")
@@ -553,6 +589,9 @@ if(SFEM_ENABLE_TESTING)
         # Tests whose cases are YAML.
         if(NOT SFEM_ENABLE_RYAML AND TEST_DRIVER_NAME MATCHES
            "^sfem_(ElasticityCase|PlaygroundCases|PlaygroundContact|LoadProfile|CudaEnergyBSRAssembly|CudaMatrixCoreApply|InexactViscous|CudaInexactViscous)Test$")
+            continue()
+        endif()
+        if(TEST_DRIVER_NAME STREQUAL "sfem_ALSelfContactCheckpointTest" AND NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD))
             continue()
         endif()
         add_executable(${TEST_DRIVER_NAME} ${TEST_DRIVER})

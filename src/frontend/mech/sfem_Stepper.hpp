@@ -15,6 +15,7 @@ namespace sfem {
 
     class Function;
     class Constraint;
+    class Checkpoint;
 
     struct StepperOptions {
         real_t t0{0};
@@ -28,6 +29,14 @@ namespace sfem {
         /// After a shortened step each step is at most this many times the last one's length, up
         /// to dt: a multistep scheme stays stable only for a bounded ratio (BDF2, 1 + sqrt(2)).
         real_t max_growth{std::numeric_limits<real_t>::infinity()};
+        /// > 0: steps of dt / 2^level, the level kept from step to step. A failed step raises it
+        /// (at most max_cutbacks) until the retry is at most half the failed step, and grow_after
+        /// steps in a row accepted at a level lower it by one where a step of the longer length
+        /// ends; the step that would pass the grid ends on it. A run that cannot get past a hard
+        /// stretch takes it at the level it needed, rather than halving each interval anew and
+        /// growing back within it (contact: a run of impacts). max_growth does not apply: the
+        /// lengths at most double.
+        int grow_after{0};
     };
 
     /// A step as an observer sees it.
@@ -40,6 +49,9 @@ namespace sfem {
         int                         attempts{0};
         /// The step that ends the run.
         bool                        last{false};
+        /// The run goes on from a checkpoint (Stepper::read_state): `initial` sees its state, which
+        /// the run that wrote it already reported.
+        bool                        restarted{false};
         std::shared_ptr<TimeScheme> scheme;
     };
 
@@ -52,6 +64,8 @@ namespace sfem {
         /// the step's.
         virtual int converged(const StepRecord &) { return SFEM_SUCCESS; }
         /// After the step is committed and the scheme has carried its state out of it.
+        /// SFEM_STOPPED_FOR_RESTART (sfem_Checkpoint.hpp) ends the run there, with that status: a
+        /// checkpoint was written and the run is to be continued from it.
         virtual int committed(const StepRecord &) { return SFEM_SUCCESS; }
         /// A step that could not be solved, after its last attempt.
         virtual int failed(const StepRecord &) { return SFEM_SUCCESS; }
@@ -60,6 +74,10 @@ namespace sfem {
         /// iterates the step with it (ldp_fsi's coupling iterations: the fluid's drag on the solid,
         /// recomputed from the velocity the solid just reached).
         virtual bool resolve(const StepRecord &) { return false; }
+        /// What it carries over a restart (a counter, the length of a file it appends to) into a
+        /// checkpoint and back (Stepper::write_state). Read before `initial` of the restarted run.
+        virtual int write_state(Checkpoint &) const { return SFEM_SUCCESS; }
+        virtual int read_state(const Checkpoint &) { return SFEM_SUCCESS; }
     };
 
     /// The one place the step sequence of a time-dependent elasticity problem is written:
@@ -83,15 +101,37 @@ namespace sfem {
         /// The scheme the material holds (TimeSteppable::set_time_scheme); none without inertia.
         void set_time_scheme(const std::shared_ptr<TimeScheme> &scheme);
         void add_history(const std::shared_ptr<HistoryDependent> &history);
+        /// Called at every step attempt once the scheme and the histories opened it, before the
+        /// predictor: what the step reads from the scheme (a material's multistep strain rate).
+        void add_step_start(const std::function<int(const StepContext &)> &start);
         /// Called with the end time of every step attempt: Dirichlet and Neumann `set_time`.
         void add_time_dependent(const std::function<int(const real_t)> &set_time);
         /// The constraint is removed from the function at the first step ending at or after t.
         void add_release(const std::shared_ptr<Constraint> &constraint, const real_t t);
         void add_observer(const std::shared_ptr<StepObserver> &observer);
 
+        /// The start of each step's solve, x from the last state x_n, in place of the scheme's start
+        /// (time.predictor). Called after the conditions moved to the step's end; a start that
+        /// cannot be evaluated is followed, as the scheme's, by a solve from x_n.
+        using Predictor = std::function<int(const StepContext &context, const real_t *const x_n, real_t *const x)>;
+        void set_predictor(const Predictor &predictor);
+
         /// Runs every step from the state in x, which it leaves at the last solution.
-        /// SFEM_FAILURE when a step could not be solved.
+        /// SFEM_FAILURE when a step could not be solved, SFEM_STOPPED_FOR_RESTART when an observer
+        /// stopped the run after a checkpoint.
         int run(real_t *const x);
+
+        /// Where the run is: the time and the count of the last committed step (t0 and 0 before the
+        /// first).
+        real_t t() const;
+        int    step() const;
+
+        /// The position in the run (time, step count, the grid interval, the last step's length,
+        /// grow_after's level and run of accepted steps)
+        /// into a checkpoint and back: a run that reads it goes on from there, on the grid of
+        /// t0 + k dt, as the run that wrote it would have.
+        int write_state(Checkpoint &checkpoint) const;
+        int read_state(const Checkpoint &checkpoint);
 
         const StepperOptions &options() const;
 

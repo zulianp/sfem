@@ -6192,7 +6192,7 @@ def _expanded_simplex_metric_body(plan, source_builder):
     dim = plan.dim
     scale = _sfem_ccode(plan.scale)
     scatter = _target_scatter_add_lines(source_builder)
-    lines = [discard_unused("nnodes", indent="  "), ""]
+    lines = [discard_unused("nnodes", indent="  "), discard_unused("nelements", indent="  "), ""]
     lines.extend(source_builder.element_loop_lines("  "))
     lines.extend(
         "    const idx_t ev%d = elements[%d][element];" % (shape, shape)
@@ -6389,6 +6389,7 @@ def _sfem_soa_mesh_operator_function(
             kernel_constant("NQ", n_qp, indent="  "),
             kernel_constant("NS", n_nodes, indent="  "),
             discard_unused("nnodes", indent="  "),
+            discard_unused("nelements", indent="  "),
         ]
     )
     if geometry_mode == "isoparametric":
@@ -9990,23 +9991,23 @@ def _holding_one_element_hessian_matrix_assembly_function(
                     "    }",
                 ]
             )
-        lines.extend(
-            [
-                "",
-                "    for (int shape = 0; shape < NS; ++shape) {",
-                (
-                    "      const idx_t node = ev[shape];"
-                    if skips_outside_rows
-                    else "      const idx_t node = elements[shape][element];"
-                ),
-                *(
-                    []
-                    if is_affine_assembly or identity_stream_shape_order
-                    else ["      const idx_t coordinate_node = coordinate_elements[shape][element];"]
-                ),
-                *([] if skips_outside_rows else ["      ev[shape] = node;"]),
-            ]
-        )
+        node_loop_head = [
+            "",
+            "    for (int shape = 0; shape < NS; ++shape) {",
+            (
+                "      const idx_t node = ev[shape];"
+                if skips_outside_rows
+                else "      const idx_t node = elements[shape][element];"
+            ),
+        ]
+        node_loop_body = [
+            *(
+                []
+                if is_affine_assembly or identity_stream_shape_order
+                else ["      const idx_t coordinate_node = coordinate_elements[shape][element];"]
+            ),
+            *([] if skips_outside_rows else ["      ev[shape] = node;"]),
+        ]
         component_loop_body = [
             *(
                 []
@@ -10026,15 +10027,13 @@ def _holding_one_element_hessian_matrix_assembly_function(
             ),
         ]
         if component_loop_body:
-            lines.extend(
+            node_loop_body.extend(
                 ["      for (int d = 0; d < ND; ++d) {", *component_loop_body, "      }"]
             )
-        lines.extend(
-            [
-                "    }",
-                "",
-            ]
-        )
+        # An affine stored tangent that skips foreign rows has `ev` already and
+        # reads no coordinates or state per node: the loop would only name `node`.
+        if node_loop_body:
+            lines.extend([*node_loop_head, *node_loop_body, "    }", ""])
         if is_affine_assembly:
             # One element's worth, because this is the mode a constant-P1 simplex
             # takes and its Jacobian does not vary over the element: the buffers
@@ -10890,6 +10889,41 @@ def _sfem_soa_hessian_scatter_block_diag_sym_lines(
     assembly = BlockDiagSymAssemblyPlan() if assembly is None else assembly
     value_stream = assembly.value_stream
     _assembly_reduction_is_atomic(assembly.reduction_policy, "block-diagonal-symmetric")
+    node_body = [
+        BufferDeclNode(
+            "s_t *const",
+            "block",
+            (),
+            expr_ref("&%s[(ptrdiff_t)ev[i] * SYM_DIM]" % value_stream),
+        ),
+        BufferDeclNode("int", "sym", (), expr_ref("0")),
+        _counting_loop(
+            "bi",
+            0,
+            expr_ref("NC"),
+            [
+                BufferDeclNode(
+                    "const int", "row", (), expr_ref("bi * NS + i")
+                ),
+                _counting_loop(
+                    "bj",
+                    expr_ref("bi"),
+                    expr_ref("NC"),
+                    [
+                        BufferDeclNode(
+                            "const int", "col", (), expr_ref("bj * NS + i")
+                        ),
+                        ScatterNode(
+                            expr_ref("block[sym++]"),
+                            expr_ref("element_matrix[row * NDOFS + col]"),
+                            "+=",
+                            atomic=True,
+                        ),
+                    ],
+                ),
+            ],
+        ),
+    ]
     body = [
         BufferDeclNode("static constexpr int", "NC", (), expr_ref(str(n_field_components))),
         BufferDeclNode("static constexpr int", "NS", (), expr_ref(str(n_nodes))),
@@ -10901,41 +10935,7 @@ def _sfem_soa_hessian_scatter_block_diag_sym_lines(
             "i",
             0,
             expr_ref("NS"),
-            [
-                BufferDeclNode(
-                    "s_t *const",
-                    "block",
-                    (),
-                    expr_ref("&%s[(ptrdiff_t)ev[i] * SYM_DIM]" % value_stream),
-                ),
-                BufferDeclNode("int", "sym", (), expr_ref("0")),
-                _counting_loop(
-                    "bi",
-                    0,
-                    expr_ref("NC"),
-                    [
-                        BufferDeclNode(
-                            "const int", "row", (), expr_ref("bi * NS + i")
-                        ),
-                        _counting_loop(
-                            "bj",
-                            expr_ref("bi"),
-                            expr_ref("NC"),
-                            [
-                                BufferDeclNode(
-                                    "const int", "col", (), expr_ref("bj * NS + i")
-                                ),
-                                ScatterNode(
-                                    expr_ref("block[sym++]"),
-                                    expr_ref("element_matrix[row * NDOFS + col]"),
-                                    "+=",
-                                    atomic=True,
-                                ),
-                            ],
-                        ),
-                    ],
-                ),
-            ],
+            node_body,
         ),
     ]
     return _print_scatter_function(
@@ -11011,23 +11011,29 @@ def _sfem_soa_hessian_matrix_public_wrappers(
     if projected:
         # The same BSR assembly on the projected tangent, under a verb of its
         # own (`hessian_bsr_psd`), so the exact entry point keeps its name and
-        # its code.
-        lines.extend(
-            _sfem_soa_hessian_matrix_public_wrapper(
-                function_base.replace("_hessian_", "_hessian_bsr_psd_"),
-                implementation_name,
-                dim,
-                "bsr",
-                format_tags["bsr"],
-                material_parameter_names,
-                uses_current,
-                geometry_mode=geometry_mode,
-                quadrature_streams=quadrature_streams,
-                                projected=True,
-                cooperative_points=cooperative_points,
-                owner=owner,
+        # its code.  The block diagonal follows when the plan carries it
+        # (`hessian_block_diag_sym_psd`): a block-Jacobi preconditioner of a
+        # projected Newton, or of an exact one whose diagonal blocks need not be
+        # definite, reads it.
+        for projected_format in ("bsr", "block_diag_sym"):
+            if projected_format not in formats:
+                continue
+            lines.extend(
+                _sfem_soa_hessian_matrix_public_wrapper(
+                    function_base.replace("_hessian_", "_hessian_%s_psd_" % projected_format),
+                    implementation_name,
+                    dim,
+                    projected_format,
+                    format_tags[projected_format],
+                    material_parameter_names,
+                    uses_current,
+                    geometry_mode=geometry_mode,
+                    quadrature_streams=quadrature_streams,
+                                    projected=True,
+                    cooperative_points=cooperative_points,
+                    owner=owner,
+                )
             )
-        )
     if "crs" in formats:
         if "one_pass" in packed_crs_passes:
             lines.extend(
@@ -11196,6 +11202,8 @@ def _sfem_soa_hessian_matrix_public_wrapper(
             )
         ),
         parameter_lines=parameter_list_lines,
+        # The library's assembly a block per element finds its rows in the graph.
+        discards=("nnodes",) if tensor_product_launch is not None else (),
     )
 
 
