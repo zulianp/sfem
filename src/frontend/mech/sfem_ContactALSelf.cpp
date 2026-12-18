@@ -9,7 +9,8 @@
 //     C_mu, Gamma, ccd_fraction, eps, kmin, converge, tol_rel, tol_len_rel, max_outer, max_newton
 //     mu_slow, mu_grow, mu_stall, mu_stall_factor, mu_stall_max, mu_balance, mu_balance_min, pair_growth
 //     new_pairs             earliest (each vertex's earliest impact, default) or all
-//     lookahead             CCD on x -> x + s (xh - x) (1: off)
+//     lookahead: {mode, factor}  pairs ahead of the path: relative (the impacts up to factor times the
+//                           earliest) or absolute (CCD on x -> x + factor (xh - x)); factor 1: off (default)
 //     trust_radius, trust_adaptive
 //     ccd: {max_depth, tol}
 //     check_intersections   every committed step: no surface crossing, no inverted element (true)
@@ -105,11 +106,19 @@ namespace sfem {
             o.mu_balance      = read<real_t>(k, "mu_balance", o.mu_balance);
             o.mu_balance_min  = read<real_t>(k, "mu_balance_min", o.mu_balance_min);
             o.pair_growth     = read<real_t>(k, "pair_growth", o.pair_growth);
-            o.lookahead       = read<real_t>(k, "lookahead", o.lookahead);
             o.trust_radius    = read<real_t>(k, "trust_radius", o.trust_radius);
             o.trust_adaptive  = read<bool>(k, "trust_adaptive", o.trust_adaptive);
             o.check_intersections = read<bool>(k, "check_intersections", o.check_intersections);
             o.verbose         = read<int>(k, "verbose", o.verbose);
+
+            const auto ahead = child(k, "lookahead");
+            const auto mode  = read_string(ahead, "mode", o.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE ? "relative" : "absolute");
+            if (mode != "relative" && mode != "absolute") {
+                fprintf(stderr, "Playground: contact.al_self.lookahead.mode is relative or absolute\n");
+                return SFEM_FAILURE;
+            }
+            o.lookahead_mode = mode == "relative" ? ALSelfContactOptions::Lookahead::RELATIVE : ALSelfContactOptions::Lookahead::ABSOLUTE;
+            o.lookahead      = read<real_t>(ahead, "factor", o.lookahead);
 
             const auto ccd  = child(k, "ccd");
             o.ccd_max_depth = read<int>(ccd, "max_depth", o.ccd_max_depth);
@@ -165,7 +174,7 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
             if (o.friction < 0 || !(o.ccd_fraction > 0 && o.ccd_fraction <= 1) || o.lookahead < 1 || o.max_outer < 1 || o.max_newton < 1) {
-                fprintf(stderr, "Playground: contact.al_self: friction >= 0, 0 < ccd_fraction <= 1, lookahead >= 1, max_outer and max_newton >= 1\n");
+                fprintf(stderr, "Playground: contact.al_self: friction >= 0, 0 < ccd_fraction <= 1, lookahead.factor >= 1, max_outer and max_newton >= 1\n");
                 return SFEM_FAILURE;
             }
             return SFEM_SUCCESS;
@@ -200,6 +209,7 @@ namespace sfem {
         setup->solver = solver;
         setup->start  = [solver](const real_t *const u) { return solver->set_start(u); };
         setup->probe  = [solver]() -> std::shared_ptr<Probe> { return std::make_shared<ALSelfProbe>(solver); };
+        setup->account = [solver](MemoryLedger &ledger) { solver->account(ledger); };
         return SFEM_SUCCESS;
     }
 

@@ -931,10 +931,31 @@ namespace sfem {
     }
 
     int Function::energy_merit(const real_t *x, real_t *const out) {
-        // `x` stands in for the direction: at a step of length zero the
-        // increment is unused and `x + 0 * x` is `x` exactly in IEEE.
+        SFEM_TRACE_SCOPE("Function::energy_merit(x)");
+        for (auto &op : impl_->ops) {
+            if (!op->energy_or_potential_based()) {
+                fprintf(stderr,
+                        "Function::energy_merit: operator \"%s\" has no potential, so this system "
+                        "has no energy to sum; use residual_merit instead\n",
+                        op->name());
+                return SFEM_FAILURE;
+            }
+        }
+        // At one point the operators' value, which reads x alone (value_steps would also read a
+        // direction, and its kernels are built for several steps).
+        for (auto &op : impl_->ops) {
+            if (op->value(x, out) != SFEM_SUCCESS) {
+                fprintf(stderr, "Function::energy_merit: value failed in operator %s\n", op->name());
+                return SFEM_FAILURE;
+            }
+        }
+        // The constraints' energies (penalties) through value_steps: `x` stands in for the
+        // direction, unused at a step of length zero (`x + 0 * x` is `x` exactly in IEEE).
         const real_t at_x = 0;
-        return energy_merit(x, x, 1, &at_x, out);
+        for (auto &c : impl_->constraints) {
+            if (c->value_steps(x, x, 1, &at_x, out) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
+        return SFEM_SUCCESS;
     }
 
     int Function::residual_merit(const real_t *x, real_t *const out) {

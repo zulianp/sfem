@@ -288,7 +288,7 @@ penetration free by CCD):
 | `Gamma` | real | `0.9` | The decay of an inactive pair's weight; pairs leave below 0.01. |
 | `ccd_fraction` | real in (0, 1] | `0.9` | The fraction of the earliest time of impact a step of the path takes. |
 | `new_pairs` | `earliest`, `all` | `earliest` | The impacts that join the active set: each vertex's earliest, or all. |
-| `lookahead` | real >= 1 | `1` (off) | CCD on x → x + s (x̂ − x): pairs found before the path reaches them. |
+| `lookahead.mode`, `lookahead.factor` | `absolute`, `relative`; real >= 1 | `absolute`, `1` (off) | Pairs found ahead of the path (preemptive), times measured on x → x̂. `absolute`: CCD on x → x + factor (x̂ − x), every impact up to `factor` (with `new_pairs: earliest` none beyond x̂ joins). `relative`: the impacts up to `factor` times the earliest one on x → x̂ (CCD past x̂ only if that is beyond it), the per-vertex filter within that window. `absolute` with `factor: 1` is the paper's, no look-ahead: the default, because pairs taken ahead of the path are harmful. |
 | `eps`, `kmin` | real, int | `1e-3`, `2` | The outer loop ends once the product of (1 − α_k) over the iterations from `kmin` on (α_k: the path's advance) is below `eps`, ... |
 | `converge`, `tol_rel`, `tol_len_rel` | bool, real, real | `true`, `1e-2`, `1e-2` | ... and, with `converge`, the step has settled: the multipliers change by at most `tol_rel` of the largest, the path has caught up and complementarity holds to `tol_len_rel delta` (`false`: the paper's inexact scheme). |
 | `max_outer`, `max_newton` | int | `300`, `30` | |
@@ -411,9 +411,10 @@ Probes, each with a `type` and an optional `name` that prefixes its columns:
 |---|---|---|
 | `control_point` | `at: [x, y, z]` (the nearest node), `rates` (default `true` in `dynamic`) | `ux, uy, uz`, and `vx..vz, ax..az` with rates |
 | `torque` | `constraint` (index into `constraints`, default 0) | `angle, released, torque` |
-| `contact` | | `reaction_x, reaction_y, reaction_z, touched` (with an obstacle) |
+| `contact` | | `reaction_x, reaction_y, reaction_z, touched` (with an obstacle); `al_outer, al_newton, al_pairs, ...` (`al_self`, see [contact](#contact)) |
+| `timing` | | `seconds`: the wall-clock time of the step's solve on rank 0 (from the last row to its solution, attempts and predictor included, its output not); 0 on the first row, step 0 or the first after a restart |
 | `prony` | | `<group>_gamma`, `<group>_H<k>`, `<group>_stored` (terms holding a tensor), `bytes_history, bytes_reference, bytes_frozen, bytes_previous` (persistent bytes over all ranks, `bytes_previous` the displacement the last step started from, held while a term relaxed completely in it; with a Prony material), `bytes_history_packed` (what the history's integer codes would take packed by frame of reference in blocks of 128 elements; host stores, else 0); `updates, updates_lost` when built with `SFEM_ENABLE_PRONY_DIAGNOSTICS` (history values `advance` meant to change, and those the storage format rounded away; cumulative, host only) |
-| `memory` | | `host_peak_rss, device_used_peak, device_used_now` (bytes over all ranks; the device's total minus free, at step ends), `device_pool_peak` (the stream-ordered pool's high-water mark: buffers an update holds only while it runs), and what the solve keeps between steps by category, `bytes_<category>` on the host and `bytes_<category>_device`: `mesh, geometry, graph, tangent_values, tangent_structure, tangent_work, step, contact, obstacle_grid, scheme, newton` (the Prony state is the `prony` probe's) |
+| `memory` | | `host_peak_rss, device_used_peak, device_used_now` (bytes over all ranks; the device's total minus free, at step ends), `device_pool_peak` (the stream-ordered pool's high-water mark: buffers an update holds only while it runs), and what the solve keeps between steps by category, `bytes_<category>` on the host and `bytes_<category>_device`: `mesh, geometry, graph, tangent_values, tangent_structure, tangent_work, step, contact, obstacle_grid, scheme, newton` (the Prony state is the `prony` probe's; with `contact.backend: al_self` its system, vectors, surface and pairs fill `tangent_*`, `geometry`, `step` and `contact`, without the CCD's and CHOLMOD's own allocations) |
 
 See [outputs](outputs.md) for the files.
 

@@ -1408,14 +1408,17 @@ namespace sfem {
                         // (buffers they share with the space are theirs), then the scheme's state,
                         // then the mesh, the graphs and the cached geometry.
                         probe = create_memory_probe(mesh->comm(), [this](MemoryLedger &ledger) {
+                            if (contact.account) contact.account(ledger);
                             if (newton) newton->account(ledger);
                             if (scheme) scheme->account(ledger);
                             f->account(ledger);
                         });
+                    } else if (type == "timing") {
+                        probe = create_timing_probe();
                     } else if (type == "contact" && contact.probe) {
                         probe = contact.probe();
                     } else {
-                        fprintf(stderr, "Playground: unknown probe \"%s\" (control_point, torque, prony, memory; contact with a contact backend)\n", type.c_str());
+                        fprintf(stderr, "Playground: unknown probe \"%s\" (control_point, torque, prony, memory, timing; contact with a contact backend)\n", type.c_str());
                         return SFEM_FAILURE;
                     }
                     history->add_probe(has(p, "name") ? create_named_probe(read_string(p, "name", ""), probe) : probe);
