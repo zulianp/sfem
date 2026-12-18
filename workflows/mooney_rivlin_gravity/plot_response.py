@@ -111,7 +111,7 @@ def main() -> int:
         axes = [ax_r]
         summary = f"final tip u_y = {response[-1, 1]:.6g}"
     else:
-        d = "xyz".index(case["obstacle"].get("direction", "z"))
+        d = "xyz".index(case["contact"]["obstacle"].get("direction", "z"))
         body_force = case["loads"]["body_force"]
         density = float(body_force["density"])
         gravity = float(np.linalg.norm(body_force["g"]))

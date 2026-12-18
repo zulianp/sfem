@@ -16,7 +16,7 @@ in the subtrees marked *passed through* below, which their own readers interpret
 - [initial_conditions](#initial_conditions)
 - [time](#time)
 - [dynamics](#dynamics)
-- [obstacle](#obstacle)
+- [contact](#contact)
 - [solver](#solver)
 - [output](#output)
 - [Profiles](#profiles)
@@ -218,51 +218,67 @@ Used when `regime: dynamic`.
 |---|---|---|---|
 | `scheme` | `newmark`, `bdf2`, `backward_euler` | `newmark` | |
 | `density` | real | `1` | |
-| `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with an obstacle. |
+| `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with contact. |
 | `beta`, `gamma` | real | `0.25`, `0.5` | Newmark parameters; `gamma >= 0.5` and `beta >= gamma / 2` are required. `beta = (gamma + 1/2)^2 / 4` damps high frequencies. |
 
-With an obstacle, Newmark becomes the contact-stabilised Newmark scheme.
+With an obstacle (`contact`), Newmark becomes the contact-stabilised Newmark scheme.
 
-## obstacle
+## contact
 
-A rigid obstacle the body must not penetrate. Needs a 3D mesh and an SFEM built with
-`SFEM_ENABLE_SRESAMPLE`. The body approaches along `-direction`.
+Contact, solved by one backend (`contact.backend`). Each backend checks what it supports and
+refuses the rest, naming the key; keys of another backend's block (`contact.<backend>`) are
+refused. The backends so far: a rigid obstacle the body must not penetrate, which needs a 3D mesh
+and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
+`contact.obstacle.direction`, from its positive side.
 
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `backend` | `node_sdf`, `ssmgc` | `node_sdf` | `node_sdf`: every contact node against the SDF's cubic B-spline, a projected-gradient QP (MPRGP) per Newton step. `ssmgc`: the shifted-penalty multigrid on a semi-structured mesh. |
 | `nodes` | `skin` or a sideset name | `skin` | The contact nodes. `node_sdf` with a sideset needs `mesh.packed: false` or `mesh.renumber: false`. |
-| `direction` | `x`, `y`, `z` | `z` | |
-| `sdf.file` | path | | An SDF grid folder (`meta.yaml` + samples), instead of `shape`. |
-| `shape.type` | `plane`, `slope`, `staircase`, `hemisphere` | `hemisphere` | An analytic obstacle, sampled to a grid. |
-| `shape.plane` | real | `0` | The plane's height, or the top of the hemisphere. |
-| `shape.slope`, `shape.slope_axis` | real, axis | `0.2`, the first tangential axis | `slope`. |
-| `shape.step_width`, `shape.step_drop` | real | `0.25`, `-0.05` | `staircase` (`step_drop < 0`). |
-| `shape.radius`, `shape.center` | real, `[x, y, z]` | a quarter of the footprint's smaller side; under the body | `hemisphere`. |
-| `shape.fillet` | real | the step depth (staircase), `radius / 2` (otherwise) | Rounds edges. |
-| `shape.grid_cells` | int | `128` | Grid resolution along the longest side (finer if the fillet needs it). |
-| `gap` | `nodal`, `dual_weighted` | `nodal` | `ssmgc`: the gap at each node, or weighted over its surface patch. |
-| `curvature` | bool | `true` (`node_sdf`); `true` with the nodal gap (`ssmgc`) | The obstacle's curvature in the Newton tangent. |
-| `gap_tol` | length | `1e-10` × extent (`node_sdf`), `1e-8` × extent (`ssmgc`) | Admitted penetration. |
-| `shift` | real | `0` | `node_sdf`: a clearance kept from the obstacle. |
-| `cutoff` | real | `10000` | `node_sdf`: no contact for a node farther than this. |
-| `release` | [profile](#profiles) | | `node_sdf`: a start inside the obstacle is let out of it as the profile goes from 0 to 1. |
-| `qp.max_it`, `qp.rtol` | int, real | `20000`, `1e-10` | `node_sdf`'s QP. |
+| `obstacle.direction` | `x`, `y`, `z` | `z` | |
+| `obstacle.sdf.file` | path | | An SDF grid folder (`meta.yaml` + samples), instead of `shape`. `node_sdf` also takes a list, `sdf: [{file: a}, {file: b}]`, their union. |
+| `obstacle.shape.type` | `plane`, `slope`, `staircase`, `hemisphere` | `hemisphere` | An analytic obstacle, sampled to a grid. |
+| `obstacle.shape.plane` | real | `0` | The plane's height, or the top of the hemisphere. |
+| `obstacle.shape.slope`, `obstacle.shape.slope_axis` | real, axis | `0.2`, the first tangential axis | `slope`. |
+| `obstacle.shape.step_width`, `obstacle.shape.step_drop` | real | `0.25`, `-0.05` | `staircase` (`step_drop < 0`). |
+| `obstacle.shape.radius`, `obstacle.shape.center` | real, `[x, y, z]` | a quarter of the footprint's smaller side; under the body | `hemisphere`. |
+| `obstacle.shape.fillet` | real | the step depth (staircase), `radius / 2` (otherwise) | Rounds edges. |
+| `obstacle.shape.grid_cells` | int | `128` | Grid resolution along the longest side (finer if the fillet needs it). |
+
+`contact.node_sdf`:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `curvature` | bool | `true` | The obstacle's curvature in the Newton tangent. |
+| `gap_tol` | length | `1e-10` × extent | Admitted penetration. |
+| `shift` | real | `0` | A clearance kept from the obstacle. |
+| `cutoff` | real | `10000` | No contact for a node farther than this. |
+| `release` | [profile](#profiles) | | A start inside the obstacle is let out of it as the profile goes from 0 to 1. |
+| `qp.max_it`, `qp.rtol` | int, real | `20000`, `1e-10` | The QP's limits. |
 | `qp.accept_capped` | bool | `false` | Accept a QP stopped by `max_it` as the step. |
 | `qp.capped_projects` | bool | `false` | With `solver.newton.tangent_projection: on_failure`: a QP that `max_it` stopped on the tangent itself counts as negative curvature, and Newton repeats the iteration on the projected tangent (MPRGP can stall on an indefinite tangent without meeting a direction of negative curvature). It comes before `accept_capped`, which then takes a capped QP on the projected tangent. The step that carries a prescribed boundary increment, which Newton takes whole, falls back as without it (curvature capped, diagonal shifted). Ignored, with a message, without `on_failure`. |
-| `ssmgc` | map | | Passed through to SSMGC (e.g. `penalty_param`, `coarse_op_type`, `nlsmooth_steps`), over the step's own settings. |
+
+`contact.ssmgc`:
+
+| Key | Type | Default | Meaning |
+|---|---|---|---|
+| `gap` | `nodal`, `dual_weighted` | `nodal` | The gap at each node, or weighted over its surface patch. |
+| `curvature` | bool | `true` with the nodal gap | The obstacle's curvature in the Newton tangent (nodal gap only). |
+| `gap_tol` | length | `1e-8` × extent | Admitted penetration. |
+| `solver` | map | | Passed through to SSMGC (e.g. `penalty_param`, `coarse_op_type`, `nlsmooth_steps`), over the step's own settings. |
 
 Where each backend applies:
 
 - `node_sdf`: every regime. In `dynamic`, with Newmark or BDF2.
 - `ssmgc`: `dynamic` with Newmark, one rank, `mesh.refine >= 2` with the `micro` basis, and a
-  linear material. `shift`, `cutoff` and `release` are not available.
+  linear material.
 
 ```yaml
-obstacle:
+contact:
   backend: node_sdf
-  direction: z
-  shape: {type: hemisphere, plane: 0, radius: 0.25}
+  obstacle:
+    direction: z
+    shape: {type: hemisphere, plane: 0, radius: 0.25}
 ```
 
 ## solver
@@ -274,7 +290,7 @@ obstacle:
 | `newton.divergence_factor` | `1e4` | |
 | `newton.merit` | `auto` | `auto`, `energy`, `residual`. |
 | `newton.fixed_iterations` | `false` | `true` accepts the state after `max_it` iterations. |
-| `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `obstacle.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and GeneratedMooneyRivlinProny; host or device. |
+| `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `contact.node_sdf.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and GeneratedMooneyRivlinProny; host or device. |
 | `newton.project_below_alpha` | `0` | With `tangent_projection: on_failure`: a step the line search shortened below this fraction (in [0, 1)) is not taken, and the iteration is repeated on the projected tangent, as for no decrease. On an indefinite tangent Newton's direction can stay a direction of descent only barely, and Newton then creeps on with tiny steps. The iteration's line reads `discarded, projected`. With `fixed_iterations` the short step of the last iteration is taken, no iteration being left to repeat it. `0`: off. Ignored, with a message, without `on_failure` and under `line_search.rule: damped`, whose step length does not measure the merit. Above the largest of `line_search.steps` it would discard every step, and is refused. |
 | `newton.verbose` | `true` | One line per Newton iteration. |
 | `newton.line_search.enabled` | on for nonlinear materials | |
@@ -388,7 +404,7 @@ any two runs differ in the last bits (threaded sums).
 
 ## Profiles
 
-Every `profile` (and `loads.profile`, `obstacle.release`) is a map with a **required** `type`:
+Every `profile` (and `loads.profile`, `contact.node_sdf.release`) is a map with a **required** `type`:
 
 | `type` | Keys (default) | Value at time t |
 |---|---|---|
@@ -405,7 +421,7 @@ Every `profile` (and `loads.profile`, `obstacle.release`) is a map with a **requ
 **Under MPI** (more than one rank):
 
 - `mesh.refine` and `mesh.promote_to_p2` are not available;
-- `obstacle.backend: ssmgc` is not available;
+- `contact.backend: ssmgc` is not available;
 - `output.path` needs `mesh.path`, because rank 0 gathers the fields onto the file's mesh;
 - `output.quantities` is not available;
 - `initial_conditions` need the mesh's node ids.

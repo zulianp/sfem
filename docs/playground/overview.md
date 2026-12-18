@@ -98,7 +98,7 @@ assembly, or a step that could not be solved.
 Every key is checked against the schema: a misspelt key is an error (`ElasticityCase: unknown
 key "<path>"`), not a default silently taken. A few subtrees belong to the component that reads
 them and are passed through unchecked: `material`, `loads.neumann`, `dirichlet_conditions`,
-every `profile`, `obstacle.release` and `obstacle.ssmgc`. Their readers mostly ignore keys they
+every `profile`, `contact.node_sdf.release` and `contact.ssmgc.solver`. Their readers mostly ignore keys they
 do not know, so check spellings there against the [case reference](case-reference.md).
 
 Values are checked when the simulation is built: a wrong value, a missing required key or a

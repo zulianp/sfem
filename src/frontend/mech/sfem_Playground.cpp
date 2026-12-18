@@ -26,17 +26,12 @@
 #endif
 #include "sfem_BDF2Scheme.hpp"
 #include "sfem_BackwardEulerScheme.hpp"
-#include "sfem_ContactStabilisedNewmarkScheme.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_HistoryDependent.hpp"
 #include "sfem_NewmarkScheme.hpp"
-#include "sfem_NodeObstacleContact.hpp"
-#include "sfem_ContactCommon.hpp"
-#include "sfem_ContactConditions.hpp"
 #include "sfem_Input.hpp"
-#include "sfem_SSMGCStep.hpp"
-#include "sfem_NodeObstacleStep.hpp"
-#include "sfem_ObstacleShape.hpp"
+#include "sfem_CaseRead.hpp"
+#include "sfem_PlaygroundContact.hpp"
 #include "sfem_MemoryLedger.hpp"
 #include "sfem_Observers.hpp"
 #include "sfem_RelaxationGroups.hpp"
@@ -53,47 +48,9 @@ namespace sfem {
     std::shared_ptr<Op> to_device(const std::shared_ptr<NeumannConditions> &nc);
 #endif
 
+    using namespace case_read;
+
     namespace {
-        std::string as_string(const ryml::ConstNodeRef &node) {
-            const auto v = node.val();
-            return std::string(v.str, v.len);
-        }
-
-        template <typename T>
-        T read(const ryml::ConstNodeRef &parent, const char *key, const T fallback) {
-            if (!parent.readable() || !parent.has_child(ryml::to_csubstr(key))) return fallback;
-            T value = fallback;
-            parent[ryml::to_csubstr(key)].load(&value);
-            return value;
-        }
-
-        std::string read_string(const ryml::ConstNodeRef &parent, const char *key, const std::string &fallback) {
-            if (!parent.readable() || !parent.has_child(ryml::to_csubstr(key))) return fallback;
-            return as_string(parent[ryml::to_csubstr(key)]);
-        }
-
-        template <typename T>
-        std::vector<T> read_list(const ryml::ConstNodeRef &parent, const char *key, const std::vector<T> &fallback) {
-            if (!parent.readable() || !parent.has_child(ryml::to_csubstr(key))) return fallback;
-            std::vector<T> values;
-            for (auto item : parent[ryml::to_csubstr(key)].children()) {
-                T v{};
-                item.load(&v);
-                values.push_back(v);
-            }
-            return values;
-        }
-
-        bool has(const ryml::ConstNodeRef &parent, const char *key) {
-            return parent.readable() && parent.has_child(ryml::to_csubstr(key));
-        }
-
-        /// The child, or an empty node that every reader here treats as absent. Indexing a
-        /// missing key and then indexing below it is undefined in ryml.
-        ryml::ConstNodeRef child(const ryml::ConstNodeRef &parent, const char *key) {
-            return has(parent, key) ? parent[ryml::to_csubstr(key)] : ryml::ConstNodeRef();
-        }
-
         /// The case's `log` block: `level` for every component, then each component's own
         /// (sfem_log.hpp): `log: {level: normal, solid: verbose, contact: debug}`.
         int read_log_levels(const ryml::ConstNodeRef &root) {
@@ -192,12 +149,6 @@ namespace sfem {
             return box;
         }
 
-        int axis_of(const std::string &name) {
-            if (name == "x" || name == "0") return 0;
-            if (name == "y" || name == "1") return 1;
-            if (name == "z" || name == "2") return 2;
-            return -1;
-        }
     }  // namespace
 
     namespace {
@@ -239,22 +190,13 @@ namespace sfem {
         std::shared_ptr<Rotation>                          torque_controlled;
         TorqueControlOptions                               torque_control;
         std::list<ryml::Tree>                              documents;
-        std::shared_ptr<NodeObstacleContact>               contact;
-        /// The obstacle of the ssmgc back-end, and its step (built with the scheme it serves).
-        std::shared_ptr<ContactConditions>                 ssmgc_contact;
-        std::shared_ptr<SSMGCStep>                         ssmgc_step;
-        /// Whichever back-end there is, as the contact-stabilised scheme reads it.
-        std::shared_ptr<ContactStabilisedNewmarkScheme::Contact> obstacle;
-        std::shared_ptr<smesh::Grid<geom_t>>               obstacle_sdf;
-        /// node_sdf: every grid of obstacle.sdf (a list is their union), obstacle_sdf the first.
-        std::vector<std::shared_ptr<smesh::Grid<geom_t>>>  obstacle_sdfs;
-        // The obstacle's grid whole, on one rank, for the output: a distributed run's ranks each
-        // hold a part of it.
-        std::function<std::shared_ptr<smesh::Grid<geom_t>>()> whole_obstacle_sdf;
+        /// contact: what its backend plugs in (sfem_PlaygroundContact.hpp).
+        bool                                               has_contact{false};
+        ContactSetup                                       contact;
+        bool                                               consistent_mass{false};
+        NewtonOptions                                      newton_options;
+        LinearSolverOptions                                linear;
         std::shared_ptr<NewmarkScheme>                     newmark;
-        real_t                                             extent{0};
-        /// obstacle.release: the penetration of the start is captured once it is set.
-        bool                                               release_from_start{false};
 
         int build_mesh(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config) {
             auto node = child(config.root(), "mesh");
@@ -863,196 +805,22 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        /// The rigid obstacle and the contact of the body's nodes with it.
-        int build_obstacle(const ElasticityCase &config, const std::string &regime) {
-            auto node = child(config.root(), "obstacle");
+        /// The contact (contact.backend), built on the regime's plain scheme and the solver's
+        /// options: its backend may wrap the scheme and gives Newton's step.
+        int build_contact(const ElasticityCase &config, const std::string &regime) {
+            auto node = child(config.root(), "contact");
             if (!node.readable()) return SFEM_SUCCESS;
-
-            const auto backend = read_string(node, "backend", "node_sdf");
-            if (backend != "node_sdf" && backend != "ssmgc") {
-                fprintf(stderr, "Playground: unknown obstacle backend \"%s\" (node_sdf, ssmgc)\n", backend.c_str());
-                return SFEM_FAILURE;
-            }
-            // Under inertia the obstacle takes Newmark, which it stabilises (ContactStabilisedNewmarkScheme),
-            // or, node_sdf, BDF2, whose velocity is the displacements' and carries no reaction; node_sdf
-            // also solves steady and quasi-static contact.
-            const auto scheme_type = read_string(child(config.root(), "dynamics"), "scheme", "newmark");
-            const bool dynamics_ok = scheme_type == "newmark" || (scheme_type == "bdf2" && backend == "node_sdf");
-            if (regime == "dynamic" ? !dynamics_ok : backend == "ssmgc") {
-                fprintf(stderr,
-                        "Playground: the obstacle needs regime dynamic with the newmark scheme (node_sdf also bdf2, "
-                        "steady or quasi_static)\n");
-                return SFEM_FAILURE;
-            }
-            if (backend == "ssmgc" && fs->mesh()->comm()->size() > 1) {
-                fprintf(stderr, "Playground: the ssmgc obstacle runs on one rank\n");
-                return SFEM_FAILURE;
-            }
-            if (backend == "ssmgc" && !fs->micro_elements()) {
-                fprintf(stderr, "Playground: the ssmgc obstacle needs a refined mesh (mesh.refine >= 2) with the micro basis\n");
-                return SFEM_FAILURE;
-            }
-
-            auto      m   = fs->mesh();
-            const int dir = axis_of(read_string(node, "direction", "z"));
-            if (dir < 0 || m->spatial_dimension() != 3) {
-                fprintf(stderr, "Playground: obstacle.direction must be x, y or z of a three-dimensional mesh\n");
-                return SFEM_FAILURE;
-            }
-
-            const Box bbox = bounding_box(m);
-            real_t    lo[3], hi[3];
+            BodyBox    box;
+            const Box  b = bounding_box(mesh);
             for (int d = 0; d < 3; ++d) {
-                lo[d]  = bbox.lo[d];
-                hi[d]  = bbox.hi[d];
-                extent = std::max(extent, hi[d] - lo[d]);
+                box.lo[d] = b.lo[d];
+                box.hi[d] = b.hi[d];
             }
-
-            if (has(node, "sdf")) {
-                // One grid, {file: ...}, or several, [{file: ...}, ...]: their union, each contact node
-                // against the nearest (UnionObstacle), e.g. a fine grid around small features and a
-                // coarse one around large ones. The output shows the first.
-                auto                     s = child(node, "sdf");
-                std::vector<std::string> files;
-                if (s.is_seq()) {
-                    for (auto item : s.children()) files.push_back(config.resolve(read_string(item, "file", "")));
-                } else {
-                    files.push_back(config.resolve(read_string(s, "file", "")));
-                }
-                if (files.size() > 1 && backend != "node_sdf") {
-                    fprintf(stderr, "Playground: several obstacle.sdf grids are node_sdf's\n");
-                    return SFEM_FAILURE;
-                }
-                for (const auto &file : files) {
-                    auto grid = smesh::Grid<geom_t>::create_from_file(m->comm(), file);
-                    if (!grid) return SFEM_FAILURE;
-                    obstacle_sdfs.push_back(grid);
-                }
-                const auto file    = files[0];
-                obstacle_sdf       = obstacle_sdfs[0];
-                whole_obstacle_sdf = [file]() { return smesh::Grid<geom_t>::create_from_file(Communicator::self(), file); };
-            } else {
-                auto          s = child(node, "shape");
-                ObstacleShape shape;
-                const auto    type = read_string(s, "type", "hemisphere");
-                if (type == "plane") {
-                    shape.type = ObstacleShape::Type::PLANE;
-                } else if (type == "slope") {
-                    shape.type = ObstacleShape::Type::SLOPE;
-                } else if (type == "staircase") {
-                    shape.type = ObstacleShape::Type::STAIRCASE;
-                } else if (type == "hemisphere") {
-                    shape.type = ObstacleShape::Type::HEMISPHERE;
-                } else {
-                    fprintf(stderr, "Playground: unknown obstacle shape \"%s\" (plane, slope, staircase, hemisphere)\n", type.c_str());
-                    return SFEM_FAILURE;
-                }
-                shape.dir        = dir;
-                shape.plane      = read<real_t>(s, "plane", shape.plane);
-                shape.slope      = read<real_t>(s, "slope", shape.slope);
-                shape.slope_axis = has(s, "slope_axis") ? axis_of(read_string(s, "slope_axis", "")) : -1;
-                shape.step_width = read<real_t>(s, "step_width", shape.step_width);
-                shape.step_drop  = read<real_t>(s, "step_drop", shape.step_drop);
-                shape.radius     = read<real_t>(s, "radius", shape.radius);
-                shape.fillet     = read<real_t>(s, "fillet", shape.fillet);
-                shape.grid_cells = read<int>(s, "grid_cells", shape.grid_cells);
-                if (has(s, "center")) {
-                    auto center = read_list<real_t>(s, "center", {});
-                    if (center.size() != 3) {
-                        fprintf(stderr, "Playground: obstacle.shape.center needs three coordinates\n");
-                        return SFEM_FAILURE;
-                    }
-                    shape.has_center = true;
-                    std::copy(center.begin(), center.end(), shape.center);
-                }
-                obstacle_sdf       = create_obstacle_sdf(m->comm(), shape, lo, hi);
-                whole_obstacle_sdf = [shape, lo, hi]() { return create_obstacle_sdf(Communicator::self(), shape, lo, hi); };
-            }
-            if (!obstacle_sdf) return SFEM_FAILURE;
-            if (obstacle_sdfs.empty()) obstacle_sdfs.push_back(obstacle_sdf);
-
-            // Every node of the body's surface by default: a free body can touch with any face.
-            const auto which = read_string(node, "nodes", "skin");
-            if (backend == "ssmgc" && (has(node, "shift") || has(node, "cutoff") || has(node, "release"))) {
-                fprintf(stderr, "Playground: obstacle.shift, cutoff and release are node_sdf's\n");
-                return SFEM_FAILURE;
-            }
-            if (backend == "ssmgc") {
-                // SSMGC restricts the contact surface level by level: it takes sidesets.
-                auto sidesets = which == "skin" ? smesh::skin_sidesets(m) : lookup.find(which);
-                if (sidesets.empty()) {
-                    fprintf(stderr, "Playground: obstacle.nodes is skin or a named sideset\n");
-                    return SFEM_FAILURE;
-                }
-                ssmgc_contact = ContactConditions::create(fs, obstacle_sdf, sidesets, es);
-                if (!ssmgc_contact) return SFEM_FAILURE;
-                // Over every rank, as node_sdf's below.
-                const ptrdiff_t n_ssmgc = m->comm()->size() > 1 ? m->comm()->sum(ssmgc_contact->n_constrained_dofs())
-                                                                : ssmgc_contact->n_constrained_dofs();
-                if (n_ssmgc == 0) {
-                    if (m->comm()->rank() == 0) fprintf(stderr, "Playground: the obstacle has no contact nodes\n");
-                    return SFEM_FAILURE;
-                }
-                const auto gap = read_string(node, "gap", "nodal");
-                if (gap != "nodal" && gap != "dual_weighted") {
-                    fprintf(stderr, "Playground: unknown obstacle.gap \"%s\" (nodal, dual_weighted)\n", gap.c_str());
-                    return SFEM_FAILURE;
-                }
-                ssmgc_contact->set_gap(gap == "nodal" ? ContactConditions::Gap::NODAL : ContactConditions::Gap::DUAL_WEIGHTED);
-                if (log_enabled(LOG_SETUP, LOG_NORMAL)) {
-                    log_printf(LOG_SETUP, LOG_NORMAL, LOG_SUMMARY, "Contact: %td nodes (ssmgc)", ssmgc_contact->n_constrained_dofs());
-                }
-                return SFEM_SUCCESS;
-            }
-
-            SharedBuffer<idx_t> nodes;
-            if (which == "skin") {
-                nodes = smesh::create_nodeset_from_sidesets(m, smesh::skin_sidesets(m));
-            } else {
-                auto sidesets = lookup.find(which);
-                if (sidesets.empty() || (packed && renumber)) {
-                    fprintf(stderr, "Playground: obstacle.nodes is skin or a named sideset of an unpacked or unrenumbered mesh\n");
-                    return SFEM_FAILURE;
-                }
-                nodes = smesh::create_nodeset_from_sidesets(m, sidesets);
-            }
-            if (m->comm()->size() > 1) {
-                // Each node by the rank that owns it: the others' copies are not constrained twice.
-                const ptrdiff_t owned_nodes = fs->n_dofs_owned() / fs->block_size();
-                std::vector<idx_t> owned;
-                for (ptrdiff_t i = 0; i < (ptrdiff_t)nodes->size(); ++i) {
-                    if (nodes->data()[i] < owned_nodes) owned.push_back(nodes->data()[i]);
-                }
-                nodes = create_host_buffer<idx_t>(owned.size());
-                std::copy(owned.begin(), owned.end(), nodes->data());
-            }
-            contact  = std::make_shared<NodeObstacleContact>(
-                    obstacle_sdfs, m->comm(), nodes, m->points(), fs->n_dofs(), fs->n_dofs_owned(), dir, es);
-            obstacle = contact;
-            // Over every rank: a rank may own none of the surface's nodes (many ranks, a thin body),
-            // and returning on that rank alone leaves the others waiting in the solve's collectives.
-            const ptrdiff_t n_contact = m->comm()->size() > 1 ? m->comm()->sum(contact->size()) : contact->size();
-            if (n_contact == 0) {
-                if (m->comm()->rank() == 0) fprintf(stderr, "Playground: the obstacle has no contact nodes\n");
-                return SFEM_FAILURE;
-            }
-            contact->set_shift(read<real_t>(node, "shift", 0));
-            contact->set_cutoff(read<real_t>(node, "cutoff", real_t(obstacle_unreachable)));
-            if (has(node, "release")) {
-                // A start inside the obstacle, let out of it as the profile goes from 0 to 1.
-                LoadProfile release;
-                if (LoadProfile::from_yaml(node["release"], release, config.base_dir()) != SFEM_SUCCESS) return SFEM_FAILURE;
-                release_from_start = true;
-                auto c             = contact;
-                c->set_release(release.value(0));
-                time_dependent.push_back([c, release](const real_t t) {
-                    c->set_release(release.value(t));
-                    return SFEM_SUCCESS;
-                });
-            }
-            if (m->comm()->rank() == 0 && log_enabled(LOG_SETUP, LOG_NORMAL)) {
-                log_printf(LOG_SETUP, LOG_NORMAL, LOG_SUMMARY, "Contact: %td nodes", n_contact);
-            }
+            ContactBuild build{config, node, regime, f, es, lookup, packed && renumber, scheme, consistent_mass, box, newton_options, linear};
+            if (sfem::build_contact(build, &contact) != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (contact.scheme) scheme = contact.scheme;
+            for (auto &set : contact.time_dependent) time_dependent.push_back(set);
+            has_contact = true;
             return SFEM_SUCCESS;
         }
 
@@ -1073,10 +841,10 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
             const bool consistent = mass == "consistent";
-            // Backward Euler carries no inertia; the obstacle's step and its reaction are built on
-            // the lumped mass.
-            if (consistent && (type == "backward_euler" || contact || ssmgc_contact)) {
-                fprintf(stderr, "Playground: the consistent mass needs Newmark or BDF2 and no obstacle\n");
+            consistent_mass       = consistent;
+            // Backward Euler carries no inertia (a contact backend refuses the consistent mass).
+            if (consistent && type == "backward_euler") {
+                fprintf(stderr, "Playground: the consistent mass needs Newmark or BDF2\n");
                 return SFEM_FAILURE;
             }
 
@@ -1102,13 +870,6 @@ namespace sfem {
                 if (newmark->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
                 scheme        = newmark;
                 this->newmark = newmark;
-                // Plain Newmark carries the obstacle's reaction into the next predictor and chatters.
-                if (ssmgc_contact) {
-                    ssmgc_step = SSMGCStep::create(f, ssmgc_contact, newmark, SSMGCStepOptions{});
-                    if (!ssmgc_step) return SFEM_FAILURE;
-                    obstacle = ssmgc_step->contact();
-                }
-                if (obstacle) scheme = std::make_shared<ContactStabilisedNewmarkScheme>(newmark, obstacle);
             } else if (type == "bdf2") {
                 auto bdf2 = std::make_shared<BDF2Scheme>(fs, es);
                 bdf2->set_density(density);
@@ -1123,7 +884,12 @@ namespace sfem {
                 fprintf(stderr, "Playground: unknown scheme \"%s\" (newmark, bdf2, backward_euler)\n", type.c_str());
                 return SFEM_FAILURE;
             }
+            return SFEM_SUCCESS;
+        }
 
+        /// The material steps with the scheme, the contact's if it wraps the regime's.
+        int attach_scheme() {
+            if (!scheme) return SFEM_SUCCESS;
             auto steppable = std::dynamic_pointer_cast<TimeSteppable>(material);
             if (!steppable) {
                 fprintf(stderr, "Playground: material %s cannot hold a time scheme\n", material->name());
@@ -1133,12 +899,12 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        int build_solver(const ElasticityCase &config) {
+        /// solver: Newton's and the linear solver's options, which the contact's step also takes.
+        int read_solver_options(const ElasticityCase &config) {
             auto solver = child(config.root(), "solver");
             auto nn     = child(solver, "newton");
             auto ln     = child(solver, "linear");
 
-            NewtonOptions newton_options;
             newton_options.max_it            = read<int>(nn, "max_it", newton_options.max_it);
             newton_options.fixed_iterations  = read<bool>(nn, "fixed_iterations", newton_options.fixed_iterations);
             newton_options.atol              = read<real_t>(nn, "atol", newton_options.atol);
@@ -1224,7 +990,6 @@ namespace sfem {
                 }
             }
 
-            LinearSolverOptions linear;
             linear.type           = read_string(ln, "type", linear.type);
             linear.format         = read_string(ln, "format", linear.format);
             linear.preconditioner = read_string(ln, "preconditioner", linear.preconditioner);
@@ -1251,82 +1016,11 @@ namespace sfem {
             // accurate.
             linear.rtol = read<real_t>(ln, "rtol", f->is_linear() ? newton_options.rtol : linear.rtol);
 
-            std::shared_ptr<LinearizedStep> step;
-            if (contact) {
-                NodeObstacleStepOptions obstacle;
-                obstacle.atol = newton_options.atol;
-                obstacle.rtol = newton_options.rtol;
-                // Contact is resolved to this fraction of the mesh's size, or to obstacle.gap_tol (a
-                // length).
-                obstacle.gap_tol   = read<real_t>(child(config.root(), "obstacle"), "gap_tol", real_t(1e-10) * extent);
-                auto qp            = child(child(config.root(), "obstacle"), "qp");
-                obstacle.qp_max_it = read<int>(qp, "max_it", obstacle.qp_max_it);
-                obstacle.qp_rtol   = read<real_t>(qp, "rtol", obstacle.qp_rtol);
-                obstacle.qp_accept_capped = read<bool>(qp, "accept_capped", obstacle.qp_accept_capped);
-                obstacle.qp_capped_projects = read<bool>(qp, "capped_projects", obstacle.qp_capped_projects);
-                if (obstacle.qp_capped_projects && newton_options.tangent_projection != TangentProjection::ON_FAILURE &&
-                    mesh->comm()->rank() == 0 && log_enabled(LOG_SETUP, LOG_NORMAL)) {
-                    log_printf(LOG_SETUP,
-                               LOG_NORMAL,
-                               LOG_SUMMARY,
-                               "Playground: obstacle.qp.capped_projects is ignored without solver.newton.tangent_projection: on_failure");
-                }
-                obstacle.curvature = read<bool>(child(config.root(), "obstacle"), "curvature", obstacle.curvature);
-                // The step's tangent, in the format an unconstrained step's would take.
-                obstacle.tangent.format        = linear.format;
-                obstacle.tangent.inexact       = linear.inexact;
-                obstacle.tangent.sell_encoding = linear.sell_encoding;
-                obstacle.tangent.sell_inertia  = linear.sell_inertia;
-                obstacle.tangent.storage_bytes = linear.storage_bytes;
-                step               = NodeObstacleStep::create(f, contact, scheme, obstacle);
-            } else if (ssmgc_step) {
-                SSMGCStepOptions options;
-                options.atol    = newton_options.atol;
-                options.rtol    = newton_options.rtol;
-                // A shifted-penalty solve meets the bound to its penalty's accuracy, not exactly as
-                // node_sdf's QP does.
-                options.gap_tol = read<real_t>(child(config.root(), "obstacle"), "gap_tol", real_t(1e-8) * extent);
-                // The curvature term is the nodal gap's.
-                const auto obstacle_node = child(config.root(), "obstacle");
-                const bool nodal         = ssmgc_contact->gap() == ContactConditions::Gap::NODAL;
-                options.curvature        = read<bool>(obstacle_node, "curvature", nodal);
-                if (options.curvature && !nodal) {
-                    fprintf(stderr, "Playground: obstacle.curvature needs obstacle.gap nodal\n");
-                    return SFEM_FAILURE;
-                }
-                // SSMGC's own keys, handed over as it reads them. Full precision unless the case asks
-                // for mixed: SSMGC's own default is mixed, whose single-precision smoothers leave a
-                // penetration above the step's tolerance.
-                // SSMGC solves the step's linearisation to the step's tolerances, so a linear step
-                // takes one Newton iteration: its atol bounds the penetration (norm_pen, which
-                // bounds the largest penetration only to a factor: a tenth of the step's), its rtol
-                // the residual against one at least the Newton residual (the Newton rtol). The
-                // contact drop needs up to 104 iterations to meet them, past SSMGC's 100.
-                char tolerances[128];
-                snprintf(tolerances,
-                         sizeof(tolerances),
-                         "atol: %.17g\nrtol: %.17g\nmax_it: 300\n",
-                         (double)(options.gap_tol / 10),
-                         (double)newton_options.rtol);
-                // Newton re-linearises the obstacle at every iteration (SSMGCStep::solve updates it at
-                // the iterate), so SSMGC solves that linearisation and does not re-sample the obstacle
-                // between its own iterations: its convergence test would judge a linearisation it has
-                // since moved away from.
-                std::string text = std::string("enable_mixed_precision: false\nenable_nl_obstacle: 0\n") + tolerances;
-                auto        keys = child(child(config.root(), "obstacle"), "ssmgc");
-                if (keys.readable() && keys.is_map()) {
-                    for (auto k : keys.children()) {
-                        text += std::string(k.key().str, k.key().len) + ": " + std::string(k.val().str, k.val().len) + "\n";
-                    }
-                }
-                auto input = std::make_shared<YAMLNoIndent>();
-                if (input->parse(text) != SFEM_SUCCESS) return SFEM_FAILURE;
-                options.input = input;
-                ssmgc_step->set_options(options);
-                step = ssmgc_step;
-            } else {
-                step = UnconstrainedStep::create(f, es, linear);
-            }
+            return SFEM_SUCCESS;
+        }
+
+        int build_solver() {
+            std::shared_ptr<LinearizedStep> step = has_contact ? contact.step : UnconstrainedStep::create(f, es, linear);
             if (!step) return SFEM_FAILURE;
             if (newton_options.tangent_projection != TangentProjection::NONE && !step->tangent_projection_supported()) {
                 fprintf(stderr,
@@ -1337,6 +1031,10 @@ namespace sfem {
             }
             newton = std::make_shared<NewtonSolver>(f, step, newton_options);
             nonlinear = newton;
+            if (contact.solver) {
+                fprintf(stderr, "Playground: a contact backend's own nonlinear solver is not supported yet\n");
+                return SFEM_FAILURE;
+            }
             if (torque_controlled) {
                 nonlinear = std::make_shared<TorqueControl>(f, newton, torque_controlled, material, torque_control);
             }
@@ -1376,10 +1074,6 @@ namespace sfem {
 
         int build_stepper(const ElasticityCase &config, const std::string &regime) {
             auto           time = child(config.root(), "time");
-            // The obstacle's force per unit of its reaction: in a Newmark step 2 beta of it, the force
-            // on a body at rest on the obstacle (ContactStabilisedNewmarkScheme), half for the
-            // trapezoidal rule; in a BDF2 or a static step the reaction.
-            const real_t   contact_force_scale = regime == "dynamic" && newmark ? 2 * newmark->weight("beta") : real_t(1);
             StepperOptions options;
             if (regime == "steady") {
                 options.dt    = 1;
@@ -1508,48 +1202,23 @@ namespace sfem {
                             blas->zeros(n, out);
                             return op->gradient(record.x, out);
                         });
-                    } else if ((name == "gap" || name == "contact_force") && obstacle) {
-                        auto c    = obstacle;
-                        auto blas = sfem::blas<real_t>(es);
-                        auto n    = fs->n_dofs();
-                        if (name == "gap" && ssmgc_step) {
-                            fields->add_field(name, [s = ssmgc_step](const StepRecord &record, real_t *const out) {
-                                return s->gap_field(record.x, out);
-                            });
-                        } else if (name == "gap") {
-                            fields->add_field(name, [c = contact](const StepRecord &record, real_t *const out) {
-                                c->update(record.x);
-                                c->gap_field(out);
-                                return SFEM_SUCCESS;
-                            });
-                        } else {
-                            fields->add_field(name, [c, blas, n, s = contact_force_scale](const StepRecord &record, real_t *const out) {
-                                blas->zeros(n, out);
-                                if (record.step == 0) return SFEM_SUCCESS;
-                                c->reaction(out);
-                                blas->scal(n, s, out);
-                                return SFEM_SUCCESS;
-                            });
-                        }
+                    } else if (auto it = std::find_if(contact.fields.begin(),
+                                                      contact.fields.end(),
+                                                      [&name](const auto &field) { return field.first == name; });
+                               it != contact.fields.end()) {
+                        fields->add_field(name, it->second);
                     } else {
                         fprintf(stderr,
                                 "Playground: unknown output field \"%s\" (disp, always written; velocity, acceleration in a dynamic "
-                                "regime; material_reaction; gap, contact_force with an obstacle)\n",
+                                "regime; material_reaction; gap, contact_force with a contact backend)\n",
                                 name.c_str());
                         return SFEM_FAILURE;
                     }
                 }
                 stepper->add_observer(fields);
-                // The obstacle's grid: contour sdf/sdf.xdmf at 0. Rank 0 alone writes it, so a failure
-                // there is reported, not returned.
-                if (obstacle_sdf && mesh->comm()->rank() == 0) {
-                    auto            whole = mesh->comm()->size() > 1 ? whole_obstacle_sdf() : obstacle_sdf;
-                    std::error_code ec;
-                    std::filesystem::create_directories((path / "sdf").to_string(), ec);
-                    if (!whole || ec || whole->to_file(path / "sdf") != SMESH_SUCCESS) {
-                        fprintf(stderr, "Playground: unable to write the obstacle's grid to %s\n", (path / "sdf").c_str());
-                    }
-                }
+                // The obstacle: contour sdf/sdf.xdmf at 0. Rank 0 alone writes it, so a failure there
+                // is reported, not returned.
+                if (contact.write_geometry) contact.write_geometry(path);
 
                 if (read<bool>(output, "quantities", false) && mesh->comm()->size() > 1) {
                     fprintf(stderr, "Playground: output.quantities is written on one rank\n");
@@ -1611,18 +1280,10 @@ namespace sfem {
                             if (scheme) scheme->account(ledger);
                             f->account(ledger);
                         });
-                    } else if (type == "contact" && obstacle) {
-                        std::function<real_t()> min_gap = [c = contact] { return c->min_gap(); };
-                        if (ssmgc_step) min_gap = [s = ssmgc_step] { return s->min_gap(); };
-                        probe = create_contact_probe([c = obstacle](real_t *const out) { c->reaction(out); },
-                                                     min_gap,
-                                                     fs->n_dofs(),
-                                                     es,
-                                                     real_t(1e-6) * extent,
-                                                     contact_force_scale,
-                                                     mesh->comm());
+                    } else if (type == "contact" && contact.probe) {
+                        probe = contact.probe();
                     } else {
-                        fprintf(stderr, "Playground: unknown probe \"%s\" (control_point, torque, prony, memory; contact with an obstacle)\n", type.c_str());
+                        fprintf(stderr, "Playground: unknown probe \"%s\" (control_point, torque, prony, memory; contact with a contact backend)\n", type.c_str());
                         return SFEM_FAILURE;
                     }
                     history->add_probe(has(p, "name") ? create_named_probe(read_string(p, "name", ""), probe) : probe);
@@ -1699,9 +1360,11 @@ namespace sfem {
         if (impl.build_function(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_constraints(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_fields(config) != SFEM_SUCCESS) return nullptr;
-        if (impl.build_obstacle(config, regime) != SFEM_SUCCESS) return nullptr;
         if (impl.build_scheme(config, regime) != SFEM_SUCCESS) return nullptr;
-        if (impl.build_solver(config) != SFEM_SUCCESS) return nullptr;
+        if (impl.read_solver_options(config) != SFEM_SUCCESS) return nullptr;
+        if (impl.build_contact(config, regime) != SFEM_SUCCESS) return nullptr;
+        if (impl.attach_scheme() != SFEM_SUCCESS) return nullptr;
+        if (impl.build_solver() != SFEM_SUCCESS) return nullptr;
         if (impl.build_stepper(config, regime) != SFEM_SUCCESS) return nullptr;
 
         impl.x = create_buffer<real_t>(impl.fs->n_dofs(), impl.es);
@@ -1714,8 +1377,9 @@ namespace sfem {
             impl.restart.reset();
             impl.restarted = true;
         }
-        // A restart has the penetration still to release in its checkpoint (NodeObstacleStep).
-        if (impl.release_from_start && !impl.restarted) impl.contact->capture_penetration(impl.x->data());
+        // The contact's start (node_sdf: the penetration to release), not on a restart: the
+        // checkpoint carries it (NodeObstacleStep).
+        if (impl.contact.start && !impl.restarted && impl.contact.start(impl.x->data()) != SFEM_SUCCESS) return nullptr;
         // The problem size, whatever the Newton verbosity: a timing is read against it. Over the
         // ranks, the owned elements and dofs.
         ptrdiff_t n_elements = impl.mesh->n_elements(), n_dofs = impl.fs->n_dofs();
