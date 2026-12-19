@@ -39,6 +39,7 @@
 #include "sfem_API.hpp"
 #include "sfem_BDF2Scheme.hpp"
 
+#include "smesh_env.hpp"
 #include "smesh_glob.hpp"
 #include "smesh_path.hpp"
 
@@ -122,88 +123,27 @@ int main(int argc, char* argv[]) {
     const real_t t_out       = argc > 3 ? atof(argv[3]) : 3;
     const bool   restart     = argc > 4 && atoi(argv[4]) == 1;
 
-    real_t AL_E = 1e5;
-    SFEM_READ_ENV(AL_E, atof);
-    real_t AL_NU = 0.3;
-    SFEM_READ_ENV(AL_NU, atof);
-    real_t AL_RHO = 20;
-    SFEM_READ_ENV(AL_RHO, atof);
-    real_t AL_ETA = 1;
-    SFEM_READ_ENV(AL_ETA, atof);
-    real_t AL_OMEGA = M_PI / 3;
-    SFEM_READ_ENV(AL_OMEGA, atof);
-    real_t AL_L = 1;
-    SFEM_READ_ENV(AL_L, atof);
-    real_t AL_TAU = 0.01;
-    SFEM_READ_ENV(AL_TAU, atof);
-    real_t AL_DT = 1.0 / 60;
-    SFEM_READ_ENV(AL_DT, atof);
-    real_t AL_DELTA = 2e-3;
-    SFEM_READ_ENV(AL_DELTA, atof);
-    real_t AL_MU = 0;
-    SFEM_READ_ENV(AL_MU, atof);
-    real_t AL_FRAME_DT = 1.0 / 30;
-    SFEM_READ_ENV(AL_FRAME_DT, atof);
-    int AL_VERBOSE = 0;
-    SFEM_READ_ENV(AL_VERBOSE, atoi);
-    int AL_ANDERSON = 0;
-    SFEM_READ_ENV(AL_ANDERSON, atoi);
-    int AL_MU_STALL = 5;
-    SFEM_READ_ENV(AL_MU_STALL, atoi);
-    real_t AL_MU_STALL_FACTOR = 2;
-    SFEM_READ_ENV(AL_MU_STALL_FACTOR, atof);
-    real_t AL_PAIR_GROWTH = 0;
-    SFEM_READ_ENV(AL_PAIR_GROWTH, atof);
-    real_t AL_MU_STALL_MAX = 1024;
-    SFEM_READ_ENV(AL_MU_STALL_MAX, atof);
-    real_t AL_MU_BALANCE = 0;
-    SFEM_READ_ENV(AL_MU_BALANCE, atof);
-    real_t AL_MU_BALANCE_MIN = 0.0625;
-    SFEM_READ_ENV(AL_MU_BALANCE_MIN, atof);
-    real_t AL_TRUST = 0;
-    SFEM_READ_ENV(AL_TRUST, atof);
-    int AL_PCG = -1;
-    SFEM_READ_ENV(AL_PCG, atoi);
-    long AL_PCG_MIN_DOFS = 10000;
-    SFEM_READ_ENV(AL_PCG_MIN_DOFS, atol);
-    real_t AL_PCG_RTOL = 1e-6;
-    SFEM_READ_ENV(AL_PCG_RTOL, atof);
-    real_t AL_PCG_ATOL = 1e-10;
-    SFEM_READ_ENV(AL_PCG_ATOL, atof);
-    int AL_PCG_BSR = 1;
-    SFEM_READ_ENV(AL_PCG_BSR, atoi);
-    int AL_PCG_F32 = 0;
-    SFEM_READ_ENV(AL_PCG_F32, atoi);
-    int AL_PCG_QBSR = 0;
-    SFEM_READ_ENV(AL_PCG_QBSR, atoi);
-    int AL_PCG_FUSED = 0;
-    SFEM_READ_ENV(AL_PCG_FUSED, atoi);
-    int AL_PCG_MAX_IT = 1000;
-    SFEM_READ_ENV(AL_PCG_MAX_IT, atoi);
-    int AL_TRUST_ADAPTIVE = 1;
-    SFEM_READ_ENV(AL_TRUST_ADAPTIVE, atoi);
-    int AL_ALL_PAIRS = 0;
-    SFEM_READ_ENV(AL_ALL_PAIRS, atoi);
-    real_t AL_LOOKAHEAD = 1;
-    SFEM_READ_ENV(AL_LOOKAHEAD, atof);
-    int AL_MAX_STEPS = 0;
-    SFEM_READ_ENV(AL_MAX_STEPS, atoi);
-    double AL_MAX_WALL = 0;
-    SFEM_READ_ENV(AL_MAX_WALL, atof);
-    int AL_ENERGY = 0;
-    SFEM_READ_ENV(AL_ENERGY, atoi);
-    const char* AL_SCHEME = "be";
-    SFEM_READ_ENV(AL_SCHEME, );
-    int AL_EXACT_FIRST = 1;
-    SFEM_READ_ENV(AL_EXACT_FIRST, atoi);
-    real_t AL_TOL = 1e-6 * AL_E * AL_TAU * AL_L;
-    SFEM_READ_ENV(AL_TOL, atof);
-    int AL_MAX_HALVINGS = 4;
-    SFEM_READ_ENV(AL_MAX_HALVINGS, atoi);
-    int AL_GROW = 8;
-    SFEM_READ_ENV(AL_GROW, atoi);
-    int AL_LEVEL = 0;
-    SFEM_READ_ENV(AL_LEVEL, atoi);
+    const real_t      AL_E            = smesh::Env::read<real_t>("AL_E", 1e5);
+    const real_t      AL_NU           = smesh::Env::read<real_t>("AL_NU", 0.3);
+    const real_t      AL_RHO          = smesh::Env::read<real_t>("AL_RHO", 20);
+    const real_t      AL_ETA          = smesh::Env::read<real_t>("AL_ETA", 1);
+    const real_t      AL_OMEGA        = smesh::Env::read<real_t>("AL_OMEGA", M_PI / 3);
+    const real_t      AL_L            = smesh::Env::read<real_t>("AL_L", 1);
+    const real_t      AL_TAU          = smesh::Env::read<real_t>("AL_TAU", 0.01);
+    const real_t      AL_DT           = smesh::Env::read<real_t>("AL_DT", 1.0 / 60);
+    const real_t      AL_FRAME_DT     = smesh::Env::read<real_t>("AL_FRAME_DT", 1.0 / 30);
+    const int         AL_MAX_STEPS    = smesh::Env::read("AL_MAX_STEPS", 0);
+    const double      AL_MAX_WALL     = smesh::Env::read("AL_MAX_WALL", 0.0);
+    const std::string AL_SCHEME       = smesh::Env::read_string("AL_SCHEME", "be");
+    const int         AL_MAX_HALVINGS = smesh::Env::read("AL_MAX_HALVINGS", 4);
+    const int         AL_GROW         = smesh::Env::read("AL_GROW", 8);
+    const int         AL_LEVEL        = smesh::Env::read("AL_LEVEL", 0);
+
+    sfem::ALSelfContactParameters defaults;
+    defaults.delta    = 2e-3;
+    defaults.friction = 0;
+    defaults.tol      = 1e-6 * AL_E * AL_TAU * AL_L;
+    const auto params = sfem::ALSelfContactParameters::create_from_env(defaults);
 
     // -------------------------------
     // Body and solver
@@ -220,41 +160,13 @@ int main(int argc, char* argv[]) {
     // eta_b = 5/3 eta: as proto9.twist (bulk viscosity eta + 2/3 eta)
     auto body = sfem::ALBody::create(mesh, AL_E, AL_NU, AL_ETA, AL_ETA * 5 / 3, AL_RHO, 0);
 
-    sfem::ALSelfContactParameters params;
-    params.delta          = AL_DELTA;
-    params.friction       = AL_MU;
-    params.exact_first    = AL_EXACT_FIRST != 0;
-    params.verbose        = AL_VERBOSE;
-    params.anderson       = AL_ANDERSON;
-    params.mu_stall       = AL_MU_STALL;
-    params.mu_stall_max   = AL_MU_STALL_MAX;
-    params.mu_stall_factor = AL_MU_STALL_FACTOR;
-    params.pair_growth    = AL_PAIR_GROWTH;
-    params.mu_balance     = AL_MU_BALANCE;
-    params.mu_balance_min = AL_MU_BALANCE_MIN;
-    params.trust_radius   = AL_TRUST;
-    params.linear_solver  = AL_PCG;
-    params.pcg_min_dofs   = AL_PCG_MIN_DOFS;
-    params.linear_rtol    = AL_PCG_RTOL;
-    params.linear_atol    = AL_PCG_ATOL;
-    params.linear_bsr     = AL_PCG_BSR;
-    params.linear_f32     = AL_PCG_F32;
-    params.linear_qbsr    = AL_PCG_QBSR;
-    params.linear_fused   = AL_PCG_FUSED;
-    params.linear_max_it  = AL_PCG_MAX_IT;
-    params.trust_adaptive = AL_TRUST_ADAPTIVE != 0;
-    params.pair_selection = AL_ALL_PAIRS;
-    params.ccd_lookahead  = AL_LOOKAHEAD;
-    params.tol            = AL_TOL;
-    params.energy_diagnostics = AL_ENERGY != 0;
-
     auto solver = sfem::ALSelfContact::create(body, fixed, params);
 
     // Time scheme: BDF2Scheme of order 1 (backward Euler on the second-order system) or 2, at rest in the
     // reference configuration (a restart replaces the state)
     {
-        const bool bdf2 = !strcmp(AL_SCHEME, "bdf2");
-        if (!bdf2 && strcmp(AL_SCHEME, "be")) SFEM_ERROR("al_twist: AL_SCHEME=%s is not be or bdf2\n", AL_SCHEME);
+        const bool bdf2 = AL_SCHEME == "bdf2";
+        if (!bdf2 && AL_SCHEME != "be") SFEM_ERROR("al_twist: AL_SCHEME=%s is not be or bdf2\n", AL_SCHEME.c_str());
         auto scheme = std::make_shared<sfem::BDF2Scheme>(sfem::FunctionSpace::create(mesh, 3));
         scheme->set_max_order(bdf2 ? 2 : 1);
         scheme->initialize();
@@ -424,11 +336,11 @@ int main(int argc, char* argv[]) {
            (long)body->n_elements(),
            (long)solver->surface()->n_elements(),
            solver->median_edge_length(),
-           AL_DELTA,
+           params.delta,
            t_out,
            angle(t_out),
            solver->gradient_tolerance(),
-           solver->linear_solver() != 1 ? "CHOLMOD" : !AL_PCG_BSR ? "PCG (CRS)" : AL_PCG_QBSR == 16 ? "PCG (quantized BSR, f16)" : AL_PCG_QBSR == 8 ? "PCG (quantized BSR, i8)" : AL_PCG_QBSR == 32 ? "PCG (quantized BSR, f32)" : AL_PCG_F32 ? "PCG (BSR, f32 values)" : "PCG (BSR)",
+           solver->linear_solver() != 1 ? "CHOLMOD" : !params.linear_bsr ? "PCG (CRS)" : params.linear_qbsr == 16 ? "PCG (quantized BSR, f16)" : params.linear_qbsr == 8 ? "PCG (quantized BSR, i8)" : params.linear_qbsr == 32 ? "PCG (quantized BSR, f32)" : params.linear_f32 ? "PCG (BSR, f32 values)" : "PCG (BSR)",
 #ifdef _OPENMP
            omp_get_max_threads()
 #else
@@ -462,7 +374,7 @@ int main(int argc, char* argv[]) {
             const real_t hh = std::min(AL_DT / (1 << level), AL_DT - done);
             info            = solver->step(x->data(), hh, t + done, xs->data(), vs->data());
             if (info.converged) {
-                if (AL_ENERGY) {
+                if (params.energy_diagnostics) {
                     balance(x->data(), v->data(), xs->data(), vs->data(), bal);
                     bal.W_contact += info.work_contact;
                     bal.W_comp += info.work_complementarity;
@@ -531,7 +443,7 @@ int main(int argc, char* argv[]) {
                 blowups);
         fclose(lf);
 
-        if (AL_ENERGY) {
+        if (params.energy_diagnostics) {
             char energy_path[4096 + 16];
             snprintf(energy_path, sizeof(energy_path), "%s/energy.txt", output);
             FILE* ef = fopen(energy_path, "a");

@@ -807,35 +807,25 @@ output:
     return SFEM_TEST_SUCCESS;
 }
 
-// The pair selections and look-ahead windows all fold the sheet without crossing: the paper's
-// (earliest impacts, no look-ahead, the default), every impact with the absolute window 2, and the
-// relative window 2 with either selection.
-int test_lookahead_variants_fold_without_crossing() {
-    const auto dir  = temp_dir("sfem_al_self_lookahead_");
+// Every impact as a new pair (new_pairs all, not each vertex's earliest) folds the sheet without crossing too.
+int test_all_new_pairs_fold_without_crossing() {
+    const auto dir  = temp_dir("sfem_al_self_all_pairs_");
     const auto mesh = write_sheet(dir);
     SFEM_TEST_ASSERT(!mesh.empty());
-    const std::vector<std::vector<std::string>> variants = {
-            {"contact.al_self.new_pairs=all", "contact.al_self.lookahead={mode: absolute, factor: 2}"},
-            {"contact.al_self.new_pairs=earliest", "contact.al_self.lookahead={mode: relative, factor: 2}"},
-            {"contact.al_self.new_pairs=all", "contact.al_self.lookahead={mode: relative, factor: 2}"}};
-    for (size_t v = 0; v < variants.size(); ++v) {
-        const std::string csv  = dir + "/history_" + std::to_string(v) + ".csv";
-        auto              sets = variants[v];
-        sets.push_back("output.history_csv=" + csv);
-        auto pg = assemble_twist(mesh, sets);
-        SFEM_TEST_ASSERT(pg != nullptr);
-        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
-        double max_pairs = 0, max_active = 0, crossings = 0, newton = 0;
-        for (auto &row : sfem::test::read_history(csv)) {
-            if (row["step"] < 1) continue;
-            max_pairs  = std::max(max_pairs, row["al_pairs"]);
-            max_active = std::max(max_active, row["al_active"]);
-            crossings += row["al_crossings"] + row["al_inverted"];
-            newton += row["al_newton"];
-        }
-        printf("  %s, %s: up to %g pairs (%g active), %g Newton iterations\n", variants[v][0].c_str(), variants[v][1].c_str(), max_pairs, max_active, newton);
-        SFEM_TEST_ASSERT(max_active > 0 && crossings == 0);
+    const std::string csv = dir + "/history.csv";
+    auto              pg  = assemble_twist(mesh, {"contact.al_self.new_pairs=all", "output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    double max_pairs = 0, max_active = 0, crossings = 0, newton = 0;
+    for (auto &row : sfem::test::read_history(csv)) {
+        if (row["step"] < 1) continue;
+        max_pairs  = std::max(max_pairs, row["al_pairs"]);
+        max_active = std::max(max_active, row["al_active"]);
+        crossings += row["al_crossings"] + row["al_inverted"];
+        newton += row["al_newton"];
     }
+    printf("  up to %g pairs (%g active), %g Newton iterations\n", max_pairs, max_active, newton);
+    SFEM_TEST_ASSERT(max_active > 0 && crossings == 0);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
@@ -989,56 +979,24 @@ int test_quantized_cg_preconditions_as_double() {
     return SFEM_TEST_SUCCESS;
 }
 
-// A pair whose weight decayed below 0.01 leaves the active set, unless the CCD finds it colliding
-// again: then it stays, with weight 1. From a checkpoint taken in contact, every pair's weight set
-// to 0.005, one outer iteration (CCD look-ahead 2) keeps inactive pairs (lambda 0) besides the
-// active ones.
+// A pair whose weight decayed below 0.01 leaves the active set, unless the CCD finds it colliding again: then it
+// stays with weight 1 and its multiplier. Both pairs decayed, the vertex-face one among the impacts.
 int test_pair_colliding_again_stays_in_the_active_set() {
-    OneThread  one;
-    const auto dir  = temp_dir("sfem_al_self_again_");
-    const auto mesh = write_sheet(dir);
-    SFEM_TEST_ASSERT(!mesh.empty());
-    auto pg = assemble_twist(mesh, {"time.t_end=0.6"});
-    SFEM_TEST_ASSERT(pg != nullptr);
-    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(pg->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
-    auto ckpt = Checkpoint::open(Communicator::self(), smesh::Path(dir + "/state"));
-    SFEM_TEST_ASSERT(ckpt != nullptr);
+    TwoPairs   t;
+    const auto old = t.pairs->clone();
+    SFEM_TEST_ASSERT(old->size == 2 && old->kind->data()[0] == ALPairs::VERTEX_FACE);
+    for (int i = 0; i < 2; ++i) old->gamma->data()[i] = real_t(0.005), old->lambda->data()[i] = real_t(0.5);
 
-    ALSelfContactOptions o;
-    o.delta               = 4e-3;
-    o.tol                 = 1e-3;
-    o.linear              = ALSelfContactOptions::Linear::CHOLMOD;
-    o.max_outer           = 1;
-    o.lookahead           = 2;
-    o.check_intersections = false;
-    auto s                = ALSelfContactSolver::create(pg->function(), o);
-    SFEM_TEST_ASSERT(s != nullptr);
-    SFEM_TEST_ASSERT(s->read_state(*ckpt) == SFEM_SUCCESS);
-    const auto old = s->pairs()->clone();
-    SFEM_TEST_ASSERT(old->size > 0);
-    std::fill(s->pairs()->gamma->data(), s->pairs()->gamma->data() + old->size, real_t(0.005));
-
-    const ptrdiff_t     n = pg->function()->space()->n_dofs();
-    std::vector<real_t> u(pg->solution()->data(), pg->solution()->data() + n);
-    s->solve(StepContext{0.62, 0.02, pg->scheme()}, u.data());
-    SFEM_TEST_ASSERT(s->commit(u.data()) == SFEM_SUCCESS);
-
-    const auto now      = s->pairs();
-    int        kept = 0, inactive = 0;
-    for (ptrdiff_t i = 0; i < now->size; ++i) {
-        bool was = false;
-        for (ptrdiff_t k = 0; k < old->size && !was; ++k)
-            was = old->kind->data()[k] == now->kind->data()[i] && old->first->data()[k] == now->first->data()[i] &&
-                  old->second->data()[k] == now->second->data()[i];
-        if (!was) continue;
-        kept++;
-        inactive += now->lambda->data()[i] == 0;
-        SFEM_TEST_ASSERT(now->gamma->data()[i] == 1);
-    }
-    printf("  %ld pairs, %d kept, %d of them inactive\n", (long)old->size, kept, inactive);
-    SFEM_TEST_ASSERT(inactive > 0);
-    std::filesystem::remove_all(dir);
+    const int           kind   = ALPairs::VERTEX_FACE;
+    const idx_t         first  = old->first->data()[0], second = old->second->data()[0];
+    const real_t        toi    = 0.5;
+    const ptrdiff_t     n      = (ptrdiff_t)t.X.size() / 3;
+    std::vector<real_t> vertex_toi(n);
+    ptrdiff_t           added = -1;
+    const auto          now   = al_merge_active_set(*old, t.sv, 1, &kind, &first, &second, &toi, false, n, vertex_toi.data(), &added);
+    SFEM_TEST_ASSERT(added == 0 && now->size == 1);
+    SFEM_TEST_ASSERT(now->kind->data()[0] == kind && now->first->data()[0] == first && now->second->data()[0] == second);
+    SFEM_TEST_ASSERT(now->gamma->data()[0] == 1 && now->lambda->data()[0] == real_t(0.5));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1070,7 +1028,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_faces_starting_within_the_witness_do_not_stall);
-    SFEM_RUN_TEST(test_lookahead_variants_fold_without_crossing);
+    SFEM_RUN_TEST(test_all_new_pairs_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_inverting_start_retries_from_the_last_state);
     SFEM_RUN_TEST(test_pair_colliding_again_stays_in_the_active_set);

@@ -9,8 +9,6 @@
 //     C_mu, Gamma, ccd_fraction, eps, kmin, converge, tol_rel, tol_len_rel, max_outer, max_newton
 //     mu_slow, mu_grow, mu_stall, mu_stall_factor, mu_stall_max, mu_balance, mu_balance_min, pair_growth
 //     new_pairs             earliest (each vertex's earliest impact, default) or all
-//     lookahead: {mode, factor}  pairs ahead of the path: relative (the impacts up to factor times the
-//                           earliest) or absolute (CCD on x -> x + factor (xh - x)); factor 1: off (default)
 //     trust_radius, trust_adaptive
 //     ccd: {max_depth, tol}
 //     check_intersections   every committed step: no surface crossing, no inverted element (true)
@@ -111,15 +109,6 @@ namespace sfem {
             o.check_intersections = read<bool>(k, "check_intersections", o.check_intersections);
             o.verbose         = read<int>(k, "verbose", o.verbose);
 
-            const auto ahead = child(k, "lookahead");
-            const auto mode  = read_string(ahead, "mode", o.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE ? "relative" : "absolute");
-            if (mode != "relative" && mode != "absolute") {
-                fprintf(stderr, "Playground: contact.al_self.lookahead.mode is relative or absolute\n");
-                return SFEM_FAILURE;
-            }
-            o.lookahead_mode = mode == "relative" ? ALSelfContactOptions::Lookahead::RELATIVE : ALSelfContactOptions::Lookahead::ABSOLUTE;
-            o.lookahead      = read<real_t>(ahead, "factor", o.lookahead);
-
             const auto ccd  = child(k, "ccd");
             o.ccd_max_depth = read<int>(ccd, "max_depth", o.ccd_max_depth);
             o.ccd_tol       = read<real_t>(ccd, "tol", o.ccd_tol);
@@ -179,8 +168,8 @@ namespace sfem {
                 fprintf(stderr, "Playground: contact.al_self needs the contact offset delta and the tolerance tol, both positive\n");
                 return SFEM_FAILURE;
             }
-            if (o.friction < 0 || !(o.ccd_fraction > 0 && o.ccd_fraction <= 1) || o.lookahead < 1 || o.max_outer < 1 || o.max_newton < 1) {
-                fprintf(stderr, "Playground: contact.al_self: friction >= 0, 0 < ccd_fraction <= 1, lookahead.factor >= 1, max_outer and max_newton >= 1\n");
+            if (o.friction < 0 || !(o.ccd_fraction > 0 && o.ccd_fraction <= 1) || o.max_outer < 1 || o.max_newton < 1) {
+                fprintf(stderr, "Playground: contact.al_self: friction >= 0, 0 < ccd_fraction <= 1, max_outer and max_newton >= 1\n");
                 return SFEM_FAILURE;
             }
             return SFEM_SUCCESS;

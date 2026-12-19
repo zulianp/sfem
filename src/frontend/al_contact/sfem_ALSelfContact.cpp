@@ -16,6 +16,7 @@
 #include "sfem_TeamReduction.hpp"
 #include "sfem_mask.hpp"
 #include "ops/generated/owner_computes.hpp"
+#include "smesh_env.hpp"
 #include "smesh_graph.hpp"
 #include "tet4_inline_cpu.hpp"
 
@@ -1615,6 +1616,36 @@ namespace sfem {
     ALSelfContact::ALSelfContact() : impl_(std::make_unique<Impl>()) {}
     ALSelfContact::~ALSelfContact() = default;
 
+    ALSelfContactParameters ALSelfContactParameters::create_from_env(const ALSelfContactParameters& defaults) {
+        ALSelfContactParameters p = defaults;
+        p.delta              = smesh::Env::read("AL_DELTA", p.delta);
+        p.friction           = smesh::Env::read("AL_MU", p.friction);
+        p.exact_first        = smesh::Env::read("AL_EXACT_FIRST", p.exact_first);
+        p.tol                = smesh::Env::read("AL_TOL", p.tol);
+        p.pair_selection     = smesh::Env::read("AL_ALL_PAIRS", p.pair_selection);
+        p.mu_stall           = smesh::Env::read("AL_MU_STALL", p.mu_stall);
+        p.mu_stall_factor    = smesh::Env::read("AL_MU_STALL_FACTOR", p.mu_stall_factor);
+        p.mu_stall_max       = smesh::Env::read("AL_MU_STALL_MAX", p.mu_stall_max);
+        p.pair_growth        = smesh::Env::read("AL_PAIR_GROWTH", p.pair_growth);
+        p.mu_balance         = smesh::Env::read("AL_MU_BALANCE", p.mu_balance);
+        p.mu_balance_min     = smesh::Env::read("AL_MU_BALANCE_MIN", p.mu_balance_min);
+        p.trust_radius       = smesh::Env::read("AL_TRUST", p.trust_radius);
+        p.trust_adaptive     = smesh::Env::read("AL_TRUST_ADAPTIVE", p.trust_adaptive);
+        p.anderson           = smesh::Env::read("AL_ANDERSON", p.anderson);
+        p.linear_solver      = smesh::Env::read("AL_PCG", p.linear_solver);
+        p.pcg_min_dofs       = smesh::Env::read<int64_t>("AL_PCG_MIN_DOFS", p.pcg_min_dofs);
+        p.linear_rtol        = smesh::Env::read("AL_PCG_RTOL", p.linear_rtol);
+        p.linear_atol        = smesh::Env::read("AL_PCG_ATOL", p.linear_atol);
+        p.linear_bsr         = smesh::Env::read("AL_PCG_BSR", p.linear_bsr);
+        p.linear_f32         = smesh::Env::read("AL_PCG_F32", p.linear_f32);
+        p.linear_qbsr        = smesh::Env::read("AL_PCG_QBSR", p.linear_qbsr);
+        p.linear_fused       = smesh::Env::read("AL_PCG_FUSED", p.linear_fused);
+        p.linear_max_it      = smesh::Env::read("AL_PCG_MAX_IT", p.linear_max_it);
+        p.verbose            = smesh::Env::read("AL_VERBOSE", p.verbose);
+        p.energy_diagnostics = smesh::Env::read("AL_ENERGY", p.energy_diagnostics);
+        return p;
+    }
+
     std::shared_ptr<ALSelfContact> ALSelfContact::create(const std::shared_ptr<ALBody>& body,
                                                          const SharedBuffer<idx_t>&     fixed_nodes,
                                                          const ALSelfContactParameters& params) {
@@ -1890,23 +1921,10 @@ namespace sfem {
             SharedBuffer<int>    c_kind;
             SharedBuffer<idx_t>  c_first, c_second;
             SharedBuffer<real_t> c_toi;
-            // With look-ahead s > 1 the CCD runs on x -> x + s (xh - x) and its times are rescaled to the path
-            // x -> xh: impacts beyond xh (time > 1) only join the active set (preemptive pairs, lambda = 0)
-            const real_t s_ahead = std::max(params.ccd_lookahead, real_t(1));
-            ptrdiff_t    n_impacts;
-            if (s_ahead > 1) {
-                real_t* const xe = impl.xtrial->data();
-                for (ptrdiff_t i = 0; i < n; ++i) xe[i] = x[i] + s_ahead * (xh[i] - x[i]);
-                n_impacts = impl.impacts(x, xe, c_kind, c_first, c_second, c_toi);
-                for (ptrdiff_t c = 0; c < n_impacts; ++c) c_toi->data()[c] *= s_ahead;
-            } else {
-                n_impacts = impl.impacts(x, xh, c_kind, c_first, c_second, c_toi);
-            }
+            const ptrdiff_t      n_impacts = impl.impacts(x, xh, c_kind, c_first, c_second, c_toi);
 
             alpha = 1;
-            for (ptrdiff_t c = 0; c < n_impacts; ++c) {
-                if (c_toi->data()[c] <= 1) alpha = std::min(alpha, params.ccd_fraction * c_toi->data()[c]);
-            }
+            for (ptrdiff_t c = 0; c < n_impacts; ++c) alpha = std::min(alpha, params.ccd_fraction * c_toi->data()[c]);
             while (alpha > 0) {
                 for (ptrdiff_t i = 0; i < n; ++i) xa[i] = x[i] + alpha * (xh[i] - x[i]);
                 if (impl.body->min_jacobian(xa) > 0) break;
