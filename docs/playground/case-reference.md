@@ -294,7 +294,6 @@ the bilinear faces and checks HEX8 elements for inversion at their corners, cent
 | `Gamma` | real | `0.9` | The decay of an inactive pair's weight; pairs leave below 0.01. |
 | `ccd_fraction` | real in (0, 1] | `0.9` | The fraction of the earliest time of impact a step of the path takes. |
 | `new_pairs` | `earliest`, `all` | `earliest` | The impacts that join the active set: each vertex's earliest, or all. |
-| `lookahead.mode`, `lookahead.factor` | `absolute`, `relative`; real >= 1 | `absolute`, `1` (off) | Pairs found ahead of the path (preemptive), times measured on x → x̂. `absolute`: CCD on x → x + factor (x̂ − x), every impact up to `factor` (with `new_pairs: earliest` none beyond x̂ joins). `relative`: the impacts up to `factor` times the earliest one on x → x̂ (CCD past x̂ only if that is beyond it), the per-vertex filter within that window (host only). `absolute` with `factor: 1` is the paper's, no look-ahead: the default, because pairs taken ahead of the path are harmful. |
 | `eps`, `kmin` | real, int | `1e-3`, `2` | The outer loop ends once the product of (1 − α_k) over the iterations from `kmin` on (α_k: the path's advance) is below `eps`, ... |
 | `converge`, `tol_rel`, `tol_len_rel` | bool, real, real | `true`, `1e-2`, `1e-2` | ... and, with `converge`, the step has settled: the multipliers change by at most `tol_rel` of the largest, the path has caught up and complementarity holds to `tol_len_rel delta` (`false`: the paper's inexact scheme). |
 | `max_outer`, `max_newton` | int | `300`, `30` | |
@@ -327,8 +326,8 @@ Where each backend applies:
   energy, forces and operator, the active-set merge, CCD (sccd's device queries), the multiplier update,
   CG and the intersection check of each committed step; the host keeps the checkpoint's copy of the
   pairs. The linear solve is CG (`linear.storage` f64, f32 or a quantized store; the block Jacobi's inverse
-  blocks in single precision, `SFEM_AL_JACOBI_F32=0` for real_t), the look-ahead
-  absolute only, and HEX8 needs 32-bit indices (`SFEM_IDX_TYPE` int32, sccd's quad queries).
+  blocks in single precision, `SFEM_AL_JACOBI_F32=0` for real_t), and
+  HEX8 needs 32-bit indices (`SFEM_IDX_TYPE` int32, sccd's quad queries).
 
 ```yaml
 contact:

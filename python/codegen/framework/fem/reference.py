@@ -795,7 +795,7 @@ def _fields_request_taylor_hood(fields):
         element = getattr(space, "element", None)
         if element is None or str(getattr(element, "family", "")) != "Lagrange":
             continue
-        degree = int(getattr(element, "degree", -1))
+        degree = getattr(element, "degree", None)
         value_shape = tuple(getattr(element, "value_shape", ()))
         components = int(getattr(field, "components", 1))
         if family in ("displacement", "velocity") and degree == 2 and components > 1:

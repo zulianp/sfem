@@ -1258,7 +1258,6 @@ namespace sfem {
                                                    const idx_t* const   first,
                                                    const idx_t* const   second,
                                                    const real_t* const  toi,
-                                                   const real_t         vertex_cap,
                                                    const bool           all_impacts,
                                                    const ptrdiff_t      n_vertices,
                                                    real_t* const        vertex_toi,
@@ -1270,7 +1269,6 @@ namespace sfem {
         // The keys hold first and second in 31 bits each: surface vertices, faces and edges below 2^31
         if (n_vertices >= (ptrdiff_t(1) << 29)) SFEM_ERROR("d_al_merge_active_set: %ld surface vertices (at most 2^29)\n", (long)n_vertices);
         if (n > INT_MAX || ov.size > INT_MAX) SFEM_ERROR("d_al_merge_active_set: %ld impacts, %ld pairs (at most %d)\n", (long)n, (long)ov.size, INT_MAX);
-        if (!(vertex_cap >= 0)) SFEM_ERROR("d_al_merge_active_set: vertex_cap %g (the times are not negative)\n", (double)vertex_cap);
 
         unsigned long long* const keys       = slot_of<unsigned long long>(scratch, 0, n);
         unsigned long long* const fresh_keys = slot_of<unsigned long long>(scratch, 1, n);
@@ -1283,7 +1281,7 @@ namespace sfem {
         unsigned long long* const kept_keys  = slot_of<unsigned long long>(scratch, 9, ov.size);
 
         // The vertices' earliest times of the new impacts, the joining pairs' keys sorted and made unique
-        fill_kernel<<<grid_for(n_vertices), BLOCK, 0, st>>>(n_vertices, vertex_cap, vertex_toi);
+        fill_kernel<<<grid_for(n_vertices), BLOCK, 0, st>>>(n_vertices, real_t(1), vertex_toi);
         SFEM_CUDA_CHECK(cudaMemsetAsync(n_unique, 0, sizeof(int), st));
         if (n > 0) {
             fresh_kernel<<<grid_for(n), BLOCK, 0, st>>>(ov, s, n, kind, first, second, toi, fresh, vertex_toi);

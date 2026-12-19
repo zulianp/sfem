@@ -247,7 +247,6 @@ namespace sfem {
                                                    const idx_t* const   first,
                                                    const idx_t* const   second,
                                                    const real_t* const  toi,
-                                                   const real_t         vertex_cap,
                                                    const bool           all_impacts,
                                                    const ptrdiff_t      n_vertices,
                                                    real_t* const        vertex_toi,

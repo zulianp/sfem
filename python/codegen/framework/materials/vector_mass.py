@@ -5,7 +5,7 @@ from sfem import gen
 
 
 density = gen.material_parameter("density")
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

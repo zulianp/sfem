@@ -128,9 +128,8 @@ namespace sfem {
                                 const ALTypedImpacts&             typed = ALTypedImpacts());
 
     /// Algorithm 3 of the paper: of the n impacts (kind, first, second, toi) not in old, those that are the
-    /// earliest impact of one of their vertices (each vertex's time capped at vertex_cap; all_impacts: all
-    /// of them) join the active set, then the pairs of old with weight below 0.01 leave it. Returns the new
-    /// set, sorted by key, and in *added the count joined. vertex_toi: room for the surface's vertices.
+    /// earliest impact of one of their vertices (all_impacts: all of them) join
+    /// the active set, then the pairs of old with weight below 0.01 leave it. Returns the new set, sorted by key, and in *added the count joined. vertex_toi: room for the surface's vertices.
     /// The pairs of old among the impacts regain weight 1 (in old), so they stay.
     std::shared_ptr<ALPairs> al_merge_active_set(ALPairs&                          old,
                                                  const ALSurfaceView&              s,
@@ -139,7 +138,6 @@ namespace sfem {
                                                  const idx_t* const SFEM_RESTRICT  first,
                                                  const idx_t* const SFEM_RESTRICT  second,
                                                  const real_t* const SFEM_RESTRICT toi,
-                                                 const real_t                      vertex_cap,
                                                  const bool                        all_impacts,
                                                  const ptrdiff_t                   n_vertices,
                                                  real_t* const SFEM_RESTRICT       vertex_toi,

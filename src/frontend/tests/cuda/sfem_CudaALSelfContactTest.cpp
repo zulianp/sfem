@@ -190,7 +190,6 @@ int test_device_refuses_what_it_does_not_support() {
     const auto mesh = write_sheet(dir, false);
     SFEM_TEST_ASSERT(!mesh.empty());
     SFEM_TEST_ASSERT(assemble_twist(mesh, {"execution_space=device", "contact.al_self.linear={type: cholmod}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble_twist(mesh, {"execution_space=device", "contact.al_self.lookahead={mode: relative, factor: 2}"}) == nullptr);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }

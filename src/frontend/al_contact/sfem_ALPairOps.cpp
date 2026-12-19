@@ -275,7 +275,6 @@ namespace sfem {
                                                  const idx_t* const SFEM_RESTRICT  first,
                                                  const idx_t* const SFEM_RESTRICT  second,
                                                  const real_t* const SFEM_RESTRICT toi,
-                                                 const real_t                      vertex_cap,
                                                  const bool                        all_impacts,
                                                  const ptrdiff_t                   n_vertices,
                                                  real_t* const SFEM_RESTRICT       vertex_toi,
@@ -283,7 +282,7 @@ namespace sfem {
         const ALPairsView ov  = al_view(old);
         const int         npp = s.nodes_per_pair();
         real_t* const     vt  = vertex_toi;
-        std::fill(vt, vt + n_vertices, vertex_cap);
+        std::fill(vt, vt + n_vertices, real_t(1));
 
         std::vector<char> fresh(std::max<ptrdiff_t>(n, 1));
         for (ptrdiff_t c = 0; c < n; ++c) {

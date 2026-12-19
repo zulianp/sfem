@@ -523,7 +523,7 @@ int test_element_and_vector_loops_match_the_host() {
 // Pairs of the set among the impacts stay with weight 1, decayed ones too.
 int test_impacts_and_active_set_match_the_host() {
     for (const bool hex : {false, true}) {
-        for (const int variant : {0, 1, 2}) {  // earliest with cap 1, all impacts, earliest with cap 0.4
+        for (const int variant : {0, 1}) {  // earliest, all impacts
             Skin            s(hex);
             Rng             rng;
             rng.r     = 777 + variant;
@@ -614,14 +614,13 @@ int test_impacts_and_active_set_match_the_host() {
             SFEM_TEST_ASSERT(host_of(dkind->data(), n) == kind && host_of(dfirst->data(), n) == first && host_of(dsecond->data(), n) == second &&
                              host_of(dtoi->data(), n) == toi);
 
-            const real_t        cap = variant == 2 ? real_t(0.4) : real_t(1);
             const bool          all = variant == 1;
             std::vector<real_t> vtoi(s.ns);
             auto                dvtoi = device_of(std::vector<real_t>(s.ns));
             ptrdiff_t           added = -1, dadded = -1;
             const auto          before = old->clone();
-            auto merged  = al_merge_active_set(*old, s.sv, n, kind.data(), first.data(), second.data(), toi.data(), cap, all, s.ns, vtoi.data(), &added);
-            auto dmerged = d_al_merge_active_set(*dold, s.d_sv, n, dkind->data(), dfirst->data(), dsecond->data(), dtoi->data(), cap, all, s.ns, dvtoi->data(),
+            auto merged  = al_merge_active_set(*old, s.sv, n, kind.data(), first.data(), second.data(), toi.data(), all, s.ns, vtoi.data(), &added);
+            auto dmerged = d_al_merge_active_set(*dold, s.d_sv, n, dkind->data(), dfirst->data(), dsecond->data(), dtoi->data(), all, s.ns, dvtoi->data(),
                                                  &dadded, scratch, nullptr);
             cudaDeviceSynchronize();
             SFEM_TEST_ASSERT(added == dadded && added > 0);

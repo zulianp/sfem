@@ -46,7 +46,6 @@ namespace sfem {
         int    ccd_max_depth{69};     ///< sccd narrow phase
         real_t ccd_tol{1e-8};         ///< sccd narrow phase
         int    pair_selection{0};     ///< New pairs: 0 the earliest impact of a vertex (paper), 1 every impact
-        real_t ccd_lookahead{1};      ///< CCD on x -> x + s (xh - x); impacts beyond xh join as preemptive pairs
         real_t trust_radius{0};       ///< Full solves stay within trust_radius h of the path x (0: off)
         bool   trust_adaptive{true};  ///< Halve / double the radius on the next CCD (within [delta, h])
         int    anderson{0};           ///< Anderson depth on the multipliers once the path has caught up (0: off, at most 8)
@@ -66,6 +65,13 @@ namespace sfem {
                                       ///< product with p . Ap taken in it, instead of sfem's CG's six; the same recurrences
         int    verbose{0};            ///< 1: a line per outer iteration, 2: also per Newton iteration, 3: also the PCG residual
         bool   energy_diagnostics{false};  ///< Split the work of the normal multipliers over the step (ALStepInfo::work_*)
+
+        /// `defaults` with the values set in the environment: AL_DELTA, AL_MU (friction), AL_EXACT_FIRST, AL_TOL,
+        /// AL_ALL_PAIRS (pair_selection), AL_MU_STALL, AL_MU_STALL_FACTOR, AL_MU_STALL_MAX, AL_PAIR_GROWTH, AL_MU_BALANCE,
+        /// AL_MU_BALANCE_MIN, AL_TRUST (trust_radius), AL_TRUST_ADAPTIVE, AL_ANDERSON, AL_PCG (linear_solver), AL_PCG_MIN_DOFS,
+        /// AL_PCG_RTOL, AL_PCG_ATOL, AL_PCG_BSR, AL_PCG_F32, AL_PCG_QBSR, AL_PCG_FUSED, AL_PCG_MAX_IT, AL_VERBOSE,
+        /// AL_ENERGY (energy_diagnostics)
+        static ALSelfContactParameters create_from_env(const ALSelfContactParameters& defaults);
     };
 
     struct ALStepInfo {

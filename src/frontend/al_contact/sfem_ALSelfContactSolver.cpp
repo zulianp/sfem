@@ -408,14 +408,13 @@ namespace sfem {
         bool face_face() const { return sv.face_nodes == 4 && opts.ccd_face_face; }
 
         /// Algorithm 3 of the paper: of the new colliding pairs, those that are the earliest impact of one of
-        /// their vertices (each vertex's time capped at vertex_cap) join the active set (all_impacts: all of
-        /// them); then pairs with weight below 0.01 leave it. Returns the added.
+        /// their vertices join the active set (all_impacts: all of them); then pairs with weight below 0.01
+        /// leave it. Returns the added.
         int update_active_set(const ptrdiff_t             n,
                               const SharedBuffer<int>&    kind,
                               const SharedBuffer<idx_t>&  first,
                               const SharedBuffer<idx_t>&  second,
-                              const SharedBuffer<real_t>& toi,
-                              const real_t                vertex_cap) {
+                              const SharedBuffer<real_t>& toi) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::update_active_set");
             ptrdiff_t added = 0;
 #ifdef SFEM_ENABLE_CUDA
@@ -427,7 +426,6 @@ namespace sfem {
                                               first->data(),
                                               second->data(),
                                               toi->data(),
-                                              vertex_cap,
                                               opts.all_impacts,
                                               surface->n_nodes(),
                                               vertex_toi->data(),
@@ -444,7 +442,6 @@ namespace sfem {
                                         first->data(),
                                         second->data(),
                                         toi->data(),
-                                        vertex_cap,
                                         opts.all_impacts,
                                         surface->n_nodes(),
                                         vertex_toi->data(),
@@ -1436,10 +1433,6 @@ namespace sfem {
                 fprintf(stderr, "ALSelfContactSolver: on the device the linear solve is CG (not CHOLMOD)\n");
                 return nullptr;
             }
-            if (options.lookahead > 1 && options.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE) {
-                fprintf(stderr, "ALSelfContactSolver: on the device the look-ahead is absolute only\n");
-                return nullptr;
-            }
             if (mesh->element_type(0) == smesh::HEX8 && sizeof(idx_t) != 4) {
                 fprintf(stderr, "ALSelfContactSolver: sccd's device queries on quad skins need 32-bit indices (SFEM_IDX_TYPE int32)\n");
                 return nullptr;
@@ -1724,67 +1717,24 @@ namespace sfem {
                 al_gap_stats(lin, impl.active->data(), x, xn, xh, &n_active, &cmin);
             }
 
-            // CCD on x -> xh, then halving on inversion. Look-ahead (times always measured on x -> xh): absolute,
-            // CCD on x -> x + s (xh - x); relative, the impacts up to s ETOI, CCD beyond xh only if that is past 1.
+            // CCD on x -> xh, then halving on inversion
             SharedBuffer<int>    c_kind;
             SharedBuffer<idx_t>  c_first, c_second;
             SharedBuffer<real_t> c_toi;
-            const real_t         s_ahead    = std::max(params.lookahead, real_t(1));
-            const bool           relative   = params.lookahead_mode == ALSelfContactOptions::Lookahead::RELATIVE;
-            real_t               vertex_cap = 1;
-            ptrdiff_t            n_impacts;
-            auto                 ccd_to = [&](const real_t w) {  // CCD on x -> x + w (xh - x), times scaled by w
-                real_t* const xe = impl.xtrial->data();
-                impl.blend(x, w, xh, xe);
-                n_impacts = impl.impacts(x, xe, c_kind, c_first, c_second, c_toi);
-                if (impl.dev) {
-                    if (n_impacts) impl.blas->scal(n_impacts, w, c_toi->data());
-                } else {
-                    for (ptrdiff_t c = 0; c < n_impacts; ++c) c_toi->data()[c] *= w;
-                }
-            };
-            if (!relative && s_ahead > 1) {
-                ccd_to(s_ahead);
-            } else {
-                n_impacts = impl.impacts(x, xh, c_kind, c_first, c_second, c_toi);
-                if (relative && s_ahead > 1) {
-                    real_t etoi = 1;
-                    for (ptrdiff_t c = 0; c < n_impacts; ++c) etoi = std::min(etoi, c_toi->data()[c]);
-                    const real_t window = s_ahead * etoi;
-                    if (window > 1) {
-                        ccd_to(window);
-                    } else {
-                        ptrdiff_t m = 0;  // the impacts in the window, in their order
-                        for (ptrdiff_t c = 0; c < n_impacts; ++c) {
-                            if (!(c_toi->data()[c] <= window)) continue;
-                            c_kind->data()[m]   = c_kind->data()[c];
-                            c_first->data()[m]  = c_first->data()[c];
-                            c_second->data()[m] = c_second->data()[c];
-                            c_toi->data()[m]    = c_toi->data()[c];
-                            m++;
-                        }
-                        n_impacts = m;
-                    }
-                    vertex_cap = window;
-                }
-            }
+            const ptrdiff_t      n_impacts = impl.impacts(x, xh, c_kind, c_first, c_second, c_toi);
 
             alpha = 1;
 #ifdef SFEM_ENABLE_CUDA
-            if (impl.dev) {  // the earliest time, if at most 1, is the earliest of those at most 1
-                const real_t t0 = d_al_min(n_impacts, c_toi->data(), INFINITY, impl.stream);
-                if (t0 <= 1) alpha = std::min(alpha, params.ccd_fraction * t0);
-            }
+            if (impl.dev) alpha = std::min(alpha, params.ccd_fraction * d_al_min(n_impacts, c_toi->data(), INFINITY, impl.stream));
 #endif
-            for (ptrdiff_t c = 0; !impl.dev && c < n_impacts; ++c)
-                if (c_toi->data()[c] <= 1) alpha = std::min(alpha, params.ccd_fraction * c_toi->data()[c]);
+            for (ptrdiff_t c = 0; !impl.dev && c < n_impacts; ++c) alpha = std::min(alpha, params.ccd_fraction * c_toi->data()[c]);
             while (alpha > 0) {
                 impl.blend(x, alpha, xh, xa);
                 if (impl.min_det_jacobian(xa) > 0) break;
                 alpha /= 2;
             }
 
-            const int added = impl.update_active_set(n_impacts, c_kind, c_first, c_second, c_toi, vertex_cap);
+            const int added = impl.update_active_set(n_impacts, c_kind, c_first, c_second, c_toi);
             free            = alpha == 1;
 
             if (hit) {
