@@ -33,26 +33,26 @@ def current_geometric_dimension():
 @dataclass(frozen=True)
 class FiniteElement:
     family: str
-    cell: str = ""
-    degree: int = 1
+    #: Only for mixed spaces, whose degrees select the compatible element pairs
+    #: (`fem.reference.sfem_detect_compatible_element_types`).  None elsewhere:
+    #: the generated element types set the degree.
+    degree: int = None
     value_shape: tuple = ()
 
     def __post_init__(self):
         family = str(self.family)
-        cell = str(self.cell)
-        degree = int(self.degree)
+        degree = None if self.degree is None else int(self.degree)
         value_shape = tuple(
             "geometric" if extent == "geometric" else int(extent)
             for extent in self.value_shape
         )
         if not family:
             raise ValueError("finite element family must be non-empty")
-        if degree < 0:
+        if degree is not None and degree < 0:
             raise ValueError("finite element degree must be non-negative")
         if any(extent != "geometric" and extent <= 0 for extent in value_shape):
             raise ValueError("finite element value shape extents must be positive")
         object.__setattr__(self, "family", family)
-        object.__setattr__(self, "cell", cell)
         object.__setattr__(self, "degree", degree)
         object.__setattr__(self, "value_shape", value_shape)
 
@@ -695,9 +695,9 @@ def vector_field(name, dim, family="", metadata=None):
     return VectorField(name, dim, family, metadata)
 
 
-def VectorElement(family, cell="", degree=1, components=None):
+def VectorElement(family, degree=None, components=None):
     value_shape = ("geometric",) if components is None else (int(components),)
-    return FiniteElement(family, cell, degree, value_shape)
+    return FiniteElement(family, degree, value_shape)
 
 
 def VectorFunctionSpace(element, dim=None, name=""):

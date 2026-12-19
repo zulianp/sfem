@@ -8,7 +8,7 @@ from sfem import gen
 
 mu = gen.material_parameter("mu")
 lmbda = gen.material_parameter("lmbda")
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

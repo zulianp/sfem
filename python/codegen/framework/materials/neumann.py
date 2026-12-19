@@ -6,7 +6,7 @@ import sympy as sp
 from sfem import gen
 
 
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

@@ -10,7 +10,7 @@ from sfem import gen
 
 DEFAULT_POLYNOMIAL_ORDER = 1
 
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

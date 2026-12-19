@@ -9,7 +9,7 @@ from sfem import gen
 c1 = gen.material_parameter("c1")
 c2 = gen.material_parameter("c2")
 kappa = gen.material_parameter("kappa")
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

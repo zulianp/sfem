@@ -14,22 +14,20 @@ The energy density of a step is
     psi = mu / 2 (|F|^2 - d) - mu log J + lambda / 2 log^2 J      (as neohookean_ogden)
     phi = eta_s |Ed|^2 + (eta_b - 2 eta_s / d) / 2 tr(Ed)^2
 
-with `s` the time scheme's shift and `Ed` the discrete strain rate dC/dt / 2.
-The rate of the deformation gradient is the scheme's, `gen.grad(gen.dt(u))`,
-which is `s grad(u) + grad(z)` with `z` the scheme's history; restated on F it
-is `Fdot = s F + Z` with `Z = grad(z) - s I`, and
+with `s` the time scheme's shift (`kv_shift`) and `Ed` half the discrete rate of
+C = F^T F, the scheme applied to C:
 
-    Ed = sym(F^T Fdot) - Fdot^T Fdot / (2 s) = (s C - Z^T Z / s) / 2.
+    Ed = (s C + H) / 2,    H = sum_k c_k C(x_k),
 
-Writing the rate on F keeps the energy a function of the one staged variable
-plus a history stream, which is what the energy path lowers.  Ed is affine in
-C = F^T F with a history fixed over the step, so its variation is
-s sym(F^T dF) and the force of phi / s is exactly F Sv(Ed),
-Sv = 2 eta_s Ed + (eta_b - 2 eta_s / d) tr(Ed) I: the Kelvin-Voigt stress, with
-no term of the discretisation in it, and phi / s is convex in C.  Under
-backward Euler (Z = -F_n / dt) Ed is (C - C_n) / (2 dt) exactly; under a
-multistep method of higher order it differs from the rate of C by
-O(dt |Fdot|^2), so the order of the scheme is kept.
+`c_k` the scheme's coefficients of its past solutions x_k.  H is the history
+stream `kv_rate_offset`; the caller sets it and `kv_shift` at each step's start
+(`set_multistep_strain_rate`).  Under backward Euler Ed is (C - C_n) / (2 dt).
+
+The energy is then a function of the one staged variable F plus a history
+stream, which is what the energy path lowers.  H is fixed over the step, so the
+variation of Ed is s sym(F^T dF) and the force of phi / s is exactly F Sv(Ed),
+Sv = 2 eta_s Ed + (eta_b - 2 eta_s / d) tr(Ed) I: the Kelvin-Voigt stress.
+phi / s is convex in C.
 """
 from pathlib import Path
 
@@ -45,7 +43,7 @@ eta_s = gen.material_parameter("eta_s")
 eta_b = gen.material_parameter("eta_b")
 shift = gen.material_parameter("kv_shift")
 HISTORY = "kv_rate_offset"
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 
