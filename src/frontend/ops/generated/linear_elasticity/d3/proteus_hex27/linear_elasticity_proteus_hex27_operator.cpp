@@ -2201,7 +2201,7 @@ namespace codegen {
 
 template <typename s_t, typename g_t, int VS>
 static SFEM_INLINE int linear_elasticity_proteus_hex27_apply_a_msoa_impl(
-        const ptrdiff_t nelements,
+        const ptrdiff_t,
         const ptrdiff_t element_begin,
         const ptrdiff_t element_end,
         const ptrdiff_t,
@@ -2994,7 +2994,7 @@ namespace codegen {
 
 template <typename s_t, typename g_t, int VS>
 static SFEM_INLINE int linear_elasticity_proteus_hex27_apply_i_msoa_impl(
-        const ptrdiff_t nelements,
+        const ptrdiff_t,
         const ptrdiff_t element_begin,
         const ptrdiff_t element_end,
         const ptrdiff_t,

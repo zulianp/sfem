@@ -606,11 +606,6 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_tet4_hessian_a_msoa_as
       if (!touches) continue;
     }
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t node = ev[shape];
-    }
-
-
     badj0[0] = s_t(g_adj0[element]);
     badj1[0] = s_t(g_adj1[element]);
     badj2[0] = s_t(g_adj2[element]);

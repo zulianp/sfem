@@ -10,7 +10,7 @@ mu = gen.material_parameter("mu")
 lmbda = gen.material_parameter("lmbda")
 eta_s = gen.material_parameter("eta_s")
 eta_b = gen.material_parameter("eta_b")
-element = gen.VectorElement("Lagrange", degree=1)
+element = gen.VectorElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

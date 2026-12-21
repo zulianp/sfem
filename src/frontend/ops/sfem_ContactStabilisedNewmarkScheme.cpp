@@ -70,6 +70,9 @@ namespace sfem {
         impl_->contact->project_velocity(x, impl_->newmark->velocity()->data(), impl_->newmark->weight("dt"));
     }
 
+    int ContactStabilisedNewmarkScheme::write_state(Checkpoint &c) const { return impl_->newmark->write_state(c); }
+    int ContactStabilisedNewmarkScheme::read_state(const Checkpoint &c) { return impl_->newmark->read_state(c); }
+
     void ContactStabilisedNewmarkScheme::start(real_t *const x) const {
         impl_->blas->zaxpby(impl_->ndofs,
                             1,

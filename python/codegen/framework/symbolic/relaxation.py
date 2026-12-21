@@ -36,6 +36,7 @@ from codegen.framework.symbolic.fields import QuadratureField, symmetric_tensor_
 
 
 RELAXATION_GAMMA_SUFFIX = "_relaxation_gamma"
+RELAXATION_HISTORY_SUFFIX = "_history"
 
 
 def relaxation_gamma_name(group):
@@ -59,6 +60,23 @@ def relaxation_group_of_gamma(name):
     if not is_relaxation_gamma(name):
         raise ValueError("'%s' is not a relaxation step weight" % name)
     return name[: -len(RELAXATION_GAMMA_SUFFIX)]
+
+
+def relaxation_history_name(group):
+    """The frozen history's integration-point field name, spelled in one place."""
+    return "%s%s" % (group, RELAXATION_HISTORY_SUFFIX)
+
+
+def is_relaxation_history(name):
+    """Whether an integration-point field is a relaxation group's frozen history.
+
+    The relaxation holds and evolves it.  Every other integration-point field a
+    material reads is the caller's to set (`PointFields` in SFEM): a state the
+    material does not evolve itself, such as the history of a rate.  A material
+    may not name one of its own fields with the suffix, which the wrapper
+    checks against the groups it declares.
+    """
+    return str(name).endswith(RELAXATION_HISTORY_SUFFIX)
 
 
 @dataclass(frozen=True)
@@ -94,7 +112,7 @@ class PronyRelaxation:
 
     @property
     def history_name(self):
-        return "%s_history" % self.group
+        return relaxation_history_name(self.group)
 
     @property
     def stress_name(self):

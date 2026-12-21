@@ -21,12 +21,13 @@ material:
         - {g: 0.05, tau: 100.0}
 loads:
   body_force: {density: 10, g: [0, 0, -9.81]}
-obstacle:
+contact:
   backend: node_sdf
   nodes: skin
-  direction: z
-  # plane | slope (slope 0.2, slope_axis) | staircase (step_width 0.25, step_drop -0.05) | hemisphere
-  shape: {type: hemisphere, plane: 0}
+  obstacle:
+    direction: z
+    # plane | slope (slope 0.2, slope_axis) | staircase (step_width 0.25, step_drop -0.05) | hemisphere
+    shape: {type: hemisphere, plane: 0}
 regime: dynamic
 dynamics: {scheme: newmark, density: 10, beta: 0.25, gamma: 0.5}
 time: {dt: 0.01, t_end: 2}

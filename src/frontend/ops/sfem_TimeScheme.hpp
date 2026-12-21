@@ -1,5 +1,6 @@
 #pragma once
 
+
 #include <memory>
 #include <string>
 
@@ -10,6 +11,7 @@
 
 namespace sfem {
     class MemoryLedger;
+    class Checkpoint;
 
     class Op;
 
@@ -98,11 +100,11 @@ namespace sfem {
         /// The state it carries between steps (SCHEME).
         virtual void account(MemoryLedger & /*ledger*/) const {}
 
-        /// The state the method carries from one step to the next, into the folder `dir` (which
-        /// must exist) and back: a run restarted from it takes the next step as this one would
-        /// (Playground::write_state, a restart). Unsupported by default.
-        virtual int write_state(const std::string & /*dir*/) const { return SFEM_FAILURE; }
-        virtual int read_state(const std::string & /*dir*/) { return SFEM_FAILURE; }
+        /// The state the method carries from one step to the next, into a checkpoint and back (its
+        /// sections are named after the method): a run restarted from it takes the next step as this
+        /// one would. Unsupported by default.
+        virtual int write_state(Checkpoint & /*checkpoint*/) const { return SFEM_FAILURE; }
+        virtual int read_state(const Checkpoint & /*checkpoint*/) { return SFEM_FAILURE; }
 
         /// The derived states this method implies at an arbitrary `x`, without
         /// advancing the step.
@@ -138,6 +140,36 @@ namespace sfem {
         /// the next `begin_step`.  `acceleration` may be null, and must be for
         /// a method without one.
         virtual void carried_state(real_t *const velocity, real_t *const acceleration) const = 0;
+
+        /// Set the state carried into the next step: the solution `u` and its
+        /// velocity (`acceleration` may be null) -- an initial condition, or a
+        /// restart from a solution saved without `write_state`.  A multistep
+        /// method has no older solutions then and starts again as on its first
+        /// step.  Unsupported by default.
+        virtual int set_carried_state(const real_t *const /*u*/,
+                                      const real_t *const /*velocity*/,
+                                      const real_t *const /*acceleration*/) {
+            return SFEM_FAILURE;
+        }
+
+        /// The history as a linear multistep combination, for a method whose
+        /// history is one: `history() = sum_k multistep_coefficient(k) *
+        /// multistep_state(k)` over `k < multistep_terms()`, the states being
+        /// the solutions of past steps.  Valid from `begin_step` to `advance`.
+        ///
+        /// A material whose rate is that of a nonlinear function g of the
+        /// unknown -- a strain rate dC/dt with C = F^T F, which a variational
+        /// viscosity needs to stay a potential -- discretises it as
+        /// `shift * g(u) + sum_k multistep_coefficient(k) * g(multistep_state(k))`,
+        /// the same method applied to g.  The pre-combined `history()` cannot
+        /// give that, because g does not commute with the combination.
+        ///
+        /// 0 terms (the default) for a method whose history is not of this
+        /// form: Newmark carries a velocity and an acceleration, not past
+        /// solutions.
+        virtual int           multistep_terms() const { return 0; }
+        virtual real_t        multistep_coefficient(const int /*k*/) const { return 0; }
+        virtual const real_t *multistep_state(const int /*k*/) const { return nullptr; }
 
         /// Whether `reconstruct` can fill an acceleration.  True exactly when
         /// the method carries a separable second-derivative term, which is the

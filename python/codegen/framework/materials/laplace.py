@@ -5,7 +5,7 @@ from sfem import gen
 
 
 kappa = gen.material_parameter("kappa")
-element = gen.FiniteElement("Lagrange", degree=1)
+element = gen.FiniteElement("Lagrange")
 V = gen.FunctionSpace(element)
 
 

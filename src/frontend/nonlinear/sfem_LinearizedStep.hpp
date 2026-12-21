@@ -52,6 +52,13 @@ namespace sfem {
         /// The same on every rank.
         virtual void set_carries_increment(const bool /*on*/) {}
 
+        /// The update Newton is about to take, x + alpha dx, after its line search. A step with a
+        /// region of its own (a trust region about its linearisation point) moves x to where the
+        /// update leaves it (or onto its boundary, if x is outside already) and returns true: Newton
+        /// ends with BOUNDED. False leaves x as it is, and Newton takes the update. The same on
+        /// every rank.
+        virtual bool bound(const real_t *const /*dx*/, const real_t /*alpha*/, real_t *const /*x*/) { return false; }
+
         /// A merit of its own, or null for the function's (energy or residual).
         virtual std::shared_ptr<Merit> merit() { return nullptr; }
 
@@ -67,6 +74,18 @@ namespace sfem {
 
         /// What it keeps between steps: its tangent and its solver's vectors (MemoryLedger).
         virtual void account(MemoryLedger & /*ledger*/) const {}
+
+        /// What it carries from one step to the next and reads again (a reference stiffness, an
+        /// estimate's vector) into a checkpoint and back. A step that does not say fails: one that
+        /// carries nothing says so.
+        virtual int write_state(Checkpoint &) const {
+            fprintf(stderr, "%s: this step cannot save its state in a checkpoint\n", name());
+            return SFEM_FAILURE;
+        }
+        virtual int read_state(const Checkpoint &) {
+            fprintf(stderr, "%s: this step cannot read its state from a checkpoint\n", name());
+            return SFEM_FAILURE;
+        }
 
         /// Inner iterations of the last `solve`.
         virtual int iterations() const = 0;

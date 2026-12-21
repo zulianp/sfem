@@ -78,6 +78,10 @@ namespace sfem {
         void set_shift(const real_t shift) { shift_ = shift; }
         void set_cutoff(const real_t cutoff) { cutoff_ = cutoff; }
         void capture_penetration(const real_t *const x);
+        /// The penetration still to release (capture_penetration; null: none), and set back from a
+        /// checkpoint (in the contact's execution space, one per contact node).
+        SharedBuffer<real_t> penetration_to_release() const { return p0_; }
+        void                 set_penetration_to_release(const SharedBuffer<real_t> &p0) { p0_ = p0; }
         void set_release(const real_t release) { release_ = release; }
 
         // out <- s .* (Q^T in) at the contact nodes and s .* in elsewhere: into their frames, then

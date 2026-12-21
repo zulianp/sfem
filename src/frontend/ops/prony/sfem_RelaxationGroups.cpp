@@ -1,6 +1,6 @@
 #include "sfem_RelaxationGroups.hpp"
 #include "sfem_HistoryDependent.hpp"
-#include "sfem_StateFiles.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_prony_buffers.hpp"
 
 #include <cassert>
@@ -339,6 +339,14 @@ namespace sfem {
         }
     }
 
+    void RelaxationGroups::set_default_error_horizon(const real_t t_end) {
+        for (auto &entry : blocks_) {
+            for (auto &group : entry.second.groups) {
+                if (group->options().history_error_horizon < 0) group->set_error_horizon(t_end);
+            }
+        }
+    }
+
     namespace {
         /// `n` values of `src`, in `es`, as real_t on the host.
         template <typename T>
@@ -511,7 +519,7 @@ namespace sfem {
 
         static const char *const keys[] = {
                 "prony", "integrator", "wlf", "temperature", "history_storage", "history_elements_per_mean", "stress_storage",
-                "remainder_horizon", "history_tolerance", "history_rounding"};
+                "remainder_horizon", "history_tolerance", "history_rounding", "history_error_budget", "history_error_horizon"};
 
         for (auto group_node : node["relaxation"].children()) {
             const auto        key   = group_node.key();
@@ -526,7 +534,7 @@ namespace sfem {
                 if (!known) {
                     SFEM_ERROR("relaxation.%s: unknown key \"%s\" (expected prony, integrator, wlf, temperature, "
                                "history_storage, history_elements_per_mean, stress_storage, remainder_horizon, "
-                               "history_tolerance, history_rounding)\n",
+                               "history_tolerance, history_rounding, history_error_budget, history_error_horizon)\n",
                                group.c_str(),
                                name.c_str());
                 }
@@ -579,6 +587,12 @@ namespace sfem {
                 if (group_node.has_child("history_rounding")) {
                     options.history_rounding = history_rounding_from_string(read_string(group_node["history_rounding"]));
                 }
+                if (group_node.has_child("history_error_budget")) {
+                    options.history_error_budget = read_real(group_node, "history_error_budget");
+                }
+                if (group_node.has_child("history_error_horizon")) {
+                    options.history_error_horizon = read_real(group_node, "history_error_horizon");
+                }
                 if (group_node.has_child("history_elements_per_mean")) {
                     options.history_elements_per_mean = static_cast<int>(read_real(group_node, "history_elements_per_mean"));
                 }
@@ -590,78 +604,70 @@ namespace sfem {
     }
 #endif  // SFEM_ENABLE_RYAML
 
-    int RelaxationGroups::write_state(const std::string &dir) {
-        const smesh::Path d(dir);
-        if (write_state_numbers(d / "relaxation.txt",
-                                {{"start_reference", start_reference_ ? 1.0 : 0.0},
-                                 {"previous", previous_ ? 1.0 : 0.0},
-                                 {"n_blocks", (double)blocks_.size()},
-                                 {"n_groups", (double)declarations_.size()}})) {
+    int RelaxationGroups::write_state(Checkpoint &c) {
+        if (c.put_numbers("relaxation",
+                          {{"start_reference", start_reference_ ? 1.0 : 0.0},
+                           {"previous", previous_ ? 1.0 : 0.0},
+                           {"n_blocks", (double)blocks_.size()},
+                           {"n_groups", (double)declarations_.size()}})) {
             return SFEM_FAILURE;
         }
         for (auto &entry : blocks_) {
             const std::string name = entry.first;
             Block            &b    = entry.second;
             for (size_t g = 0; g < b.groups.size(); g++) {
-                if (b.groups[g] && b.groups[g]->write_state(dir + "/prony_" + name + "_" + std::to_string(g))) return SFEM_FAILURE;
+                if (b.groups[g] && b.groups[g]->write_state(c, "relaxation.prony_" + name + "_" + std::to_string(g))) return SFEM_FAILURE;
             }
         }
-        if (previous_ && write_state_buffer(d / "previous_displacement.raw", previous_)) return SFEM_FAILURE;
+        if (previous_ && c.put("relaxation.previous_displacement", previous_)) return SFEM_FAILURE;
         return SFEM_SUCCESS;
     }
 
-    int RelaxationGroups::read_state(const std::string &dir) {
+    int RelaxationGroups::read_state(const Checkpoint &c) {
         std::map<std::string, double> numbers;
         double                        reference = 0, previous = 0, n_blocks = 0, n_groups = 0;
-        if (read_state_numbers(smesh::Path(dir) / "relaxation.txt", numbers)) return SFEM_FAILURE;
-        if (numbers.count("start_stress_current")) {
-            fprintf(stderr,
-                    "RelaxationGroups::read_state: %s holds relaxed-stress slots, which are no longer kept; it cannot be "
-                    "restarted from\n",
-                    dir.c_str());
-            return SFEM_FAILURE;
-        }
-        if (state_number(numbers, "start_reference", &reference) || state_number(numbers, "previous", &previous) ||
-            state_number(numbers, "n_blocks", &n_blocks) || state_number(numbers, "n_groups", &n_groups)) {
+        if (c.get_numbers("relaxation", numbers)) return SFEM_FAILURE;
+        if (checkpoint_number(numbers, "start_reference", &reference) || checkpoint_number(numbers, "previous", &previous) ||
+            checkpoint_number(numbers, "n_blocks", &n_blocks) || checkpoint_number(numbers, "n_groups", &n_groups)) {
             return SFEM_FAILURE;
         }
         if ((size_t)n_blocks != blocks_.size() || (size_t)n_groups != declarations_.size()) {
-            fprintf(stderr, "RelaxationGroups::read_state: %s was saved with other blocks or groups\n", dir.c_str());
+            fprintf(stderr, "RelaxationGroups::read_state: the checkpoint was saved with other blocks or groups\n");
             return SFEM_FAILURE;
         }
         for (auto &entry : blocks_) {
             const std::string name = entry.first;
             Block            &b    = entry.second;
             for (size_t g = 0; g < b.groups.size(); g++) {
-                if (b.groups[g] && b.groups[g]->read_state(dir + "/prony_" + name + "_" + std::to_string(g))) return SFEM_FAILURE;
+                if (b.groups[g] && b.groups[g]->read_state(c, "relaxation.prony_" + name + "_" + std::to_string(g))) return SFEM_FAILURE;
             }
         }
         previous_.reset();
         if (previous != 0) {
             previous_ = create_buffer<real_t>(n_dofs_, es_);
-            if (read_state_buffer(smesh::Path(dir) / "previous_displacement.raw", previous_)) return SFEM_FAILURE;
+            if (c.get("relaxation.previous_displacement", previous_)) return SFEM_FAILURE;
         }
         start_reference_ = reference != 0;
         norms_current_   = false;
         return SFEM_SUCCESS;
     }
 
-    int HistoryDependent::write_history(const std::string &dir) {
+    int HistoryDependent::write_history(Checkpoint &c) {
         auto *groups = relaxation_state();
         if (!groups) {
             fprintf(stderr, "HistoryDependent::write_history: this history has no saved form\n");
             return SFEM_FAILURE;
         }
-        return groups->write_state(dir);
+        return groups->write_state(c);
     }
 
-    int HistoryDependent::read_history(const std::string &dir) {
+    int HistoryDependent::read_history(const Checkpoint &c) {
         auto *groups = relaxation_state();
         if (!groups) {
             fprintf(stderr, "HistoryDependent::read_history: this history has no saved form\n");
             return SFEM_FAILURE;
         }
-        return groups->read_state(dir);
+        return groups->read_state(c);
     }
 
 }  // namespace sfem

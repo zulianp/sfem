@@ -57,6 +57,10 @@ namespace sfem {
         /// fixed_iterations the short step is taken: no iteration is left to repeat. Ignored under
         /// line_search.rule DAMPED, whose step length does not measure the merit.
         real_t project_below_alpha{0};
+        /// The solve ends after the first step the line search takes whole (FULL_STEP), converged
+        /// or not: the inexact phase of an outer loop (the augmented Lagrangian's), which judges
+        /// the iterate itself.
+        bool stop_after_full_step{false};
     };
 
     /// One measured Newton iterate as a monitor sees it. The linear solve and the line search are
@@ -90,6 +94,9 @@ namespace sfem {
 
         NonlinearReport solve(const StepContext &context, real_t *const x) override;
         int             commit(const real_t *const x) override;
+        /// Its step's (LinearizedStep::write_state).
+        int             write_state(Checkpoint &checkpoint) const override;
+        int             read_state(const Checkpoint &checkpoint) override;
 
         /// Called at every iterate, including the last one measured.
         void add_monitor(const std::function<void(const NewtonIteration &)> &monitor);

@@ -21,6 +21,7 @@
 #cmakedefine SFEM_ENABLE_MPI
 #cmakedefine SFEM_ENABLE_AVX512_SORT
 #cmakedefine SFEM_ENABLE_SCCD
+#cmakedefine SFEM_ENABLE_CHOLMOD
 #cmakedefine SFEM_ENABLE_SSDF
 #cmakedefine SFEM_ENABLE_SRESAMPLE
 

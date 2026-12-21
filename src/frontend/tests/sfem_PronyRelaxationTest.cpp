@@ -13,6 +13,7 @@
 
 #include "sfem_test.hpp"
 
+#include "sfem_Checkpoint.hpp"
 #include "sfem_HistoryStorage.hpp"
 #include "sfem_PronyRelaxation.hpp"
 #include "sfem_QuadratureState.hpp"
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <cstring>
 #include <filesystem>
+#include <limits>
 #include <vector>
 
 #ifdef _OPENMP
@@ -569,6 +571,59 @@ int test_packed_decodes_as_the_grid() {
     return SFEM_TEST_SUCCESS;
 }
 
+// x y rounded, never fused into a sum after it.
+static real_t rounded_product(const real_t x, const real_t y) {
+    volatile real_t p = x * y;
+    return p;
+}
+
+// The plan and the pack of a host write compute each new value to the same bit
+// (prony::packed_new_value), also within an ulp of a tie between two codes, where rounding alpha
+// H first or fusing it into the sum gives different codes.  H <- alpha H + (S_new - S_n), S_n =
+// 0: alpha H rounded plus S_new is the tie (k + 1/2) step exactly, in block 0 and block 1, and
+// alpha H rounds by more than a quarter of its ulp there; every other value is k - 3, so a pack
+// one code above its plan is outside the block's planned range (pack_packed stops).
+int test_packed_plan_and_pack_agree_on_a_tie() {
+    const ptrdiff_t     n = 2 * sfem::prony::PACKED_BLOCK;
+    const real_t        alpha = real_t(0.9), tol = real_t(1e-4);
+    std::vector<real_t> old(n, real_t(0));
+    for (int side = 0; side < 2; side++) {
+        for (int j = 2458; j < 4014; j++) {  // H in [0.6, 0.98), on a grid of 2^-12
+            const real_t h = real_t(j) / 4096, a = rounded_product(alpha, h), err = std::fma(alpha, h, -a);
+            if ((side == 0 ? err : -err) > std::ldexp(real_t(1), std::ilogb(a) - std::numeric_limits<real_t>::digits - 1)) {
+                old[side * sfem::prony::PACKED_BLOCK] = h;
+                break;
+            }
+        }
+    }
+    SFEM_TEST_ASSERT(old[0] != 0 && old[sfem::prony::PACKED_BLOCK] != 0);
+    sfem::QuadratureState state(1, 1, 1, n, sfem::HistoryStorage::QUANT_BLOCK, sfem::EXECUTION_SPACE_HOST, 0, tol);
+    state.encode(0, old.data());
+    const real_t step = sfem::prony::grid_step(static_cast<real_t>(state.scales()[1]), tol);
+
+    std::vector<real_t> d(n), expected(n);
+    for (int side = 0; side < 2; side++) {
+        const ptrdiff_t p = side * sfem::prony::PACKED_BLOCK;
+        const real_t    a = rounded_product(alpha, old[p]);
+        int64_t         k = (int64_t)std::ceil(a / (2 * step));
+        if ((k & 1) != side) k++;
+        const real_t tie = (real_t(k) + real_t(0.5)) * step;  // in [a/2, a): tie - a is exact
+        d[p]             = tie - a;
+        SFEM_TEST_ASSERT(tie < std::ldexp(real_t(1), std::ilogb(a)) && a + d[p] == tie);
+        SFEM_TEST_ASSERT(std::nearbyint(std::fma(alpha, old[p], d[p]) / step) != std::nearbyint(tie / step));
+        for (ptrdiff_t e = p + 1; e < std::min(n, p + sfem::prony::PACKED_BLOCK); e++) d[e] = real_t(k - 3) * step;
+    }
+    const sfem::prony::PackedTensor H = state.packed(0);
+    auto z = [&](const ptrdiff_t r, const ptrdiff_t e) { return sfem::prony::packed_new_value(H.code(r, e), H.step, alpha, 1, 0, 0, d[e], 0); };
+    for (ptrdiff_t e = 0; e < n; e++) expected[e] = std::nearbyint(z(0, e) / step) * step;
+    state.write_packed(0, z);
+    SFEM_TEST_ASSERT(real_t(state.scales()[0]) == step);
+    std::vector<real_t> back(n);
+    state.decode(0, back.data());
+    for (ptrdiff_t e = 0; e < n; e++) SFEM_TEST_ASSERT(back[e] == expected[e]);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Values that vary little over neighbouring elements pack to few bits: a smooth field on a fine
 // grid takes a fraction of the 4 bytes the grid's own codes hold.
 int test_packed_bytes_follow_the_variation() {
@@ -605,9 +660,18 @@ int test_packed_restart_continues_the_run() {
     sfem::PronyRelaxation first(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
     const auto            head = uniform_grid(3, 10);
     drive(first, head, real_t(5));
-    SFEM_TEST_ASSERT(first.write_state(dir + "/prony") == SFEM_SUCCESS);
+    {
+        sfem::CheckpointOptions o;
+        o.path  = smesh::Path(dir);
+        o.async = false;
+        auto c  = sfem::Checkpoint::create(sfem::Communicator::self(), o, 0, 3);
+        SFEM_TEST_ASSERT(c && first.write_state(*c, "prony") == SFEM_SUCCESS && c->write() == SFEM_SUCCESS && c->finish() == SFEM_SUCCESS);
+    }
     sfem::PronyRelaxation second(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
-    SFEM_TEST_ASSERT(second.read_state(dir + "/prony") == SFEM_SUCCESS);
+    {
+        auto c = sfem::Checkpoint::open(sfem::Communicator::self(), smesh::Path(dir));
+        SFEM_TEST_ASSERT(c && second.read_state(*c, "prony") == SFEM_SUCCESS);
+    }
 
     // Both on from t = 3: the same steps, the same stresses.
     std::vector<real_t> tail{0};
@@ -630,6 +694,193 @@ int test_packed_restart_continues_the_run() {
         first.decode_history(i, h0.data(), S.data(), S_n.data());
         second.decode_history(i, h1.data(), S.data(), S_n.data());
         SFEM_TEST_ASSERT(std::memcmp(h0.data(), h1.data(), N_ENTRIES * sizeof(real_t)) == 0);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A requested step replaces the tolerance's, no finer than 2^-30 of the running maximum, and
+// the variance the store reports for a write is that of its stochastic rounding's errors.
+int test_requested_step_and_rounding_variance() {
+    const auto a = amplitudes();
+    real_t     a_max = 0;
+    for (const real_t v : a) a_max = std::max(a_max, std::abs(v));
+    sfem::QuadratureState state(1, N_COMPONENTS, N_QP, N_ELEMENTS, sfem::HistoryStorage::QUANT_BLOCK, sfem::EXECUTION_SPACE_HOST, 0, real_t(1e-5));
+    const ptrdiff_t n = N_ELEMENTS;
+    auto z = [&](const ptrdiff_t r, const ptrdiff_t e) { return a[r * n + e]; };
+
+    const real_t h = std::ldexp(real_t(1), -4);
+    state.request_step(0, h);
+    state.write_packed(0, z, sfem::HistoryRounding::STOCHASTIC, 17);
+    SFEM_TEST_ASSERT(state.scales()[0] == h);
+    std::vector<real_t> back(N_ENTRIES);
+    state.decode(0, back.data());
+    double sq = 0;
+    for (ptrdiff_t k = 0; k < N_ENTRIES; k++) {
+        SFEM_TEST_ASSERT(std::abs(back[k] - a[k]) < h);
+        sq += double(back[k] - a[k]) * double(back[k] - a[k]);
+    }
+    const double measured = sq / N_ENTRIES, expected = state.rounding_variance(0);
+    printf("  step 2^-4: rounding variance %.4e, measured %.4e\n", expected, measured);
+    SFEM_TEST_ASSERT(std::abs(measured / expected - 1) < 0.1);
+
+    // Finer than the codes allow: the finest step they do.
+    state.request_step(0, std::ldexp(real_t(1), -80));
+    state.write_packed(0, z, sfem::HistoryRounding::STOCHASTIC, 18);
+    const real_t step = state.scales()[0];
+    printf("  step 2^-80 asked, %.3e taken, %.3e of the maximum\n", (double)step, (double)(step / a_max));
+    SFEM_TEST_ASSERT(step == sfem::prony::grid_step(a_max, real_t(sfem::prony::MIN_GRID_TOLERANCE)));
+
+    // No request: the tolerance's step again.
+    state.request_step(0, 0);
+    state.write_packed(0, z, sfem::HistoryRounding::STOCHASTIC, 19);
+    SFEM_TEST_ASSERT(state.scales()[0] == sfem::prony::grid_step(a_max, real_t(1e-5)));
+    return SFEM_TEST_SUCCESS;
+}
+
+namespace {
+    // A stress that ramps up and oscillates, so every term's history keeps changing.
+    real_t wavy(const real_t t) { return ramp(t, 5) + real_t(0.3) * std::sin(real_t(2.1) * t); }
+
+    struct BudgetRun {
+        real_t      measured{0};  ///< RMS over the points of sum_i alpha_i (H_i - H_i exact) at the end
+        real_t      estimate{0};  ///< the store's own estimate of it
+        std::size_t bytes{0};     ///< the stored terms' bytes at the end
+    };
+
+    // `options` (with an error budget) and a FULL store driven by the same stresses over `steps`
+    // steps of `dt`: the stress error the budget store's rounding added, measured and estimated.
+    BudgetRun budget_run(const sfem::PronyRelaxation::Options &options, const int steps, const real_t dt) {
+        sfem::PronyRelaxation coded(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
+        sfem::PronyRelaxation full(series(), N_COMPONENTS, N_QP, N_ELEMENTS);
+        const auto            a = amplitudes();
+        std::vector<real_t>   S_n(N_ENTRIES), S(N_ENTRIES), S_prev(N_ENTRIES);
+        for (int k = 1; k <= steps; k++) {
+            const real_t t0 = dt * (k - 1), t1 = dt * k;
+            for (ptrdiff_t j = 0; j < N_ENTRIES; j++) {
+                S_n[j] = a[j] * wavy(t0);
+                S[j]   = a[j] * wavy(t1);
+            }
+            for (auto *r : {&coded, &full}) {
+                r->begin_step(t1, dt, S_n.data(), k > 1 ? S_prev.data() : nullptr);
+                r->advance(S_n.data(), S.data());
+            }
+            S_prev = S_n;
+        }
+        std::vector<double> err(N_ENTRIES, 0);
+        std::vector<real_t> hc(N_ENTRIES), hf(N_ENTRIES);
+        for (int i = 0; i < series().n_terms(); i++) {
+            coded.decode_history(i, hc.data(), S.data(), S_n.data());
+            full.decode_history(i, hf.data(), S.data(), S_n.data());
+            for (ptrdiff_t j = 0; j < N_ENTRIES; j++) err[j] += double(coded.alpha(i)) * double(hc[j] - hf[j]);
+        }
+        double sq = 0;
+        for (const double e : err) sq += e * e;
+        BudgetRun out;
+        out.measured = real_t(std::sqrt(sq / N_ENTRIES));
+        out.estimate = coded.stress_error_estimate();
+        out.bytes    = coded.history_bytes();
+        return out;
+    }
+}  // namespace
+
+// The budget holds at the horizon, the store's estimate matches the error it measures, and the
+// horizon is what lets a slow term coarsen: without one the store keeps finer steps for the same
+// budget.  With and without the remainder form.
+int test_error_budget_holds_at_the_horizon() {
+    const int    steps = 100;
+    const real_t dt    = real_t(0.3);
+    for (const real_t E : {real_t(1e-2), real_t(1e-3)}) {
+        for (int r = 0; r < 2; r++) {
+            sfem::PronyRelaxation::Options options;
+            options.history_storage       = sfem::HistoryStorage::QUANT_BLOCK;
+            options.history_rounding      = sfem::HistoryRounding::STOCHASTIC;
+            options.history_error_budget  = E;
+            options.remainder_horizon     = r ? real_t(5) : real_t(0);
+            options.history_error_horizon = dt * steps;
+            const BudgetRun at = budget_run(options, steps, dt);
+            options.history_error_horizon = -1;
+            const BudgetRun stationary = budget_run(options, steps, dt);
+            printf("  E %.0e%s: measured %.3e, estimate %.3e; bytes %zu, %zu with no horizon (error %.3e)\n",
+                   (double)E,
+                   r ? ", remainder" : "",
+                   (double)at.measured,
+                   (double)at.estimate,
+                   at.bytes,
+                   stationary.bytes,
+                   (double)stationary.measured);
+            SFEM_TEST_ASSERT(at.measured <= E);
+            SFEM_TEST_ASSERT(at.estimate <= E);
+            SFEM_TEST_ASSERT(std::abs(at.measured / at.estimate - 1) < real_t(0.1));
+            SFEM_TEST_ASSERT(stationary.measured <= E);
+            SFEM_TEST_ASSERT(at.bytes < stationary.bytes);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A budget finer than 32-bit codes reach: every term on its finest step (2^-30 of its maximum,
+// 2.4e5 here), the budget missed, and the estimate saying by how much.
+int test_error_budget_below_the_codes_is_reported() {
+    sfem::PronyRelaxation::Options options;
+    options.history_storage       = sfem::HistoryStorage::QUANT_BLOCK;
+    options.history_rounding      = sfem::HistoryRounding::STOCHASTIC;
+    options.history_error_budget  = real_t(1e-6);
+    options.history_error_horizon = real_t(30);
+    const BudgetRun run = budget_run(options, 100, real_t(0.3));
+    printf("  E 1e-06: measured %.3e, estimate %.3e\n", (double)run.measured, (double)run.estimate);
+    SFEM_TEST_ASSERT(run.estimate > 10 * options.history_error_budget);
+    SFEM_TEST_ASSERT(std::abs(run.measured / run.estimate - 1) < real_t(0.1));
+    return SFEM_TEST_SUCCESS;
+}
+
+// An error budget restarts as it was: the variances are saved with the state, so both runs
+// choose the same steps and their histories agree to the bit.
+int test_error_budget_restart_continues_the_run() {
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_budget_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    sfem::PronyRelaxation::Options options;
+    options.history_storage       = sfem::HistoryStorage::QUANT_BLOCK;
+    options.history_rounding      = sfem::HistoryRounding::STOCHASTIC;
+    options.history_error_budget  = real_t(1e-3);
+    options.history_error_horizon = real_t(6);
+    sfem::PronyRelaxation first(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
+    drive(first, uniform_grid(3, 10), real_t(5));
+    {
+        sfem::CheckpointOptions o;
+        o.path  = smesh::Path(dir);
+        o.async = false;
+        auto c  = sfem::Checkpoint::create(sfem::Communicator::self(), o, 0, 3);
+        SFEM_TEST_ASSERT(c && first.write_state(*c, "prony") == SFEM_SUCCESS && c->write() == SFEM_SUCCESS && c->finish() == SFEM_SUCCESS);
+    }
+    sfem::PronyRelaxation second(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
+    {
+        auto c = sfem::Checkpoint::open(sfem::Communicator::self(), smesh::Path(dir));
+        SFEM_TEST_ASSERT(c && second.read_state(*c, "prony") == SFEM_SUCCESS);
+    }
+    for (int i = 0; i < series().n_terms(); i++) SFEM_TEST_ASSERT(first.rounding_variance(i) == second.rounding_variance(i));
+
+    const auto          a = amplitudes();
+    std::vector<real_t> S_n(N_ENTRIES), S(N_ENTRIES);
+    for (int k = 1; k <= 10; k++) {
+        const real_t t0 = real_t(3) + real_t(0.3) * (k - 1), t1 = real_t(3) + real_t(0.3) * k;
+        for (ptrdiff_t j = 0; j < N_ENTRIES; j++) {
+            S_n[j] = a[j] * ramp(t0, 5);
+            S[j]   = a[j] * ramp(t1, 5);
+        }
+        for (auto *r : {&first, &second}) {
+            r->begin_step(t1, t1 - t0, S_n.data());
+            r->advance(S_n.data(), S.data());
+        }
+    }
+    std::vector<real_t> h0(N_ENTRIES), h1(N_ENTRIES);
+    for (int i = 0; i < series().n_terms(); i++) {
+        first.decode_history(i, h0.data(), S.data(), S_n.data());
+        second.decode_history(i, h1.data(), S.data(), S_n.data());
+        SFEM_TEST_ASSERT(std::memcmp(h0.data(), h1.data(), N_ENTRIES * sizeof(real_t)) == 0);
+        SFEM_TEST_ASSERT(first.rounding_variance(i) == second.rounding_variance(i));
     }
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
@@ -999,8 +1250,13 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_quant_grid_tracks_full_storage);
     SFEM_RUN_TEST(test_packed_bytes_follow_the_spread_of_the_codes);
     SFEM_RUN_TEST(test_packed_decodes_as_the_grid);
+    SFEM_RUN_TEST(test_packed_plan_and_pack_agree_on_a_tie);
     SFEM_RUN_TEST(test_packed_bytes_follow_the_variation);
     SFEM_RUN_TEST(test_packed_restart_continues_the_run);
+    SFEM_RUN_TEST(test_requested_step_and_rounding_variance);
+    SFEM_RUN_TEST(test_error_budget_holds_at_the_horizon);
+    SFEM_RUN_TEST(test_error_budget_below_the_codes_is_reported);
+    SFEM_RUN_TEST(test_error_budget_restart_continues_the_run);
     SFEM_RUN_TEST(test_reduced_storage_tracks_full_storage);
     SFEM_RUN_TEST(test_mean_deviation_codes_the_variation);
     SFEM_RUN_TEST(test_mean_over_one_point_elements);

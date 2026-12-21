@@ -25,8 +25,9 @@
 // The width of a block changes from one write to the next, so a write lays the code area out
 // anew: pass one rounds every value and takes each block's least and largest code, the widths
 // give the offsets, and pass two packs the codes into a fresh area, which then replaces the old
-// one.  Rounding is the grid's (nearest, or stochastic from prony::uniform), and both passes
-// round with the same numbers, so they agree on every code.
+// one.  Rounding is the grid's (nearest, or stochastic from prony::uniform).  The two passes
+// must agree on every code, so they round the same numbers to the bit: each pass computes a new
+// value with packed_new_value, which leaves the compiler no choice in how it rounds.
 
 namespace sfem {
     namespace prony {
@@ -79,6 +80,68 @@ namespace sfem {
 #endif
         }
 
+        /// A packed write's new value from the old one, old_code steps of `step`: alpha old +
+        /// b (sn - sp) without a reference (beta = 0), else alpha old + (alpha beta - b)(sp - R)
+        /// + (b - beta)(sn - R).  Pass one and pass two of a write each compute it, and a value
+        /// one bit apart can round to a neighbouring code, outside its block's planned range.  A
+        /// compiler is free to fuse a product into a sum (nvcc -use_fast_math, -ffp-contract=fast)
+        /// and fuses differently in different kernels: nvcc did so in the plan and the pack
+        /// kernels of the beta = 0 update.  On the device, hence, every operation is rounded
+        /// explicitly (these intrinsics are never fused); on the host, one out-of-line function
+        /// computes the value for both passes.
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+        namespace detail {
+            __device__ inline double rn_mul(const double a, const double b) { return __dmul_rn(a, b); }
+            __device__ inline float  rn_mul(const float a, const float b) { return __fmul_rn(a, b); }
+            __device__ inline double rn_sub(const double a, const double b) { return __dsub_rn(a, b); }
+            __device__ inline float  rn_sub(const float a, const float b) { return __fsub_rn(a, b); }
+            __device__ inline double rn_fma(const double a, const double b, const double c) { return __fma_rn(a, b, c); }
+            __device__ inline float  rn_fma(const float a, const float b, const float c) { return __fmaf_rn(a, b, c); }
+        }  // namespace detail
+#else
+        namespace detail {
+            // Out of line and never cloned, so both passes run the same instructions.
+#if defined(__GNUC__) && !defined(__clang__)
+            __attribute__((noipa))
+#elif defined(__GNUC__) || defined(__clang__)
+            __attribute__((noinline))
+#endif
+            inline real_t packed_new_value_host(const int64_t old_code,
+                                                const real_t  step,
+                                                const real_t  alpha,
+                                                const real_t  b,
+                                                const real_t  beta,
+                                                const real_t  sp,
+                                                const real_t  sn,
+                                                const real_t  R) {
+                const real_t inc = beta == 0 ? b * (sn - sp) : (alpha * beta - b) * (sp - R) + (b - beta) * (sn - R);
+                return alpha * (static_cast<real_t>(old_code) * step) + inc;
+            }
+        }  // namespace detail
+#endif
+
+        /// See above; R is read only when beta != 0.
+        SFEM_DEVICE_INLINE real_t packed_new_value(const int64_t old_code,
+                                                   const real_t  step,
+                                                   const real_t  alpha,
+                                                   const real_t  b,
+                                                   const real_t  beta,
+                                                   const real_t  sp,
+                                                   const real_t  sn,
+                                                   const real_t  R) {
+#if defined(__CUDA_ARCH__) || defined(__HIP_DEVICE_COMPILE__)
+            using detail::rn_fma;
+            using detail::rn_mul;
+            using detail::rn_sub;
+            const real_t old = rn_mul(static_cast<real_t>(old_code), step);
+            const real_t inc = beta == 0 ? rn_mul(b, rn_sub(sn, sp))
+                                         : rn_fma(rn_fma(alpha, beta, -b), rn_sub(sp, R), rn_mul(rn_sub(b, beta), rn_sub(sn, R)));
+            return rn_fma(alpha, old, inc);
+#else
+            return detail::packed_new_value_host(old_code, step, alpha, b, beta, sp, sn, R);
+#endif
+        }
+
         /// The layout of a write: headers, and the size of the code area they describe.
         struct PackedLayout {
             std::vector<int32_t>  base;
@@ -87,9 +150,22 @@ namespace sfem {
             std::size_t           bytes{0};  ///< the code area, kSlack included
         };
 
+        /// f(1 - f), f the fractional part of x: the variance, in units of the step squared, that
+        /// stochastic rounding adds to a value x steps from zero.
+        SFEM_DEVICE_INLINE double rounding_variance(const real_t x) {
+#ifdef __CUDA_ARCH__
+            const double f = (double)x - floor((double)x);
+#else
+            const double f = (double)x - std::floor((double)x);
+#endif
+            return f * (1 - f);
+        }
+
         /// Pass one of a host write: every value z(r, e) rounded on the grid of `step`, each
         /// block's least code and width, and the offsets they give.  `k0` is the tensor's first
-        /// value's position in the stochastic rounding's numbering.
+        /// value's position in the stochastic rounding's numbering.  With `variance`, also the
+        /// sum over the values of rounding_variance(z / step), in a fixed order whatever the
+        /// threads.
         template <class Z>
         PackedLayout plan_packed(const ptrdiff_t rows,
                                  const ptrdiff_t n,
@@ -97,7 +173,8 @@ namespace sfem {
                                  Z             &&z,
                                  const bool      stochastic,
                                  const uint64_t  seed,
-                                 const uint64_t  k0) {
+                                 const uint64_t  k0,
+                                 double *const   variance = nullptr) {
             const ptrdiff_t nb  = (n + PACKED_BLOCK - 1) / PACKED_BLOCK;
             const real_t    inv = 1 / step;
             PackedLayout    layout;
@@ -105,16 +182,21 @@ namespace sfem {
             layout.width.resize(rows * nb);
             layout.offset.resize(rows * nb);
             std::vector<std::size_t> sizes(rows * nb);
+            std::vector<double>      parts(variance ? rows * nb : 0);
 #pragma omp parallel for collapse(2)
             for (ptrdiff_t r = 0; r < rows; r++) {
                 for (ptrdiff_t b = 0; b < nb; b++) {
                     const ptrdiff_t e0 = b * PACKED_BLOCK, e1 = std::min(n, e0 + PACKED_BLOCK);
                     int64_t         lo = INT64_MAX, hi = INT64_MIN;
+                    double          v  = 0;
                     for (ptrdiff_t e = e0; e < e1; e++) {
-                        const int64_t q = grid_code(z(r, e), inv, stochastic, seed, k0 + r * n + e);
+                        const real_t  x = z(r, e);
+                        const int64_t q = grid_code(x, inv, stochastic, seed, k0 + r * n + e);
                         lo              = std::min(lo, q);
                         hi              = std::max(hi, q);
+                        if (variance) v += rounding_variance(x * inv);
                     }
+                    if (variance) parts[r * nb + b] = v;
                     if (lo < INT32_MIN || hi > INT32_MAX || hi - lo > INT64_C(0xffffffff)) {
                         SFEM_ERROR("plan_packed: codes beyond 32 bits; the history's tolerance is too fine for its range\n");
                     }
@@ -131,11 +213,18 @@ namespace sfem {
                 at += sizes[h];
             }
             layout.bytes = at + smesh::compression::kSlack;
+            if (variance) {
+                *variance = 0;
+                for (const double v : parts) *variance += v;
+            }
             return layout;
         }
 
         /// Pass two of a host write: the codes of z, as pass one rounded them, packed into
-        /// `codes` (layout.bytes zeroed bytes).
+        /// `codes` (layout.bytes zeroed bytes).  Both passes round the same numbers (z computes
+        /// them with packed_new_value, or reads them), so every code lies in its block's
+        /// [base, base + 2^width); one that does not is an error, as on the device
+        /// (cu_prony_packed_pack).
         template <class Z>
         void pack_packed(const ptrdiff_t      rows,
                          const ptrdiff_t      n,
@@ -148,17 +237,20 @@ namespace sfem {
                          uint8_t *const       codes) {
             const ptrdiff_t nb  = (n + PACKED_BLOCK - 1) / PACKED_BLOCK;
             const real_t    inv = 1 / step;
-#pragma omp parallel for collapse(2)
+            ptrdiff_t       out = 0;
+#pragma omp parallel for collapse(2) reduction(+ : out)
             for (ptrdiff_t r = 0; r < rows; r++) {
                 for (ptrdiff_t b = 0; b < nb; b++) {
                     const ptrdiff_t h  = r * nb + b;
                     const int       w  = layout.width[h];
-                    if (w == 0) continue;
                     const ptrdiff_t e0 = b * PACKED_BLOCK, e1 = std::min(n, e0 + PACKED_BLOCK);
                     uint64_t        v[PACKED_BLOCK];
                     for (ptrdiff_t e = e0; e < e1; e++) {
-                        v[e - e0] = static_cast<uint64_t>(grid_code(z(r, e), inv, stochastic, seed, k0 + r * n + e) - layout.base[h]);
+                        const int64_t q = grid_code(z(r, e), inv, stochastic, seed, k0 + r * n + e);
+                        v[e - e0]       = static_cast<uint64_t>(q - layout.base[h]);
+                        if (q < layout.base[h] || (v[e - e0] >> w) != 0) out++;
                     }
+                    if (w == 0) continue;
                     // bp_pack writes whole 64-bit words, which reach past a block's end into the
                     // next one: packed here, and only the block's own bytes copied, so blocks
                     // packed by other threads are not touched.
@@ -168,6 +260,7 @@ namespace sfem {
                     std::memcpy(codes + static_cast<std::size_t>(layout.offset[h]) * 8, local, bytes);
                 }
             }
+            if (out != 0) SFEM_ERROR("pack_packed: %td codes outside their blocks' planned range\n", out);
         }
 
         /// prony::frozen_history over packed tensors: out = sum_s alpha_s H_s - b_sum S_n, H_s read

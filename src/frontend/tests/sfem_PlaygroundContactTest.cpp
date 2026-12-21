@@ -27,7 +27,7 @@ material:
   relaxation: {iso: {prony: [{g: 0.15, tau: 0.1}, {g: 0.15, tau: 1.0}, {g: 0.10, tau: 10.0}, {g: 0.05, tau: 100.0}]}}
 loads:
   body_force: {density: 10, g: [0, 0, -9.81]}
-obstacle: {backend: node_sdf, nodes: skin, direction: z, shape: {type: hemisphere, plane: 0}}
+contact: {backend: node_sdf, nodes: skin, obstacle: {direction: z, shape: {type: hemisphere, plane: 0}}}
 regime: dynamic
 dynamics: {scheme: newmark, density: 10}
 time: {dt: 0.01, t_end: 0.3}
@@ -276,7 +276,7 @@ int test_composed_tangent_fallback() {
     double impulse[2] = {0, 0};
     for (int composed = 0; composed < 2; ++composed) {
         const std::string        csv       = "test_composed_tangent_fallback.csv";
-        std::vector<std::string> overrides = {"obstacle.qp.max_it=8", "time.t_end=0.12", "output.history_csv=" + csv};
+        std::vector<std::string> overrides = {"contact.node_sdf.qp.max_it=8", "time.t_end=0.12", "output.history_csv=" + csv};
         if (composed) {
             overrides.push_back("solver.linear.format=INEXACT");
             overrides.push_back("solver.linear.inexact={store: points, encoding: f64}");
@@ -315,7 +315,7 @@ int test_ssmgc_free_flight_matches_node_sdf() {
     for (int backend = 0; backend < 2; ++backend) {
         const std::string csv = std::string("test_ssmgc_free_flight_") + (backend ? "ssmgc" : "node_sdf") + ".csv";
         auto overrides = linear;
-        overrides.push_back(std::string("obstacle.backend=") + (backend ? "ssmgc" : "node_sdf"));
+        overrides.push_back(std::string("contact.backend=") + (backend ? "ssmgc" : "node_sdf"));
         overrides.push_back("output.history_csv=" + csv);
         auto pg = assemble(DROP, overrides);
         SFEM_TEST_ASSERT(pg != nullptr);
@@ -336,7 +336,7 @@ int test_ssmgc_free_flight_matches_node_sdf() {
 int test_ssmgc_device_matches_host() {
     const std::vector<std::string> linear = {"material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
                                              "mesh.refine=2",
-                                             "obstacle.backend=ssmgc",
+                                             "contact.backend=ssmgc",
                                              "time.t_end=0.15"};
     double              impulse[2] = {0, 0};
     std::vector<double> newton[2];
@@ -366,10 +366,10 @@ int test_ssmgc_device_matches_host() {
 // SSMGC coarsens the material and the mesh: a nonlinear material, a mesh that is not refined, or
 // the high-order basis is refused.
 int test_ssmgc_refusals() {
-    SFEM_TEST_ASSERT(assemble(DROP, {"obstacle.backend=ssmgc", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "mesh.refine=2",
                                      "material={type: GeneratedNeoHookeanOgden, mu: 12000, lmbda: 152000}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"obstacle.backend=ssmgc", "material={type: GeneratedLinearElasticity}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"obstacle.backend=ssmgc", "material={type: GeneratedLinearElasticity}", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}", "mesh.refine=2",
                                      "mesh.basis=high_order"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
@@ -390,7 +390,7 @@ dirichlet_conditions:
 loads:
   neumann:
     - {type: sideset, format: name, name: disc, component: 2, value: -1}
-obstacle: {backend: node_sdf, direction: z, shape: {type: plane, plane: 0}}
+contact: {backend: node_sdf, obstacle: {direction: z, shape: {type: plane, plane: 0}}}
 regime: steady
 solver: {newton: {verbose: false}}
 output:
@@ -412,7 +412,7 @@ output:
 }
 
 // A block clamped at its top whose base starts 0.1 inside a plane, with no load: at the default
-// gap_tol Newton pushes it out onto the plane; with obstacle.gap_tol = 0.2, more than the
+// gap_tol Newton pushes it out onto the plane; with contact.node_sdf.gap_tol = 0.2, more than the
 // penetration, the start is admissible and stays as it is.
 int test_gap_tol() {
     const char *const yaml = R"(
@@ -422,14 +422,14 @@ mesh:
 material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
-obstacle: {backend: node_sdf, direction: z, shape: {type: plane, plane: 0.1}}
+contact: {backend: node_sdf, obstacle: {direction: z, shape: {type: plane, plane: 0.1}}}
 regime: quasi_static
 time: {dt: 1, t_end: 1}
 solver: {newton: {verbose: false}}
 )";
     real_t lowest[2] = {1, 1};
     for (int loose = 0; loose < 2; ++loose) {
-        auto pg = assemble(yaml, loose ? std::vector<std::string>{"obstacle.gap_tol=0.2"} : std::vector<std::string>{});
+        auto pg = assemble(yaml, loose ? std::vector<std::string>{"contact.node_sdf.gap_tol=0.2"} : std::vector<std::string>{});
         SFEM_TEST_ASSERT(pg != nullptr);
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         auto       mesh = pg->function()->space()->mesh();
@@ -457,7 +457,7 @@ dirichlet_conditions:
 loads:
   neumann:
     - {type: sideset, format: name, name: top, component: 2, value: -0.5}
-obstacle: {backend: node_sdf, direction: z, shape: {type: plane, plane: 0}}
+contact: {backend: node_sdf, obstacle: {direction: z, shape: {type: plane, plane: 0}}}
 time: {dt: 1, t_end: 1}
 solver: {newton: {verbose: false}}
 output:
@@ -522,11 +522,13 @@ mesh:
 material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
-obstacle:
+contact:
   backend: node_sdf
-  direction: z
-  shape: {type: plane, plane: 0.1}
-  release: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}
+  obstacle:
+    direction: z
+    shape: {type: plane, plane: 0.1}
+  node_sdf:
+    release: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}
 regime: quasi_static
 time: {dt: 0.25, t_end: 1, max_cutbacks: 4}
 solver: {newton: {verbose: false}}
@@ -558,11 +560,13 @@ mesh:
 material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
-obstacle:
+contact:
   backend: node_sdf
-  direction: z
-  shape: {type: plane, plane: 0.1}
-  curvature: false
+  obstacle:
+    direction: z
+    shape: {type: plane, plane: 0.1}
+  node_sdf:
+    curvature: false
 regime: steady
 solver: {newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search: {rule: damped, damping: 0.8}}}
 )";
@@ -580,7 +584,7 @@ solver: {newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search
     SFEM_TEST_ASSERT(std::abs(lowest - real_t(0.1 - 0.1 * 0.0016)) < 1e-8);
 
     const std::string history = "sfem_utopia_scheme_history.csv";
-    auto capped = assemble(yaml, {"obstacle.qp={max_it: 2, accept_capped: true}", "output.history_csv=" + history});
+    auto capped = assemble(yaml, {"contact.node_sdf.qp={max_it: 2, accept_capped: true}", "output.history_csv=" + history});
     SFEM_TEST_ASSERT(capped != nullptr);
     SFEM_TEST_ASSERT(capped->run() == SFEM_SUCCESS);
     int linear = 0;
@@ -593,7 +597,7 @@ solver: {newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search
     return SFEM_TEST_SUCCESS;
 }
 
-// obstacle.qp.capped_projects with tangent_projection: on_failure, read from the case: a QP that
+// contact.node_sdf.qp.capped_projects with tangent_projection: on_failure, read from the case: a QP that
 // max_it stopped on the tangent itself repeats the iteration on the projected tangent. The box 10%
 // inside the plane, four of Utopia's damped steps (no merit to fail), its QPs capped at three
 // iterations: without the option nothing is projected, and a capped QP is solved again (curvature
@@ -607,10 +611,11 @@ mesh:
 material: {type: GeneratedMooneyRivlinProny, C10: 1, C01: 0.5, K: 20}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
-obstacle:
+contact:
   backend: node_sdf
-  direction: z
-  shape: {type: plane, plane: 0.1}
+  obstacle:
+    direction: z
+    shape: {type: plane, plane: 0.1}
 regime: quasi_static
 time: {dt: 1, t_end: 1}
 solver:
@@ -621,7 +626,7 @@ solver:
     const char *const qps[]   = {"{max_it: 3}", "{max_it: 3, capped_projects: true}",
                                  "{max_it: 3, capped_projects: true, accept_capped: true}"};
     for (int c = 0; c < 3; ++c) {
-        auto pg = assemble(yaml, {std::string("obstacle.qp=") + qps[c], "output.history_csv=" + history});
+        auto pg = assemble(yaml, {std::string("contact.node_sdf.qp=") + qps[c], "output.history_csv=" + history});
         SFEM_TEST_ASSERT(pg != nullptr);
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         int projections = 0, linear = 0, newton = 0;
@@ -669,7 +674,7 @@ dirichlet_conditions:
 loads:
   neumann:
     - {type: sideset, format: name, name: top, component: 2, value: -0.5}
-obstacle: {backend: node_sdf, direction: z, shape: {type: plane, plane: 0}}
+contact: {backend: node_sdf, obstacle: {direction: z, shape: {type: plane, plane: 0}}}
 regime: steady
 solver: {newton: {verbose: false}}
 output:
@@ -699,10 +704,10 @@ output:
 int test_obstacle_needs_newmark() {
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2"}) != nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=backward_euler"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2", "obstacle.backend=ssmgc", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2", "contact.backend=ssmgc", "mesh.refine=2",
                                      "material={type: GeneratedLinearElasticity}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static"}) != nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static", "obstacle.backend=ssmgc", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static", "contact.backend=ssmgc", "mesh.refine=2",
                                      "material={type: GeneratedLinearElasticity}"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }

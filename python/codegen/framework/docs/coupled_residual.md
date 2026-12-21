@@ -9,7 +9,7 @@ import sympy as sp
 
 from sfem import gen
 
-Q = gen.FunctionSpace(gen.FiniteElement("Lagrange", degree=1))
+Q = gen.FunctionSpace(gen.FiniteElement("Lagrange"))
 W = gen.MixedFunctionSpace(Q, Q)
 
 system = gen.EquationSystemBuilder(2)

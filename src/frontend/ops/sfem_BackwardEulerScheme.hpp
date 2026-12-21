@@ -39,6 +39,9 @@ namespace sfem {
         real_t        weight(const char *name) const override;
         void          begin_step(real_t t, real_t dt) override;
         void          advance(const real_t *const x) override;
+        /// u_n and whether a step was taken, into a checkpoint and back.
+        int           write_state(Checkpoint &checkpoint) const override;
+        int           read_state(const Checkpoint &checkpoint) override;
 
         /// The velocity `u_dot = (u - u_n)/dt`, which is `shift * x + z` like
         /// every other scheme's.  There is no acceleration: a first-order
@@ -49,7 +52,14 @@ namespace sfem {
                          real_t *const       acceleration) const override;
 
         void start(real_t *const x) const override;
+
+        /// z = -u_n / dt: one term.
+        int           multistep_terms() const override { return 1; }
+        real_t        multistep_coefficient(const int k) const override;
+        const real_t *multistep_state(const int k) const override;
         void carried_state(real_t *const velocity, real_t *const acceleration) const override;
+        /// u_n = u (the velocity is not carried).
+        int  set_carried_state(const real_t *const u, const real_t *const velocity, const real_t *const acceleration) override;
 
         /// The state carried between steps.  Writable, because the initial
         /// condition is the caller's to set.

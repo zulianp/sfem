@@ -718,7 +718,7 @@ namespace sfem {
         impl_->sorted_dofs.clear();
         for (auto &c : impl_->conditions) {
             const idx_t *const nodes = c.nodeset->data();
-            for (ptrdiff_t k = 0; k < c.nodeset->size(); ++k) impl_->sorted_dofs.push_back((ptrdiff_t)nodes[k] * bs + c.component);
+            for (ptrdiff_t k = 0; k < (ptrdiff_t)c.nodeset->size(); ++k) impl_->sorted_dofs.push_back((ptrdiff_t)nodes[k] * bs + c.component);
         }
         std::sort(impl_->sorted_dofs.begin(), impl_->sorted_dofs.end());
         impl_->sorted_dofs.erase(std::unique(impl_->sorted_dofs.begin(), impl_->sorted_dofs.end()), impl_->sorted_dofs.end());

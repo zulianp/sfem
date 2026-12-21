@@ -3,6 +3,11 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+#include <cstring>
+#include <iterator>
 #include <filesystem>
 #include <fstream>
 #include <map>
@@ -10,6 +15,7 @@
 #include <string>
 
 #include "sfem_API.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_Playground.hpp"
@@ -469,6 +475,47 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+// dynamics.max_order 1: every BDF2 step its startup step (the elastodynamic backward Euler). The
+// first step is that in both orders, bit for bit; over five steps they part. Refused with another
+// scheme, and outside 1, 2.
+int test_bdf2_max_order() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [6, 2, 2], min: [0, 0, 0], max: [3, 1, 1]}
+  sidesets:
+    - {name: clamp, plane: {axis: x, at: min}}
+material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+loads:
+  body_force: {density: 1, g: [0, -1, 0]}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: clamp, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+time: {dt: 0.05, steps: 5}
+dynamics: {scheme: bdf2, density: 1}
+solver: {newton: {verbose: false}}
+)";
+    sfem::test::SerialScope serial;
+    std::vector<real_t>     u[2][2];  // [steps 1, 5][order 1, 2]
+    for (int s = 0; s < 2; ++s) {
+        for (int order = 1; order <= 2; ++order) {
+            auto pg = assemble(yaml, {std::string("dynamics.max_order=") + std::to_string(order), std::string("time.steps=") + (s ? "5" : "1")});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            auto x = pg->solution();
+            u[s][order - 1].assign(x->data(), x->data() + x->size());
+        }
+    }
+    real_t parted = 0;
+    for (size_t i = 0; i < u[1][0].size(); ++i) parted = std::max(parted, std::abs(u[1][0][i] - u[1][1][i]));
+    printf("  one step: %s; five steps: max |u_1 - u_2| %.3e\n", u[0][0] == u[0][1] ? "identical" : "different", (double)parted);
+    SFEM_TEST_ASSERT(u[0][0] == u[0][1]);
+    SFEM_TEST_ASSERT(parted > 1e-6);
+
+    SFEM_TEST_ASSERT(assemble(yaml, {"dynamics.max_order=3"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {"dynamics.scheme=newmark", "dynamics.max_order=1"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
 // What is written is the case's to say: the displacement always, the velocity and the
 // acceleration only when output.fields names them, and only in a dynamic regime.
 int test_output_fields() {
@@ -517,6 +564,47 @@ solver: {newton: {verbose: false}}
         SFEM_TEST_ASSERT(written(out, "velocity") == c.velocity && written(out, "acceleration") == c.velocity);
     }
     SFEM_TEST_ASSERT(assemble(yaml, {"regime=quasi_static", "output.path=" + dir + "/static", "output.fields=[velocity]"}) == nullptr);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// output.export_dt 0.2 over twelve steps of 0.05: the initial state and t = 0.2, 0.4, 0.6 are
+// written, whatever the step count; it replaces export_freq, and is a positive time.
+int test_export_dt() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [3, 1, 1], min: [0, 0, 0], max: [3, 1, 1]}
+  packed: false
+  sidesets:
+    - {name: clamp, plane: {axis: x, at: min}}
+material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+loads:
+  body_force: {density: 1, g: [0, -1, 0]}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: clamp, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+time: {dt: 0.05, steps: 12}
+dynamics: {scheme: newmark, density: 1}
+solver: {newton: {verbose: false}}
+)";
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_export_dt_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    auto pg = assemble(yaml, {"output.path=" + dir, "output.export_dt=0.2"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    std::ifstream       in(dir + "/out/time.txt");
+    std::vector<double> times;
+    for (double t; in >> t;) times.push_back(t);
+    printf("  %zu exports:", times.size());
+    for (double t : times) printf(" %g", t);
+    printf("\n");
+    SFEM_TEST_ASSERT(times.size() == 4);
+    for (int k = 0; k < 4; ++k) SFEM_TEST_ASSERT(std::abs(times[k] - 0.2 * k) < 1e-12);
+    std::filesystem::remove_all(dir);
+
+    SFEM_TEST_ASSERT(assemble(yaml, {"output.path=" + dir, "output.export_dt=0.2", "output.export_freq=2"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {"output.path=" + dir, "output.export_dt=0"}) == nullptr);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
@@ -820,10 +908,24 @@ int test_prony_starts_relaxed() {
     return SFEM_TEST_SUCCESS;
 }
 
-// A restart takes the next steps as the run it was saved from would: the Prony bar twisted under
-// inertia (BDF2, its history and the Prony terms' all carried), 12 steps straight against 6, the
-// state saved (Playground::write_state), and a new case with `restart` for the other 6.
+namespace {
+    /// One thread while it lives: runs compared to the bit, for threaded reductions and scatters
+    /// do not add in the same order from one run to the next.
+    struct OneThread {
+#ifdef _OPENMP
+        int threads{omp_get_max_threads()};
+        OneThread() { omp_set_num_threads(1); }
+        ~OneThread() { omp_set_num_threads(threads); }
+#endif
+    };
+}  // namespace
+
+// A restart takes the next steps as the run it was saved from would, to the bit: the Prony bar
+// twisted under inertia (BDF2, its history and the Prony terms' all carried), 12 steps straight
+// against 6, a checkpoint (Playground::write_checkpoint), and a new case with `restart` for the
+// other 6.
 int test_restart_matches_straight_run() {
+    OneThread one;
     const auto dir = (std::filesystem::temp_directory_path() /
                       ("sfem_restart_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
                              .string();
@@ -845,12 +947,13 @@ int test_restart_matches_straight_run() {
     auto first = assemble(PRONY_TORSION, with({"time={dt: 0.25, t_end: 1.5}"}));
     SFEM_TEST_ASSERT(first != nullptr);
     SFEM_TEST_ASSERT(first->run() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(first->write_state(dir + "/state", 1.5, 6) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(first->write_checkpoint(smesh::Path(dir + "/state")) == SFEM_SUCCESS);
 
     auto second = assemble(PRONY_TORSION, with({"time={dt: 0.25, t_end: 3}", "restart=" + dir + "/state"}));
     SFEM_TEST_ASSERT(second != nullptr);
-    SFEM_TEST_ASSERT(second->stepper().options().steps == 6);
+    SFEM_TEST_ASSERT(second->stepper().step() == 6 && second->stepper().t() == real_t(1.5));
     SFEM_TEST_ASSERT(second->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(second->stepper().step() == 12);
 
     const ptrdiff_t n    = straight->function()->space()->n_dofs();
     const real_t   *a    = straight->solution()->data();
@@ -861,7 +964,130 @@ int test_restart_matches_straight_run() {
         scale = std::max(scale, std::abs(a[i]));
     }
     printf("  max |restarted - straight| %g of max |x| %g\n", (double)diff, (double)scale);
-    SFEM_TEST_ASSERT(scale > 0 && diff <= 1e-10 * scale);
+    SFEM_TEST_ASSERT(scale > 0 && diff == 0);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+namespace {
+    std::string file_bytes(const std::string &path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    }
+}  // namespace
+
+// output.checkpoint: a run stopped at its wall limit (here at once: after every first step) writes a
+// checkpoint and returns SFEM_STOPPED_FOR_RESTART; the case restarted from the checkpoint folder
+// until it ends reaches the straight run's solution to the bit, and its history.csv and time.txt are
+// the straight run's, byte for byte. Two checkpoints are kept.
+int test_checkpoint_stops_and_restarts() {
+    OneThread one;
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_checkpoint_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    const std::vector<std::string> common = {
+            "regime=dynamic",
+            "dynamics={scheme: bdf2, density: 1}",
+            "time={dt: 0.25, t_end: 3}",
+            "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], angle: 0.4, "
+            "profile: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}}]"};
+    auto with = [&](const std::string &out, std::vector<std::string> more) {
+        more.insert(more.begin(), common.begin(), common.end());
+        more.push_back("output.history_csv=" + dir + "/" + out + "/history.csv");
+        more.push_back("output.path=" + dir + "/" + out + "/fields");
+        return more;
+    };
+
+    auto straight = assemble(PRONY_TORSION, with("straight", {}));
+    SFEM_TEST_ASSERT(straight != nullptr && straight->run() == SFEM_SUCCESS);
+
+    const ptrdiff_t n = straight->function()->space()->n_dofs();
+    // Every way of writing: each rank with POSIX I/O or collective MPI-IO, sync or async.
+    for (const char *how : {"io: posix, async: true", "io: posix, async: false", "io: mpiio, async: true",
+                            "io: mpiio, async: false"}) {
+        printf("  checkpoints with %s\n", how);
+        const std::string out  = std::string("stopped_") + how[4] + how[18];
+        const std::string ckpt = "output.checkpoint={path: " + dir + "/" + out + "/ckpt, every_steps: 4, keep: 2, wall_limit: 1e-9, " +
+                                 how + "}";
+        auto              run  = assemble(PRONY_TORSION, with(out, {ckpt}));
+        SFEM_TEST_ASSERT(run != nullptr);
+        int status = run->run(), runs = 1;
+        while (status == sfem::SFEM_STOPPED_FOR_RESTART && runs < 20) {
+            run.reset();
+            run = assemble(PRONY_TORSION, with(out, {ckpt, "restart=" + dir + "/" + out + "/ckpt"}));
+            SFEM_TEST_ASSERT(run != nullptr);
+            status = run->run();
+            runs++;
+        }
+        SFEM_TEST_ASSERT(status == SFEM_SUCCESS && runs == 12);
+        SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), run->solution()->data(), n * sizeof(real_t)) == 0);
+        run.reset();
+        for (const char *file : {"/history.csv", "/fields/out/time.txt"}) {
+            const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/" + out + file);
+            printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
+            SFEM_TEST_ASSERT(!a.empty() && a == b);
+        }
+        int kept = 0;
+        for (auto &e : std::filesystem::directory_iterator(dir + "/" + out + "/ckpt")) kept += e.path().extension() == ".ckpt";
+        SFEM_TEST_ASSERT(kept == 2);
+    }
+    straight.reset();
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// Playground::write_checkpoint before run: from a fresh case, a restart starts the run with its
+// output (mesh, the initial export, the files' headers); from a restarted case, it keeps the output
+// its checkpoint kept. Chained so, the run ends with the straight run's solution and files.
+int test_checkpoint_before_run() {
+    OneThread one;
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_before_run_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    const std::vector<std::string> common = {
+            "regime=dynamic",
+            "dynamics={scheme: bdf2, density: 1}",
+            "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], angle: 0.4, "
+            "profile: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}}]",
+            "output.quantities=true"};
+    auto with = [&](const std::string &out, const char *t_end, std::vector<std::string> more) {
+        more.insert(more.begin(), common.begin(), common.end());
+        more.push_back(std::string("time={dt: 0.25, t_end: ") + t_end + "}");
+        more.push_back("output.history_csv=" + dir + "/" + out + "/history.csv");
+        more.push_back("output.path=" + dir + "/" + out + "/fields");
+        return more;
+    };
+    const auto state = [&](const char *name) { return dir + "/" + name; };
+
+    auto straight = assemble(PRONY_TORSION, with("straight", "3", {}));
+    SFEM_TEST_ASSERT(straight != nullptr && straight->run() == SFEM_SUCCESS);
+
+    auto fresh = assemble(PRONY_TORSION, with("chain", "3", {}));
+    SFEM_TEST_ASSERT(fresh != nullptr && fresh->write_checkpoint(smesh::Path(state("s0"))) == SFEM_SUCCESS);
+    fresh.reset();
+    auto first = assemble(PRONY_TORSION, with("chain", "1.5", {"restart=" + state("s0")}));
+    SFEM_TEST_ASSERT(first != nullptr && first->run() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(first->write_checkpoint(smesh::Path(state("s1"))) == SFEM_SUCCESS);
+    first.reset();
+    auto restored = assemble(PRONY_TORSION, with("chain", "3", {"restart=" + state("s1")}));
+    SFEM_TEST_ASSERT(restored != nullptr && restored->write_checkpoint(smesh::Path(state("s2"))) == SFEM_SUCCESS);
+    restored.reset();
+    auto last = assemble(PRONY_TORSION, with("chain", "3", {"restart=" + state("s2")}));
+    SFEM_TEST_ASSERT(last != nullptr && last->run() == SFEM_SUCCESS && last->stepper().step() == 12);
+
+    const ptrdiff_t n = straight->function()->space()->n_dofs();
+    SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), last->solution()->data(), n * sizeof(real_t)) == 0);
+    straight.reset();
+    last.reset();
+    for (const char *file : {"/history.csv", "/fields/out/time.txt", "/fields/quantities.yaml",
+                             "/fields/out/disp.0.000000000.float64", "/fields/out/disp.0.000000012.float64"}) {
+        const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/chain" + file);
+        printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
+        SFEM_TEST_ASSERT(!a.empty() && a == b);
+    }
+    SFEM_TEST_ASSERT(std::filesystem::exists(dir + "/chain/fields/mesh"));
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
@@ -943,6 +1169,112 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+#ifdef SFEM_ENABLE_CHOLMOD
+// solver.linear.type cholmod: the twisted bar of test_rotation_constraint, each step carrying the
+// face's increment (the eliminated columns of the constrained dofs), solved by the factorisation and
+// by CG to 1e-12: the same Newton iterations and solution. Formats it does not take are refused.
+int test_cholmod_matches_cg() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [4, 2, 2], min: [0, 0, 0], max: [2, 1, 1]}
+  sidesets:
+    - {name: left, plane: {axis: x, at: min}}
+    - {name: right, plane: {axis: x, at: max}}
+material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
+constraints:
+  - type: rotation
+    sideset: right
+    axis: x
+    center: [0, 0.5, 0.5]
+    angle: 0.3
+    profile: {type: linear_ramp, start_time: 0, end_time: 2, start_value: 0, end_value: 1}
+regime: quasi_static
+time: {dt: 1, steps: 2}
+solver: {newton: {verbose: false, rtol: 1e-11}}
+)";
+    std::vector<real_t>              u[2];
+    std::vector<double>              newton[2];
+    const std::vector<std::string>   linear[2] = {{"solver.linear={rtol: 1e-12, max_it: 10000}"}, {"solver.linear={type: cholmod}"}};
+    for (int c = 0; c < 2; ++c) {
+        const std::string csv = std::string("test_cholmod_matches_cg_") + (c ? "cholmod" : "cg") + ".csv";
+        auto overrides = linear[c];
+        overrides.push_back("output.history_csv=" + csv);
+        auto pg = assemble(yaml, overrides);
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto x = pg->solution();
+        u[c].assign(x->data(), x->data() + x->size());
+        for (auto &row : sfem::test::read_history(csv)) newton[c].push_back(row["newton"]);
+        std::remove(csv.c_str());
+    }
+    real_t diff = 0, scale = 0;
+    for (size_t i = 0; i < u[0].size(); ++i) {
+        diff  = std::max(diff, std::abs(u[1][i] - u[0][i]));
+        scale = std::max(scale, std::abs(u[0][i]));
+    }
+    printf("  cholmod against cg: max |du| %.3e of max |u| %.3e, newton %g %g\n", diff, scale, newton[1][0], newton[1][1]);
+    SFEM_TEST_ASSERT(newton[0] == newton[1]);
+    SFEM_TEST_ASSERT(diff <= 1e-9 * scale);
+
+    // BSR stored in real_t on the host only.
+    SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, format: MF}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, storage_bytes: 4}"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+#endif
+
+// time.predictor constraint_blend: a bar twisted from both ends, -0.2 and 0.2 rad in four steps.
+// Started from the twist blended along the bar, Newton ends where it ends from the last state (to
+// its tolerance) in fewer iterations. One rotation, or an unknown predictor, is refused.
+int test_constraint_blend_predictor() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [12, 3, 3], min: [-1, -0.25, -0.25], max: [1, 0.25, 0.25]}
+  sidesets:
+    - {name: left, plane: {axis: x, at: min}}
+    - {name: right, plane: {axis: x, at: max}}
+material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+constraints:
+  - {type: rotation, sideset: left, axis: x, center: [0, 0, 0], angle: -0.2, hold_axial: true,
+     profile: {type: linear_ramp, start_time: 0, end_time: 4, start_value: 0, end_value: 1}}
+  - {type: rotation, sideset: right, axis: x, center: [0, 0, 0], angle: 0.2, hold_axial: true,
+     profile: {type: linear_ramp, start_time: 0, end_time: 4, start_value: 0, end_value: 1}}
+regime: quasi_static
+time: {dt: 1, steps: 4}
+solver: {newton: {verbose: false, rtol: 1e-12}, linear: {rtol: 1e-10}}
+)";
+    std::vector<real_t> u[2];
+    double              newton[2] = {0, 0};
+    for (int blend = 0; blend < 2; ++blend) {
+        const std::string csv = std::string("test_constraint_blend_") + (blend ? "blend" : "last") + ".csv";
+        auto pg = assemble(yaml, {std::string("time.predictor=") + (blend ? "constraint_blend" : "scheme"), "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto x = pg->solution();
+        u[blend].assign(x->data(), x->data() + x->size());
+        for (auto &row : sfem::test::read_history(csv)) newton[blend] += row["newton"];
+        std::remove(csv.c_str());
+    }
+    real_t diff = 0, scale = 0;
+    for (size_t i = 0; i < u[0].size(); ++i) {
+        diff  = std::max(diff, std::abs(u[1][i] - u[0][i]));
+        scale = std::max(scale, std::abs(u[0][i]));
+    }
+    printf("  Newton iterations: from the last state %g, from the blend %g; max |du| %.3e of %.3e\n", newton[0], newton[1], (double)diff, (double)scale);
+    SFEM_TEST_ASSERT(newton[1] < newton[0]);
+    SFEM_TEST_ASSERT(diff <= 1e-8 * scale);
+
+    SFEM_TEST_ASSERT(assemble(yaml, {"time.predictor=extrapolate"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(yaml,
+                              {"time.predictor=constraint_blend",
+                               "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0, 0], angle: 0.2}]",
+                               "dirichlet_conditions=[{type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}]"}) ==
+                     nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
@@ -956,7 +1288,9 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_device_traction_matches_host);
 #endif
     SFEM_RUN_TEST(test_dynamic_cantilever);
+    SFEM_RUN_TEST(test_bdf2_max_order);
     SFEM_RUN_TEST(test_output_fields);
+    SFEM_RUN_TEST(test_export_dt);
     SFEM_RUN_TEST(test_rotation_constraint);
     SFEM_RUN_TEST(test_rotation_hold_axial);
     SFEM_RUN_TEST(test_sine_rotation);
@@ -964,10 +1298,16 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_torque_control);
     SFEM_RUN_TEST(test_prony_starts_relaxed);
     SFEM_RUN_TEST(test_restart_matches_straight_run);
+    SFEM_RUN_TEST(test_checkpoint_stops_and_restarts);
+    SFEM_RUN_TEST(test_checkpoint_before_run);
     SFEM_RUN_TEST(test_prony_probe);
     SFEM_RUN_TEST(test_history_snapshots);
     SFEM_RUN_TEST(test_boundary_increment_is_carried);
     SFEM_RUN_TEST(test_large_increment_in_fractions);
+    SFEM_RUN_TEST(test_constraint_blend_predictor);
+#ifdef SFEM_ENABLE_CHOLMOD
+    SFEM_RUN_TEST(test_cholmod_matches_cg);
+#endif
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

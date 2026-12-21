@@ -39,7 +39,7 @@ CASE_ARGS=""
 case ${PUMP:-LDP24A}/${ELEMENT:-TET4} in
   LDP24A/TET4) CASE=$LDP_CASES/LDP24A_r100; SIM1=${SIM1:-$CASE/s1_s0/sim1}; PREFIX=${PREFIX:-la_s0}; DB=solid; FILES=LDP24A ;;
   LDP24A/TET10) CASE=$LDP_CASES/LDP24A_r100; SIM1=${SIM1:-$CASE/s1_p2/sim1}; PREFIX=${PREFIX:-la_p2}; DB=solid_p2; FILES=LDP24A
-                CASE_ARGS="--set obstacle.qp.max_it=60000" ;;
+                CASE_ARGS="--set contact.node_sdf.qp.max_it=60000" ;;
   FF200/TET4) CASE=$LDP_CASES/FF200_ExodusMesh; SIM1=$CASE/prony3_sim1/sim1; PREFIX=${PREFIX:-tp9_s0}; DB=solid; FILES=FF200_ExodusMesh ;;
   FF200/TET10) CASE=$LDP_CASES/FF200_ExodusMesh; SIM1=$CASE/p2_sim1/sim1; PREFIX=${PREFIX:-tp9_p2}; DB=solid_p2; FILES=FF200_ExodusMesh ;;
   *) echo "unknown PUMP/ELEMENT ${PUMP:-LDP24A}/${ELEMENT:-TET4}"; exit 1 ;;
