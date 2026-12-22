@@ -30,7 +30,7 @@ int tet4_fff_fill(const ptrdiff_t nelements,
 int tet4_fff_create(fff_t *ctx,
                     const ptrdiff_t nelements,
                     idx_t **const SFEM_RESTRICT elements,
-                    jacobian_t **const SFEM_RESTRICT points) {
+                    geom_t **const SFEM_RESTRICT points) {
     jacobian_t *fff = (jacobian_t *)calloc(6 * nelements, sizeof(jacobian_t));
 
     tet4_fff_fill(nelements, elements, points, fff);

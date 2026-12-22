@@ -17,6 +17,8 @@ A CUDA build adds the device tests (`src/frontend/tests/cuda`); on Alps run them
 node. `sfem_StreamGate` checks that every kernel launch names its stream, and
 `sfem_DocsCasesTest` that the Playground cases in these docs pass the schema.
 
+With `SFEM_ENABLE_PYTHON`, `pysfem_*` tests the Python bindings (`python/bindings/tests`).
+
 The libraries in `external/` (smesh, sresample) add their own tests to the same CTest run.
 
 ## Verification and validation
