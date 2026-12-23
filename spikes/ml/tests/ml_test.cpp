@@ -5,7 +5,8 @@
 //   the weights' file round trip;
 //   with arguments (weights from scripts/import_weights.py, reference from tests/reference_from_nedo.py),
 //   the network and its training gradients against the authors' code;
-//   the untrained solver stands still, and a failed solve leaves no trace.
+//   the untrained solver stands still, and a failed solve leaves no trace;
+//   the cascade gives Newton's solution to Newton's tolerance, also behind a harmful network.
 
 #include <cmath>
 #include <cstdio>
@@ -13,13 +14,14 @@
 #include <fstream>
 #include <iterator>
 
+#include "ml_CascadeSolver.hpp"
 #include "ml_Muon.hpp"
-#include "ml_NeuralSolver.hpp"
 #include "ml_Trainer.hpp"
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
+#include "sfem_UnconstrainedStep.hpp"
 
 using namespace sfem;
 
@@ -219,6 +221,45 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
         check(distance(x, after) < 1e-5 && after.norm().item<double>() > 0, "a failed solve leaves the history as it was", distance(x, after));
     }
 
+    // Newton after the network meets the tolerance Newton alone meets, measured from the step's start,
+    // and a network that only does harm costs time, not the step.
+    void test_cascade() {
+        auto       pg = playground(4);
+        const auto f  = pg->function();
+        const auto n  = f->space()->n_dofs();
+        const auto x  = torch::from_blob(pg->solution()->data(), {n}, torch::CppTypeToScalarType<real_t>::value);
+        const auto newton_of = [&](const double rtol) {
+            NewtonOptions options;
+            options.rtol = rtol;
+            return std::make_shared<NewtonSolver>(f, UnconstrainedStep::create(f, EXECUTION_SPACE_HOST), options);
+        };
+        pg->scheme()->begin_step(0, 0.01);
+        x.zero_();
+        const auto alone = newton_of(1e-8)->solve({}, pg->solution()->data());
+        const auto exact = x.clone();
+        check(alone.converged(), "Newton alone converges", alone.final_measure / alone.reference);
+
+        ml::NeuralSolverOptions options;
+        options.max_it = 2;
+        for (const bool harmful : {false, true}) {
+            auto network = harmful ? random_network() : ml::Network();
+            if (harmful) {
+                // Any step this long raises the energy.
+                torch::NoGradGuard no_grad;
+                for (auto &p : network->parameters()) p.mul_(20);
+            }
+            auto newton  = newton_of(1e-8);
+            auto cascade = ml::CascadeSolver::create(f, ml::NeuralSolver::create(f, network, torch::kCPU, options), newton);
+            x.zero_();
+            const auto report = cascade->solve({}, pg->solution()->data());
+            const std::string name = harmful ? "cascade, a harmful network: " : "cascade, an idle network: ";
+            check(report.converged() && distance(x, exact) < 1e-7, (name + "Newton's solution").c_str(), distance(x, exact));
+            check(std::abs(report.reference / alone.reference - 1) < 1e-10, (name + "the start's reference").c_str(), report.reference / alone.reference);
+            check(newton->options().rtol == 1e-8 && newton->options().atol == NewtonOptions().atol, (name + "Newton's options stand").c_str(), 0);
+            check(cascade->stats().discarded + cascade->stats().restarted == (harmful ? 1 : 0), (name + "states dropped").c_str(), cascade->stats().discarded);
+        }
+    }
+
     void test_muon() {
         torch::manual_seed(4);
         // Newton-Schulz as Muon uses it brings the singular values near 1, not to 1.
@@ -235,6 +276,7 @@ int main(int argc, char *argv[]) {
     test_weights(argc > 1 ? argv[1] : nullptr);
     if (argc > 2) test_reference(argv[1], argv[2]);
     test_solver();
+    test_cascade();
     test_muon();
     printf("%d failures\n", failures);
     return failures != 0;

@@ -1,7 +1,7 @@
 // The learned optimizer against SFEM's Newton, on the same steps from the same starts.
 //
 //   ml_compare case.yaml --weights weights.pt [--device auto|cuda|mps|cpu] [--budgets 10,30,100]
-//              [--csv file] [--set key=value]...
+//              [--switches 1e-1,1e-2] [--rtol 1e-3] [--csv file] [--set key=value]...
 //
 // The run follows the reference, Newton with a tight tolerance. At every step each
 // candidate solves the same problem from the same start (the learned one with its history of the
@@ -9,7 +9,9 @@
 //
 //   neural K       K iterations of the network: K gradients, K passes of the network
 //   cg K           one Newton step on the assembled tangent (BSR), CG capped at K
-//   newton         Newton to rtol 1e-3, CG to 1e-2
+//   newton         Newton to --rtol, CG to 1e-2
+//   cascade s      the network until the residual is s times the first (at most 30 iterations), then
+//                  that Newton (block) to the same tolerance; its, CG its: Newton's
 //
 // CG and Newton with the scalar (jacobi) and the 3 x 3 block diagonal (block) as preconditioner,
 //
@@ -26,7 +28,7 @@
 #include <stdexcept>
 #include <vector>
 
-#include "ml_NeuralSolver.hpp"
+#include "ml_CascadeSolver.hpp"
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
@@ -160,7 +162,8 @@ namespace {
 int main(int argc, char *argv[]) {
     auto ctx = sfem::initialize(argc, argv);
 
-    std::string              path, weights, device_name = "auto", csv_path, budgets = "10,30,100";
+    std::string              path, weights, device_name = "auto", csv_path, budgets = "10,30,100", switches = "1e-1,1e-2";
+    double                   rtol = 1e-3;
     std::vector<std::string> overrides;
     for (int i = 1; i < argc; ++i) {
         const bool has_value = i + 1 < argc;
@@ -170,6 +173,10 @@ int main(int argc, char *argv[]) {
             device_name = argv[++i];
         } else if (!strcmp(argv[i], "--budgets") && has_value) {
             budgets = argv[++i];
+        } else if (!strcmp(argv[i], "--switches") && has_value) {
+            switches = argv[++i];
+        } else if (!strcmp(argv[i], "--rtol") && has_value) {
+            rtol = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--csv") && has_value) {
             csv_path = argv[++i];
         } else if (!strcmp(argv[i], "--set") && has_value) {
@@ -182,7 +189,7 @@ int main(int argc, char *argv[]) {
         }
     }
     if (path.empty() || weights.empty()) {
-        fprintf(stderr, "usage: %s case.yaml --weights weights.pt [--device name] [--budgets a,b] [--csv file] [--set key=value]...\n", argv[0]);
+        fprintf(stderr, "usage: %s case.yaml --weights weights.pt [--device name] [--budgets a,b] [--switches a,b] [--rtol r] [--csv file] [--set key=value]...\n", argv[0]);
         return SFEM_FAILURE;
     }
 
@@ -196,9 +203,14 @@ int main(int argc, char *argv[]) {
         auto       network = ml::load_weights(weights);
         network->to(device);
 
-        std::vector<int>  its;
-        std::stringstream list(budgets);
-        for (std::string k; std::getline(list, k, ',');) its.push_back(std::stoi(k));
+        const auto read = [](const std::string &text) {
+            std::vector<std::string> values;
+            std::stringstream        list(text);
+            for (std::string v; std::getline(list, v, ',');) values.push_back(v);
+            return values;
+        };
+        std::vector<int> its;
+        for (const auto &k : read(budgets)) its.push_back(std::stoi(k));
 
         std::vector<Candidate> candidates;
         for (const int k : its) {
@@ -233,8 +245,25 @@ int main(int argc, char *argv[]) {
             linear.max_it = LinearSolverOptions().max_it;
             linear.rtol   = 1e-2;
             NewtonOptions options;
-            options.rtol = 1e-3;
+            options.rtol = rtol;
             add("newton", linear, options);
+        }
+        std::vector<std::shared_ptr<ml::CascadeSolver>> cascaded;
+        for (const auto &reduction : read(switches)) {
+            ml::NeuralSolverOptions options;
+            options.rtol = std::stod(reduction);
+            LinearSolverOptions linear;
+            linear.preconditioner = "block_jacobi";
+            linear.rtol           = 1e-2;
+            NewtonOptions newton_options;
+            newton_options.rtol = rtol;
+            auto neural         = ml::NeuralSolver::create(f, network, device, options);
+            if (!neural) return SFEM_FAILURE;
+            cascaded.push_back(ml::CascadeSolver::create(f, neural, newton(f, linear, newton_options)));
+            Candidate c;
+            c.name   = "cascade " + reduction;
+            c.solver = cascaded.back();
+            candidates.push_back(c);
         }
 
         NewtonOptions tight;
@@ -246,6 +275,11 @@ int main(int argc, char *argv[]) {
         const int status = playground->run();
         printf("%td dofs, network on %s\n", f->space()->n_dofs(), device.str().c_str());
         comparison->print();
+        for (size_t i = 0; i < cascaded.size(); ++i) {
+            const auto &s = cascaded[i]->stats();
+            printf("cascade %s: %.1f network iterations a step, reduction met in %d of %d steps, state discarded in %d, Newton restarted in %d\n",
+                   read(switches)[i].c_str(), (double)s.network_iterations / std::max(1, s.solves), s.reached, s.solves, s.discarded, s.restarted);
+        }
         if (csv) fclose(csv);
         return status;
     } catch (const std::exception &e) {

@@ -1,16 +1,21 @@
 // The elasticity playground with the learned optimizer in Newton's place.
 //
-//   ml_run case.yaml --weights weights.pt [--device auto|cuda|mps|cpu] [--iterations 30]
-//          [--rtol 0] [--set key=value]...
+//   ml_run case.yaml --weights weights.pt [--solver neural|cascade] [--device auto|cuda|mps|cpu]
+//          [--iterations 30] [--rtol r] [--set key=value]...
 //
-// The case, its outputs and its probes are the playground's (docs/playground); solver.* is not read.
-// With --rtol > 0 the iterations are a cap: a step that does not meet it is cut back, as Newton's.
+// neural (the default): the network alone, --iterations a step; solver.* is not read. With --rtol the
+// iterations are a cap: a step that does not meet it is cut back, as Newton's.
+//
+// cascade: the network until the residual is --rtol (0.1) times the step's first, at most --iterations,
+// then the case's own Newton (solver.*) from there.
+//
+// The case, its outputs and its probes are the playground's (docs/playground).
 
 #include <cstdio>
 #include <cstring>
 #include <stdexcept>
 
-#include "ml_NeuralSolver.hpp"
+#include "ml_CascadeSolver.hpp"
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
@@ -19,7 +24,7 @@
 int main(int argc, char *argv[]) {
     auto ctx = sfem::initialize(argc, argv);
 
-    std::string                   path, weights, device_name = "auto";
+    std::string                   path, weights, device_name = "auto", mode = "neural";
     std::vector<std::string>      overrides;
     sfem::ml::NeuralSolverOptions options;
     for (int i = 1; i < argc; ++i) {
@@ -30,6 +35,8 @@ int main(int argc, char *argv[]) {
             device_name = argv[++i];
         } else if (!strcmp(argv[i], "--iterations") && has_value) {
             options.max_it = atoi(argv[++i]);
+        } else if (!strcmp(argv[i], "--solver") && has_value) {
+            mode = argv[++i];
         } else if (!strcmp(argv[i], "--rtol") && has_value) {
             options.rtol = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--set") && has_value) {
@@ -41,24 +48,42 @@ int main(int argc, char *argv[]) {
             break;
         }
     }
-    if (path.empty() || weights.empty()) {
-        fprintf(stderr, "usage: %s case.yaml --weights weights.pt [--device name] [--iterations n] [--rtol r] [--set key=value]...\n", argv[0]);
+    const bool cascade = mode == "cascade";
+    if (path.empty() || weights.empty() || (!cascade && mode != "neural")) {
+        fprintf(stderr, "usage: %s case.yaml --weights weights.pt [--solver neural|cascade] [--device name] [--iterations n] [--rtol r] [--set key=value]...\n", argv[0]);
         return SFEM_FAILURE;
     }
-    options.fixed_iterations = !(options.rtol > 0);
+    options.fixed_iterations = cascade || !(options.rtol > 0);
+    if (cascade && !(options.rtol > 0)) options.rtol = 0.1;
 
     try {
         auto config     = sfem::ElasticityCase::read(path, overrides);
         auto playground = config ? sfem::Playground::create(ctx->communicator(), *config) : nullptr;
         if (!playground) return SFEM_FAILURE;
+        if (config->root().has_child("contact")) {
+            fprintf(stderr, "ml_run: the network does not know contact\n");
+            return SFEM_FAILURE;
+        }
 
         const auto device  = sfem::ml::device_from_name(device_name);
         auto       network = sfem::ml::load_weights(weights);
         network->to(device);
         auto solver = sfem::ml::NeuralSolver::create(playground->function(), network, device, options);
         if (!solver) return SFEM_FAILURE;
-        playground->stepper().set_solver(solver);
-        return playground->run();
+        if (!cascade) {
+            playground->stepper().set_solver(solver);
+            return playground->run();
+        }
+
+        // The case's Newton, which the playground owns.
+        std::shared_ptr<sfem::NewtonSolver> newton(std::shared_ptr<void>(), &playground->newton());
+        auto both = sfem::ml::CascadeSolver::create(playground->function(), solver, newton);
+        playground->stepper().set_solver(both);
+        const int   status = playground->run();
+        const auto &s      = both->stats();
+        printf("cascade: %d solves, %d network iterations, its reduction met in %d, its state discarded in %d, Newton restarted in %d\n",
+               s.solves, s.network_iterations, s.reached, s.discarded, s.restarted);
+        return status;
     } catch (const std::exception &e) {
         fprintf(stderr, "ml_run: %s\n", e.what());
         return SFEM_FAILURE;

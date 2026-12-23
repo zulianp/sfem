@@ -46,6 +46,10 @@ namespace sfem {
             /// The history goes on to the next step; it was kept by solve.
             int commit(const real_t *const) override { return SFEM_SUCCESS; }
 
+            /// What the network remembers of its last iteration.
+            const History &history() const { return history_; }
+            void           set_history(const History &history) { history_ = history; }
+
             void add_monitor(const std::function<void(const NeuralIteration &)> &monitor) { monitors_.push_back(monitor); }
 
         private:

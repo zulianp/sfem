@@ -17,7 +17,8 @@ $G(x^{k+1})$ itself, on simulations the network advances.
 | $G$, $\nabla G$ | SFEM: `Function` with `dynamics: {scheme: bdf2, max_order: 1}` (implicit Euler) |
 | The derivative of the loss | SFEM's $\nabla G(x^{k+1})$, chained by hand through $e^{s} d$; autodiff covers the network only |
 | `src/ml_Network` | the network, LibTorch |
-| `src/ml_NeuralSolver` | a `NonlinearSolver`: the network behind `Stepper::set_solver` |
+| `src/ml_NeuralSolver` | a `NonlinearSolver`: the network alone, behind `Stepper::set_solver` |
+| `src/ml_CascadeSolver` | a `NonlinearSolver`: the network until the residual has dropped by a given factor, then the case's Newton |
 | `src/ml_Trainer`, `src/ml_Muon` | the episode pool and the optimizer |
 
 Everything that runs is C++. Python delivers LibTorch (its wheel has the Metal and CUDA backends)
@@ -35,7 +36,8 @@ uenv run --view=default prgenv-gnu/24.11:v2 -- spikes/ml/scripts/setup_alps.sh $
 
 ml_train   cases/train.yaml --out runs/a --device mps      # or cuda, cpu; --resume runs/a goes on
 ml_run     cases/cantilever.yaml --weights runs/a/weights.pt
-ml_compare cases/cantilever.yaml --weights runs/a/weights.pt --budgets 10,30
+ml_run     cases/cantilever.yaml --weights runs/a/weights.pt --solver cascade --rtol 0.1
+ml_compare cases/cantilever.yaml --weights runs/a/weights.pt --budgets 10,30 --switches 0.5,1e-1
 sbatch -A <account> spikes/ml/scripts/train_alps.sbatch $SCRATCH/sfem-ml train.yaml runs/a
 ```
 
@@ -60,6 +62,30 @@ $G$ still missing (geometric mean); time: median per step.
 
 Newton is more accurate and faster at every size. At a fixed number of iterations the network loses
 accuracy as the mesh is refined, and so do the authors' weights (1.3e-1 at 56 355 dofs).
+
+### The cascade
+
+The network runs until the residual is `--rtol` (0.1) times the step's first, at most 30 iterations;
+Newton finishes to its own tolerance, still relative to the step's start. The network's state is
+dropped when it raised the energy, and Newton starts over from the step's start when it fails from it.
+
+Cantilever on one GH200, SFEM and the network on the GPU, network trained there for 100 000 steps
+(11 min), Newton to rtol 1e-6, 10 steps, switch at 0.1, median ms per step:
+
+| dofs | E, dt | Newton its / CG its | ms | network its | then Newton its / CG its | ms |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 275 | 1e5, 1/60 | 3.0 / 51 | 5.0 | 10.4 | 3.0 / 55 | 13.7 |
+| 1 275 | 1e4, 1/10 | 5.3 / 157 | 9.2 | 20.2 | 3.5 / 117 | 21.7 |
+| 56 355 | 1e5, 1/60 | 4.0 / 285 | 15.5 | 30 | 3.7 / 258 | 49.3 |
+| 56 355 | 1e4, 1/10 | 5.4 / 544 | 24.9 | 30 | 6.9 / 563 | 64.5 |
+| 421 443 | 1e5, 1/60 | 4.0 / 577 | 103 | 30 | 4.0 / 577 | 265 |
+| 421 443 | 1e4, 1/10 | 4.9 / 991 | 176 | 30 | 6.8 / 1023 | 355 |
+
+- On the small mesh the network does take work off Newton, up to two of five iterations, but its
+  iterations cost more than those it saves.
+- From 56 355 dofs on it does not reach the reduction within 30 iterations. It is then useless
+  (421 443 dofs, dt = 1/60: every state dropped) or harmful (dt = 1/10: Newton started over in 3 of
+  12 and 8 of 13 solves).
 
 ## Limits
 

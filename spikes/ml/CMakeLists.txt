@@ -20,6 +20,7 @@ if(NOT TARGET Thrust)
 endif()
 
 add_library(sfem_ml STATIC
+    src/ml_CascadeSolver.cpp
     src/ml_Muon.cpp
     src/ml_Network.cpp
     src/ml_NeuralSolver.cpp
