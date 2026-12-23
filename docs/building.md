@@ -71,6 +71,15 @@ export PYTHONPATH=$PWD/install/lib:$PWD/install/scripts:$PYTHONPATH
 python3 -c "import pysfem"
 ```
 
+The assembled Hessian of a `Function` in Python is `pysfem.BSRTangent`. Its arrays are views of the
+library's, so SciPy reads them without a copy and `assemble` rewrites the values in place:
+
+```python
+tangent = pysfem.BSRTangent.create(fun)
+tangent.assemble(pysfem.view(x))
+K = scipy.sparse.bsr_matrix((tangent.values(), tangent.colidx(), tangent.rowptr()))
+```
+
 ## Using SFEM from another project
 
 Install SFEM first (`cmake --install build --prefix <prefix>`). The installed executables,

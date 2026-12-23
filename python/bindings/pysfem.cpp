@@ -6,6 +6,7 @@
 #include <nanobind/stl/vector.h>
 
 #include <cstring>
+#include <initializer_list>
 #include <mutex>
 #include <mpi.h>
 #include <memory>
@@ -59,10 +60,22 @@ static nb::ndarray<nb::numpy, T> numpy_view_owned(const std::shared_ptr<sfem::Bu
 }
 
 template <typename T, typename Owner>
-static nb::ndarray<nb::numpy, T> numpy_view_ptr(T *ptr, size_t n, const std::shared_ptr<Owner> &keep) {
+static nb::ndarray<nb::numpy, T> numpy_view_ptr(T *ptr, std::initializer_list<size_t> shape, const std::shared_ptr<Owner> &keep) {
     auto       *holder = new std::shared_ptr<Owner>(keep);
     nb::capsule owner(holder, [](void *p) noexcept { delete static_cast<std::shared_ptr<Owner> *>(p); });
-    return nb::ndarray<nb::numpy, T>(ptr, {n}, owner);
+    return nb::ndarray<nb::numpy, T>(ptr, shape, owner);
+}
+
+template <typename T, typename Owner>
+static nb::ndarray<nb::numpy, T> numpy_view_ptr(T *ptr, size_t n, const std::shared_ptr<Owner> &keep) {
+    return numpy_view_ptr(ptr, std::initializer_list<size_t>{n}, keep);
+}
+
+// numpy reads host memory only.
+static void require_host(const sfem::BSRTangent &tangent) {
+    if (tangent.execution_space() != sfem::EXECUTION_SPACE_HOST) {
+        throw std::runtime_error("BSRTangent: its arrays are in device memory");
+    }
 }
 
 // A Python function the library evaluates inside OpenMP loops (sideset selectors, SDFs): run() releases
@@ -721,6 +734,45 @@ NB_MODULE(pysfem, m) {
                             l->apply(data, y);
                         },
                         l->execution_space());
+            });
+
+    // The assembled block tangent, values in real_t. Its arrays are views (no copies) in the layout of
+    // scipy.sparse.bsr_matrix((values, colidx, rowptr)); assemble() rewrites the values in place.
+    nb::class_<BSRTangent>(m, "BSRTangent")
+            .def_static(
+                    "create",
+                    [](const std::shared_ptr<Function> &fun, const ExecutionSpace es) {
+                        return BSRTangent::create(fun, es, (int)sizeof(real_t));
+                    },
+                    nb::arg("fun"),
+                    nb::arg("es") = EXECUTION_SPACE_HOST)
+            .def("assemble",
+                 [](BSRTangent &self, const std::shared_ptr<Buffer<real_t>> &x) {
+                     if (self.assemble(x->data()) != SFEM_SUCCESS) {
+                         throw std::runtime_error("BSRTangent.assemble: an operator does not assemble a BSR Hessian");
+                     }
+                 })
+            .def(
+                    "op",
+                    [](const BSRTangent &self, const real_t scale_output) { return self.op(scale_output); },
+                    nb::arg("scale_output") = real_t(1))
+            .def("block_rows", &BSRTangent::block_rows)
+            .def("block_size", &BSRTangent::block_size)
+            .def("rowptr",
+                 [](const std::shared_ptr<BSRTangent> &self) {
+                     require_host(*self);
+                     return numpy_view_ptr(self->rowptr(), (size_t)self->block_rows() + 1, self);
+                 })
+            .def("colidx",
+                 [](const std::shared_ptr<BSRTangent> &self) {
+                     require_host(*self);
+                     return numpy_view_ptr(self->colidx(), (size_t)self->rowptr()[self->block_rows()], self);
+                 })
+            .def("values", [](const std::shared_ptr<BSRTangent> &self) {
+                require_host(*self);
+                const size_t nnz = self->rowptr()[self->block_rows()];
+                const size_t bs  = self->block_size();
+                return numpy_view_ptr(static_cast<real_t *>(self->values()), {nnz, bs, bs}, self);
             });
 
     // Add SSMGC class bindings after Operator class
