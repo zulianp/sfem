@@ -1,5 +1,6 @@
 #include "ml_Problem.hpp"
 
+#include <cstring>
 #include <type_traits>
 
 #include "sfem_API.hpp"
@@ -69,6 +70,20 @@ namespace sfem {
             blas_->zeros(g_->size(), g_->data());
             if (f_->gradient(x, g_->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
             return zero_constrained ? f_->apply_zero_constraints(g_->data()) : SFEM_SUCCESS;
+        }
+
+        void set_engineering_parameters(Op                &material,
+                                        const smesh::Mesh &mesh,
+                                        const double       young_modulus,
+                                        const double       poisson_ratio) {
+            const double mu     = young_modulus / (2 * (1 + poisson_ratio));
+            const double lambda = young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
+            // Its lmbda is lambda + mu (stable_neohookean.py, small_strain_lame); on the device the name has a prefix.
+            const bool stable = strstr(material.name(), "GeneratedStableNeoHookean") != nullptr;
+            for (const auto &block : mesh.blocks()) {
+                material.set_value_in_block(block->name(), "mu", (real_t)mu);
+                material.set_value_in_block(block->name(), "lmbda", (real_t)(stable ? lambda + mu : lambda));
+            }
         }
 
         const char *unsupported(const ElasticityCase &config) {

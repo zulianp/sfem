@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <fstream>
 #include <numeric>
 #include <set>
@@ -259,14 +258,8 @@ namespace sfem {
                 e.time_step = 0;
 
                 const double E = log_uniform(rng_, options_.young_modulus), nu = uniform(rng_, options_.poisson_ratio);
-                auto         material = e.active->playground->material();
-                const double mu = E / (2 * (1 + nu)), lambda = E * nu / ((1 + nu) * (1 - 2 * nu));
-                // Its lmbda is lambda + mu (stable_neohookean.py, small_strain_lame).
-                const bool stable = !strcmp(material->name(), "GeneratedStableNeoHookean");
-                for (const auto &block : e.active->playground->function()->space()->mesh()->blocks()) {
-                    material->set_value_in_block(block->name(), "mu", (real_t)mu);
-                    material->set_value_in_block(block->name(), "lmbda", (real_t)(stable ? lambda + mu : lambda));
-                }
+                set_engineering_parameters(
+                        *e.active->playground->material(), *e.active->playground->function()->space()->mesh(), E, nu);
                 random_state(e);
                 e.history = network_->initial_history(e.active->problem->meshes());
                 if (open_time_step(e)) return;

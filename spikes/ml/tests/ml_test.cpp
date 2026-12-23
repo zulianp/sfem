@@ -85,6 +85,42 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
         check(refused("contact: {backend: ssmgc}\n"), "contact is refused", 0);
     }
 
+    /// The trainer's sampled material is the one a case file with the same two numbers gives.
+    void test_engineering_parameters() {
+        for (const bool device : {false, true}) {
+            if (device && !torch::cuda::is_available()) {
+                printf("skip  the engineering parameters on the device: no CUDA device\n");
+                return;
+            }
+            for (const std::string type : {"GeneratedNeoHookeanOgden", "GeneratedStableNeoHookean"}) {
+                const auto gradient = [&](const char *const young, const char *const poisson, const bool set) {
+                    std::vector<std::string> overrides = {"material.type=" + type,
+                                                          std::string("material.young_modulus=") + young,
+                                                          std::string("material.poisson_ratio=") + poisson};
+                    if (device) overrides.push_back("execution_space=device");
+                    auto pg      = playground(4, overrides);
+                    auto f       = pg->function();
+                    auto problem = ml::Problem::create(f, torch::kCPU);
+                    if (set) ml::set_engineering_parameters(*pg->material(), *f->space()->mesh(), 1e5, 0.3);
+                    pg->scheme()->begin_step(0, 1);  // a long step: the stiffness outweighs the inertia
+                    auto x = create_buffer<real_t>(f->space()->n_dofs(), f->execution_space());
+                    torch::manual_seed(3);
+                    auto view = problem->view(x->data());
+                    view.copy_(torch::randn({problem->n_nodes(), 3}, torch::kFloat64) * 1e-3);
+                    torch::Tensor g;
+                    problem->gradient(x->data(), g);
+                    return g.to(torch::kCPU).to(torch::kFloat64).clone();
+                };
+                const auto   expected = gradient("1.0e5", "0.3", false);
+                const double other    = distance(gradient("3.0e5", "0.1", false), expected);
+                const double error    = distance(gradient("3.0e5", "0.1", true), expected);
+                check(error < 1e-10 && other > 0.1,
+                      (type + (device ? " on the device" : " on the host") + ": E and nu as in a case file").c_str(),
+                      error);
+            }
+        }
+    }
+
     void test_loss_gradient() {
         auto pg      = playground(4);
         auto f       = pg->function();
@@ -514,6 +550,7 @@ int main(int argc, char *argv[]) {
     auto ctx = sfem::initialize(argc, argv);
     check(ml::Network()->n_parameters() > 0, "parameters", (double)ml::Network()->n_parameters());
     test_unsupported_cases();
+    test_engineering_parameters();
     test_loss_gradient();
     test_graph();
     test_packing();

@@ -52,6 +52,10 @@ namespace sfem {
         /// torque control live in the solver Playground builds, which it replaces.
         const char *unsupported(const ElasticityCase &config);
 
+        /// mu and lmbda of a Neo-Hookean material, in every block, for the Young's modulus and Poisson's ratio
+        /// it is to have at small strain: as its case file's young_modulus and poisson_ratio.
+        void set_engineering_parameters(Op &material, const smesh::Mesh &mesh, double young_modulus, double poisson_ratio);
+
         /// To the network's device in float32, and back to SFEM's in real_t. The type changes on the
         /// side that has float64, which Metal does not.
         torch::Tensor to_network(const torch::Tensor &t, const torch::Device &device);
