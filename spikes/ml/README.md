@@ -99,15 +99,16 @@ codes on the same node:
 
 | dofs | iterations | LibTorch | fused kernels | NeDO's code | fused / NeDO's |
 |---:|---:|---:|---:|---:|---:|
-| 459 | 15 | 10.9 | 1.59 | 0.90 | 1.8 |
-| 459 | 100 | 70.7 | 8.87 | 5.24 | 1.7 |
-| 2 475 | 15 | 11.0 | 1.71 | 0.93 | 1.8 |
-| 15 795 | 15 | 11.5 | 1.81 | 1.00 | 1.8 |
-| 111 843 | 15 | 21.9 | 2.97 | 2.30 | 1.3 |
-| 839 619 | 15 | 118 | 12.1 | 11.5 | 1.05 |
+| 459 | 15 | 10.9 | 1.46 | 0.89 | 1.6 |
+| 459 | 100 | 70.7 | 8.12 | 5.24 | 1.5 |
+| 2 475 | 15 | 11.0 | 1.58 | 0.94 | 1.7 |
+| 15 795 | 15 | 11.5 | 1.62 | 0.99 | 1.6 |
+| 111 843 | 15 | 21.9 | 2.46 | 2.30 | 1.07 |
+| 839 619 | 15 | 118 | 9.97 | 11.5 | 0.87 |
 
-On the small meshes the GPU is idle half of the time, between some 20 launches an iteration and a wait for the
-residual's norm. On the largest, SFEM's gradient takes 40% of the step, half of it for the body force, which does not change.
+(LibTorch: measured before SFEM kept the body force's load instead of assembling it at every gradient. With the fused
+kernels that change saves 5% of the step at 459 dofs and 18% at 839 619.) On the small meshes the GPU is idle half of the
+time, between some 20 launches an iteration and a wait for the residual's norm.
 
 **teapot-flat, teapot-random**: 6 288 TET4, 4 530 dofs, released from a flattened state and from random vertex
 positions. Both codes return to the rest shape, to 0.04 mm and better; from the random start the free bodies
@@ -128,14 +129,14 @@ threads, the network on the GPU.
 
 | dofs | dt | energy gap | GH200, network | Newton | M1 Max, network | Newton |
 |---:|---|---:|---:|---:|---:|---:|
-| 1 275 | 1/300 | 5e-14 (8e-14) | 3.4 ms | 4.4 ms | 54 ms | 9.5 ms |
-| 8 019 | 1/300 | 5e-13 (6e-12) | 3.7 ms | 4.7 ms | 87 ms | 26 ms |
-| 56 355 | 1/300 | 3e-9 (6e-8) | 4.4 ms | 7.3 ms | 249 ms | 100 ms |
-| 421 443 | 1/300 | 8e-4 (3e1) | 14.4 ms | 35.8 ms | | |
-| 1 275 | 1/60 | 2e-7 (1e-6) | 3.4 ms | 5.0 ms | 55 ms | 15 ms |
-| 8 019 | 1/60 | 2e-3 (5e-3) | 3.7 ms | 7.9 ms | 90 ms | 53 ms |
-| 56 355 | 1/60 | 0.26 (0.5) | 4.3 ms | 15.4 ms | 253 ms | 258 ms |
-| 421 443 | 1/60 | 0.76 (1.0) | 14.6 ms | 104 ms | | |
+| 1 275 | 1/300 | 4e-14 (1e-13) | 3.2 ms | 4.3 ms | 54 ms | 9.5 ms |
+| 8 019 | 1/300 | 5e-13 (2e-12) | 3.4 ms | 4.6 ms | 87 ms | 26 ms |
+| 56 355 | 1/300 | 3e-9 (6e-8) | 4.1 ms | 7.1 ms | 249 ms | 100 ms |
+| 421 443 | 1/300 | 8e-4 (3e1) | 13.6 ms | 31.9 ms | | |
+| 1 275 | 1/60 | 2e-7 (1e-6) | 3.1 ms | 4.9 ms | 55 ms | 15 ms |
+| 8 019 | 1/60 | 2e-3 (5e-3) | 3.3 ms | 7.7 ms | 90 ms | 53 ms |
+| 56 355 | 1/60 | 0.26 (0.5) | 4.0 ms | 15.0 ms | 253 ms | 258 ms |
+| 421 443 | 1/60 | 0.80 (1.2) | 13.9 ms | 101 ms | | |
 
 - At dt = 1/300, the step NeDO is trained at, the network solves up to 56 355 dofs well. At 1/60 it
   is accurate on the coarse mesh only: at a fixed number of iterations it loses accuracy with the
@@ -146,13 +147,13 @@ threads, the network on the GPU.
 
 | dofs | dt | network: gap | ms | Newton: gap | ms |
 |---:|---|---:|---:|---:|---:|
-| 1 275 | 1/300 | 4e-14 | 3.3 | 7e-11 | 3.0 |
-| 8 019 | 1/300 | 4e-13 | 3.6 | 7e-11 | 3.2 |
-| 56 355 | 1/300 | 4e-9 | 4.2 | 2e-10 | 4.8 |
-| 421 443 | 1/300 | 1e-3 | 14.4 | 3e-10 | 22.4 |
-| 1 275 | 1/60 | 2e-7 | 3.4 | 1e-9 | 3.4 |
+| 1 275 | 1/300 | 4e-14 | 3.2 | 7e-11 | 2.9 |
+| 8 019 | 1/300 | 4e-13 | 3.3 | 7e-11 | 3.1 |
+| 56 355 | 1/300 | 4e-9 | 4.0 | 2e-10 | 4.7 |
+| 421 443 | 1/300 | 1e-3 | 13.5 | 3e-10 | 20.6 |
+| 1 275 | 1/60 | 2e-7 | 3.1 | 1e-9 | 3.3 |
 
-  Up to 56 355 dofs at 1/300 the two are level on a GH200. At 421 443 dofs one Newton iteration takes 10.6 ms and leaves
+  Up to 56 355 dofs at 1/300 the two are level on a GH200. At 421 443 dofs one Newton iteration takes 9.7 ms and leaves
   4e-6. On the M1 Max Newton is ahead throughout.
 
 ### The cascade
@@ -165,26 +166,26 @@ GH200, fused kernels, median ms per step; "reached": the steps in which the netw
 
 | dofs | E, dt | Newton its / CG its | ms | network its | reached | then Newton its / CG its | ms |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 1 275 | 1e5, 1/300 | 2.9 / 8 | 4.4 | 5.6 | 10/10 | 2.0 / 8 | 4.3 |
-| 8 019 | 1e5, 1/300 | 3.0 / 19 | 4.7 | 7.5 | 10/10 | 2.8 / 20 | 6.2 |
-| 56 355 | 1e5, 1/300 | 3.0 / 39 | 7.3 | 10.2 | 10/10 | 3.0 / 45 | 9.5 |
-| 421 443 | 1e5, 1/300 | 3.0 / 80 | 35.8 | 23.2 | 6/10 | 3.0 / 87 | 47.9 |
-| 1 275 | 1e5, 1/60 | 3.0 / 51 | 5.0 | 9.9 | 10/10 | 3.0 / 56 | 6.7 |
-| 8 019 | 1e5, 1/60 | 3.7 / 128 | 7.9 | 30 | 2/10 | 3.0 / 106 | 10.2 |
-| 56 355 | 1e5, 1/60 | 4.0 / 285 | 15.4 | 30 | 0/10 | 4.0 / 273 | 19.9 |
-| 421 443 | 1e5, 1/60 | 4.0 / 577 | 104 | 30 | 0/10 | 4.0 / 526 | 114 |
-| 1 275 | 1e4, 1/10 | 5.3 / 157 | 9.2 | 21.6 | 7/10 | 3.5 / 117 | 9.7 |
-| 8 019 | 1e4, 1/10 | 5.9 / 353 | 12.6 | 30 | 0/10 | 5.3 / 290 | 14.3 |
-| 56 355 | 1e4, 1/10 | 5.8 / 543 | 24.6 | 30 | 0/12 | 5.7 / 544 | 32.8 |
-| 421 443 | 1e4, 1/10 | 5.0 / 1003 | 191 | 30 | 0/13 | 6.7 / 1024 | 210 |
+| 1 275 | 1e5, 1/300 | 2.9 / 8 | 4.3 | 5.6 | 10/10 | 2.0 / 8 | 4.1 |
+| 8 019 | 1e5, 1/300 | 3.0 / 19 | 4.6 | 7.5 | 10/10 | 2.8 / 20 | 6.0 |
+| 56 355 | 1e5, 1/300 | 3.0 / 39 | 7.1 | 10.2 | 10/10 | 3.0 / 45 | 9.2 |
+| 421 443 | 1e5, 1/300 | 3.0 / 80 | 31.9 | 22.9 | 7/10 | 3.0 / 87 | 45.0 |
+| 1 275 | 1e5, 1/60 | 3.0 / 51 | 4.9 | 9.9 | 10/10 | 3.0 / 56 | 6.5 |
+| 8 019 | 1e5, 1/60 | 3.7 / 128 | 7.7 | 30 | 2/10 | 3.0 / 106 | 9.6 |
+| 56 355 | 1e5, 1/60 | 4.0 / 285 | 15.0 | 30 | 0/10 | 4.0 / 273 | 19.1 |
+| 421 443 | 1e5, 1/60 | 4.0 / 577 | 101 | 30 | 0/10 | 4.0 / 542 | 113 |
+| 1 275 | 1e4, 1/10 | 5.3 / 157 | 9.0 | 21.4 | 7/10 | 3.5 / 117 | 9.3 |
+| 8 019 | 1e4, 1/10 | 5.9 / 354 | 11.6 | 30 | 0/10 | 4.9 / 274 | 14.1 |
+| 56 355 | 1e4, 1/10 | 6.7 / 688 | 28.4 | 30 | 0/10 | 7.1 / 676 | 37.8 |
+| 421 443 | 1e4, 1/10 | 5.0 / 996 | 174 | 30 | 0/12 | 6.8 / 1049 | 221 |
 
-- It takes 1.0 to 1.3 times as long as Newton alone.
+- It takes 1.0 to 1.4 times as long as Newton alone.
 - It takes most work off Newton on small meshes with hard steps (E = 1e4, dt = 1/10): up to two of
   five iterations and a quarter of the CG iterations.
 - At dt = 1/300 the network reaches the switch at almost every step, but Newton needs three
   iterations with or without it, except on the coarsest mesh: there is little left to save.
-- On fine meshes with hard steps it does harm: Newton started over in 4 of 12 solves at 56 355 dofs
-  and in 3 of 13 at 421 443. E = 1e4 with dt = 1/10 is outside the range of time steps it is
+- On fine meshes with hard steps it does harm: Newton started over in 4 of 10 solves at 56 355 dofs
+  and in 5 of 12 at 421 443. E = 1e4 with dt = 1/10 is outside the range of time steps it is
   trained on.
 
 ## Limits

@@ -84,6 +84,9 @@ namespace sfem {
     enum smesh::PrimitiveType real_type{smesh::SMESH_DEFAULT};
 
   private:
+    int assemble_load(const enum smesh::PrimitiveType real_type, real_t *const out) const;
+    const real_t *load() const;
+
     class Impl;
     std::unique_ptr<Impl> impl_;
   };

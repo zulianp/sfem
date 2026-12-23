@@ -91,6 +91,9 @@ namespace sfem {
     void *stream{nullptr};
 
   private:
+    int assemble_load(const enum smesh::PrimitiveType real_type, real_t *const out) const;
+    const real_t *load() const;
+
     class Impl;
     std::unique_ptr<Impl> impl_;
   };

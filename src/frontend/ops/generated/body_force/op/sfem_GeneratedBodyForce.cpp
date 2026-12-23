@@ -12,7 +12,7 @@
 #include "smesh_mesh.hpp"
 
 #include <cstring>
-#include <vector>
+#include "sfem_blas_factory.hpp"
 
 
 
@@ -340,6 +340,9 @@ namespace sfem {
     bool jacobian_action_uses_affine{false};
     CheckedGraph crs_graph;
     CheckedGraph bsr_graph;
+    //! The load, one vector at every state: assembled by the first call that
+    //! needs it, dropped when a parameter, an option or the domains change.
+    std::shared_ptr<Buffer<real_t>> load;
   };
 
   std::unique_ptr<Op> GeneratedBodyForce::create(const std::shared_ptr<FunctionSpace> &space) {
@@ -496,6 +499,7 @@ namespace sfem {
 
   int GeneratedBodyForce::initialize(const std::vector<std::string> &block_names) {
     SFEM_TRACE_SCOPE("GeneratedBodyForce::initialize");
+    impl_->load.reset();
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
     // elements, which these kernels assemble as HEX8.
@@ -545,6 +549,29 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GeneratedBodyForce::gradient");
 
     impl_->current = state;
+    // The load is kept in real_t: another type is assembled straight into `out`.
+    if (real_type != smesh::SMESH_DEFAULT && real_type != smesh::TypeToEnum<real_t>::value()) {
+      return assemble_load(real_type, out);
+    }
+    const real_t *const g = load();
+    if (!g) return SFEM_FAILURE;
+    sfem::blas<real_t>(execution_context())->axpy(impl_->space->n_dofs(), 1, g, out);
+    return SFEM_SUCCESS;
+  }
+
+  const real_t *GeneratedBodyForce::load() const {
+    if (!impl_->load) {
+      const ptrdiff_t ndofs = impl_->space->n_dofs();
+      auto load = create_buffer<real_t>(ndofs, execution_space());
+      sfem::blas<real_t>(execution_context())->zeros(ndofs, load->data());
+      if (assemble_load(smesh::SMESH_DEFAULT, load->data()) != SFEM_SUCCESS) return nullptr;
+      impl_->load = load;
+    }
+    return impl_->load->data();
+  }
+
+  int GeneratedBodyForce::assemble_load(const enum smesh::PrimitiveType real_type, real_t *const out) const {
+    SFEM_TRACE_SCOPE("GeneratedBodyForce::assemble_load");
     auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
@@ -658,6 +685,7 @@ namespace sfem {
                   const real_t value) {
     SFEM_TRACE_SCOPE("GeneratedBodyForce::set_value_in_block");
     impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->load.reset();
   }
 
   std::shared_ptr<Op> GeneratedBodyForce::derefine(const std::shared_ptr<FunctionSpace> &space) {
@@ -687,6 +715,7 @@ namespace sfem {
       {"apply_assume_affine", &impl_->jacobian_action_uses_affine},
     };
     const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
+    impl_->load.reset();
     if (matched && val && impl_->domains) {
       const bool needs_affine_jacobian =
           (impl_->residual_uses_affine && true) ||
@@ -802,18 +831,12 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GeneratedBodyForce::value_steps");
     // The work is linear in the state, so `g` is the same at every step and one
     // gradient serves all of them.
+    const real_t *const g = load();
+    if (!g) return SFEM_FAILURE;
     const ptrdiff_t ndofs = impl_->space->n_dofs();
-    std::vector<real_t> work(ndofs, 0);
-    if (gradient(x, work.data()) != SFEM_SUCCESS) {
-      return SFEM_FAILURE;
-    }
-    real_t gx = 0;
-    real_t gh = 0;
-#pragma omp parallel for reduction(+ : gx, gh)
-    for (ptrdiff_t i = 0; i < ndofs; ++i) {
-      gx += work[i] * x[i];
-      gh += work[i] * h[i];
-    }
+    auto blas = sfem::blas<real_t>(execution_context());
+    const real_t gx = blas->dot(ndofs, g, x);
+    const real_t gh = blas->dot(ndofs, g, h);
     for (int step = 0; step < nsteps; ++step) {
       out[step] += gx + steps[step] * gh;
     }
@@ -824,16 +847,11 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GeneratedBodyForce::value");
     // `-rho * g . u`, from the load vector this operator's own gradient
     // assembles.  Linear in the state, so the identity is exact.
+    const real_t *const g = load();
+    if (!g) return SFEM_FAILURE;
     const ptrdiff_t ndofs = impl_->space->n_dofs();
-    std::vector<real_t> work(ndofs, 0);
-    if (gradient(x, work.data()) != SFEM_SUCCESS) {
-      return SFEM_FAILURE;
-    }
-    real_t acc = 0;
-#pragma omp parallel for reduction(+ : acc)
-    for (ptrdiff_t i = 0; i < ndofs; ++i) {
-      acc += work[i] * x[i];
-    }
+    auto blas = sfem::blas<real_t>(execution_context());
+    const real_t acc = blas->dot(ndofs, g, x);
     *out += acc;
     return SFEM_SUCCESS;
   }
