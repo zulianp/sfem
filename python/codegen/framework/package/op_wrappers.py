@@ -828,7 +828,7 @@ def _tangent_is_constant(form_collections):
 def _header(material, residual, publishes_value_steps=None, node_wise=False,
             holds_time_scheme=None, relaxes=False, state_independent=False, linear=False,
             publishes_inexact=False, team=False, projects_tangent=False, caches_geometry=False,
-            point_fields=False, caches_load=False):
+            point_fields=False, caches_load=False, assembles_block_diagonal=False):
     """The Op's declared interface.
 
     ``publishes_value_steps`` says whether this Op offers the Newton
@@ -905,6 +905,10 @@ def _header(material, residual, publishes_value_steps=None, node_wise=False,
             void *const values) override;
     int hessian_block_diag_sym(const real_t *const x,
                                    real_t *const values) override;"""
+    # The method is declared for every energy; the kernels behind it exist where the material asked.
+    if assembles_block_diagonal:
+        matrix_methods += """
+    bool hessian_block_diag_sym_supported() const override { return true; }"""
     return """#pragma once
 
 #include "sfem_Op.hpp"
@@ -2672,6 +2676,9 @@ namespace sfem {
             team=team,
             projects_tangent=bool(projected_elements),
             caches_geometry=True,
+            assembles_block_diagonal=any(
+                "_hessian_block_diag_sym_" in name for name in _c_abi_signatures(kernel_sources)
+            ),
         ),
         _bind_team_views(source, _op_class_name(material)),
     )

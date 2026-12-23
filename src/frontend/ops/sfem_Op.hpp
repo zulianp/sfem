@@ -289,6 +289,9 @@ namespace sfem {
             return SFEM_FAILURE;
         }
 
+        /// Whether `hessian_block_diag_sym` assembles the blocks: a block Jacobi of the matrix-free tangent.
+        virtual bool hessian_block_diag_sym_supported() const { return false; }
+
         /**
          * @brief Assemble the block diagonal symmetric Hessian matrix in structure-of-arrays format
          * @param x Current solution vector

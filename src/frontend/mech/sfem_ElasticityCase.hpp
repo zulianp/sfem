@@ -119,7 +119,9 @@ namespace sfem {
     ///                                        # tangent_projection: none | on_failure | always;
     ///                                        # project_below_alpha: 0.1 (on_failure, in [0, 1))
     ///                                        # also projects after a step shortened below 0.1
-    ///   linear: {type: cg, format: BSR, preconditioner: jacobi, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///   linear: {type: cg, format: BSR, preconditioner: auto, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///                                        # preconditioner: auto (block_jacobi for 3 dofs per
+    ///                                        # node, jacobi otherwise), or either by name, or none
     ///                                        # type: bcgs, or cholmod (direct; BSR in real_t, host,
     ///                                        # one rank, SFEM_ENABLE_CHOLMOD)
     ///                                        # storage_bytes: 4 stores the BSR tangent in single

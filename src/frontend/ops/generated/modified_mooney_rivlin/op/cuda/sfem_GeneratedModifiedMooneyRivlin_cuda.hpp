@@ -68,6 +68,7 @@ namespace sfem {
             void *const values) override;
     int hessian_block_diag_sym(const real_t *const x,
                                    real_t *const values) override;
+    bool hessian_block_diag_sym_supported() const override { return true; }
     void set_option(const std::string &name, bool val) override;
     void set_value_in_block(const std::string &block_name,
                 const std::string &var_name,

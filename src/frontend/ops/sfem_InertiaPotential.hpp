@@ -56,6 +56,7 @@ namespace sfem {
         /// format that quietly skipped the inertia would assemble a tangent
         /// that does not match the residual beside it.
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
+        bool hessian_block_diag_sym_supported() const override { return true; }
 
         int gradient(const real_t *const x, real_t *const out) override;
         bool gradient_recordable() const override;

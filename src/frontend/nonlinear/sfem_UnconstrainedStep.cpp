@@ -11,6 +11,7 @@
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_bcgs.hpp"
 #include "sfem_blas_factory.hpp"
+#include "sfem_log.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_bcgs.hpp"
@@ -127,8 +128,9 @@ namespace sfem {
         std::shared_ptr<Operator<real_t>>                 op;
         std::shared_ptr<MatrixFreeLinearSolver<real_t>>   solver;
         SharedBuffer<real_t>                              diag;
+        SharedBuffer<real_t>                              owned_diag;  // its owned nodes, for block_jacobi
         std::shared_ptr<ShiftableJacobi<real_t>>          jacobi;
-        std::shared_ptr<ShiftableBlockSymJacobi<real_t>>  block_jacobi;  // on diag, 6 entries per node
+        std::shared_ptr<ShiftableBlockSymJacobi<real_t>>  block_jacobi;  // on owned_diag, 6 entries per node
         SharedBuffer<mask_t>                              constrained_mask;
         SharedBuffer<real_t>                              rhs;
         std::shared_ptr<ErrorProbe>                       probe;  // solver.linear.error_probe
@@ -313,20 +315,35 @@ namespace sfem {
 #endif
         }
 
-        if (options.preconditioner == "jacobi") {
+        if (options.preconditioner == "auto") {
+            const bool vector = f->space()->block_size() == 3;
+            const bool blocks = vector && (impl.is_bsr() || f->hessian_block_diag_sym_supported());
+            if (vector && !blocks) {
+                log_printf(LOG_SETUP,
+                           LOG_NORMAL,
+                           LOG_SUMMARY,
+                           "UnconstrainedStep: an operator here does not assemble its diagonal blocks, format %s takes the scalar "
+                           "Jacobi preconditioner; format BSR has the blocks",
+                           options.format.c_str());
+            }
+            impl.options.preconditioner = blocks ? "block_jacobi" : "jacobi";
+        }
+
+        if (impl.options.preconditioner == "jacobi") {
             impl.diag   = create_buffer<real_t>(impl.ndofs, es);
             impl.jacobi = create_shiftable_jacobi(impl.diag, es);
-        } else if (options.preconditioner == "block_jacobi") {
-            // Distributed, the ghost nodes' blocks are not complete and would be inverted.
-            if (f->space()->block_size() != 3 || f->space()->mesh()->comm()->size() > 1) {
-                fprintf(stderr, "UnconstrainedStep: preconditioner block_jacobi needs 3 dofs per node and one rank\n");
+        } else if (impl.options.preconditioner == "block_jacobi") {
+            if (f->space()->block_size() != 3) {
+                fprintf(stderr, "UnconstrainedStep: preconditioner block_jacobi needs 3 dofs per node\n");
                 return nullptr;
             }
-            impl.diag             = create_buffer<real_t>(impl.ndofs / 3 * 6, es);
+            impl.diag = create_buffer<real_t>(impl.ndofs / 3 * 6, es);
+            // Distributed, the ghost nodes' blocks are not complete: the owned ones are inverted.
+            impl.owned_diag       = view(impl.diag, 0, impl.reductions->n_owned() / 3 * 6);
             impl.constrained_mask = create_buffer<mask_t>(mask_count(impl.ndofs), es);
-        } else if (options.preconditioner != "none") {
+        } else if (impl.options.preconditioner != "none") {
             fprintf(stderr,
-                    "UnconstrainedStep: unknown preconditioner \"%s\" (jacobi, block_jacobi or none)\n",
+                    "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi or none)\n",
                     options.preconditioner.c_str());
             return nullptr;
         }
@@ -471,11 +488,13 @@ namespace sfem {
             }
             impl.f->constraints_mask(impl.constrained_mask->data());
             if (!impl.block_jacobi) {
-                impl.block_jacobi = create_shiftable_block_sym_jacobi(3, impl.diag, impl.constrained_mask, ExecutionContext(impl.es));
+                impl.block_jacobi =
+                        create_shiftable_block_sym_jacobi(3, impl.owned_diag, impl.constrained_mask, ExecutionContext(impl.es));
                 impl.block_jacobi->set_relaxation_parameter(1);
-            } else {
-                impl.block_jacobi->set_diag(impl.diag);
             }
+            // The first time too: rescaled from another relaxation, the inverse differs in its last bits
+            // from the one a run that is not restarted here has.
+            impl.block_jacobi->set_diag(impl.owned_diag);
         }
 
         std::shared_ptr<Operator<real_t>> applied = impl.op;

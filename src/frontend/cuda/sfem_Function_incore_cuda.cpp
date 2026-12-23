@@ -1198,6 +1198,7 @@ namespace sfem {
             });
         }
 
+        bool hessian_block_diag_sym_supported() const override { return true; }
         int hessian_block_diag_sym(const real_t *const /*x*/, real_t *const values) override {
             SFEM_TRACE_SCOPE("LinearElasticity::hessian_block_diag_sym");
             return iterate([&](const OpDomain &domain) {
@@ -1966,6 +1967,7 @@ namespace sfem {
             return linear_elasticity->hessian_diag(x, out);
         }
 
+        bool hessian_block_diag_sym_supported() const override { return true; }
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override {
             assert(linear_elasticity);
             return linear_elasticity->hessian_block_diag_sym(x, values);

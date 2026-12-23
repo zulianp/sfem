@@ -118,6 +118,7 @@ namespace sfem {
                              real_t **const       off_diag_values) override;
 
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
+        bool hessian_block_diag_sym_supported() const override { return true; }
 
         int hessian_block_diag_sym_soa(const real_t *const x, real_t **const values) override;
 
