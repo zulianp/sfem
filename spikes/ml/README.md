@@ -18,14 +18,17 @@ $G(x^{k+1})$ itself, on simulations the network advances.
 | The derivative of the loss | SFEM's $\nabla G(x^{k+1})$, chained by hand through $e^{s} d$; autodiff covers the network only |
 | `src/ml_Network` | the network, LibTorch |
 | `src/ml_NeuralSolver` | a `NonlinearSolver`: the network alone, behind `Stepper::set_solver` |
+| `src/ml_StepStart` | NeDO's velocity damping and starting guess (`ml_run --damping`, `--start`), through the Stepper's hooks |
 | `src/ml_CascadeSolver` | a `NonlinearSolver`: the network until the residual has dropped by a given factor, then the case's Newton |
 | `src/ml_Trainer`, `src/ml_Muon` | the episode pool and the optimizer |
 
 Everything that runs is C++. Python delivers LibTorch (its wheel has the Metal and CUDA backends)
-and two helper scripts: `scripts/import_weights.py` converts the authors' checkpoints,
+and three helper scripts: `scripts/import_weights.py` converts the authors' checkpoints,
+`scripts/nedo_beam.py` writes the mesh of their beams,
 `tests/reference_from_nedo.py` writes the reference values `ml_test` compares with.
 
-Changes the spike made in the library: `Stepper::set_solver`, and `solver.linear.preconditioner:
+Changes the spike made in the library: `Stepper::set_solver`, NeDO's material
+`GeneratedStableNeoHookean`, and `solver.linear.preconditioner:
 block_jacobi` (the 3 × 3 diagonal blocks), the baseline it is measured against.
 
 ## Build and run
@@ -47,6 +50,40 @@ sbatch -A <account> spikes/ml/scripts/train_alps.sbatch $SCRATCH/sfem-ml train.y
   device buffers in place.
 
 `cases/train.yaml` documents the training's parameters.
+
+## NeDO's own examples
+
+`cases/nedo/` holds three of the authors' five volumetric examples, with their mesh, material, time step, damping
+and starting guess. Compared with the authors' code (unmodified, on a GH200, single precision) and,
+for the beam, with a converged Newton solve in double precision written apart from both codes. The authors' weights
+(2026-12-05) in all.
+
+```bash
+PYTHONPATH=external/smesh/python/smesh spikes/ml/scripts/nedo_beam.py <nedo>/examples/configs/beam-stiffness-ratio.yaml beam-stiffness-ratio
+ml_run spikes/ml/cases/nedo/beam-stiffness-ratio.yaml --weights nedo-2026-12-05.pt --iterations 15 --start adaptive --damping 8 \
+       --set mesh.path=$PWD/beam-stiffness-ratio
+```
+
+**beam-stiffness-ratio**: a cantilever of 10 kPa and 1 MPa bands, 384 TET4, 459 dofs, deflected by 588 mm. SFEM's
+Newton agrees with the reference to 3e-5 mm. Mean node error against it at t = 2 s, and the mean distance
+between the two codes over all frames:
+
+| iterations per step | this spike | NeDO's code | between them | the paper's Fig. 27a |
+|---:|---:|---:|---:|---:|
+| 5 | 79.7 mm | 79.4 mm | 0.8 mm | 5.7 mm |
+| 10 | 20.1 mm | 20.9 mm | 1.2 mm | 3.1 mm |
+| 15 | 5.3 mm | 5.3 mm | 0.5 mm | 1.0 mm |
+| 30 | 0.31 mm | 0.35 mm | 0.3 mm | |
+
+The figure's beam is not the published example's (it is drawn shorter and thicker, on a finer mesh), and its
+setup is not given.
+
+**teapot-flat, teapot-random**: 6 288 TET4, 4 530 dofs, released from a flattened state and from random vertex
+positions. Both codes return to the rest shape, to 0.04 mm and better; from the random start the free bodies
+end up in different places. SFEM's Newton recovers the flattened one as well, with one step cut in half.
+
+Not here yet: `beam-mass-ratio` (a density per block), `squishy-ball` (contact in the potential). The ten
+cloth examples need a shell model.
 
 ## Results so far
 

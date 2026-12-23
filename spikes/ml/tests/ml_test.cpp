@@ -6,6 +6,7 @@
 //   the weights' file round trip;
 //   with arguments (weights from scripts/import_weights.py, reference from tests/reference_from_nedo.py),
 //   the network and its training gradients against the authors' code;
+//   NeDO's start and damping on a free fall, whose steps are known;
 //   the untrained solver stands still, and a failed solve leaves no trace;
 //   the cascade gives Newton's solution to Newton's tolerance, also behind a harmful network.
 
@@ -17,6 +18,7 @@
 
 #include "ml_CascadeSolver.hpp"
 #include "ml_Muon.hpp"
+#include "ml_StepStart.hpp"
 #include "ml_Trainer.hpp"
 
 #include "sfem_API.hpp"
@@ -272,6 +274,52 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
         }
     }
 
+    /// Newton, noting the residual each step starts from.
+    class Starts final : public NonlinearSolver {
+    public:
+        Starts(NewtonSolver &newton, std::vector<double> &first) : newton_(newton), first_(first) {}
+        NonlinearReport solve(const StepContext &context, real_t *const x) override {
+            const auto report = newton_.solve(context, x);
+            first_.push_back(report.reference);
+            return report;
+        }
+        int commit(const real_t *const x) override { return newton_.commit(x); }
+
+    private:
+        NewtonSolver        &newton_;
+        std::vector<double> &first_;
+    };
+
+    void test_step_start() {
+        // Nothing holds the body: it falls rigidly, v_k = exp(-c dt) v_{k-1} + g dt.
+        const double dt = 0.01, rate = 8, keep = std::exp(-rate * dt), g = -9.81;
+        for (const char *const mode : {"inertial", "gravity", "adaptive"}) {
+            char yaml[2048];
+            snprintf(yaml, sizeof(yaml), CASE, 2);
+            std::string text = yaml;
+            const auto  from = text.find("dirichlet_conditions"), to = text.find("regime");
+            text.erase(from, to - from);
+            auto config = ElasticityCase::parse(text, ".", {"time.steps=3"});
+            auto pg     = Playground::create(Communicator::world(), *config);
+
+            std::vector<double> first;
+            pg->stepper().set_solver(std::make_shared<Starts>(pg->newton(), first));
+            ml::set_step_start(*pg, {mode, rate, {0, 0, g}});
+            check(pg->run() == SFEM_SUCCESS, "a free fall runs", 0);
+            double u = 0, v = 0;
+            for (int k = 0; k < 3; ++k) {
+                v = keep * v + g * dt;
+                u += dt * v;
+            }
+            const std::string name = std::string("a damped free fall, start ") + mode;
+            check(std::abs(pg->solution()->data()[2] / u - 1) < 1e-6, (name + ": the displacement").c_str(), pg->solution()->data()[2] / u - 1);
+            // gravity starts at the solution, adaptive once it has seen a step.
+            const double ratio = first[1] / first[0];
+            const bool   right = !strcmp(mode, "inertial") ? std::abs(ratio - 1) < 1e-6 : !strcmp(mode, "gravity") ? first[1] < 1e-3 * 9.81 * 1000 * 0.25 : ratio < 1e-3;
+            check(right, (name + ": the second step's first residual").c_str(), first[1]);
+        }
+    }
+
     void test_muon() {
         torch::manual_seed(4);
         // Newton-Schulz as Muon uses it brings the singular values near 1, not to 1.
@@ -290,6 +338,7 @@ int main(int argc, char *argv[]) {
     if (argc > 2) test_reference(argv[1], argv[2]);
     test_solver();
     test_cascade();
+    test_step_start();
     test_muon();
     printf("%d failures\n", failures);
     return failures != 0;

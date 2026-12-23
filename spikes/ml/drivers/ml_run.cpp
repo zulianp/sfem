@@ -1,13 +1,17 @@
 // The elasticity playground with the learned optimizer in Newton's place.
 //
-//   ml_run case.yaml --weights weights.pt [--solver neural|cascade] [--device auto|cuda|mps|cpu]
-//          [--iterations 30] [--rtol r] [--set key=value]...
+//   ml_run case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device auto|cuda|mps|cpu]
+//          [--iterations 30] [--rtol r] [--start inertial|gravity|adaptive] [--damping rate] [--set key=value]...
 //
 // neural (the default): the network alone, --iterations a step; solver.* is not read. With --rtol the
 // iterations are a cap: a step that does not meet it is cut back, as Newton's.
 //
 // cascade: the network until the residual is --rtol (0.1) times the step's first, at most --iterations,
 // then the case's own Newton (solver.*) from there.
+//
+// newton: the case's own Newton, without a network, for a reference with the same time stepping.
+//
+// --start and --damping are NeDO's time stepping (src/ml_StepStart.hpp); g is loads.body_force.g.
 //
 // The case, its outputs and its probes are the playground's (docs/playground).
 
@@ -16,6 +20,7 @@
 #include <stdexcept>
 
 #include "ml_CascadeSolver.hpp"
+#include "ml_StepStart.hpp"
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticityCase.hpp"
@@ -27,6 +32,7 @@ int main(int argc, char *argv[]) {
     std::string                   path, weights, device_name = "auto", mode = "neural";
     std::vector<std::string>      overrides;
     sfem::ml::NeuralSolverOptions options;
+    sfem::ml::StepStartOptions    start;
     for (int i = 1; i < argc; ++i) {
         const bool has_value = i + 1 < argc;
         if (!strcmp(argv[i], "--weights") && has_value) {
@@ -39,6 +45,10 @@ int main(int argc, char *argv[]) {
             mode = argv[++i];
         } else if (!strcmp(argv[i], "--rtol") && has_value) {
             options.rtol = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--start") && has_value) {
+            start.mode = argv[++i];
+        } else if (!strcmp(argv[i], "--damping") && has_value) {
+            start.damping_rate = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--set") && has_value) {
             overrides.push_back(argv[++i]);
         } else if (path.empty() && argv[i][0] != '-') {
@@ -48,9 +58,9 @@ int main(int argc, char *argv[]) {
             break;
         }
     }
-    const bool cascade = mode == "cascade";
-    if (path.empty() || weights.empty() || (!cascade && mode != "neural")) {
-        fprintf(stderr, "usage: %s case.yaml --weights weights.pt [--solver neural|cascade] [--device name] [--iterations n] [--rtol r] [--set key=value]...\n", argv[0]);
+    const bool cascade = mode == "cascade", newton_only = mode == "newton";
+    if (path.empty() || (weights.empty() && !newton_only) || (!cascade && !newton_only && mode != "neural")) {
+        fprintf(stderr, "usage: %s case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device name] [--iterations n] [--rtol r] [--start mode] [--damping rate] [--set key=value]...\n", argv[0]);
         return SFEM_FAILURE;
     }
     options.fixed_iterations = cascade || !(options.rtol > 0);
@@ -64,6 +74,13 @@ int main(int argc, char *argv[]) {
             fprintf(stderr, "ml_run: the network does not know contact\n");
             return SFEM_FAILURE;
         }
+
+        if (start.mode != "inertial" || start.damping_rate != 0) {
+            const auto root = config->root();
+            if (root.has_child("loads") && root["loads"].has_child("body_force")) root["loads"]["body_force"]["g"] >> start.g;
+            sfem::ml::set_step_start(*playground, start);
+        }
+        if (newton_only) return playground->run();
 
         const auto device  = sfem::ml::device_from_name(device_name);
         auto       network = sfem::ml::load_weights(weights);

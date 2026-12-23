@@ -25,6 +25,7 @@ add_library(sfem_ml STATIC
     src/ml_Network.cpp
     src/ml_NeuralSolver.cpp
     src/ml_Problem.cpp
+    src/ml_StepStart.cpp
     src/ml_Trainer.cpp)
 target_include_directories(sfem_ml PUBLIC src)
 target_link_libraries(sfem_ml PUBLIC SFEM::sfem ${TORCH_LIBRARIES})
