@@ -1002,20 +1002,20 @@ namespace sfem {
         const int dim = mesh->spatial_dimension();
         if (dim == 2) {
           if ((impl_->objective_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-            status = laplace_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, x + 0, 2, h + 0, nsteps, steps, impl_->element_values.get());
+            status = laplace_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
           } else {
-            status = laplace_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 2, h + 0, nsteps, steps, impl_->element_values.get());
+            status = laplace_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
           }
         }
         else if (dim == 3) {
           if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
             if (domain.element_type == smesh::TET4) {
-              status = laplace_objective_steps_3d_a_met_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 3, h + 0, nsteps, steps, impl_->element_values.get());
+              status = laplace_objective_steps_3d_a_met_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
             } else {
-              status = laplace_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 3, h + 0, nsteps, steps, impl_->element_values.get());
+              status = laplace_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
             }
           } else {
-            status = laplace_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 3, h + 0, nsteps, steps, impl_->element_values.get());
+            status = laplace_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
           }
         }
         if (dim != 2 && dim != 3) {

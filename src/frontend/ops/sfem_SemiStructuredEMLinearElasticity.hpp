@@ -43,6 +43,7 @@ namespace sfem {
                         real_t *const        values) override;
         int hessian_diag(const real_t *const x, real_t *const out) override;
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
+        bool hessian_block_diag_sym_supported() const override { return true; }
         int gradient(const real_t *const x, real_t *const out) override;
         int apply(const real_t *const x, const real_t *const h, real_t *const out) override;
 

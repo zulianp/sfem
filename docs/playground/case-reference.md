@@ -68,9 +68,10 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 |---|---|
 | `GeneratedLinearElasticity` | `mu` (1), `lmbda` (1) |
 | `GeneratedNeoHookeanOgden` | `mu` (1), `lmbda` (1) |
+| `GeneratedStableNeoHookean` | `mu` (1), `lmbda` (1): mu/2 (F:F - 3) + lmbda/2 (J - 1 - mu/lmbda)^2, finite for flattened and inverted elements; its small-strain Lame parameters are `mu` and `lmbda - mu`. TET4, TET10, HEX8 |
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
-| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |
+| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt`; its small-strain Lame parameters are `4 mu` and `lmbda - 2 mu` |
 | `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
 | `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
 
@@ -78,7 +79,8 @@ For the generated materials:
 
 - parameters may also sit under `parameters:`;
 - `young_modulus` and `poisson_ratio` (0 <= nu < 0.5) can replace `mu` and `lmbda` for linear
-  elasticity, NeoHookean-Ogden and the Kelvin-Voigt materials (mixing the two pairs is an error);
+  elasticity, the Neo-Hookean and the Kelvin-Voigt materials, which then have them at small strain
+  (mixing the two pairs is an error);
 - `blocks: [{name: B, <parameters>}]` overrides parameters per block, and restricts the operator to
   the listed blocks;
 - `assume_affine: true` (and `objective_assume_affine`, `gradient_assume_affine`,
@@ -126,6 +128,7 @@ stepping.
 |---|---|---|---|
 | `body_force.g` | list, one entry per component | **required** with `body_force` | Acceleration, e.g. `[0, 0, -9.81]`. |
 | `body_force.density` | real | `1` | |
+| `body_force.blocks` | list of `{name, density}` | | The density of single blocks of the mesh; the others keep `body_force.density`. |
 | `neumann` | list, or `{file: f.yaml}` | | Tractions and pressures; passed through. The file form reads the file's `neumann_conditions` key. |
 | `profile` | [profile](#profiles) | constant 1 | Scales every Neumann condition, on top of each condition's own `profile`. |
 
@@ -225,6 +228,7 @@ Used when `regime: dynamic`.
 |---|---|---|---|
 | `scheme` | `newmark`, `bdf2`, `backward_euler` | `newmark` | |
 | `density` | real | `1` | |
+| `blocks` | list of `{name, density}` | | The density of single blocks of the mesh; the others keep `density`. |
 | `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with contact. |
 | `max_order` | `1`, `2` | `2` | `bdf2` only: `1` makes every step BDF2's startup step, the elastodynamic backward Euler (`backward_euler` is first order without inertia). |
 | `beta`, `gamma` | real | `0.25`, `0.5` | Newmark parameters; `gamma >= 0.5` and `beta >= gamma / 2` are required. `beta = (gamma + 1/2)^2 / 4` damps high frequencies. |
@@ -363,7 +367,7 @@ contact:
 | `newton.line_search.rule` | `armijo` | Or `damped`: `damping` (in (0, 1]) times the step, shortened only past an inverted element. |
 | `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. |
 | `linear.format` | `BSR` | The tangent's format: `MF` (matrix-free), `BSR`, `BSR_SYM`, `CRS`, `CRS_SYM`, `SPLITCRS`, `ALIGNEDCRS`, `DIA`, `COO_SYM`, `SPLITDACRS`, `SELL`, `INEXACT`. `SELL` on a vector problem is the assembled tangent in SELL-C-σ of 3×3 blocks (`linear.sell`), in the difference form: host C = 16, σ = 512 (a symmetric tangent's pairs stored once), device C = 32, σ = 1024; on a scalar problem the scalar SELL-C. |
-| `linear.preconditioner` | `jacobi` | Or `none`. |
+| `linear.preconditioner` | `jacobi` | Or `block_jacobi`: the inverses of the 3 × 3 diagonal blocks, for 3 dofs per node on one rank. With `format: BSR` for every material; with the other formats for those that generate their diagonal blocks (`GeneratedLinearElasticity`, `GeneratedNeoHookeanKelvinVoigt`). Or `none`. |
 | `linear.rtol` | `1e-3` (nonlinear), `newton.rtol` (linear) | |
 | `linear.atol` | `1e-16` | |
 | `linear.max_it` | `2000` | |

@@ -563,6 +563,13 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    bool Function::hessian_block_diag_sym_supported() const {
+        for (auto &op : impl_->ops) {
+            if (op->residual_depends_on_state() && !op->hessian_block_diag_sym_supported()) return false;
+        }
+        return true;
+    }
+
     int Function::gradient(const real_t *const x, real_t *const out, const ElementScope scope) {
         SFEM_TRACE_SCOPE("Function::gradient");
 
@@ -578,6 +585,18 @@ namespace sfem {
         }
 
         return SFEM_SUCCESS;
+    }
+
+    bool Function::gradient_recordable() const {
+        for (auto &op : impl_->ops) {
+            if (op->execution_context() != ExecutionContext::device() || !op->gradient_recordable()) return false;
+        }
+        if (impl_->handle_constraints) {
+            for (auto &c : impl_->constraints) {
+                if (!c->gradient_recordable()) return false;
+            }
+        }
+        return true;
     }
 
     std::size_t Function::inexact_bytes() const {

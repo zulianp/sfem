@@ -69,6 +69,37 @@ int test_diagonal_and_row_sums() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The packed diagonal blocks are those the operator assembles by itself, away from the constrained
+// nodes, whose rows the constraints have changed in the tangent.
+int test_block_diagonal() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 3, real_t(0.1));
+
+    auto tangent = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST);
+    SFEM_TEST_ASSERT(tangent->assemble(p.x->data()) == SFEM_SUCCESS);
+    const ptrdiff_t     nrows = tangent->block_rows();
+    std::vector<real_t> packed(nrows * 6), expected(nrows * 6, 0), constrained(nrows * 3, 0);
+    SFEM_TEST_ASSERT(tangent->block_diagonal_sym(packed.data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(p.f->hessian_block_diag_sym(p.x->data(), expected.data()) == SFEM_SUCCESS);
+    p.f->set_value_to_constrained_dofs(1, constrained.data());
+
+    real_t scale = 0, coupling = 0, worst = 0;
+    int    compared = 0;
+    for (ptrdiff_t i = 0; i < nrows; ++i) {
+        if (constrained[i * 3] + constrained[i * 3 + 1] + constrained[i * 3 + 2] > 0) continue;
+        compared++;
+        for (int k = 0; k < 6; ++k) {
+            scale = std::max(scale, std::abs(expected[i * 6 + k]));
+            worst = std::max(worst, std::abs(packed[i * 6 + k] - expected[i * 6 + k]));
+        }
+        coupling = std::max({coupling, std::abs(expected[i * 6 + 1]), std::abs(expected[i * 6 + 2]), std::abs(expected[i * 6 + 4])});
+    }
+    printf("  %d free nodes, worst relative difference %.3g, largest coupling %.3g\n",
+           compared, (double)(worst / scale), (double)(coupling / scale));
+    SFEM_TEST_ASSERT(compared > 0 && coupling > 1e-3 * scale);
+    SFEM_TEST_ASSERT(worst <= 1e-12 * scale);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The operator is K on the free dofs and the identity on the constrained ones, and is the one
 // `sfem::hessian_bsr` hands out.
 int test_operator() {
@@ -341,6 +372,7 @@ int test_semi_structured_mesh_non_affine() {
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_diagonal_and_row_sums);
+    SFEM_RUN_TEST(test_block_diagonal);
     SFEM_RUN_TEST(test_operator);
     SFEM_RUN_TEST(test_single_precision_storage);
     SFEM_RUN_TEST(test_accounted_bytes);

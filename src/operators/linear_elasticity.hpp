@@ -178,6 +178,9 @@ int linear_elasticity_is_opt(smesh::ElemType element_type);
 /// 1 if linear_elasticity_apply_aos has a kernel; 0 for WEDGE/PYRAMID and other gaps.
 int linear_elasticity_has_kernel(smesh::ElemType element_type);
 
+/// Whether linear_elasticity_block_diag_sym_aos has a kernel for the element.
+bool linear_elasticity_block_diag_sym_supported(const smesh::ElemType element_type);
+
 int linear_elasticity_block_diag_sym_aos(const smesh::ElemType        element_type,
                                          const ptrdiff_t              nelements,
                                          const ptrdiff_t              nnodes,

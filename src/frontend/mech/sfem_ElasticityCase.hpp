@@ -46,7 +46,7 @@ namespace sfem {
     ///     - {name: right, file: mesh/sidesets/right}
     /// material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}   # create_op_from_yaml
     /// loads:
-    ///   body_force: {density: 1, g: [0, 0, -9.81]}
+    ///   body_force: {density: 1, g: [0, 0, -9.81]}   # blocks: [{name: core, density: 2}] for single blocks
     ///   neumann: [...]                       # NeumannConditions YAML; format: name, name: right
     ///   profile: {type: linear_ramp, ...}    # scales every Neumann condition, on its own profile
     /// dirichlet_conditions: [...]            # DirichletConditions YAML; format: name, name: left
@@ -105,6 +105,7 @@ namespace sfem {
     ///   predictor: scheme                    # last | constraint_blend (two rotations' twist,
     ///                                        # blended along their axis)
     /// dynamics: {scheme: newmark, density: 1, beta: 0.25, gamma: 0.5}  # newmark | bdf2 | backward_euler
+    ///   blocks: [{name: core, density: 2}]   # the density of single blocks
     ///   mass: lumped                         # or consistent (GeneratedVectorMass), Newmark and BDF2
     ///   max_order: 2                         # bdf2: 1 is the elastodynamic backward Euler
     /// solver:
@@ -118,7 +119,9 @@ namespace sfem {
     ///                                        # tangent_projection: none | on_failure | always;
     ///                                        # project_below_alpha: 0.1 (on_failure, in [0, 1))
     ///                                        # also projects after a step shortened below 0.1
-    ///   linear: {type: cg, format: BSR, preconditioner: jacobi, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///   linear: {type: cg, format: BSR, preconditioner: auto, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///                                        # preconditioner: auto (block_jacobi for 3 dofs per
+    ///                                        # node, jacobi otherwise), or either by name, or none
     ///                                        # type: bcgs, or cholmod (direct; BSR in real_t, host,
     ///                                        # one rank, SFEM_ENABLE_CHOLMOD)
     ///                                        # storage_bytes: 4 stores the BSR tangent in single

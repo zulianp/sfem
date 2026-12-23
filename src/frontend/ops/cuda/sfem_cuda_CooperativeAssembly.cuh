@@ -98,20 +98,27 @@ namespace sfem {
         /// pulled back to the reference frame and weighted:
         ///   T[(i, m), (j, n)] = w sum_{d, e} adj[m][d] D[(i, d), (j, e)] adj[n][e],
         /// packed (`packed`), so that an element matrix is sum_q g_ref^T T g_ref.
+        /// Unrolled, so that D stays in registers: indexed in loops it lived in the thread's stack, and the
+        /// TET10 assembly took 1.46 times as long (GH200, Neo-Hookean, 1,579,923 dofs, 7.67 ms and 5.25).
         template <typename s_t, int NC, int ND>
         __device__ __forceinline__ void pullback_symmetric(const s_t *const adj, const s_t w, const s_t *const D, s_t *const T) {
             static constexpr int NA = NC * ND;
+#pragma unroll
             for (int r = 0; r < NA; ++r) {
                 const int i = r / ND, m = r % ND;
                 s_t       row[NA];  // sum_d adj[m][d] D[(i, d), col]
+#pragma unroll
                 for (int col = 0; col < NA; ++col) {
                     s_t acc = 0;
+#pragma unroll
                     for (int d = 0; d < ND; ++d) acc += adj[m * ND + d] * D[(i * ND + d) * NA + col];
                     row[col] = acc;
                 }
+#pragma unroll
                 for (int c = r; c < NA; ++c) {
                     const int j = c / ND, n = c % ND;
                     s_t       acc = 0;
+#pragma unroll
                     for (int e = 0; e < ND; ++e) acc += row[j * ND + e] * adj[n * ND + e];
                     T[packed<NA>(r, c)] = w * acc;
                 }
@@ -178,6 +185,37 @@ namespace sfem {
                     for (int i = 0; i < NC; ++i)
                         for (int j = 0; j < NC; ++j) atomicAdd(&block[j * NC + i], v_t(B[i * NC + j]));
                 }
+            }
+        }
+
+        /// The symmetric diagonal blocks of the block's `count` elements, B(s)[i][j] =
+        /// sum_q sum_{m, n} g_ref[m][q * NS + s] T_q[(i, m), (j, n)] g_ref[n][q * NS + s], i <= j, added to
+        /// `values`, NC * (NC + 1) / 2 entries a node; the block's threads take the nodes in turn.
+        template <typename s_t, int NS, int NQ, int NC, int ND>
+        __device__ __forceinline__ void node_blocks_sym(const int           count,
+                                                        const s_t (*const T)[NQ][n_packed<NC * ND>()],
+                                                        const s_t *const *const grad_ref,
+                                                        const idx_t (*const ev)[NS],
+                                                        s_t *const          values) {
+            static constexpr int NA  = NC * ND;
+            static constexpr int SYM = n_packed<NC>();
+            for (int task = threadIdx.x; task < count * NS; task += blockDim.x) {
+                const int le = task / NS, s = task % NS;
+                s_t       B[SYM] = {0};
+                for (int q = 0; q < NQ; ++q) {
+                    s_t g[ND];
+                    for (int m = 0; m < ND; ++m) g[m] = grad_ref[m][q * NS + s];
+                    const s_t *const Tq = T[le][q];
+                    for (int i = 0; i < NC; ++i)
+                        for (int j = i; j < NC; ++j) {
+                            s_t acc = 0;
+                            for (int m = 0; m < ND; ++m)
+                                for (int n = 0; n < ND; ++n) acc += g[m] * Tq[packed<NA>(i * ND + m, j * ND + n)] * g[n];
+                            B[packed<NC>(i, j)] += acc;
+                        }
+                }
+                s_t *const block = values + (ptrdiff_t)ev[le][s] * SYM;
+                for (int k = 0; k < SYM; ++k) atomicAdd(&block[k], B[k]);
             }
         }
 

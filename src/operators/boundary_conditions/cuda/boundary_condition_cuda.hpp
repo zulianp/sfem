@@ -63,6 +63,8 @@ namespace sfem {
         ptrdiff_t            offset[capacity + 1]{0};  // condition c's nodes are entries offset[c] .. offset[c + 1]
         const idx_t         *nodes[capacity]{};
         int                  component[capacity]{};
+        const real_t        *values[capacity]{};  // one per node, or null: `value` at all of them
+        real_t               value[capacity]{};
     };
 
     /// d_constraint_nodes_copy_vec for every condition of the batch, in one launch.
@@ -71,6 +73,17 @@ namespace sfem {
                                            const real_t               *source,
                                            real_t                     *dest,
                                            void *const                 stream);
+
+    /// x_i = v_i at the nodes of every condition of the batch, in one launch. No entry may be in two of them
+    /// with different values.
+    void d_constraint_nodes_to_values_vec_batch(const ConstraintNodesBatch &batch, const int block_size, real_t *x, void *const stream);
+
+    /// g_i = x_i - v_i at the same entries.
+    void d_constraint_gradient_nodes_to_values_vec_batch(const ConstraintNodesBatch &batch,
+                                                         const int                   block_size,
+                                                         const real_t               *x,
+                                                         real_t                     *g,
+                                                         void *const                 stream);
 }  // namespace sfem
 
 #ifdef __cplusplus
@@ -123,14 +136,6 @@ void d_constraint_gradient_nodes_to_value_vec(const ptrdiff_t                   
                                               real_t *const SFEM_RESTRICT       g,
                                               void *const                       stream);
 
-void d_constraint_gradient_nodes_to_values_vec(const ptrdiff_t                   n_dirichlet_nodes,
-                                               const idx_t                      *dirichlet_nodes,
-                                               const int                         block_size,
-                                               const int                         component,
-                                               const real_t *const SFEM_RESTRICT dirichlet_values,
-                                               const real_t *const SFEM_RESTRICT x,
-                                               real_t *const SFEM_RESTRICT       g,
-                                               void *const                       stream);
 void cu_crs_constraint_nodes_to_identity_vec(const ptrdiff_t                    n_dirichlet_nodes,
                                              const idx_t *const SFEM_RESTRICT   dirichlet_nodes,
                                              const int                          block_size,

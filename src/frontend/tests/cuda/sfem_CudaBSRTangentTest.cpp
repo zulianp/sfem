@@ -54,6 +54,19 @@ int test_device_diagonal_matches_host() {
         SFEM_TEST_ASSERT(from_device->data()[i] == h_diag->data()[i]);
     }
 
+    // The packed diagonal blocks.
+    {
+        const ptrdiff_t n        = rows * (bs * (bs + 1) / 2);
+        auto            h_blocks = create_host_buffer<real_t>(n);
+        auto            d_blocks = create_buffer<real_t>(n, EXECUTION_SPACE_DEVICE);
+        SFEM_TEST_ASSERT(tangent->block_diagonal_sym(h_blocks->data()) == SFEM_SUCCESS);
+        const int status = d_bsr_extract_block_diagonal_sym(
+                rows, bs, d_rowptr->data(), d_colidx->data(), d_values->data(), d_blocks->data(), nullptr);
+        SFEM_TEST_ASSERT(status == SFEM_SUCCESS);
+        auto from_device = smesh::to_host(d_blocks);
+        for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(from_device->data()[i] == h_blocks->data()[i]);
+    }
+
     // The product, against the host's.
     {
         const ptrdiff_t n = rows * bs;

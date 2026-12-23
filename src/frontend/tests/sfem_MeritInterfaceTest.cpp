@@ -19,8 +19,10 @@
 #include "sfem_Function.hpp"
 #include "generated/neumann/op/sfem_GeneratedNeumann.hpp"
 #include "sfem_NeumannConditions.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_elasticity_test_problem.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -355,6 +357,120 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
+    struct BodyForce {
+        real_t density[2];
+        real_t g[3];
+        bool   affine;
+    };
+
+    void set_body_force(const Fixture &fixture, const BodyForce &load, const BodyForce *const last, sfem::Op &op) {
+        static const char *const names[3] = {"g0", "g1", "g2"};
+        if (!last || last->affine != load.affine) op.set_option("ASSUME_AFFINE_GRADIENT", load.affine);
+        int b = 0;
+        for (auto &block : fixture.mesh->blocks()) {
+            // Only what changed: each call alone must reach the load.
+            if (!last || last->density[b] != load.density[b]) op.set_value_in_block(block->name(), "density", load.density[b]);
+            for (int d = 0; d < 3; ++d) {
+                if (!last || last->g[d] != load.g[d]) op.set_value_in_block(block->name(), names[d], load.g[d]);
+            }
+            ++b;
+        }
+    }
+
+    /// The operator keeps its load between calls. One operator taken through changes of a
+    /// block's density, of gravity, of the geometry option and through `initialize` answers
+    /// each time what an operator built for those values does, and a repeated call adds the
+    /// same load to whatever `out` holds.
+    int check_body_force_load(const sfem::ExecutionSpace es) {
+        auto mesh = sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), 2, 2, 2);
+        // Skewed, so that the geometry option changes the load.
+        geom_t *const *const points = mesh->points()->data();
+        for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) points[0][i] += geom_t(0.2) * points[0][i] * points[1][i] * points[2][i];
+
+        auto            fixture = make_fixture(mesh);
+        const ptrdiff_t ndofs   = fixture.ndofs;
+        const bool      device  = es == sfem::EXECUTION_SPACE_DEVICE;
+        auto            to_es   = [&](const sfem::SharedBuffer<real_t> &v) { return device ? smesh::to_device(v) : v; };
+        auto            on_host = [&](const sfem::SharedBuffer<real_t> &v) { return device ? smesh::to_host(v) : v; };
+
+        auto x = sfem::create_host_buffer<real_t>(ndofs);
+        auto h = sfem::create_host_buffer<real_t>(ndofs);
+        seed(ndofs, 4, x->data());
+        seed(ndofs, 5, h->data());
+        auto x_es = to_es(x);
+        auto h_es = to_es(h);
+
+        const BodyForce loads[] = {
+                {{1300, 1300}, {0, 0, real_t(-9.81)}, false},
+                {{1300, 10}, {0, 0, real_t(-9.81)}, false},
+                {{1300, 10}, {2, 0, real_t(-9.81)}, false},
+                {{1300, 10}, {2, 0, real_t(-9.81)}, true},
+                {{7, 10}, {2, 1, 0}, true},
+        };
+        const int n_loads = sizeof(loads) / sizeof(loads[0]);
+
+        auto kept = sfem::OpFactory::create(fixture.space, "GeneratedBodyForce", es);
+        SFEM_TEST_ASSERT(kept != nullptr);
+
+        // The last round is `initialize`, which puts the parameters back to their defaults and
+        // leaves the options.
+        for (int k = 0; k <= n_loads; ++k) {
+            auto fresh = sfem::OpFactory::create(fixture.space, "GeneratedBodyForce", es);
+            if (k < n_loads) {
+                set_body_force(fixture, loads[k], k ? &loads[k - 1] : nullptr, *kept);
+                set_body_force(fixture, loads[k], nullptr, *fresh);
+            } else {
+                set_body_force(fixture, {{1, 1}, {1, 1, 1}, loads[n_loads - 1].affine}, nullptr, *kept);
+                SFEM_TEST_ASSERT(kept->gradient(nullptr, sfem::create_buffer<real_t>(ndofs, es)->data()) == SFEM_SUCCESS);
+                SFEM_TEST_ASSERT(kept->initialize() == SFEM_SUCCESS);
+                fresh->set_option("ASSUME_AFFINE_GRADIENT", loads[n_loads - 1].affine);
+            }
+
+            auto reference = sfem::create_buffer<real_t>(ndofs, es);
+            auto once      = sfem::create_buffer<real_t>(ndofs, es);
+            auto thrice    = sfem::create_buffer<real_t>(ndofs, es);
+            sfem::blas<real_t>(es)->zeros(ndofs, reference->data());
+            sfem::blas<real_t>(es)->zeros(ndofs, once->data());
+            sfem::blas<real_t>(es)->zeros(ndofs, thrice->data());
+            SFEM_TEST_ASSERT(fresh->gradient(x_es->data(), reference->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(kept->gradient(x_es->data(), once->data()) == SFEM_SUCCESS);
+            // The state is not read.
+            SFEM_TEST_ASSERT(kept->gradient(x_es->data(), thrice->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(kept->gradient(h_es->data(), thrice->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(kept->gradient(nullptr, thrice->data()) == SFEM_SUCCESS);
+
+            auto   ref = on_host(reference), a = on_host(once), b = on_host(thrice);
+            real_t largest = 0, gx = 0, gh = 0;
+            for (ptrdiff_t i = 0; i < ndofs; ++i) {
+                largest = std::max(largest, std::abs(ref->data()[i]));
+                gx += ref->data()[i] * x->data()[i];
+                gh += ref->data()[i] * h->data()[i];
+            }
+            SFEM_TEST_ASSERT(k == n_loads || largest > 0);
+            for (ptrdiff_t i = 0; i < ndofs; ++i) {
+                SFEM_TEST_ASSERT(std::abs(a->data()[i] - ref->data()[i]) <= real_t(1e-13) * largest);
+                SFEM_TEST_ASSERT(std::abs(b->data()[i] - 3 * ref->data()[i]) <= real_t(1e-12) * largest);
+            }
+
+            const real_t scale = largest * ndofs * real_t(1e-3);
+            real_t       value = 0;
+            real_t       stepped[4] = {0, 0, 0, 0};
+            SFEM_TEST_ASSERT(kept->value(x_es->data(), &value) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(kept->value_steps(x_es->data(), h_es->data(), 4, kSteps, stepped) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(std::abs(value - gx) <= real_t(1e-12) * scale);
+            for (int step = 0; step < 4; ++step) {
+                SFEM_TEST_ASSERT(std::abs(stepped[step] - (gx + kSteps[step] * gh)) <= real_t(1e-12) * scale);
+            }
+        }
+        return SFEM_TEST_SUCCESS;
+    }
+
+    int test_a_body_force_keeps_its_load() { return check_body_force_load(sfem::EXECUTION_SPACE_HOST); }
+
+#ifdef SFEM_ENABLE_CUDA
+    int test_a_device_body_force_keeps_its_load() { return check_body_force_load(sfem::EXECUTION_SPACE_DEVICE); }
+#endif
+
     /// The hand-written traction's stepped 0-form, which had no test at all.
     ///
     /// It swept the whole vector once per step for a quantity that is affine in
@@ -478,6 +594,10 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_an_energy_system_offers_both_merits);
     SFEM_RUN_TEST(test_the_energy_at_a_point_is_the_step_of_length_zero);
     SFEM_RUN_TEST(test_a_body_force_can_be_line_searched);
+    SFEM_RUN_TEST(test_a_body_force_keeps_its_load);
+#ifdef SFEM_ENABLE_CUDA
+    SFEM_RUN_TEST(test_a_device_body_force_keeps_its_load);
+#endif
     SFEM_RUN_TEST(test_a_traction_steps_match_the_stepped_value);
     SFEM_RUN_TEST(test_a_multi_block_mesh_still_gets_its_merit);
     SFEM_RUN_TEST(test_constrained_rows_are_the_constraints);

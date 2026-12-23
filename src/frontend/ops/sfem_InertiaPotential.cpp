@@ -18,6 +18,7 @@
 #include <cassert>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <memory>
 
 namespace sfem {
@@ -31,8 +32,10 @@ namespace sfem {
         std::shared_ptr<BLAS<real_t>>   blas;
         real_t                          alpha{1};
         real_t                          density{1};
+        //! The blocks whose density is their own.
+        std::map<std::string, real_t>   block_density;
         bool                            consistent_mass{false};
-        //! The consistent mass, with its density set to alpha * density: its action and its
+        //! The consistent mass, each block's density set to alpha times its own: its action and its
         //! matrix are the potential's Hessian as they stand.
         std::shared_ptr<Op>             consistent;
 
@@ -66,10 +69,15 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
+        real_t density_of(const std::string &block_name) const {
+            auto it = block_density.find(block_name);
+            return it == block_density.end() ? density : it->second;
+        }
+
         void sync_consistent() {
             if (!consistent) return;
             for (const auto &block : space->mesh()->blocks()) {
-                consistent->set_value_in_block(block->name(), "density", alpha * density);
+                consistent->set_value_in_block(block->name(), "density", alpha * density_of(block->name()));
             }
         }
 
@@ -107,36 +115,33 @@ namespace sfem {
         const ptrdiff_t ndofs = impl_->space->n_dofs();
 
         if (!impl_->mass) {
-            // Zero density contributes nothing; skip assembly so quasi-static
-            // runs (e.g. SFEM_RHO=0) do not require an element mass kernel.
-            if (impl_->density == real_t(0)) {
-                impl_->mass = create_buffer<real_t>(ndofs, impl_->es);
-            } else {
-                // The lumped mass is assembled on the host, because `LumpedMass` is
-                // a host operator, and then moved to wherever this one runs.  It is
-                // built once, so the transfer is once too.
-                auto host_mass = create_host_buffer<real_t>(ndofs);
-                LumpedMass lumped_mass(impl_->space);
-                if (lumped_mass.initialize(block_names) != SFEM_SUCCESS) {
-                    return SFEM_FAILURE;
-                }
-
-                if (lumped_mass.hessian_diag(nullptr, host_mass->data()) != SFEM_SUCCESS) {
-                    return SFEM_FAILURE;
-                }
-
-                if (impl_->density != real_t(1)) {
-                    sfem::blas<real_t>(EXECUTION_SPACE_HOST)
-                            ->scal(ndofs, impl_->density, host_mass->data());
-                }
-
-                impl_->mass = host_mass;
-#ifdef SFEM_ENABLE_CUDA
-                if (impl_->es == EXECUTION_SPACE_DEVICE) {
-                    impl_->mass = smesh::to_device(host_mass);
-                }
-#endif
+            // The lumped mass is assembled on the host, because `LumpedMass` is
+            // a host operator, and then moved to wherever this one runs.  It is
+            // built once, so the transfer is once too.
+            auto host_mass = create_host_buffer<real_t>(ndofs);
+            LumpedMass lumped_mass(impl_->space);
+            if (lumped_mass.initialize(block_names) != SFEM_SUCCESS) {
+                return SFEM_FAILURE;
             }
+
+            // Zero density contributes nothing and needs no element mass kernel, so
+            // quasi-static runs (e.g. SFEM_RHO=0) go through here as well.
+            for (const auto &block : impl_->space->mesh()->blocks()) {
+                if (block_names.empty() || std::count(block_names.begin(), block_names.end(), block->name())) {
+                    lumped_mass.set_value_in_block(block->name(), "density", impl_->density_of(block->name()));
+                }
+            }
+
+            if (lumped_mass.hessian_diag(nullptr, host_mass->data()) != SFEM_SUCCESS) {
+                return SFEM_FAILURE;
+            }
+
+            impl_->mass = host_mass;
+#ifdef SFEM_ENABLE_CUDA
+            if (impl_->es == EXECUTION_SPACE_DEVICE) {
+                impl_->mass = smesh::to_device(host_mass);
+            }
+#endif
         }
 
         if (!impl_->u_hat) {
@@ -313,6 +318,10 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    bool InertiaPotential::gradient_recordable() const {
+        return impl_->es == EXECUTION_SPACE_DEVICE && !impl_->consistent_mass;
+    }
+
     int InertiaPotential::apply(const real_t *const, const real_t *const SFEM_RESTRICT h, real_t *const SFEM_RESTRICT out) {
         SFEM_TRACE_SCOPE("InertiaPotential::apply");
 
@@ -441,6 +450,7 @@ namespace sfem {
         ret->impl_->u_hat   = impl_->u_hat;
         ret->impl_->alpha   = impl_->alpha;
         ret->impl_->density = impl_->density;
+        ret->impl_->block_density   = impl_->block_density;
         ret->impl_->consistent_mass = impl_->consistent_mass;
         ret->impl_->consistent      = impl_->consistent;
         return ret;
@@ -449,6 +459,7 @@ namespace sfem {
     std::shared_ptr<Op> InertiaPotential::derefine(const std::shared_ptr<FunctionSpace> &space) {
         auto ret = std::make_shared<InertiaPotential>(space, impl_->es);
         ret->set_density(impl_->density);
+        for (const auto &block : impl_->block_density) ret->set_density(block.first, block.second);
         ret->set_consistent_mass(impl_->consistent_mass);
         ret->set_alpha(impl_->alpha);
         if (ret->initialize() != SFEM_SUCCESS) return nullptr;
@@ -462,6 +473,16 @@ namespace sfem {
 
     void InertiaPotential::set_density(const real_t density) {
         impl_->density = density;
+        impl_->block_density.clear();
+        impl_->sync_consistent();
+    }
+
+    void InertiaPotential::set_density(const std::string &block_name, const real_t density) {
+        if (!impl_->space->mesh()->find_block(block_name)) {
+            SFEM_ERROR("InertiaPotential: no block %s\n", block_name.c_str());
+            return;
+        }
+        impl_->block_density[block_name] = density;
         impl_->sync_consistent();
     }
 
@@ -479,13 +500,14 @@ namespace sfem {
         }
     }
 
-    void InertiaPotential::set_value_in_block(const std::string &, const std::string &var_name, const real_t value) {
+    void InertiaPotential::set_value_in_block(const std::string &block_name,
+                                              const std::string &var_name,
+                                              const real_t       value) {
         if (var_name == "alpha") {
-            impl_->alpha = value;
+            set_alpha(value);
         } else if (var_name == "density") {
-            impl_->density = value;
+            set_density(block_name, value);
         }
-        impl_->sync_consistent();
     }
 
     std::shared_ptr<Buffer<real_t>> InertiaPotential::mass() const { return impl_->mass; }

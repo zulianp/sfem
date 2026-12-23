@@ -35,6 +35,20 @@ extern "C" int cu_saint_venant_kirchhoff_proteus_quad4_gradient_i_msoa(
         void *const RSTR outy,
         void *const stream
 );
+extern "C" int cu_saint_venant_kirchhoff_proteus_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        void *const stream
+);
 extern "C" int cu_saint_venant_kirchhoff_proteus_quad4_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -81,11 +95,9 @@ extern "C" const sfem::codegen::KernelDiagnostics * cu_saint_venant_kirchhoff_pr
         void
 );
 
-#if defined(SFEM_ENABLE_HIP)
 #include <unordered_map>
 
 #include "sfem_device_thread_scratch.hpp"
-#endif
 
 namespace {
   //! Reorder a device table of connectivity rows on the device.
@@ -102,11 +114,10 @@ namespace {
     if (k < N) permuted[k] = elements[order.source[k]];
   }
 
-#if defined(SFEM_ENABLE_HIP)
-  //! The permuted table's storage under HIP: one per host thread and stream, kept for the
-  //! process and rewritten in stream order before each kernel that reads it. HIP 6.4 does
-  //! not capture a stream-ordered allocation into a graph (a crash in the runtime), and the
-  //! products of a captured solver run (the coarse CG's) allocate nothing this way. The first
+  //! The permuted table's storage: one per host thread and stream, kept for the process and
+  //! rewritten in stream order before each kernel that reads it. A graph's loop takes no
+  //! stream-ordered allocation (HIP 6.4 captures none at all: a crash in the runtime), and
+  //! captured products and gradients allocate nothing this way. The first
   //! call on a stream allocates, in relaxed capture mode: a capture under way on this thread
   //! would otherwise refuse the allocation and be invalidated.
   //! The tables of N rows, owned by device_thread_scratch.
@@ -143,7 +154,6 @@ namespace {
     }
     return table;
   }
-#endif
 }  // namespace
 
 extern "C" int cu_saint_venant_kirchhoff_quad4_apply_i_msoa(
@@ -165,20 +175,11 @@ extern "C" int cu_saint_venant_kirchhoff_quad4_apply_i_msoa(
         void *const RSTR outy,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 4 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
     permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_saint_venant_kirchhoff_proteus_quad4_apply_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_saint_venant_kirchhoff_proteus_quad4_apply_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, stream);
 }
 
 extern "C" int cu_saint_venant_kirchhoff_quad4_gradient_i_msoa(
@@ -197,20 +198,32 @@ extern "C" int cu_saint_venant_kirchhoff_quad4_gradient_i_msoa(
         void *const RSTR outy,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 4 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
     permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_saint_venant_kirchhoff_proteus_quad4_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_saint_venant_kirchhoff_proteus_quad4_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy, stream);
+}
+
+extern "C" int cu_saint_venant_kirchhoff_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        void *const stream
+) {
+    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
+    if (!proteus_elements) return SFEM_FAILURE;
+    const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
+    permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
+    return cu_saint_venant_kirchhoff_proteus_quad4_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, values, stream);
 }
 
 extern "C" int cu_saint_venant_kirchhoff_quad4_hessian_bsr_i_msoa(
@@ -230,20 +243,11 @@ extern "C" int cu_saint_venant_kirchhoff_quad4_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 4 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
     permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_saint_venant_kirchhoff_proteus_quad4_hessian_bsr_i_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, rowptr, colidx, values, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_saint_venant_kirchhoff_proteus_quad4_hessian_bsr_i_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, rowptr, colidx, values, stream);
 }
 
 extern "C" int cu_saint_venant_kirchhoff_quad4_objective_steps_i_msoa(
@@ -265,20 +269,11 @@ extern "C" int cu_saint_venant_kirchhoff_quad4_objective_steps_i_msoa(
         void *const RSTR value,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 4 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
     permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_saint_venant_kirchhoff_proteus_quad4_objective_steps_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, nsteps, steps, value, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_saint_venant_kirchhoff_proteus_quad4_objective_steps_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, nsteps, steps, value, stream);
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_saint_venant_kirchhoff_quad4_apply_soa_diagnostics(

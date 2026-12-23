@@ -50,7 +50,9 @@ namespace sfem {
                             ExecutionSpace                        es = EXECUTION_SPACE_HOST);
         ~BDF2Scheme() override;
 
+        /// Of every block, or of one (before initialize).
         void set_density(real_t density);
+        void set_density(const std::string &block_name, real_t density);
         /// The highest order used (1 or 2, default 2). At 1 every step is the
         /// startup step, backward Euler on the second-order system: v = (u -
         /// u_n)/dt, a = (v - v_n)/dt, so a = (u - u_n - dt v_n)/dt^2 -- the

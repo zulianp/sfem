@@ -22,6 +22,15 @@ namespace sfem {
         explicit Impl(const std::shared_ptr<FunctionSpace> &sp) : space(sp) {}
 
         int iterate(const std::function<int(const OpDomain &)> &func) { return domains->iterate(func); }
+
+        /// The densities of the fine operator, by block name.
+        void take_densities(const Impl &fine) {
+            for (auto &domain : domains->domains()) {
+                auto it = fine.domains->domains().find(domain.first);
+                if (it == fine.domains->domains().end()) continue;
+                domain.second.parameters->set_value("density", it->second.parameters->get_real_value("density", 1));
+            }
+        }
     };
 
     inline ptrdiff_t LumpedMass::n_dofs_domain() const { return impl_->space->n_dofs(); }
@@ -47,6 +56,7 @@ namespace sfem {
         }
         auto ret            = std::make_shared<LumpedMass>(space);
         ret->impl_->domains = impl_->domains->lor(space, {});
+        ret->impl_->take_densities(*impl_);
         return ret;
     }
 
@@ -58,6 +68,7 @@ namespace sfem {
         if (space->has_semi_structured_mesh() && is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<LumpedMass>(space);
             ret->initialize({});
+            ret->impl_->take_densities(*impl_);
             return ret;
         }
 
@@ -65,11 +76,13 @@ namespace sfem {
             !is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<LumpedMass>(space);
             ret->initialize({});
+            ret->impl_->take_densities(*impl_);
             return ret;
         }
 
         auto ret            = std::make_shared<LumpedMass>(space);
         ret->impl_->domains = impl_->domains->derefine(space, {});
+        ret->impl_->take_densities(*impl_);
         return ret;
     }
 
@@ -109,27 +122,34 @@ namespace sfem {
     int LumpedMass::hessian_diag(const real_t *const /*x*/, real_t *const values) {
         SFEM_TRACE_SCOPE("LumpedMass::hessian_diag");
 
-        auto mesh = impl_->space->mesh();
-
-        if (impl_->space->block_size() == 1) {
-            return impl_->iterate([&](const OpDomain &domain) {
-                assemble_inertia_lumped_mass(static_cast<int>(domain.element_type),
-                                             domain.block->n_elements(),
-                                             mesh->n_nodes(),
-                                             domain.block->elements()->data(),
-                                             mesh->points()->data(),
-                                             values);
-                return SFEM_SUCCESS;
-            });
-        }
-
+        auto            mesh    = impl_->space->mesh();
         const ptrdiff_t n_nodes = mesh->n_nodes();
+        const int       bs      = impl_->space->block_size();
         real_t         *temp    = (real_t *)calloc((size_t)n_nodes, sizeof(real_t));
         if (!temp) {
             return SFEM_FAILURE;
         }
 
+        // The mass at unit density of the blocks that share one, scaled when it changes.
+        real_t density = 1;
+        auto   scatter = [&]() {
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < n_nodes; i++) {
+                for (int b = 0; b < bs; b++) {
+                    values[i * bs + b] += density * temp[i];
+                }
+                temp[i] = 0;
+            }
+        };
+
         const int err = impl_->iterate([&](const OpDomain &domain) {
+            const real_t rho = domain.parameters->get_real_value("density", 1);
+            // Nothing to add, and no element mass kernel needed.
+            if (rho == real_t(0)) return SFEM_SUCCESS;
+            if (rho != density) {
+                scatter();
+                density = rho;
+            }
             assemble_inertia_lumped_mass(static_cast<int>(domain.element_type),
                                          domain.block->n_elements(),
                                          n_nodes,
@@ -139,22 +159,9 @@ namespace sfem {
             return SFEM_SUCCESS;
         });
 
-        if (err != SFEM_SUCCESS) {
-            free(temp);
-            return err;
-        }
-
-        const int bs = impl_->space->block_size();
-
-#pragma omp parallel for
-        for (ptrdiff_t i = 0; i < n_nodes; i++) {
-            for (int b = 0; b < bs; b++) {
-                values[i * bs + b] += temp[i];
-            }
-        }
-
+        if (err == SFEM_SUCCESS) scatter();
         free(temp);
-        return SFEM_SUCCESS;
+        return err;
     }
 
     int LumpedMass::gradient(const real_t *const x, real_t *const out) {

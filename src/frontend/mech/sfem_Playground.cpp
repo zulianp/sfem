@@ -353,6 +353,23 @@ namespace sfem {
             return root[ryml::to_csubstr(key)];
         }
 
+        /// The `blocks: [{name, density}]` of `node`: the blocks whose density is not the common one.
+        int read_block_densities(const ryml::ConstNodeRef &node, const char *path, std::map<std::string, real_t> &density) {
+            if (!has(node, "blocks")) return SFEM_SUCCESS;
+            for (auto entry : node["blocks"].children()) {
+                const auto name = read_string(entry, "name", "");
+                if (!mesh->find_block(name) || !has(entry, "density")) {
+                    fprintf(stderr,
+                            "Playground: %s.blocks needs the name of a block of the mesh and its density (got \"%s\")\n",
+                            path,
+                            name.c_str());
+                    return SFEM_FAILURE;
+                }
+                density[name] = read<real_t>(entry, "density", 1);
+            }
+            return SFEM_SUCCESS;
+        }
+
         int build_function(const ElasticityCase &config) {
             auto root = config.root();
 
@@ -397,14 +414,17 @@ namespace sfem {
                 auto bf = loads["body_force"];
                 auto op = create_op(fs, "GeneratedBodyForce", es);
                 if (!op || op->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
-                const real_t density = read<real_t>(bf, "density", 1);
-                auto         g       = read_list<real_t>(bf, "g", {});
+                const real_t                  density = read<real_t>(bf, "density", 1);
+                std::map<std::string, real_t> block_density;
+                if (read_block_densities(bf, "loads.body_force", block_density) != SFEM_SUCCESS) return SFEM_FAILURE;
+                auto g = read_list<real_t>(bf, "g", {});
                 if ((int)g.size() != fs->block_size()) {
                     fprintf(stderr, "Playground: loads.body_force.g needs %d components\n", fs->block_size());
                     return SFEM_FAILURE;
                 }
                 for (const auto &block : mesh->blocks()) {
-                    op->set_value_in_block(block->name(), "density", density);
+                    const auto own = block_density.find(block->name());
+                    op->set_value_in_block(block->name(), "density", own == block_density.end() ? density : own->second);
                     for (int d = 0; d < (int)g.size(); ++d) {
                         op->set_value_in_block(block->name(), ("g" + std::to_string(d)).c_str(), g[d]);
                     }
@@ -841,6 +861,8 @@ namespace sfem {
             auto        dynamics = child(config.root(), "dynamics");
             const auto  type     = read_string(dynamics, "scheme", "newmark");
             const real_t density = read<real_t>(dynamics, "density", 1);
+            std::map<std::string, real_t> block_density;
+            if (read_block_densities(dynamics, "dynamics", block_density) != SFEM_SUCCESS) return SFEM_FAILURE;
             const auto   mass    = read_string(dynamics, "mass", "lumped");
             if (mass != "lumped" && mass != "consistent") {
                 fprintf(stderr, "Playground: unknown mass \"%s\" (lumped or consistent)\n", mass.c_str());
@@ -876,6 +898,7 @@ namespace sfem {
                 newmark->set_beta(beta);
                 newmark->set_gamma(gamma);
                 newmark->set_density(density);
+                for (const auto &block : block_density) newmark->set_density(block.first, block.second);
                 newmark->set_consistent_mass(consistent);
                 if (newmark->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
                 scheme        = newmark;
@@ -890,6 +913,7 @@ namespace sfem {
                 auto bdf2 = std::make_shared<BDF2Scheme>(fs, es);
                 bdf2->set_max_order(order);
                 bdf2->set_density(density);
+                for (const auto &block : block_density) bdf2->set_density(block.first, block.second);
                 bdf2->set_consistent_mass(consistent);
                 if (bdf2->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
                 scheme = bdf2;

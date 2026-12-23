@@ -42,6 +42,22 @@ extern "C" int cu_modified_mooney_rivlin_proteus_hex8_gradient_i_msoa(
         void *const RSTR outz,
         void *const stream
 );
+extern "C" int cu_modified_mooney_rivlin_proteus_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t c1,
+        const real_t c2,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+);
 extern "C" int cu_modified_mooney_rivlin_proteus_hex8_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -184,11 +200,9 @@ extern "C" const sfem::codegen::KernelDiagnostics * cu_modified_mooney_rivlin_pr
         void
 );
 
-#if defined(SFEM_ENABLE_HIP)
 #include <unordered_map>
 
 #include "sfem_device_thread_scratch.hpp"
-#endif
 
 namespace {
   //! Reorder a device table of connectivity rows on the device.
@@ -205,11 +219,10 @@ namespace {
     if (k < N) permuted[k] = elements[order.source[k]];
   }
 
-#if defined(SFEM_ENABLE_HIP)
-  //! The permuted table's storage under HIP: one per host thread and stream, kept for the
-  //! process and rewritten in stream order before each kernel that reads it. HIP 6.4 does
-  //! not capture a stream-ordered allocation into a graph (a crash in the runtime), and the
-  //! products of a captured solver run (the coarse CG's) allocate nothing this way. The first
+  //! The permuted table's storage: one per host thread and stream, kept for the process and
+  //! rewritten in stream order before each kernel that reads it. A graph's loop takes no
+  //! stream-ordered allocation (HIP 6.4 captures none at all: a crash in the runtime), and
+  //! captured products and gradients allocate nothing this way. The first
   //! call on a stream allocates, in relaxed capture mode: a capture under way on this thread
   //! would otherwise refuse the allocation and be invalidated.
   //! The tables of N rows, owned by device_thread_scratch.
@@ -246,7 +259,6 @@ namespace {
     }
     return table;
   }
-#endif
 }  // namespace
 
 extern "C" int cu_modified_mooney_rivlin_hex8_apply_i_msoa(
@@ -272,20 +284,11 @@ extern "C" int cu_modified_mooney_rivlin_hex8_apply_i_msoa(
         void *const RSTR outz,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_apply_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_apply_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, stream);
 }
 
 extern "C" int cu_modified_mooney_rivlin_hex8_gradient_i_msoa(
@@ -307,20 +310,34 @@ extern "C" int cu_modified_mooney_rivlin_hex8_gradient_i_msoa(
         void *const RSTR outz,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, out_stride, outx, outy, outz, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, out_stride, outx, outy, outz, stream);
+}
+
+extern "C" int cu_modified_mooney_rivlin_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t c1,
+        const real_t c2,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
+    if (!proteus_elements) return SFEM_FAILURE;
+    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
+    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
+    return cu_modified_mooney_rivlin_proteus_hex8_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, values, stream);
 }
 
 extern "C" int cu_modified_mooney_rivlin_hex8_hessian_bsr_i_msoa(
@@ -342,20 +359,11 @@ extern "C" int cu_modified_mooney_rivlin_hex8_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_hessian_bsr_i_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, rowptr, colidx, values, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_hessian_bsr_i_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, rowptr, colidx, values, stream);
 }
 
 extern "C" int cu_modified_mooney_rivlin_hex8_objective_steps_i_msoa(
@@ -380,20 +388,11 @@ extern "C" int cu_modified_mooney_rivlin_hex8_objective_steps_i_msoa(
         void *const RSTR value,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_objective_steps_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_objective_steps_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
 }
 
 extern "C" int cu_modified_mooney_rivlin_hex8_apply_a_msoa(
@@ -428,20 +427,11 @@ extern "C" int cu_modified_mooney_rivlin_hex8_apply_a_msoa(
         void *const RSTR outz,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_apply_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_apply_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, stream);
 }
 
 extern "C" int cu_modified_mooney_rivlin_hex8_gradient_a_msoa(
@@ -472,20 +462,11 @@ extern "C" int cu_modified_mooney_rivlin_hex8_gradient_a_msoa(
         void *const RSTR outz,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_gradient_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, c1, c2, kappa, u_stride, ux, uy, uz, out_stride, outx, outy, outz, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_gradient_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, c1, c2, kappa, u_stride, ux, uy, uz, out_stride, outx, outy, outz, stream);
 }
 
 extern "C" int cu_modified_mooney_rivlin_hex8_objective_steps_a_msoa(
@@ -519,20 +500,11 @@ extern "C" int cu_modified_mooney_rivlin_hex8_objective_steps_a_msoa(
         void *const RSTR value,
         void *const stream
 ) {
-#if defined(SFEM_ENABLE_HIP)
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
-#else
-    idx_t **proteus_elements = nullptr;
-    if (cudaMallocAsync((void **)&proteus_elements, 8 * sizeof(idx_t *), (cudaStream_t)stream) != cudaSuccess) return SFEM_FAILURE;
-#endif
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    const int status = cu_modified_mooney_rivlin_proteus_hex8_objective_steps_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
-#if !defined(SFEM_ENABLE_HIP)
-    cudaFreeAsync(proteus_elements, (cudaStream_t)stream);
-#endif
-    return status;
+    return cu_modified_mooney_rivlin_proteus_hex8_objective_steps_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, c1, c2, kappa, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_modified_mooney_rivlin_hex8_apply_soa_diagnostics(

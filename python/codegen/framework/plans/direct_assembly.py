@@ -354,6 +354,41 @@ def matrix_core_apply_launch_admits(
     )
 
 
+def simplex_point_tangent_admits(*, on_device, tensor_product, reference_gradient_vectors):
+    """Whether a device simplex's tangent at one point is published for the assemblies a thread per
+    element and point (`sfem_cuda_CooperativeAssembly.cuh`)."""
+    return bool(on_device and not tensor_product and reference_gradient_vectors)
+
+
+def block_diagonal_admits(
+    form,
+    dim,
+    n_qp,
+    formats,
+    *,
+    on_device,
+    tensor_product,
+    tensor_product_geometry,
+    reference_gradient_vectors,
+    affine
+):
+    """Whether the device forms the element's symmetric diagonal blocks (`block_diag_sym`) with a
+    kernel of their own, a thread per element and point and no element matrix, from the published
+    point tangent. An element without one (an affine closed form, a tensor-product element with
+    integration-point fields or no state) scatters them from its element matrix."""
+    if "block_diag_sym" not in formats or affine:
+        return False
+    if tensor_product:
+        return bool(
+            tensor_product_point_tangent_admits(form, dim, on_device=on_device, tensor_product=True)
+            and tensor_product_geometry
+            and n_qp <= 128
+        )
+    return not tensor_product_geometry and simplex_point_tangent_admits(
+        on_device=on_device, tensor_product=False, reference_gradient_vectors=reference_gradient_vectors
+    )
+
+
 def block_assembly_admits(
     form, dim, n_nodes, n_qp, formats, *, on_device, tensor_product, tensor_product_geometry, affine, projected
 ):

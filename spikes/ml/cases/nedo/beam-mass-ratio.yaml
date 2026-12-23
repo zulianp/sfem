@@ -1,0 +1,20 @@
+# NeDO's examples/configs/beam-mass-ratio.yaml: a hanging beam of alternating bands, 10 and 1000 kg/m^3
+# (100 kPa, nu = 0.3), on the mesh scripts/nedo_beam.py writes. Its run also takes
+# `ml_run --iterations 15 --start adaptive --damping 8`.
+mesh:
+  path: beam-mass-ratio
+  packed: false
+  renumber: false
+  sidesets:
+    - {name: clamped, plane: {axis: y, at: max}}
+material: {type: GeneratedStableNeoHookean, mu: 38461.53846153846, lmbda: 57692.30769230769}
+loads:
+  body_force: {density: 10, blocks: [{name: band1, density: 1000}], g: [0, -9.81, 0]}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: clamped, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 10, blocks: [{name: band1, density: 1000}]}
+time: {dt: 0.008333333333333333, steps: 240}
+solver:
+  newton: {rtol: 1.0e-10, max_it: 60}
+output: {path: out, export_freq: 4}

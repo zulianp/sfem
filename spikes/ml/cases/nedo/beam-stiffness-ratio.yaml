@@ -1,0 +1,24 @@
+# NeDO's examples/configs/beam-stiffness-ratio.yaml: a cantilever of alternating bands, 10 kPa and 1 MPa
+# (nu = 0.3), on the mesh scripts/nedo_beam.py writes. Its run also takes
+# `ml_run --iterations 15 --start adaptive --damping 8`.
+mesh:
+  path: beam-stiffness-ratio
+  packed: false
+  renumber: false
+  sidesets:
+    - {name: clamped, plane: {axis: x, at: min}}
+material:
+  type: GeneratedStableNeoHookean
+  blocks:
+    - {name: band0, mu: 3846.153846153846, lmbda: 5769.230769230769}
+    - {name: band1, mu: 384615.3846153846, lmbda: 576923.0769230769}
+loads:
+  body_force: {density: 1000, g: [0, -9.81, 0]}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: clamped, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 1000}
+time: {dt: 0.008333333333333333, steps: 240}
+solver:
+  newton: {rtol: 1.0e-10, max_it: 60}
+output: {path: out, export_freq: 4}

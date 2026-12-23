@@ -289,6 +289,9 @@ namespace sfem {
             return SFEM_FAILURE;
         }
 
+        /// Whether `hessian_block_diag_sym` assembles the blocks: a block Jacobi of the matrix-free tangent.
+        virtual bool hessian_block_diag_sym_supported() const { return false; }
+
         /**
          * @brief Assemble the block diagonal symmetric Hessian matrix in structure-of-arrays format
          * @param x Current solution vector
@@ -371,6 +374,10 @@ namespace sfem {
          * @return SFEM_SUCCESS on success, SFEM_FAILURE on error
          */
         virtual int gradient(const real_t *const x, real_t *const out) = 0;
+
+        /// Whether `gradient`, after its first call, only launches work on the stream of `execution_context`:
+        /// nothing is waited for, read on the host or allocated, and a CUDA graph can record it.
+        virtual bool gradient_recordable() const { return false; }
 
         /**
          * @brief Apply the operator (matrix-vector product)

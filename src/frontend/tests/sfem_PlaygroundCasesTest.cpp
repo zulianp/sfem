@@ -214,6 +214,55 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+// A density per block: a free body whose halves weigh 10 and 1000 falls as one, without strain, when
+// its inertia and its weight have the same densities; not when they differ. A block the mesh lacks is refused.
+int test_density_per_block() {
+    auto cube   = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
+    auto picked = cube->select_elements([](const geom_t x, const geom_t, const geom_t) { return x < 0.5; });
+    SFEM_TEST_ASSERT(picked.size() == 1);
+    SFEM_TEST_ASSERT(cube->split_block(picked[0].second, "near") == SFEM_SUCCESS);
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_density_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
+    const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube}
+material: {type: GeneratedLinearElasticity, mu: 1000, lmbda: 1000}
+loads: {body_force: {density: 10, blocks: [{name: near, density: 1000}], g: [0, 0, -9.81]}}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 10, blocks: [{name: near, density: 1000}]}
+time: {dt: 0.01, steps: 3}
+solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
+)";
+    const real_t fall = real_t(-9.81) * real_t(0.01) * real_t(0.01) * (1 + 2 + 3);
+    for (const std::string scheme : {"bdf2", "newmark"}) {
+        for (const bool same : {true, false}) {
+            std::vector<std::string> overrides{"dynamics.scheme=" + scheme};
+            if (scheme == "newmark") overrides[0] = "dynamics={scheme: newmark, density: 10, blocks: [{name: near, density: 1000}]}";
+            if (!same) overrides.push_back("dynamics.blocks.0.density=500");
+            auto pg = assemble(yaml.c_str(), overrides);
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            const auto u  = pg->solution();
+            real_t     lo = 1e30, hi = -1e30;
+            for (size_t i = 2; i < u->size(); i += 3) {
+                lo = std::min(lo, u->data()[i]);
+                hi = std::max(hi, u->data()[i]);
+            }
+            printf("  %s, %s densities: u_z in [%.6e, %.6e]\n", scheme.c_str(), same ? "the same" : "different", (double)lo, (double)hi);
+            // Newmark from rest: g t^2 / 2 but for the unknown initial acceleration, so only the rigidity.
+            if (same) SFEM_TEST_ASSERT(hi - lo <= 1e-6 * std::abs(lo) && lo < 0);
+            if (same && scheme == "bdf2") SFEM_TEST_ASSERT(std::abs(lo - fall) <= 1e-6 * std::abs(fall));
+            if (!same) SFEM_TEST_ASSERT(hi - lo > 1e-2 * std::abs(lo));
+        }
+    }
+    for (const char *const key : {"dynamics.blocks.0.name=nowhere", "loads.body_force.blocks.0.name=nowhere"}) {
+        SFEM_TEST_ASSERT(assemble(yaml.c_str(), {key}) == nullptr);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A plane restricted to a block: the bottom face of a cube split at x = 0.5 is cut by both blocks,
 // and a Dirichlet value on the plane within block "near" holds only that half. A block the mesh
 // lacks is refused.
@@ -1282,6 +1331,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_mesh_blocks);
     SFEM_RUN_TEST(test_tet4_packed_matches_plain);
     SFEM_RUN_TEST(test_plane_within_block);
+    SFEM_RUN_TEST(test_density_per_block);
     SFEM_RUN_TEST(test_tabulated_beside_case);
     SFEM_RUN_TEST(test_named_probes);
 #ifdef SFEM_ENABLE_CUDA

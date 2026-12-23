@@ -31,16 +31,45 @@ static const MatrixAssemblyDiagnostics modified_mooney_rivlin_quad4_bsr_standard
   size_t(1088),
 };
 
-static const MatrixAssemblyDiagnostics *const modified_mooney_rivlin_quad4_matrix_assembly_variants[1] = {
+static const MatrixAssemblyDiagnostics modified_mooney_rivlin_quad4_block_diag_sym_standard_matrix_assembly_diagnostics_data = {
+  "block_diag_sym",
+  "standard",
+  "none",
+  "unspecified",
+  "block_diag_sym",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  0,
+  1,
+  1,
+  1,
+  8,
+  8,
+  64,
+  1,
+  8,
+  8,
+  64,
+  16,
+  12,
+  128,
+  size_t(672),
+};
+
+static const MatrixAssemblyDiagnostics *const modified_mooney_rivlin_quad4_matrix_assembly_variants[2] = {
   &modified_mooney_rivlin_quad4_bsr_standard_matrix_assembly_diagnostics_data,
+  &modified_mooney_rivlin_quad4_block_diag_sym_standard_matrix_assembly_diagnostics_data,
 };
 
 int modified_mooney_rivlin_quad4_matrix_assembly_variant_count() {
-  return 1;
+  return 2;
 }
 
 const MatrixAssemblyDiagnostics *modified_mooney_rivlin_quad4_matrix_assembly_variant(const int variant) {
-  return (variant >= 0 && variant < 1) ? modified_mooney_rivlin_quad4_matrix_assembly_variants[variant] : nullptr;
+  return (variant >= 0 && variant < 2) ? modified_mooney_rivlin_quad4_matrix_assembly_variants[variant] : nullptr;
 }
 
 void modified_mooney_rivlin_quad4_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements) {

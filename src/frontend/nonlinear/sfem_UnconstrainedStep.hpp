@@ -22,9 +22,14 @@ namespace sfem {
         /// "INEXACT" applies the stored tangent `Function::inexact_update` builds, and the other
         /// assembled formats go through `create_linear_operator` at each linearisation.
         std::string format{op_type::BSR};
-        /// "jacobi" or "none". Jacobi reads the BSR diagonal, or `Function::hessian_diag` for the
-        /// other formats.
-        std::string preconditioner{"jacobi"};
+        /// "auto", "jacobi", "block_jacobi" or "none". Auto follows the problem: block Jacobi for 3
+        /// dofs per node, Jacobi otherwise, and where a format other than BSR has an operator without
+        /// blocks (`Function::hessian_block_diag_sym_supported`). Jacobi reads the BSR diagonal, or
+        /// `Function::hessian_diag` for the other formats. Block Jacobi inverts the 3 x 3 diagonal
+        /// blocks, which hold the couplings of a node's displacements: those of the BSR tangent, or
+        /// `Function::hessian_block_diag_sym` for the other formats (the materials that generate
+        /// it). It needs 3 dofs per node.
+        std::string preconditioner{"auto"};
         /// Inexact Newton: the step needs no more accuracy than the Newton direction has.
         real_t rtol{real_t(1e-3)};
         real_t atol{real_t(1e-16)};

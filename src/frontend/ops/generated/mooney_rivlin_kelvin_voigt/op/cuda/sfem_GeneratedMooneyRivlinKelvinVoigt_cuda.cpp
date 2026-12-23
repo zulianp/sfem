@@ -155,8 +155,8 @@ namespace sfem {
           SFEM_ERROR("material: young_modulus > 0 and 0 <= poisson_ratio < 0.5 (got %g, %g)\n",
                      (double)young_modulus, (double)poisson_ratio);
         }
-        values[1] = young_modulus / (2 * (1 + poisson_ratio));
-        values[0] = young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
+        values[1] = real_t(0.25) * young_modulus / (2 * (1 + poisson_ratio));
+        values[0] = real_t(0.5) * young_modulus / (2 * (1 + poisson_ratio)) + young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
         changed = true;
       }
       return changed;
@@ -873,6 +873,11 @@ namespace sfem {
     if (scheme) {
       scheme->claim(this);
     }
+  }
+
+  bool GPUGeneratedMooneyRivlinKelvinVoigt::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
   }
 
 #ifdef SFEM_ENABLE_RYAML

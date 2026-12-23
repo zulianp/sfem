@@ -12,6 +12,7 @@
 #include "tensor_product_kernels.cuh"
 #include "sfem_cuda_CooperativeAssembly.cuh"
 #include "sfem_cuda_TensorProductBSRHessian.cuh"
+#include "sfem_cuda_TensorProductBlockDiagonal.cuh"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif

@@ -443,7 +443,7 @@ int tet4_linear_elasticity_block_diag_sym(const ptrdiff_t                       
         for (int edof_i = 0; edof_i < 4; edof_i++) {
             accumulator_t element_matrix[6] = {0, 0, 0, 0, 0, 0};
             linear_elasticity_matrix_sym(
-                    mu, lambda, jacobian_adjugate, jacobian_determinant, grads[edof_i], grads[edof_i], 1.0, element_matrix);
+                    mu, lambda, jacobian_adjugate, jacobian_determinant, grads[edof_i], grads[edof_i], 1.0 / 6, element_matrix);
 
             const ptrdiff_t v = ev[edof_i];
 

@@ -79,7 +79,7 @@ def code_generator(name, op_name, power=power, parameter_defaults=PARAMETER_DEFA
         quadrature_settings=(("TET10", 4), ("HEX27", 4), ("PROTEUS_HEX27", 4)),
         op_name=op_name,
         parameter_defaults=parameter_defaults,
-        matrix_formats=("bsr",),
+        matrix_formats=("bsr", "block_diag_sym"),
         # The stored tangent reads the relaxation's step weight and its history at the same points
         # the history lives at, which are the rule's.
         inexact_apply=True,

@@ -95,6 +95,15 @@ Generated wrappers expose CRS and BSR assembly through the SFEM frontend
 factory path. Requests for formats that are not integrated into the selected
 frontend operator path fail with a runtime error instead of falling back to
 another matrix format.
+
+`block_diag_sym` adds each node's symmetric diagonal block (the upper triangle by rows, 6 entries in
+3D), the data of a block-Jacobi preconditioner of a matrix-free tangent. On a device it has a kernel
+of its own, a thread per element and point and no element matrix, beside the BSR assembly: a simplex
+of higher order through the generated `*_block_diag_sym_impl`, a hexahedron through
+`sfem_cuda_TensorProductBlockDiagonal.cuh` (`plans.direct_assembly.block_diagonal_admits`). TET4,
+plane quadrilaterals, and hexahedra with integration-point fields or without a state scatter the
+blocks from their element matrix.
+
 The generated C ABI diagnostics include the assembly kind, index policy, value
 layout, accumulation policy, structural compatibility, reduction policy, block
 size, and block entry counts used by the selected matrix-format layout plan.

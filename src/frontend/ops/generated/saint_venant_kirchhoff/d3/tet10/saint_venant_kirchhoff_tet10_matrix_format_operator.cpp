@@ -31,16 +31,45 @@ static const MatrixAssemblyDiagnostics saint_venant_kirchhoff_tet10_bsr_standard
   size_t(14640),
 };
 
-static const MatrixAssemblyDiagnostics *const saint_venant_kirchhoff_tet10_matrix_assembly_variants[1] = {
+static const MatrixAssemblyDiagnostics saint_venant_kirchhoff_tet10_block_diag_sym_standard_matrix_assembly_diagnostics_data = {
+  "block_diag_sym",
+  "standard",
+  "none",
+  "unspecified",
+  "block_diag_sym",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  0,
+  1,
+  1,
+  1,
+  30,
+  30,
+  900,
+  1,
+  30,
+  30,
+  900,
+  60,
+  60,
+  1800,
+  size_t(7920),
+};
+
+static const MatrixAssemblyDiagnostics *const saint_venant_kirchhoff_tet10_matrix_assembly_variants[2] = {
   &saint_venant_kirchhoff_tet10_bsr_standard_matrix_assembly_diagnostics_data,
+  &saint_venant_kirchhoff_tet10_block_diag_sym_standard_matrix_assembly_diagnostics_data,
 };
 
 int saint_venant_kirchhoff_tet10_matrix_assembly_variant_count() {
-  return 1;
+  return 2;
 }
 
 const MatrixAssemblyDiagnostics *saint_venant_kirchhoff_tet10_matrix_assembly_variant(const int variant) {
-  return (variant >= 0 && variant < 1) ? saint_venant_kirchhoff_tet10_matrix_assembly_variants[variant] : nullptr;
+  return (variant >= 0 && variant < 2) ? saint_venant_kirchhoff_tet10_matrix_assembly_variants[variant] : nullptr;
 }
 
 void saint_venant_kirchhoff_tet10_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements) {

@@ -41,20 +41,24 @@ int test_linear_one_iteration() {
     auto            op  = sfem::hessian_bsr(p.f, x0, sfem::EXECUTION_SPACE_HOST);
     auto            rhs = sfem::create_host_buffer<real_t>(n);
     auto            dx  = sfem::create_host_buffer<real_t>(n);
-    auto            dg  = sfem::create_host_buffer<real_t>(n);
+    auto            dg  = sfem::create_host_buffer<real_t>(n / 3 * 6);
+    auto            fix = sfem::create_host_buffer<mask_t>(mask_count(n));
     p.f->gradient(x0->data(), rhs->data());
     p.f->set_value_to_constrained_dofs(0, rhs->data());
     for (ptrdiff_t i = 0; i < n; ++i) rhs->data()[i] = -rhs->data()[i];
     auto tangent = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST);
     tangent->assemble(x0->data());
-    tangent->diagonal(dg->data());
-    p.f->set_value_to_constrained_dofs(1, dg->data());
+    tangent->block_diagonal_sym(dg->data());
+    p.f->constraints_mask(fix->data());
+    auto blocks = sfem::create_shiftable_block_sym_jacobi(3, dg, fix, sfem::ExecutionContext(sfem::EXECUTION_SPACE_HOST));
+    blocks->set_relaxation_parameter(1);
+    blocks->set_diag(dg);
     auto cg     = sfem::create_cg<real_t>(op, sfem::EXECUTION_SPACE_HOST);
     cg->verbose = false;
     cg->set_rtol(1e-12);
     cg->set_atol(linear.atol);
     cg->set_max_it(linear.max_it);
-    cg->set_preconditioner_op(sfem::create_shiftable_jacobi(dg, sfem::EXECUTION_SPACE_HOST));
+    cg->set_preconditioner_op(blocks);
     SFEM_TEST_ASSERT(cg->apply(rhs->data(), dx->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(cg->iterations() == report.linear_iterations);
 
@@ -98,6 +102,183 @@ int test_neohookean_quadratic() {
         }
     }
     SFEM_TEST_ASSERT(quadratic_steps >= 1);
+    return SFEM_TEST_SUCCESS;
+}
+
+// Block Jacobi reaches the solution scalar Jacobi reaches, from the BSR tangent's blocks and from
+// those the operators assemble. The linear iterations are printed, not judged: on a uniform box the
+// couplings within a node are small.
+int test_block_jacobi() {
+    struct {
+        const char *material;
+        const char *format;
+    } const cases[] = {{"GeneratedNeoHookeanOgden", sfem::op_type::BSR},
+                       {"GeneratedNeoHookeanOgden", sfem::op_type::MATRIX_FREE},
+                       {"GeneratedLinearElasticity", sfem::op_type::BSR},
+                       {"GeneratedLinearElasticity", sfem::op_type::MATRIX_FREE}};
+    for (auto &c : cases) {
+        std::vector<real_t> reference;
+        for (const char *preconditioner : {"jacobi", "block_jacobi"}) {
+            const bool block = std::string(preconditioner) == "block_jacobi";
+            auto       p     = sfem::test::make_cube_problem(c.material, 4, real_t(0.2));
+
+            sfem::LinearSolverOptions linear;
+            linear.rtol           = 1e-12;
+            // Left out for the blocks: they are the default for 3 dofs per node.
+            if (!block) linear.preconditioner = preconditioner;
+            // The reference is the tangent every material assembles.
+            linear.format = block ? c.format : sfem::op_type::BSR;
+            auto step     = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
+            SFEM_TEST_ASSERT(step != nullptr);
+            SFEM_TEST_ASSERT(step->options().preconditioner == preconditioner);
+
+            sfem::NewtonOptions options;
+            options.rtol  = 1e-10;
+            options.merit = "residual";
+            auto report   = sfem::NewtonSolver(p.f, step, options).solve(sfem::StepContext(), p.x->data());
+            printf("  %s %s %s: %d iterations, %d linear\n",
+                   c.material, linear.format.c_str(), preconditioner, report.iterations, (int)report.linear_iterations);
+            SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED);
+            const ptrdiff_t n = p.fs->n_dofs();
+            if (!block) {
+                reference.assign(p.x->data(), p.x->data() + n);
+                continue;
+            }
+            for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(p.x->data()[i] - reference[i]) < 1e-9);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The default preconditioner follows the problem: the blocks for 3 dofs per node wherever they can be
+// had, the scalar diagonal for a scalar field or an operator that has nothing else.
+int test_default_preconditioner() {
+    struct {
+        const char *op;
+        int         block_size;
+        const char *format;
+        const char *expected;
+    } const cases[] = {{"GeneratedNeoHookeanOgden", 3, sfem::op_type::BSR, "block_jacobi"},
+                       {"GeneratedNeoHookeanOgden", 3, sfem::op_type::MATRIX_FREE, "block_jacobi"},
+                       {"NeoHookeanOgden", 3, sfem::op_type::BSR, "block_jacobi"},
+                       {"GeneratedLinearKelvinVoigt", 3, sfem::op_type::BSR, "block_jacobi"},
+                       {"GeneratedLinearKelvinVoigt", 3, sfem::op_type::INEXACT, "jacobi"},
+                       {"Laplacian", 1, sfem::op_type::MATRIX_FREE, "jacobi"}};
+    for (auto &c : cases) {
+        auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::world(), 2, 2, 2);
+        auto fs   = sfem::FunctionSpace::create(mesh, c.block_size);
+        auto f    = sfem::Function::create(fs);
+        auto op   = sfem::create_op(fs, c.op, sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op != nullptr);
+        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+        f->add_operator(op);
+        sfem::LinearSolverOptions linear;
+        linear.format = c.format;
+        auto step     = sfem::UnconstrainedStep::create(f, sfem::EXECUTION_SPACE_HOST, linear);
+        SFEM_TEST_ASSERT(step != nullptr);
+        printf("  %s %s: %s\n", c.op, c.format, step->options().preconditioner.c_str());
+        SFEM_TEST_ASSERT(step->options().preconditioner == c.expected);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+/// LinearElasticity has the diagonal blocks of HEX8, TET4 and TET10 on the host and on the device: the
+/// default is block Jacobi, and the blocks are those of the operator's own apply.
+int test_linear_elasticity_blocks() {
+    std::vector<sfem::ExecutionSpace> spaces = {sfem::EXECUTION_SPACE_HOST};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
+#endif
+    for (const auto es : spaces) {
+        for (const auto element : {smesh::HEX8, smesh::TET4, smesh::TET10}) {
+            const bool device = es == sfem::EXECUTION_SPACE_DEVICE;
+            auto       comm   = sfem::Communicator::world();
+            auto       mesh   = element == smesh::HEX8 ? sfem::Mesh::create_hex8_cube(comm, 2, 2, 2, 0, 0, 0, 1, 1.5, 2)
+                                                       : sfem::Mesh::create_tet4_cube(comm, 2, 2, 2, 0, 0, 0, 1, 1.5, 2);
+            if (element == smesh::TET10) mesh = smesh::promote_to(element, mesh);
+            auto fs = sfem::FunctionSpace::create(mesh, 3);
+            auto f  = sfem::Function::create(fs);
+            auto op = sfem::create_op(fs, "LinearElasticity", es);
+            SFEM_TEST_ASSERT(op != nullptr);
+            SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+            for (const auto &block : mesh->blocks()) {
+                op->set_value_in_block(block->name(), "mu", 1.3);
+                op->set_value_in_block(block->name(), "lambda", 2.1);
+            }
+            f->add_operator(op);
+            sfem::LinearSolverOptions linear;
+            linear.format = sfem::op_type::MATRIX_FREE;
+            auto step     = sfem::UnconstrainedStep::create(f, es, linear);
+            SFEM_TEST_ASSERT(step != nullptr);
+            SFEM_TEST_ASSERT(step->options().preconditioner == "block_jacobi");
+            const ptrdiff_t n = fs->n_dofs();
+            auto            x = sfem::create_buffer<real_t>(n, es);
+            SFEM_TEST_ASSERT(step->linearize(x->data(), x->data()) == SFEM_SUCCESS);
+
+            const auto to_host = [&](const sfem::SharedBuffer<real_t> &b) {
+#ifdef SFEM_ENABLE_CUDA
+                if (device) return smesh::to_host(b);
+#endif
+                return b;
+            };
+            const auto to_space = [&](const sfem::SharedBuffer<real_t> &b) {
+#ifdef SFEM_ENABLE_CUDA
+                if (device) return smesh::to_device(b);
+#endif
+                return b;
+            };
+            auto diag = sfem::create_buffer<real_t>(n / 3 * 6, es);
+            SFEM_TEST_ASSERT(op->hessian_block_diag_sym(x->data(), diag->data()) == SFEM_SUCCESS);
+            const auto blocks = to_host(diag);
+            real_t     error = 0, size = 0;
+            for (ptrdiff_t node = 0; node < n / 3; ++node) {
+                for (int a = 0, k = 0; a < 3; ++a) {
+                    auto unit                  = sfem::create_host_buffer<real_t>(n);
+                    unit->data()[node * 3 + a] = 1;
+                    const auto h               = to_space(unit);
+                    auto       column          = sfem::create_buffer<real_t>(n, es);
+                    SFEM_TEST_ASSERT(op->apply(x->data(), h->data(), column->data()) == SFEM_SUCCESS);
+                    const auto c = to_host(column);
+                    for (int b = a; b < 3; ++b, ++k) {
+                        error = std::max(error, std::abs(blocks->data()[node * 6 + k] - c->data()[node * 3 + b]));
+                        size  = std::max(size, std::abs(c->data()[node * 3 + b]));
+                    }
+                }
+            }
+            printf("  %s %s: %s, blocks to the apply's %.1e\n",
+                   device ? "device" : "host",
+                   smesh::type_to_string(element),
+                   step->options().preconditioner.c_str(),
+                   (double)(error / size));
+            SFEM_TEST_ASSERT(error < 1e-5 * size);  // geom_t is single
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+/// The operators join after the step was created: the default is theirs at the first linearisation.
+int test_default_preconditioner_of_a_late_operator() {
+    struct {
+        const char *op;
+        const char *expected;
+    } const cases[] = {{"GeneratedNeoHookeanOgden", "block_jacobi"}, {"GeneratedLinearKelvinVoigt", "jacobi"}};
+    for (auto &c : cases) {
+        auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::world(), 2, 2, 2);
+        auto fs   = sfem::FunctionSpace::create(mesh, 3);
+        auto f    = sfem::Function::create(fs);
+        sfem::LinearSolverOptions linear;
+        linear.format = sfem::op_type::INEXACT;
+        linear.type   = "bcgs";
+        auto step     = sfem::UnconstrainedStep::create(f, sfem::EXECUTION_SPACE_HOST, linear);
+        SFEM_TEST_ASSERT(step != nullptr);
+        auto op = sfem::create_op(fs, c.op, sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+        f->add_operator(op);
+        auto x = sfem::create_host_buffer<real_t>(fs->n_dofs());
+        SFEM_TEST_ASSERT(step->linearize(x->data(), x->data()) == SFEM_SUCCESS);
+        printf("  %s: %s\n", c.op, step->options().preconditioner.c_str());
+        SFEM_TEST_ASSERT(step->options().preconditioner == c.expected);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -708,6 +889,10 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_one_iteration);
     SFEM_RUN_TEST(test_neohookean_quadratic);
+    SFEM_RUN_TEST(test_block_jacobi);
+    SFEM_RUN_TEST(test_default_preconditioner);
+    SFEM_RUN_TEST(test_linear_elasticity_blocks);
+    SFEM_RUN_TEST(test_default_preconditioner_of_a_late_operator);
     SFEM_RUN_TEST(test_fails_fast);
     SFEM_RUN_TEST(test_reference_of_a_moved_boundary);
     SFEM_RUN_TEST(test_cg_stops_on_negative_curvature);
