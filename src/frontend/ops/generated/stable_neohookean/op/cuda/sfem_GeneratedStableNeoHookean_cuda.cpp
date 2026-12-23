@@ -151,7 +151,7 @@ namespace sfem {
                      (double)young_modulus, (double)poisson_ratio);
         }
         values[0] = young_modulus / (2 * (1 + poisson_ratio));
-        values[1] = young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
+        values[1] = young_modulus / (2 * (1 + poisson_ratio)) + young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
         changed = true;
       }
       return changed;

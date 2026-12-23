@@ -318,6 +318,10 @@ class CodeGenerator:
     #: Off by default and additive when on: the exact assembly is untouched, and
     #: the projected one is reached only through `set_tangent_projection`.
     tangent_projection: bool = False
+    #: The parameters mu and lmbda of a material that has them, as combinations (of mu, of lambda)
+    #: of the Lame parameters it has at small strain: what `young_modulus` and `poisson_ratio` in a
+    #: case file are converted with. None where no pair makes the material linear elastic at rest.
+    small_strain_lame: tuple = ((1, 0), (0, 1))
 
     def __post_init__(self):
         _validate_name(self.name)

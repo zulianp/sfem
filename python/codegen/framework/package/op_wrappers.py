@@ -2471,7 +2471,7 @@ namespace sfem {
         ),
         "declarations": "\n".join(declarations),
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "gradient_affine_uses_jacobian_aos": _cpp_bool(any(gradient_affine_aos_flags)),
         "apply_affine_uses_jacobian_aos": _cpp_bool(any(apply_affine_aos_flags)),
         "metric_cache_field": _metric_cache_field(any(affine_metric_flags)),
@@ -3948,7 +3948,7 @@ namespace sfem {
         "declarations": "\n".join(declarations),
         "max_parameters": max_parameters,
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "parameter_lines": parameter_lines,
         "element_connectivity": _element_connectivity_expression(),
         "execution_space": current_target().execution_space(),
@@ -5295,7 +5295,7 @@ namespace sfem {
         "declaration_block": "",
         "max_parameters": max_parameters,
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "parameter_lines": parameter_lines,
         "element_connectivity": _element_connectivity_expression(),
         "execution_space": current_target().execution_space(),
@@ -5901,7 +5901,7 @@ namespace sfem {
         "declaration_block": "" if c_abi_header else "\n".join(declarations),
         "max_parameters": max_parameters,
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "parameter_lines": _coupled_parameter_array_lines(material.parameter_defaults),
         # Whether this material's form carries a time derivative decides five
         # spellings at once, so it is asked once and each of them is a lookup.
@@ -12233,7 +12233,8 @@ def _seed_lines(defaults):
     )
 
 
-def _yaml_helpers(defaults):
+def _yaml_helpers(material):
+    defaults = material.parameter_defaults
     nparameters = len(defaults)
     storage_size = max(1, nparameters)
     names = ", ".join('"%s"' % name for name, _ in defaults) or "nullptr"
@@ -12386,16 +12387,38 @@ def _yaml_helpers(defaults):
         "storage_size": storage_size,
         "names": names,
         "default_lines": "\n".join(default_lines),
-        "lame_from_engineering": _lame_from_engineering_lines([name for name, _ in defaults]),
+        "lame_from_engineering": _lame_from_engineering_lines(
+            [name for name, _ in defaults], material.small_strain_lame
+        ),
     }
 
 
-def _lame_from_engineering_lines(names):
+def _lame_combination(coefficients):
+    """The C++ sum of (of mu, of lambda), each the expression of a standard Lame parameter."""
+    lame = (
+        "young_modulus / (2 * (1 + poisson_ratio))",
+        "young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio))",
+    )
+    return " + ".join(
+        text if factor == 1 else "real_t(%.17g) * %s" % (factor, text)
+        for factor, text in zip(coefficients, lame)
+        if factor != 0
+    )
+
+
+def _lame_from_engineering_lines(names, small_strain_lame):
     """`material_from_yaml`'s reading of Young's modulus and Poisson's ratio, for a material whose
     parameters include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for
     the others."""
     if "mu" not in names or "lmbda" not in names:
         return "      (void)read;\n"
+    if small_strain_lame is None:
+        return """      (void)read;
+      if (node.has_child("young_modulus") || node.has_child("poisson_ratio")) {
+        SFEM_ERROR("material: give mu and lmbda, this material has no Young's modulus at rest\\n");
+      }
+"""
+    of_mu, of_lmbda = small_strain_lame
     return """      // Young's modulus and Poisson's ratio in place of the Lame parameters.
       real_t young_modulus = 0;
       real_t poisson_ratio = 0;
@@ -12412,11 +12435,16 @@ def _lame_from_engineering_lines(names):
           SFEM_ERROR("material: young_modulus > 0 and 0 <= poisson_ratio < 0.5 (got %%g, %%g)\\n",
                      (double)young_modulus, (double)poisson_ratio);
         }
-        values[%(mu)d] = young_modulus / (2 * (1 + poisson_ratio));
-        values[%(lmbda)d] = young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
+        values[%(mu)d] = %(mu_value)s;
+        values[%(lmbda)d] = %(lmbda_value)s;
         changed = true;
       }
-""" % {"mu": names.index("mu"), "lmbda": names.index("lmbda")}
+""" % {
+        "mu": names.index("mu"),
+        "lmbda": names.index("lmbda"),
+        "mu_value": _lame_combination(of_mu),
+        "lmbda_value": _lame_combination(of_lmbda),
+    }
 
 
 def _parameter_args(parameters):

@@ -94,6 +94,8 @@ material = gen.CodeGenerator(
     # viscous term reads F^-1, so the Jacobian is unsymmetric) and the previous state as data.
     # It costs about 11 s per element on top of the material's own symbolic set-up.
     inexact_apply=True,
+    # At small strain the shear modulus is 4 mu and the second Lame parameter lmbda - 2 mu.
+    small_strain_lame=((0.25, 0), (0.5, 1)),
 )
 
 

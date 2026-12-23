@@ -71,7 +71,7 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 | `GeneratedStableNeoHookean` | `mu` (1), `lmbda` (1): mu/2 (F:F - 3) + lmbda/2 (J - 1 - mu/lmbda)^2, finite for flattened and inverted elements; its small-strain Lame parameters are `mu` and `lmbda - mu`. TET4, TET10, HEX8 |
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
-| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |
+| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt`; its small-strain Lame parameters are `4 mu` and `lmbda - 2 mu` |
 | `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
 | `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
 
@@ -79,7 +79,8 @@ For the generated materials:
 
 - parameters may also sit under `parameters:`;
 - `young_modulus` and `poisson_ratio` (0 <= nu < 0.5) can replace `mu` and `lmbda` for linear
-  elasticity, NeoHookean-Ogden and the Kelvin-Voigt materials (mixing the two pairs is an error);
+  elasticity, the Neo-Hookean and the Kelvin-Voigt materials, which then have them at small strain
+  (mixing the two pairs is an error);
 - `blocks: [{name: B, <parameters>}]` overrides parameters per block, and restricts the operator to
   the listed blocks;
 - `assume_affine: true` (and `objective_assume_affine`, `gradient_assume_affine`,

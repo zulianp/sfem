@@ -46,6 +46,7 @@ material = gen.CodeGenerator(
     parameter_defaults=(("mu", 1.0), ("lmbda", 1.0)),
     matrix_formats=("bsr", "block_diag_sym"),
     inexact_apply=True,
+    small_strain_lame=((1, 0), (1, 1)),
 )
 
 
