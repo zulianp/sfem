@@ -50,18 +50,31 @@ sbatch -A <account> spikes/ml/scripts/train_alps.sbatch $SCRATCH/sfem-ml train.y
 
 ## Results so far
 
-Cantilever (HEX8, Neo-Hookean, dt = 1/60 s, 10 steps) on an M1 Max: SFEM on 8 threads, the network
-on the GPU, trained there for 60 000 steps (18 min). Energy gap: the part of the step's decrease of
-$G$ still missing (geometric mean); time: median per step.
+Cantilever (HEX8, Neo-Hookean, E = 1e5 unless said, 10 steps). One network, trained on a GH200 for
+100 000 steps (11 min). Newton: CG with block Jacobi, to rtol 1e-6. Energy gap: the part of the
+step's decrease of $G$ still missing, geometric mean over the steps, the worst step in brackets;
+Newton's is at round-off (1e-14) throughout. Time: median per step.
 
-| dofs | network, 30 iterations | | Newton, block Jacobi CG | |
-|---:|---:|---:|---:|---:|
-| 1 275 | 3.2e-7 | 66 ms | 1.1e-9 | 12 ms |
-| 8 019 | 2.3e-3 | 123 ms | 1.9e-9 | 33 ms |
-| 56 355 | 1.9e-1 | 412 ms | 2.7e-9 | 157 ms |
+**The network alone, 30 iterations.** GH200: SFEM and the network on the GPU. M1 Max: SFEM on 8
+threads, the network on the GPU.
 
-Newton is more accurate and faster at every size. At a fixed number of iterations the network loses
-accuracy as the mesh is refined, and so do the authors' weights (1.3e-1 at 56 355 dofs).
+| dofs | dt | energy gap | GH200, network | Newton | M1 Max, network | Newton |
+|---:|---|---:|---:|---:|---:|---:|
+| 1 275 | 1/300 | 5e-14 (1e-13) | 21.9 ms | 4.3 ms | 54 ms | 9.5 ms |
+| 8 019 | 1/300 | 4e-13 (2e-12) | 21.4 ms | 4.6 ms | 87 ms | 26 ms |
+| 56 355 | 1/300 | 4e-9 (4e-8) | 33.6 ms | 7.1 ms | 249 ms | 100 ms |
+| 421 443 | 1/300 | 1e-3 (6e2) | 164 ms | 33.6 ms | | |
+| 1 275 | 1/60 | 3e-7 (2e-6) | 21.9 ms | 5.0 ms | 55 ms | 15 ms |
+| 8 019 | 1/60 | 2e-3 (5e-3) | 21.1 ms | 7.8 ms | 90 ms | 53 ms |
+| 56 355 | 1/60 | 0.25 (0.7) | 34.0 ms | 15.2 ms | 253 ms | 258 ms |
+| 421 443 | 1/60 | 0.86 (1.1) | 164 ms | 103 ms | | |
+
+- At dt = 1/300, the step NeDO is trained at, the network solves up to 56 355 dofs well. At 1/60 it
+  is accurate on the coarse mesh only: at a fixed number of iterations it loses accuracy with the
+  mesh size and the time step.
+- At 421 443 dofs and 1/300 some steps blow up (a gap above 1 is an energy above the start's). The
+  authors' weights do not (2e-4, worst 3e-4).
+- Newton is more accurate everywhere, and 2.5 to 6 times faster wherever the gap is below 1e-6.
 
 ### The cascade
 
@@ -69,23 +82,31 @@ The network runs until the residual is `--rtol` (0.1) times the step's first, at
 Newton finishes to its own tolerance, still relative to the step's start. The network's state is
 dropped when it raised the energy, and Newton starts over from the step's start when it fails from it.
 
-Cantilever on one GH200, SFEM and the network on the GPU, network trained there for 100 000 steps
-(11 min), Newton to rtol 1e-6, 10 steps, switch at 0.1, median ms per step:
+GH200, median ms per step; "reached": the steps in which the network met the reduction.
 
-| dofs | E, dt | Newton its / CG its | ms | network its | then Newton its / CG its | ms |
-|---:|---|---:|---:|---:|---:|---:|
-| 1 275 | 1e5, 1/60 | 3.0 / 51 | 5.0 | 10.4 | 3.0 / 55 | 13.7 |
-| 1 275 | 1e4, 1/10 | 5.3 / 157 | 9.2 | 20.2 | 3.5 / 117 | 21.7 |
-| 56 355 | 1e5, 1/60 | 4.0 / 285 | 15.5 | 30 | 3.7 / 258 | 49.3 |
-| 56 355 | 1e4, 1/10 | 5.4 / 544 | 24.9 | 30 | 6.9 / 563 | 64.5 |
-| 421 443 | 1e5, 1/60 | 4.0 / 577 | 103 | 30 | 4.0 / 577 | 265 |
-| 421 443 | 1e4, 1/10 | 4.9 / 991 | 176 | 30 | 6.8 / 1023 | 355 |
+| dofs | E, dt | Newton its / CG its | ms | network its | reached | then Newton its / CG its | ms |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 275 | 1e5, 1/300 | 2.9 / 8 | 4.3 | 5.6 | 10/10 | 2.0 / 8 | 8.0 |
+| 8 019 | 1e5, 1/300 | 3.0 / 19 | 4.6 | 7.6 | 10/10 | 3.0 / 22 | 11.1 |
+| 56 355 | 1e5, 1/300 | 3.0 / 39 | 7.1 | 10.5 | 10/10 | 3.0 / 45 | 19.1 |
+| 421 443 | 1e5, 1/300 | 3.0 / 80 | 33.6 | 20.8 | 8/10 | 3.0 / 88 | 135 |
+| 1 275 | 1e5, 1/60 | 3.0 / 51 | 5.0 | 9.9 | 10/10 | 3.0 / 56 | 13.0 |
+| 8 019 | 1e5, 1/60 | 3.7 / 128 | 7.8 | 29.8 | 3/10 | 3.0 / 107 | 27.6 |
+| 56 355 | 1e5, 1/60 | 4.0 / 285 | 15.2 | 30 | 0/10 | 4.0 / 276 | 49.6 |
+| 421 443 | 1e5, 1/60 | 4.0 / 577 | 103 | 30 | 0/10 | 4.0 / 535 | 262 |
+| 1 275 | 1e4, 1/10 | 5.3 / 157 | 9.1 | 20.6 | 7/10 | 3.4 / 113 | 19.1 |
+| 8 019 | 1e4, 1/10 | 5.9 / 354 | 12.6 | 30 | 0/10 | 4.5 / 266 | 32.5 |
+| 56 355 | 1e4, 1/10 | 5.9 / 628 | 25.2 | 30 | 0/10 | 5.8 / 668 | 66.2 |
+| 421 443 | 1e4, 1/10 | 4.5 / 977 | 177 | 30 | 0/12 | 4.5 / 976 | 351 |
 
-- On the small mesh the network does take work off Newton, up to two of five iterations, but its
-  iterations cost more than those it saves.
-- From 56 355 dofs on it does not reach the reduction within 30 iterations. It is then useless
-  (421 443 dofs, dt = 1/60: every state dropped) or harmful (dt = 1/10: Newton started over in 3 of
-  12 and 8 of 13 solves).
+- It is slower than Newton alone in every row.
+- It takes most work off Newton on small meshes with hard steps (E = 1e4, dt = 1/10): up to two of
+  five iterations and a quarter of the CG iterations.
+- At dt = 1/300 the network reaches the switch at almost every step, but Newton needs three
+  iterations with or without it: there is little left to save.
+- On fine meshes with hard steps it does harm: Newton started over in 4 of 10 solves at 56 355 dofs
+  and in 8 of 12 at 421 443. E = 1e4 with dt = 1/10 is outside the range of time steps it is
+  trained on.
 
 ## Limits
 
