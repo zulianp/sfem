@@ -21,6 +21,7 @@ endif()
 
 add_library(sfem_ml STATIC
     src/ml_CascadeSolver.cpp
+    src/ml_FusedNetwork.cpp
     src/ml_Muon.cpp
     src/ml_Network.cpp
     src/ml_NeuralSolver.cpp
@@ -29,6 +30,18 @@ add_library(sfem_ml STATIC
     src/ml_Trainer.cpp)
 target_include_directories(sfem_ml PUBLIC src)
 target_link_libraries(sfem_ml PUBLIC SFEM::sfem ${TORCH_LIBRARIES})
+
+# The fused kernels, where SFEM and LibTorch both have CUDA. LibTorch enables the language and adds its own
+# architecture flags. The kernels use sm_90a's tensor core instructions; on another GPU they are not called.
+if(TORCH_CUDA_LIBRARIES AND CMAKE_CUDA_COMPILER AND TARGET CUDA::cudart)
+    set(CMAKE_CUDA_FLAGS "")
+    add_library(sfem_ml_fused STATIC src/cuda/ml_fused_kernels.cu)
+    set_target_properties(sfem_ml_fused PROPERTIES CUDA_ARCHITECTURES OFF CUDA_STANDARD 17)
+    target_compile_options(sfem_ml_fused PRIVATE -arch=sm_90a)
+    target_link_libraries(sfem_ml_fused PUBLIC CUDA::cudart)
+    target_link_libraries(sfem_ml PUBLIC sfem_ml_fused)
+    target_compile_definitions(sfem_ml PUBLIC SFEM_ML_ENABLE_CUDA)
+endif()
 
 # The CUDA wheel is built against the NCCL it installs beside itself, newer than a cluster's.
 file(GLOB SFEM_ML_NCCL "${TORCH_INSTALL_PREFIX}/../nvidia/nccl/lib/libnccl.so.2")

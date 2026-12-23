@@ -25,5 +25,6 @@ cmake -S "$SFEM" -B "$WORK/build-sfem" -DCMAKE_BUILD_TYPE=Release -DSFEM_ENABLE_
     -DSFEM_ENABLE_MINIMAL=ON -DSFEM_ENABLE_SCCD=OFF -DSFEM_ENABLE_NCCL=OFF -DCMAKE_INSTALL_PREFIX="$WORK/install-sfem"
 cmake --build "$WORK/build-sfem" -j "$JOBS" --target install
 cmake -S "$SPIKE" -B "$WORK/build-ml" -DCMAKE_CXX_COMPILER=mpicxx -DCMAKE_C_COMPILER=mpicc \
+    -DCMAKE_CUDA_HOST_COMPILER="$(which mpicxx)" \
     -DSFEM_DIR="$WORK/install-sfem/lib/cmake" -DTorch_DIR="$TORCH/share/cmake/Torch"
 cmake --build "$WORK/build-ml" -j "$JOBS"

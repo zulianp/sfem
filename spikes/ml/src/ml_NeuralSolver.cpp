@@ -18,6 +18,7 @@ namespace sfem {
             ret->device_  = device;
             ret->options_ = options;
             ret->history_ = network->initial_history(problem->meshes());
+            if (options.fused) ret->fused_ = FusedNetwork::create(network, problem->meshes(), problem->sfem_device());
             return ret;
         }
 
@@ -39,9 +40,20 @@ namespace sfem {
                 return report;
             };
 
-            torch::Tensor g;
-            if (problem_->gradient(x, g) != SFEM_SUCCESS) return fail(Status::STEP_FAILED);
-            real_t norm          = g.norm().item<real_t>();
+            torch::Tensor          g;
+            FusedNetwork::Residual residual;
+            real_t                 norm     = 0;
+            const auto             evaluate = [&]() {
+                if (problem_->gradient(x, g) != SFEM_SUCCESS) return false;
+                if (fused_) {
+                    residual = fused_->residual(problem_->meshes(), g);
+                    norm     = (real_t)residual.norm;
+                } else {
+                    norm = g.norm().item<real_t>();
+                }
+                return true;
+            };
+            if (!evaluate()) return fail(Status::STEP_FAILED);
             report.reference     = norm;
             report.final_measure = norm;
             for (auto &m : monitors_) m({0, norm, 0});
@@ -50,24 +62,29 @@ namespace sfem {
 
             auto iterate = problem_->view(x);
             while (norm > tolerance && report.iterations < options_.max_it) {
-                const auto gradient = to_network(g, device_);
-                const auto proposal = network_->forward(problem_->meshes(), gradient, history_);
-                auto       step     = to_sfem(proposal.update, problem_->sfem_device());
-                iterate += step;
+                History next;
+                if (fused_) {
+                    next = fused_->step(problem_->meshes(), residual, history_, iterate);
+                } else {
+                    const auto gradient = to_network(g, device_);
+                    const auto proposal = network_->forward(problem_->meshes(), gradient, history_);
+                    iterate += to_sfem(proposal.update, problem_->sfem_device());
+                    next = {gradient, proposal.update, proposal.log_scale};
+                }
 
                 int halvings = 0;
                 for (;; ++halvings) {
-                    if (problem_->gradient(x, g) != SFEM_SUCCESS) return fail(Status::STEP_FAILED);
-                    norm = g.norm().item<real_t>();
+                    if (!evaluate()) return fail(Status::STEP_FAILED);
                     if (std::isfinite(norm)) break;
                     if (halvings == options_.max_halvings) return fail(Status::NON_FINITE);
-                    step *= 0.5;
-                    iterate -= step;
+                    iterate -= to_sfem(next.last_update, problem_->sfem_device()) * std::ldexp(1.0, -halvings - 1);
                 }
                 const double alpha = std::ldexp(1.0, -halvings);
-                history_           = {gradient,
-                                      halvings ? proposal.update * alpha : proposal.update,
-                                      halvings ? proposal.log_scale + std::log(alpha) : proposal.log_scale};
+                if (halvings) {
+                    next.last_update = next.last_update * alpha;
+                    next.log_scale   = next.log_scale + std::log(alpha);
+                }
+                history_ = next;
 
                 report.iterations++;
                 report.min_alpha     = std::min(report.min_alpha, (real_t)alpha);

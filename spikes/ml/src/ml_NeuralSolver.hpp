@@ -4,6 +4,7 @@
 #include <functional>
 #include <memory>
 
+#include "ml_FusedNetwork.hpp"
 #include "ml_Problem.hpp"
 
 #include "sfem_NonlinearSolver.hpp"
@@ -24,6 +25,8 @@ namespace sfem {
             /// An update at which the gradient cannot be evaluated (an inverted element) is halved at
             /// most this many times; the network then sees the update that was applied.
             int max_halvings{8};
+            /// The network in fused half-precision kernels (FusedNetwork) where they apply; off, in LibTorch.
+            bool fused{true};
         };
 
         struct NeuralIteration {
@@ -46,6 +49,8 @@ namespace sfem {
             /// The history goes on to the next step; it was kept by solve.
             int commit(const real_t *const) override { return SFEM_SUCCESS; }
 
+            bool fused() const { return fused_ != nullptr; }
+
             /// What the network remembers of its last iteration.
             const History &history() const { return history_; }
             void           set_history(const History &history) { history_ = history; }
@@ -57,6 +62,7 @@ namespace sfem {
 
             std::shared_ptr<Problem>                                  problem_;
             Network                                                   network_{nullptr};
+            std::shared_ptr<FusedNetwork>                             fused_;  ///< null: network_ runs
             torch::Device                                             device_{torch::kCPU};
             NeuralSolverOptions                                       options_;
             History                                                   history_;

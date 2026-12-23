@@ -1,9 +1,10 @@
-The network (src/ml_Network), its training (src/ml_Trainer) and the solver around it
-(src/ml_NeuralSolver) reimplement in C++ parts of NeDO, the Neural Deformable Optimizer,
-https://github.com/zhojyu/nedo, licensed under the Apache License 2.0
+The network (src/ml_Network), its training (src/ml_Trainer), the solver around it (src/ml_NeuralSolver)
+and the fused kernels (src/ml_FusedNetwork, src/cuda) reimplement in C++ and CUDA parts of NeDO, the
+Neural Deformable Optimizer, https://github.com/zhojyu/nedo, licensed under the Apache License 2.0
 (http://www.apache.org/licenses/LICENSE-2.0). Read at commit 7fdfb8c0.
 
-Changed from it: the mechanics are SFEM's, graphs are padded neighbour tables, and the code is
-LibTorch C++. Weights the authors released load through scripts/import_weights.py; none are kept here.
+Changed from it: the mechanics are SFEM's, graphs are padded neighbour tables, the code is LibTorch
+C++, and the fused kernels are written for sm_90's tensor cores where NeDO's are in Triton. Weights the
+authors released load through scripts/import_weights.py; none are kept here.
 
 src/ml_Muon follows torch.optim.Muon of PyTorch (BSD-3-Clause, https://github.com/pytorch/pytorch).

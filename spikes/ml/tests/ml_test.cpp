@@ -6,6 +6,7 @@
 //   the weights' file round trip;
 //   with arguments (weights from scripts/import_weights.py, reference from tests/reference_from_nedo.py),
 //   the network and its training gradients against the authors' code;
+//   on CUDA, the fused kernels against LibTorch;
 //   NeDO's start and damping on a free fall, whose steps are known;
 //   the untrained solver stands still, and a failed solve leaves no trace;
 //   the cascade gives Newton's solution to Newton's tolerance, also behind a harmful network.
@@ -17,6 +18,7 @@
 #include <iterator>
 
 #include "ml_CascadeSolver.hpp"
+#include "ml_FusedNetwork.hpp"
 #include "ml_Muon.hpp"
 #include "ml_StepStart.hpp"
 #include "ml_Trainer.hpp"
@@ -208,6 +210,68 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
         check(worst < 1e-4, "the authors' training gradients, the worst parameter", worst);
     }
 
+    torch::Tensor network_update(ml::Network &network, const ml::PackedMeshes &m, const torch::Tensor &gradient, const ml::History &history) {
+        return network->forward(m, gradient.to(torch::kFloat32), history).update;
+    }
+
+    /// The same iterations through both, from the same history each time. The kernels multiply in half
+    /// precision, whose rounding is 5e-4: the measure is LibTorch in single precision with rounded weights.
+    void test_fused(const char *const weights) {
+        if (!torch::cuda::is_available()) {
+            printf("skip  the fused kernels: no CUDA device\n");
+            return;
+        }
+        torch::NoGradGuard  no_grad;
+        const torch::Device cuda(torch::kCUDA);
+        auto                network = weights ? ml::load_weights(weights) : random_network();
+        network->to(cuda);
+        // What rounding the weights alone does to an update, for scale.
+        auto rounded = weights ? ml::load_weights(weights) : random_network();
+        rounded->to(cuda);
+        for (auto &p : rounded->parameters()) p.copy_(p.to(torch::kFloat16));
+        torch::manual_seed(5);
+        // Less than a tile of 16, a full one, blocks with a rest, several blocks in every kernel.
+        for (const int64_t n : {5, 16, 153, 5000}) {
+            auto       a     = torch::randint(n, {4 * n}), b = torch::randint(n, {4 * n});
+            const auto self  = torch::arange(n);
+            const auto key   = std::get<0>(at::_unique(torch::cat({a * n + b, b * n + a, self * n + self})));
+            const auto free  = (torch::rand({n, 3}) > 0.1).to(torch::kFloat32);
+            auto       m     = ml::PackedMeshes::create(key.div(n, "floor"), key.remainder(n), free);
+            for (auto *t : {&m.neighbours, &m.inverse_degree, &m.mesh_of_node, &m.membership, &m.free, &m.inverse_free_dofs, &m.inverse_nodes}) {
+                *t = t->to(cuda);
+            }
+            auto fused = ml::FusedNetwork::create(network, m, cuda);
+            check(fused != nullptr, "the fused kernels take the network", (double)n);
+            if (!fused) return;
+
+            auto   history = network->initial_history(m);
+            double update = 0, scale = 0, norm = 0, moved = 0, rounding = 0;
+            for (int it = 0; it < 6; ++it) {
+                // SFEM's gradient is float64 or float32, with any units.
+                const auto type     = it % 2 ? torch::kFloat32 : torch::kFloat64;
+                const auto gradient = torch::randn({n, 3}, torch::TensorOptions(type).device(cuda)) * std::pow(1e3, it - 2);
+                const auto expected = network->forward(m, gradient.to(torch::kFloat32), history);
+                const auto residual = fused->residual(m, gradient);
+                const auto x        = torch::ones({n, 3}, torch::TensorOptions(type).device(cuda));
+                const auto next     = fused->step(m, residual, history, x);
+                update              = std::max(update, distance(next.last_update, expected.update));
+                scale               = std::max(scale, (next.log_scale - expected.log_scale).abs().max().item<double>());
+                moved               = std::max(moved, distance(x, 1 + expected.update.to(type)));
+                norm                = std::max(norm, std::abs(residual.norm / (gradient * m.free).norm().item<double>() - 1));
+                const auto coarse   = network_update(rounded, m, gradient, history);
+                rounding            = std::max(rounding, distance(coarse, expected.update));
+                history             = {residual.gradient, expected.update, expected.log_scale};
+            }
+            const std::string name = "fused against LibTorch, " + std::to_string(n) + " nodes: ";
+            // Half precision moves a badly conditioned input's update by up to a few percent, whoever computes it.
+            check(update < std::max(5e-3, 2 * rounding), (name + "the update").c_str(), update);
+            check(scale < std::max(5e-3, 2 * rounding), (name + "the log of the scale").c_str(), scale);
+            printf("      with only the weights rounded: %.3e\n", rounding);
+            check(moved < 1e-4, (name + "the iterate").c_str(), moved);
+            check(norm < 1e-6, (name + "the residual's norm").c_str(), norm);
+        }
+    }
+
     void test_solver() {
         auto                    pg = playground(4);
         const auto              n  = pg->function()->space()->n_dofs();
@@ -336,6 +400,7 @@ int main(int argc, char *argv[]) {
     test_packing();
     test_weights(argc > 1 ? argv[1] : nullptr);
     if (argc > 2) test_reference(argv[1], argv[2]);
+    test_fused(argc > 1 ? argv[1] : nullptr);
     test_solver();
     test_cascade();
     test_step_start();

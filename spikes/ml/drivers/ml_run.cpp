@@ -1,10 +1,17 @@
 // The elasticity playground with the learned optimizer in Newton's place.
 //
 //   ml_run case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device auto|cuda|mps|cpu]
-//          [--iterations 30] [--rtol r] [--start inertial|gravity|adaptive] [--damping rate] [--set key=value]...
+//          [--iterations 30] [--rtol r] [--divergence-factor 1e4] [--fused 1|0] [--start inertial|gravity|adaptive]
+//          [--damping rate] [--set key=value]...
 //
 // neural (the default): the network alone, --iterations a step; solver.* is not read. With --rtol the
 // iterations are a cap: a step that does not meet it is cut back, as Newton's.
+//
+// The network's step fails when the residual grows past --divergence-factor times the step's first. NeDO has no
+// such check: its first updates have a fixed size, which a fine mesh turns into a large residual.
+//
+// With SFEM and the network on CUDA, the network runs in fused half-precision kernels (src/ml_FusedNetwork.hpp);
+// --fused 0 runs it in LibTorch, as everywhere else.
 //
 // cascade: the network until the residual is --rtol (0.1) times the step's first, at most --iterations,
 // then the case's own Newton (solver.*) from there.
@@ -45,6 +52,10 @@ int main(int argc, char *argv[]) {
             mode = argv[++i];
         } else if (!strcmp(argv[i], "--rtol") && has_value) {
             options.rtol = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--divergence-factor") && has_value) {
+            options.divergence_factor = atof(argv[++i]);
+        } else if (!strcmp(argv[i], "--fused") && has_value) {
+            options.fused = atoi(argv[++i]) != 0;
         } else if (!strcmp(argv[i], "--start") && has_value) {
             start.mode = argv[++i];
         } else if (!strcmp(argv[i], "--damping") && has_value) {
@@ -60,7 +71,7 @@ int main(int argc, char *argv[]) {
     }
     const bool cascade = mode == "cascade", newton_only = mode == "newton";
     if (path.empty() || (weights.empty() && !newton_only) || (!cascade && !newton_only && mode != "neural")) {
-        fprintf(stderr, "usage: %s case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device name] [--iterations n] [--rtol r] [--start mode] [--damping rate] [--set key=value]...\n", argv[0]);
+        fprintf(stderr, "usage: %s case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device name] [--iterations n] [--rtol r] [--divergence-factor f] [--fused 1|0] [--start mode] [--damping rate] [--set key=value]...\n", argv[0]);
         return SFEM_FAILURE;
     }
     options.fixed_iterations = cascade || !(options.rtol > 0);
@@ -87,6 +98,7 @@ int main(int argc, char *argv[]) {
         network->to(device);
         auto solver = sfem::ml::NeuralSolver::create(playground->function(), network, device, options);
         if (!solver) return SFEM_FAILURE;
+        printf("ml_run: the network runs %s\n", solver->fused() ? "in the fused kernels" : "in LibTorch");
         if (!cascade) {
             playground->stepper().set_solver(solver);
             return playground->run();
