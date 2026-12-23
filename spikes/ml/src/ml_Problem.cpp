@@ -71,5 +71,16 @@ namespace sfem {
             return zero_constrained ? f_->apply_zero_constraints(g_->data()) : SFEM_SUCCESS;
         }
 
+        const char *unsupported(const ElasticityCase &config) {
+            const auto root = config.root();
+            if (root.has_child("contact")) return "a case with contact is solved by its contact backend only";
+            if (root.has_child("constraints")) {
+                for (const auto c : root["constraints"].children()) {
+                    if (c.has_child("control")) return "a torque-controlled rotation is solved by the case's own solver only";
+                }
+            }
+            return nullptr;
+        }
+
     }  // namespace ml
 }  // namespace sfem

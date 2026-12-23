@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <fstream>
 #include <numeric>
 #include <set>
@@ -155,6 +156,7 @@ namespace sfem {
                     auto config  = ElasticityCase::read(path, options.case_overrides);
                     c.playground = config ? Playground::create(comm, *config) : nullptr;
                     if (!c.playground) throw std::runtime_error("cannot assemble " + path);
+                    if (const char *const reason = unsupported(*config)) throw std::runtime_error(path + ": " + reason);
                     c.scheme = std::dynamic_pointer_cast<BDF2Scheme>(c.playground->scheme());
                     if (!c.scheme || !c.playground->function()->has_energy_merit()) {
                         throw std::runtime_error(path + ": training needs dynamics.scheme bdf2 and a potential");
@@ -258,9 +260,12 @@ namespace sfem {
 
                 const double E = log_uniform(rng_, options_.young_modulus), nu = uniform(rng_, options_.poisson_ratio);
                 auto         material = e.active->playground->material();
+                const double mu = E / (2 * (1 + nu)), lambda = E * nu / ((1 + nu) * (1 - 2 * nu));
+                // Its lmbda is lambda + mu (stable_neohookean.py, small_strain_lame).
+                const bool stable = !strcmp(material->name(), "GeneratedStableNeoHookean");
                 for (const auto &block : e.active->playground->function()->space()->mesh()->blocks()) {
-                    material->set_value_in_block(block->name(), "mu", (real_t)(E / (2 * (1 + nu))));
-                    material->set_value_in_block(block->name(), "lmbda", (real_t)(E * nu / ((1 + nu) * (1 - 2 * nu))));
+                    material->set_value_in_block(block->name(), "mu", (real_t)mu);
+                    material->set_value_in_block(block->name(), "lmbda", (real_t)(stable ? lambda + mu : lambda));
                 }
                 random_state(e);
                 e.history = network_->initial_history(e.active->problem->meshes());

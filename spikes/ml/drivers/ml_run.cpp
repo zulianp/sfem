@@ -84,8 +84,8 @@ int main(int argc, char *argv[]) {
         auto config     = sfem::ElasticityCase::read(path, overrides);
         auto playground = config ? sfem::Playground::create(ctx->communicator(), *config) : nullptr;
         if (!playground) return SFEM_FAILURE;
-        if (config->root().has_child("contact")) {
-            fprintf(stderr, "ml_run: the network does not know contact\n");
+        if (const char *const reason = sfem::ml::unsupported(*config)) {
+            fprintf(stderr, "ml_run: %s\n", reason);
             return SFEM_FAILURE;
         }
 

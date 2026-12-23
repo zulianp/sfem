@@ -203,6 +203,10 @@ int main(int argc, char *argv[]) {
         auto config     = ElasticityCase::read(path, overrides);
         auto playground = config ? Playground::create(ctx->communicator(), *config) : nullptr;
         if (!playground) return SFEM_FAILURE;
+        if (const char *const reason = ml::unsupported(*config)) {
+            fprintf(stderr, "ml_compare: %s\n", reason);
+            return SFEM_FAILURE;
+        }
         auto f = playground->function();
 
         const auto device  = ml::device_from_name(device_name);

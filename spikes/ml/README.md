@@ -205,9 +205,11 @@ GH200, fused kernels, median ms per step; "reached": the steps in which the netw
   five iterations and a quarter of the CG iterations.
 - At dt = 1/300 the network reaches the switch at almost every step, but Newton needs three
   iterations with or without it, except on the coarsest mesh: there is little left to save.
-- On fine meshes with hard steps it does harm: Newton started over in 3 of 10 solves at 56 355 dofs
-  and in 4 of 13 at 421 443. E = 1e4 with dt = 1/10 is outside the range of time steps it is
-  trained on.
+- On fine meshes with hard steps it saves nothing: at E = 1e4 with dt = 1/10 Newton restarted from the
+  step's own start in 3 of 10 solves at 56 355 dofs and in 4 of 13 at 421 443. In a second run the times
+  there differed by up to 13 % and the Newton iterations by more, and Newton alone failed up to 2 of
+  12 steps: a single failed step does not tell the two apart. E = 1e4 with dt = 1/10 is outside the
+  range of time steps it is trained on.
 
 ## Limits
 

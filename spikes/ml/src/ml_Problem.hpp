@@ -5,6 +5,7 @@
 
 #include "ml_Network.hpp"
 
+#include "sfem_ElasticityCase.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_blas_factory.hpp"
 
@@ -46,6 +47,10 @@ namespace sfem {
             torch::Device                 device_{torch::kCPU}, sfem_device_{torch::kCPU};
             int64_t                       n_nodes_{0};
         };
+
+        /// Why a solver put in the Stepper cannot solve the case, null if it can: contact and a rotation's
+        /// torque control live in the solver Playground builds, which it replaces.
+        const char *unsupported(const ElasticityCase &config);
 
         /// To the network's device in float32, and back to SFEM's in real_t. The type changes on the
         /// side that has float64, which Metal does not.

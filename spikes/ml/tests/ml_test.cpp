@@ -16,6 +16,7 @@
 #include <cstring>
 #include <fstream>
 #include <iterator>
+#include <stdexcept>
 
 #include "ml_CascadeSolver.hpp"
 #include "ml_FusedNetwork.hpp"
@@ -68,6 +69,21 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
     }
 
     double distance(const torch::Tensor &a, const torch::Tensor &b) { return ((a - b).norm() / b.norm()).item<double>(); }
+
+    void test_unsupported_cases() {
+        const auto refused = [](const char *const extra) {
+            char yaml[2048];
+            snprintf(yaml, sizeof(yaml), CASE, 2);
+            const auto config = ElasticityCase::parse(std::string(yaml) + extra, ".");
+            if (!config) throw std::runtime_error("test_unsupported_cases: not a case");
+            return ml::unsupported(*config) != nullptr;
+        };
+        const char *const rotation = "constraints: [{type: rotation, sideset: left, axis: x, center: [0, 0, 0], ";
+        check(!refused(""), "a case without contact or torque control is accepted", 0);
+        check(!refused((std::string(rotation) + "angle: 1}]\n").c_str()), "a rotation by an angle is accepted", 0);
+        check(refused((std::string(rotation) + "control: {torque: 5}}]\n").c_str()), "torque control is refused", 0);
+        check(refused("contact: {backend: ssmgc}\n"), "contact is refused", 0);
+    }
 
     void test_loss_gradient() {
         auto pg      = playground(4);
@@ -497,6 +513,7 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
 int main(int argc, char *argv[]) {
     auto ctx = sfem::initialize(argc, argv);
     check(ml::Network()->n_parameters() > 0, "parameters", (double)ml::Network()->n_parameters());
+    test_unsupported_cases();
     test_loss_gradient();
     test_graph();
     test_packing();
