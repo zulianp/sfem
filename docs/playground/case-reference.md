@@ -68,6 +68,7 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 |---|---|
 | `GeneratedLinearElasticity` | `mu` (1), `lmbda` (1) |
 | `GeneratedNeoHookeanOgden` | `mu` (1), `lmbda` (1) |
+| `GeneratedStableNeoHookean` | `mu` (1), `lmbda` (1): mu/2 (F:F - 3) + lmbda/2 (J - 1 - mu/lmbda)^2, finite for flattened and inverted elements; its small-strain Lame parameters are `mu` and `lmbda - mu`. TET4, TET10, HEX8 |
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
 | `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |

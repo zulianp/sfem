@@ -15,6 +15,7 @@ namespace sfem {
   void register_GeneratedNeumann_cuda_generated_op();
   void register_GeneratedNeumannGeneral_cuda_generated_op();
   void register_GeneratedSaintVenantKirchhoff_cuda_generated_op();
+  void register_GeneratedStableNeoHookean_cuda_generated_op();
   void register_GeneratedTwoPhaseFlow_cuda_generated_op();
   void register_GeneratedVectorMass_cuda_generated_op();
 
@@ -33,6 +34,7 @@ namespace sfem {
     register_GeneratedNeumann_cuda_generated_op();
     register_GeneratedNeumannGeneral_cuda_generated_op();
     register_GeneratedSaintVenantKirchhoff_cuda_generated_op();
+    register_GeneratedStableNeoHookean_cuda_generated_op();
     register_GeneratedTwoPhaseFlow_cuda_generated_op();
     register_GeneratedVectorMass_cuda_generated_op();
   }

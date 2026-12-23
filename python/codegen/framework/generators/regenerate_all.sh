@@ -117,6 +117,7 @@ generate_materials() {
     run_generator codegen.framework.generators.modified_mooney_rivlin "$@"
     run_generator codegen.framework.generators.mooney_rivlin_prony "$@"
     run_generator codegen.framework.generators.continued_mooney_rivlin_prony "$@"
+    run_generator codegen.framework.generators.stable_neohookean "$@"
 }
 
 generate_materials
