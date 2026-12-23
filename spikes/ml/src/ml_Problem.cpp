@@ -33,7 +33,7 @@ namespace sfem {
             p.n_nodes_     = space->n_dofs() / 3;
             p.g_           = create_buffer<real_t>(space->n_dofs(), f->execution_space());
 
-            // The mesh edges: SFEM's node graph without its diagonal.
+            // SFEM's node graph with its diagonal: a node is one of its neighbours, as in NeDO.
             auto       graph  = space->node_to_node_graph();
             const auto rowptr = torch::from_blob(graph->rowptr()->data(),
                                                  {p.n_nodes_ + 1},
@@ -43,9 +43,7 @@ namespace sfem {
                     torch::from_blob(graph->colidx()->data(), {graph->nnz()}, torch::CppTypeToScalarType<idx_t>::value)
                             .to(torch::kInt64);
             const auto row = torch::arange(p.n_nodes_).repeat_interleave(rowptr.diff());
-            const auto off = row != colidx;
-            p.meshes_ = PackedMeshes::create(row.masked_select(off), colidx.masked_select(off),
-                                             torch::ones({p.n_nodes_, 3}));
+            p.meshes_      = PackedMeshes::create(row, colidx, torch::ones({p.n_nodes_, 3}));
             for (auto *t : {&p.meshes_.neighbours, &p.meshes_.inverse_degree, &p.meshes_.mesh_of_node, &p.meshes_.membership, &p.meshes_.inverse_nodes}) {
                 *t = t->to(device);
             }

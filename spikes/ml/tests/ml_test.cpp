@@ -1,6 +1,7 @@
 // The spike's checks, on SFEM's host space and the CPU network, so that they run anywhere:
 //
 //   the loss's gradient against finite differences of SFEM's energy, through the whole network;
+//   the graph read from SFEM: a node is one of its own neighbours, as in NeDO;
 //   packed meshes against the meshes one by one;
 //   the weights' file round trip;
 //   with arguments (weights from scripts/import_weights.py, reference from tests/reference_from_nedo.py),
@@ -131,6 +132,17 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
         }
         check(error[1] < 1e-7 && error[1] < 0.05 * error[0], "loss gradient against finite differences of SFEM's energy", error[1]);
         printf("      (step 10 times longer: %.3e)\n", error[0]);
+    }
+
+    void test_graph() {
+        auto       pg    = playground(4);
+        const auto m     = ml::Problem::create(pg->function(), torch::kCPU)->meshes();
+        const auto self  = torch::arange(m.n_nodes()).unsqueeze(1);
+        const auto loops = (m.neighbours == self).sum(1);
+        check(torch::equal(loops, torch::ones_like(loops)), "a node is one of its own neighbours, once", (double)loops.sum().item<int64_t>());
+        // HEX8: a corner has the 8 nodes of its element, itself among them.
+        const double corner = 1 / m.inverse_degree.max().item<double>();
+        check(corner == 8, "a corner's neighbours", corner);
     }
 
     void test_packing() {
@@ -272,6 +284,7 @@ int main(int argc, char *argv[]) {
     auto ctx = sfem::initialize(argc, argv);
     check(ml::Network()->n_parameters() > 0, "parameters", (double)ml::Network()->n_parameters());
     test_loss_gradient();
+    test_graph();
     test_packing();
     test_weights(argc > 1 ? argv[1] : nullptr);
     if (argc > 2) test_reference(argv[1], argv[2]);
