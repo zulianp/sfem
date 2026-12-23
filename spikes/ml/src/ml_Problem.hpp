@@ -1,0 +1,55 @@
+#ifndef SFEM_ML_PROBLEM_HPP
+#define SFEM_ML_PROBLEM_HPP
+
+#include <memory>
+
+#include "ml_Network.hpp"
+
+#include "sfem_Function.hpp"
+
+namespace sfem {
+    namespace ml {
+
+        /// An `sfem::Function` as the network sees it: its node graph, its free dofs and its gradient.
+        /// SFEM evaluates where it runs (real_t, host or device); the network reads float32 on its
+        /// own device. On one CUDA device nothing is copied between the two but the change of type.
+        class Problem {
+        public:
+            /// Null, with the reason on stderr, for a function the network cannot serve: it needs 3
+            /// dofs per node and one rank.
+            static std::shared_ptr<Problem> create(const std::shared_ptr<Function> &f, const torch::Device &device);
+
+            /// The gradient at x, zero at the constrained dofs, in SFEM's space: a view, valid until the
+            /// next call.
+            int gradient(const real_t *const x, torch::Tensor &g);
+
+            /// The free dofs as the constraints of the function now stand.
+            void update_free_dofs();
+
+            const PackedMeshes              &meshes() const { return meshes_; }
+            const std::shared_ptr<Function> &function() const { return f_; }
+            const torch::Device             &sfem_device() const { return sfem_device_; }
+            int64_t                          n_nodes() const { return n_nodes_; }
+
+            /// A vector of the function's space as a [n_nodes, 3] tensor over the same memory.
+            torch::Tensor view(real_t *const x) const;
+
+        private:
+            Problem() = default;
+
+            std::shared_ptr<Function> f_;
+            SharedBuffer<real_t>      g_;
+            PackedMeshes              meshes_;
+            torch::Device             device_{torch::kCPU}, sfem_device_{torch::kCPU};
+            int64_t                   n_nodes_{0};
+        };
+
+        /// To the network's device in float32, and back to SFEM's in real_t. The type changes on the
+        /// side that has float64, which Metal does not.
+        torch::Tensor to_network(const torch::Tensor &t, const torch::Device &device);
+        torch::Tensor to_sfem(const torch::Tensor &t, const torch::Device &sfem_device);
+
+    }  // namespace ml
+}  // namespace sfem
+
+#endif  // SFEM_ML_PROBLEM_HPP

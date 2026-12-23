@@ -1,0 +1,241 @@
+// The spike's checks, on SFEM's host space and the CPU network, so that they run anywhere:
+//
+//   the loss's gradient against finite differences of SFEM's energy, through the whole network;
+//   packed meshes against the meshes one by one;
+//   the weights' file round trip;
+//   with arguments (weights from scripts/import_weights.py, reference from tests/reference_from_nedo.py),
+//   the network and its training gradients against the authors' code;
+//   the untrained solver stands still, and a failed solve leaves no trace.
+
+#include <cmath>
+#include <cstdio>
+#include <cstring>
+#include <fstream>
+#include <iterator>
+
+#include "ml_Muon.hpp"
+#include "ml_NeuralSolver.hpp"
+#include "ml_Trainer.hpp"
+
+#include "sfem_API.hpp"
+#include "sfem_ElasticityCase.hpp"
+#include "sfem_Playground.hpp"
+
+using namespace sfem;
+
+namespace {
+    int failures = 0;
+
+    void check(const bool ok, const char *const what, const double value) {
+        printf("%s  %s (%.3e)\n", ok ? "ok  " : "FAIL", what, value);
+        failures += !ok;
+    }
+
+    const char *const CASE = R"(
+mesh:
+  box: {n: [%d, 2, 2], min: [0, 0, 0], max: [1, 0.5, 0.5]}
+  sidesets: [{name: left, plane: {axis: x, at: min}}]
+material: {type: GeneratedNeoHookeanOgden, young_modulus: 1.0e5, poisson_ratio: 0.3}
+loads: {body_force: {density: 1000, g: [0, 0, -9.81]}}
+dirichlet_conditions: [{type: sideset, format: name, name: left, component: [0, 2], value: [0, 0]}]
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 1000}
+time: {dt: 0.01, steps: 2, max_cutbacks: 0}
+)";
+
+    std::unique_ptr<Playground> playground(const int n) {
+        char yaml[2048];
+        snprintf(yaml, sizeof(yaml), CASE, n);
+        auto config = ElasticityCase::parse(yaml, ".");
+        return config ? Playground::create(Communicator::world(), *config) : nullptr;
+    }
+
+    /// A network that proposes something: its output layers start at zero.
+    ml::Network random_network() {
+        torch::manual_seed(1);
+        ml::Network        network;
+        torch::NoGradGuard no_grad;
+        network->direction_head[2]->as<torch::nn::Linear>()->weight.normal_(0, 0.1);
+        network->scale_head[2]->as<torch::nn::Linear>()->weight.normal_(0, 0.1);
+        return network;
+    }
+
+    double distance(const torch::Tensor &a, const torch::Tensor &b) { return ((a - b).norm() / b.norm()).item<double>(); }
+
+    void test_loss_gradient() {
+        auto pg      = playground(4);
+        auto f       = pg->function();
+        auto problem = ml::Problem::create(f, torch::kCPU);
+        auto network = random_network();
+        network->to(torch::kFloat64);
+        auto meshes              = problem->meshes();
+        meshes.free              = meshes.free.to(torch::kFloat64);
+        meshes.inverse_degree    = meshes.inverse_degree.to(torch::kFloat64);
+        meshes.inverse_free_dofs = meshes.inverse_free_dofs.to(torch::kFloat64);
+        meshes.inverse_nodes     = meshes.inverse_nodes.to(torch::kFloat64);
+        meshes.membership        = meshes.membership.to(torch::kFloat64);
+
+        const auto n = f->space()->n_dofs();
+        auto       x = create_buffer<real_t>(n, EXECUTION_SPACE_HOST);
+        auto       y = create_buffer<real_t>(n, EXECUTION_SPACE_HOST);
+        pg->scheme()->begin_step(0, 0.01);
+        torch::manual_seed(2);
+        problem->view(x->data()).normal_(0, 1e-3);
+        f->apply_constraints(x->data());
+
+        torch::Tensor g;
+        problem->gradient(x->data(), g);
+        const auto  g0 = g.to(torch::kFloat64).clone();
+        ml::History history{torch::randn_like(g0), 1e-2 * torch::randn_like(g0), torch::full({1, 3}, std::log(1e-2), torch::kFloat64)};
+
+        const auto energy = [&]() {
+            torch::NoGradGuard no_grad;
+            const auto         p = network->forward(meshes, g0, history);
+            problem->view(y->data()).copy_(problem->view(x->data()) + p.update);
+            real_t e = 0;
+            f->energy_merit(y->data(), &e);
+            return (double)e;
+        };
+
+        energy();  // y = x + update
+        problem->gradient(y->data(), g);
+        const auto proposal = network->forward(meshes, g0, history);
+        const auto out      = ml::output_gradients(meshes, proposal, g.to(torch::kFloat64), /*normalize=*/false);
+        torch::autograd::backward({proposal.direction, proposal.log_scale_step}, {out.direction, out.log_scale_step});
+
+        // Along one random direction in all the parameters at once.
+        double                     slope = 0;
+        std::vector<torch::Tensor> along;
+        torch::NoGradGuard         no_grad;
+        for (auto &p : network->parameters()) {
+            along.push_back(torch::randn_like(p));
+            slope += (p.grad() * along.back()).sum().item<double>();
+        }
+        const auto move = [&](const double s) {
+            size_t i = 0;
+            for (auto &p : network->parameters()) p.add_(along[i++], s);
+        };
+        // A central difference: a right gradient leaves an error that falls as the square of the step.
+        double error[2];
+        for (int k = 0; k < 2; ++k) {
+            const double eps = k ? 1e-6 : 1e-5;
+            move(eps);
+            const double plus = energy();
+            move(-2 * eps);
+            const double minus = energy();
+            move(eps);
+            const double fd = (plus - minus) / (2 * eps);
+            error[k]        = std::abs(fd - slope) / std::abs(fd);
+        }
+        check(error[1] < 1e-7 && error[1] < 0.05 * error[0], "loss gradient against finite differences of SFEM's energy", error[1]);
+        printf("      (step 10 times longer: %.3e)\n", error[0]);
+    }
+
+    void test_packing() {
+        auto a = playground(4), b = playground(7);
+        auto pa = ml::Problem::create(a->function(), torch::kCPU), pb = ml::Problem::create(b->function(), torch::kCPU);
+        auto network = random_network();
+
+        torch::NoGradGuard no_grad;
+        torch::manual_seed(3);
+        const auto ga = 1e3 * torch::randn({pa->n_nodes(), 3}), gb = 1e-6 * torch::randn({pb->n_nodes(), 3});
+        const auto ha = network->initial_history(pa->meshes()), hb = network->initial_history(pb->meshes());
+        const auto ua = network->forward(pa->meshes(), ga, ha).update, ub = network->forward(pb->meshes(), gb, hb).update;
+        const auto packed = network->forward(ml::PackedMeshes::concatenate({pa->meshes(), pb->meshes()}),
+                                             torch::cat({ga, gb}),
+                                             {torch::cat({ha.last_gradient, hb.last_gradient}),
+                                              torch::cat({ha.last_update, hb.last_update}),
+                                              torch::cat({ha.log_scale, hb.log_scale})});
+        const double error = distance(packed.update, torch::cat({ua, ub}));
+        check(error < 1e-5, "two meshes packed against one by one, gradients 1e9 apart", error);
+        const double constrained = (ua * (1 - pa->meshes().free)).abs().max().item<double>();
+        check(constrained == 0 && pa->meshes().free.min().item<double>() == 0, "constrained dofs do not move", constrained);
+        const auto scaled = network->forward(pa->meshes(), 1e4 * ga, ha).update;
+        check(distance(scaled, ua) < 1e-5, "the update does not depend on the gradient's units", distance(scaled, ua));
+    }
+
+    void test_weights(const char *const released) {
+        const std::string path    = "ml_test_weights.pt";
+        auto              network = random_network();
+        ml::save_weights(network, path);
+        auto   loaded = ml::load_weights(path);
+        double error  = 0;
+        for (size_t i = 0; i < network->parameters().size(); ++i) {
+            error = std::max(error, (network->parameters()[i] - loaded->parameters()[i]).abs().max().item<double>());
+        }
+        check(error == 0, "weights written and read back", error);
+        std::remove(path.c_str());
+        if (released) check(ml::load_weights(released)->n_parameters() == network->n_parameters(), "the authors' weights load", (double)network->n_parameters());
+    }
+
+    /// The port against the authors' code: tests/reference_from_nedo.py.
+    void test_reference(const char *const weights, const char *const reference) {
+        std::ifstream           is(reference, std::ios::binary);
+        const std::vector<char> bytes((std::istreambuf_iterator<char>(is)), std::istreambuf_iterator<char>());
+        const auto              values = torch::pickle_load(bytes).toGenericDict();
+        const auto              at     = [&](const std::string &name) { return values.at(name).toTensor(); };
+
+        auto             network = ml::load_weights(weights);
+        const auto       edges = at("edges"), gradient = at("gradient");
+        const auto       free = (~at("pinned")).to(torch::kFloat32).unsqueeze(1).expand({-1, 3}).contiguous();
+        const auto       sorted = edges[0].argsort();
+        const auto       m      = ml::PackedMeshes::create(edges[0].index_select(0, sorted), edges[1].index_select(0, sorted), free);
+
+        const auto p = network->forward(m, gradient, {at("last_gradient"), at("last_update"), at("log_scale")});
+        check(distance(p.update, at("update") * free) < 1e-5, "the authors' update", distance(p.update, at("update") * free));
+        check(distance(p.log_scale, at("new_log_scale")) < 1e-6, "the authors' scale", distance(p.log_scale, at("new_log_scale")));
+
+        const auto out = ml::output_gradients(m, p, at("loss_gradient"), /*normalize=*/true);
+        torch::autograd::backward({p.direction, p.log_scale_step}, {out.direction, out.log_scale_step});
+        double worst = 0;
+        for (const auto &q : network->named_parameters()) worst = std::max(worst, distance(q.value().grad(), at("grad." + q.key())));
+        check(worst < 1e-4, "the authors' training gradients, the worst parameter", worst);
+    }
+
+    void test_solver() {
+        auto                    pg = playground(4);
+        const auto              n  = pg->function()->space()->n_dofs();
+        ml::NeuralSolverOptions options;
+        options.max_it = 3;
+        auto untrained = ml::NeuralSolver::create(pg->function(), ml::Network(), torch::kCPU, options);
+        pg->stepper().set_solver(untrained);
+        check(pg->run() == SFEM_SUCCESS, "the Playground runs with the solver in Newton's place", 0);
+
+        torch::NoGradGuard no_grad;
+        const auto         x = torch::from_blob(pg->solution()->data(), {n}, torch::CppTypeToScalarType<real_t>::value);
+        check(x.abs().max().item<double>() == 0, "the untrained network stands still", x.abs().max().item<double>());
+
+        // An unreachable tolerance under a cap fails; the next solve must then repeat it exactly.
+        options.fixed_iterations = false;
+        auto solver              = ml::NeuralSolver::create(pg->function(), random_network(), torch::kCPU, options);
+        pg->scheme()->begin_step(0, 0.01);
+        x.zero_();
+        const auto first = solver->solve({}, pg->solution()->data());
+        const auto after = x.clone();
+        x.zero_();
+        const auto second = solver->solve({}, pg->solution()->data());
+        check(first.status == NonlinearReport::Status::MAX_IT && second.status == first.status, "a capped solve is not accepted", first.final_measure);
+        // To rounding: threads sum the gradient in no fixed order.
+        check(distance(x, after) < 1e-5 && after.norm().item<double>() > 0, "a failed solve leaves the history as it was", distance(x, after));
+    }
+
+    void test_muon() {
+        torch::manual_seed(4);
+        // Newton-Schulz as Muon uses it brings the singular values near 1, not to 1.
+        const auto s = torch::linalg_svdvals(ml::Muon::orthogonalize(torch::randn({96, 384})));
+        check(s.min().item<double>() > 0.5 && s.max().item<double>() < 1.5, "Muon's update is near orthogonal", s.min().item<double>());
+    }
+}  // namespace
+
+int main(int argc, char *argv[]) {
+    auto ctx = sfem::initialize(argc, argv);
+    check(ml::Network()->n_parameters() > 0, "parameters", (double)ml::Network()->n_parameters());
+    test_loss_gradient();
+    test_packing();
+    test_weights(argc > 1 ? argv[1] : nullptr);
+    if (argc > 2) test_reference(argv[1], argv[2]);
+    test_solver();
+    test_muon();
+    printf("%d failures\n", failures);
+    return failures != 0;
+}
