@@ -35,6 +35,20 @@ extern "C" int cu_saint_venant_kirchhoff_proteus_quad4_gradient_i_msoa(
         void *const RSTR outy,
         void *const stream
 );
+extern "C" int cu_saint_venant_kirchhoff_proteus_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        void *const stream
+);
 extern "C" int cu_saint_venant_kirchhoff_proteus_quad4_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -189,6 +203,27 @@ extern "C" int cu_saint_venant_kirchhoff_quad4_gradient_i_msoa(
     const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
     permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
     return cu_saint_venant_kirchhoff_proteus_quad4_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy, stream);
+}
+
+extern "C" int cu_saint_venant_kirchhoff_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        void *const stream
+) {
+    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
+    if (!proteus_elements) return SFEM_FAILURE;
+    const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
+    permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
+    return cu_saint_venant_kirchhoff_proteus_quad4_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, values, stream);
 }
 
 extern "C" int cu_saint_venant_kirchhoff_quad4_hessian_bsr_i_msoa(

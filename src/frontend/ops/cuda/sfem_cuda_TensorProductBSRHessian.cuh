@@ -42,8 +42,9 @@ namespace sfem {
             };
 
             /// w_q A_q at point q: the geometry and the displacement gradient there from the element's
-            /// coordinates x and displacement u (shared memory), then the material's tangent.
-            template <class M, class Quad, typename s_t, int NQ1, int NS1>
+            /// coordinates x and displacement u (shared memory), then the material's tangent (with PROJECT
+            /// projected to positive semidefinite, for a material generated with the projection).
+            template <class M, class Quad, typename s_t, int NQ1, int NS1, bool PROJECT = false>
             __device__ __forceinline__ void point_tangent(const s_t *const                         b1,
                                                           const s_t *const                         g1,
                                                           const s_t (*const x)[NS1 * NS1 * NS1],
@@ -80,7 +81,10 @@ namespace sfem {
                 adj[8]        = J[0] * J[4] - J[1] * J[3];
                 const s_t det = J[0] * adj[0] + J[1] * adj[3] + J[2] * adj[6];
                 const s_t w = Quad::q_weight_1d()[qx] * Quad::q_weight_1d()[qy] * Quad::q_weight_1d()[qz];
-                M::template point<s_t>(parameters.value, gu, adj, det, w, A);
+                if constexpr (PROJECT)
+                    M::template point<s_t, true>(parameters.value, gu, adj, det, w, A);
+                else
+                    M::template point<s_t>(parameters.value, gu, adj, det, w, A);
             }
 
             /// The element's NS nodes in ascending order (`sorted`) with the local index of each (`local`):

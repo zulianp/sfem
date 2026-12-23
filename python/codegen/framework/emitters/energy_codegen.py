@@ -47,6 +47,7 @@ from codegen.framework.emitters.kernel_diagnostics_record import (
 )
 from codegen.framework.emitters.runtime_typed_abi import (
     cast_arguments,
+    parameter_name,
     runtime_typed_entry_point_lines,
 )
 from codegen.framework.plans.flops import element_flops_plan
@@ -187,8 +188,10 @@ from codegen.framework.plans.form_transformations import (
 from codegen.framework.plans.direct_assembly import (
     assembles_in_closed_form,
     block_assembly_admits,
+    block_diagonal_admits,
     matrix_core_apply_admits,
     matrix_core_apply_launch_admits,
+    simplex_point_tangent_admits,
     tensor_product_point_tangent_admits,
 )
 from codegen.framework.plans.scheduling import build_expression_graph
@@ -867,6 +870,7 @@ def generate_sfem_soa_cpp_files(
                     math_name,
                     tensor_product_name,
                     source_builder,
+                    block_diagonal="block_diag_sym" in published_matrix_formats(matrix_format_plan),
                     tangent_projection=bool(
                         matrix_format_plan is not None and matrix_format_plan.tangent_projection
                     ),
@@ -1235,6 +1239,7 @@ def _sfem_soa_hessian_header(
     tensor_product_name="tensor_product_kernels.hpp",
     source_builder=None,
     tangent_projection=False,
+    block_diagonal=False,
 ):
     if source_builder is None:
         source_builder = _default_openmp_energy_source_builder()
@@ -1282,10 +1287,10 @@ def _sfem_soa_hessian_header(
         lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % TANGENT_PROJECTION_HEADER)
     # A device assembles a higher-order simplex a thread per point (`COOPERATIVE_ASSEMBLY_HEADER`),
     # from each point's tangent: the header defines it beside the element matrix.
-    cooperative = (
-        current_target().supports_device_kernels
-        and not use_tensor_product_reference
-        and use_reference_gradient_vectors
+    cooperative = simplex_point_tangent_admits(
+        on_device=current_target().supports_device_kernels,
+        tensor_product=use_tensor_product_reference,
+        reference_gradient_vectors=use_reference_gradient_vectors,
     )
     # A device tensor-product element carries its point tangent for the assembly a block per element.
     point_tangents = [
@@ -1298,6 +1303,11 @@ def _sfem_soa_hessian_header(
         lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % COOPERATIVE_ASSEMBLY_HEADER)
     if any(point_tangents):
         lines.insert(lines.index(tensor_include) + 2, '#include "%s"' % TENSOR_PRODUCT_BSR_HESSIAN_HEADER)
+        if block_diagonal and any(
+            admitted and _sfem_soa_direct_hessian_matrix_assembly_available(form, reference_inputs)
+            for form, admitted in zip(forms, point_tangents)
+        ):
+            lines.insert(lines.index(tensor_include) + 3, '#include "%s"' % TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER)
     lines.extend(["namespace sfem {", "namespace codegen {", ""])
 
     emitted = set()
@@ -1346,7 +1356,7 @@ def _sfem_soa_hessian_header(
         if point_tangent:
             lines.extend(
                 _sfem_soa_tensor_product_point_tangent_struct(
-                    form, _sfem_soa_tensor_product_point_tangent_name(prefix), dim
+                    form, _sfem_soa_tensor_product_point_tangent_name(prefix), dim, project=tangent_projection
                 )
             )
             lines.append("")
@@ -1548,11 +1558,16 @@ COOPERATIVE_ASSEMBLY_HEADER = "sfem_cuda_CooperativeAssembly.cuh"
 #: (`plans.direct_assembly.block_assembly_admits`).
 TENSOR_PRODUCT_BSR_HESSIAN_HEADER = "sfem_cuda_TensorProductBSRHessian.cuh"
 
+#: The device library of a tensor-product element's symmetric diagonal blocks, sum-factorized
+#: (`sfem::tensor_product::cuda::block_diag_sym`; `plans.direct_assembly.block_diagonal_admits`).
+TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER = "sfem_cuda_TensorProductBlockDiagonal.cuh"
+
 def _sfem_soa_tensor_product_point_tangent_name(local_prefix):
     return "%s_point_tangent" % local_prefix
 
 
-#: What an entry point needs to launch `sfem::tensor_product::cuda::bsr_hessian`: the point tangent
+#: What an entry point needs to launch `sfem::tensor_product::cuda::bsr_hessian` or
+#: `sfem::tensor_product::cuda::block_diag_sym`: the point tangent
 #: (`_sfem_soa_tensor_product_point_tangent_struct`), the 1D shape and quadrature tables' structs and
 #: their sizes.
 TensorProductBSRLaunch = collections.namedtuple("TensorProductBSRLaunch", "point ref quad nq1 ns1")
@@ -1570,11 +1585,37 @@ def _tensor_product_bsr_launch_lines(launch, scalar_type, values_type, material_
     )
 
 
-def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim):
+def _tensor_product_block_diagonal_launch_lines(
+    launch, scalar_type, material_parameter_names, dim, projected=False, indent="  "
+):
+    """The entry point's launch of the library's diagonal blocks, on the caller's stream."""
+    parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
+    state = ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
+    return (
+        "%sreturn sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::%s, %s<%s>, %s<%s>, %s, geom_t, %d, %d%s>("
+        % (
+            indent,
+            launch.point,
+            launch.ref,
+            scalar_type,
+            launch.quad,
+            scalar_type,
+            scalar_type,
+            launch.nq1,
+            launch.ns1,
+            ", true" if projected else "",
+        ),
+        "%s    nelements, elements, points, {{%s}}, u_stride, %s, (%s *)values, stream);"
+        % (indent, parameters, state, scalar_type),
+    )
+
+
+def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False):
     """The tangent at one point, from the state's reference gradient there, pulled back to the
     reference cell and weighted, packed: `T[(i, m), (j, n)] = (w / det) sum_{d, e} adj[m][d]
     D[(i, d), (j, e)] adj[n][e]`, what `sfem::tensor_product::cuda::bsr_hessian` reads per point. D is
-    the element-matrix kernel's own (`_sfem_soa_direct_hessian_tangent_lines`)."""
+    the element-matrix kernel's own (`_sfem_soa_direct_hessian_tangent_lines`), with `project`
+    projected where `PROJECT` is set."""
     material = _sfem_soa_direct_hessian_material(form, dim)
     parameters = form_material_parameter_names(form)
     adj_names = [current_target().work_item_name("adj", component) for component in range(dim * dim)]
@@ -1588,7 +1629,7 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim):
         "struct %s {" % name,
         "  static constexpr int n_parameters = %d;" % len(parameters),
         "",
-        "  template <typename s_t>",
+        "  template <typename s_t%s>" % (", %s" % PROJECT_TEMPLATE_PARAMETER if project else ""),
         "  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,",
         "                                               const s_t *const RSTR gu_ref,",
         "                                               const s_t *const RSTR adj,",
@@ -1602,6 +1643,7 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim):
         "%sconst s_t idet = s_t(1) / %s;" % (at, det_name),
         *_sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, at),
         *_sfem_soa_direct_hessian_tangent_lines(material, dim, at),
+        *(_projected_point_tangent_lines(len(material), at) if project else ()),
         "%ssfem::cooperative::pullback_symmetric<s_t, %d, %d>(adj, w * idet, D, T);" % (at, n_components, dim),
         "  }",
         "};",
@@ -1760,6 +1802,16 @@ def _sfem_soa_tensor_product_apply_point_struct(form, name, dim):
     return lines
 
 
+def _projected_point_tangent_lines(n, indent):
+    """A device point's tangent D projected where `PROJECT` is set: a call, not inlined
+    (`project_abs_symmetric_call`)."""
+    return (
+        "%sif constexpr (PROJECT) {" % indent,
+        "%s  sfem::cooperative::project_abs_symmetric_call<s_t, %d>(D);" % (indent, n),
+        "%s}" % indent,
+    )
+
+
 def _sfem_soa_direct_hessian_point_tangent_function(form, name, dim, reference_inputs, source_builder, project=False):
     """One quadrature point's tangent, pulled back to the reference frame and weighted, packed:
     `T[(i, m), (j, n)] = (qw / det) sum_{d, e} adj[m][d] D[(i, d), (j, e)] adj[n][e]`.
@@ -1800,12 +1852,7 @@ def _sfem_soa_direct_hessian_point_tangent_function(form, name, dim, reference_i
             form, dim, reference_inputs, False, True, "", "  ", form_reads_current(form, default=True)
         ),
         *_sfem_soa_direct_hessian_tangent_lines(material, dim, "  "),
-        # A call, not inlined (`project_abs_symmetric_call`).
-        *(
-            ("  if constexpr (PROJECT) {", "    sfem::cooperative::project_abs_symmetric_call<s_t, %d>(D);" % len(material), "  }")
-            if project
-            else ()
-        ),
+        *(_projected_point_tangent_lines(len(material), "  ") if project else ()),
         "  const s_t adj_q[ND * ND] = {%s};" % ", ".join(adj_names),
         "  sfem::cooperative::pullback_symmetric<s_t, NC, ND>(adj_q, qw * idet, D, T);",
     ]
@@ -9728,6 +9775,21 @@ def _holding_one_element_hessian_matrix_assembly_function(
         and "bsr" in formats
     )
     is_affine_assembly = geometry_mode == "affine"
+    # A device forms the symmetric diagonal blocks from the points' tangents, in a kernel of their
+    # own: the formats below are the others', assembled as they are without it.
+    diagonal_kernel = block_diagonal_admits(
+        form,
+        dim,
+        n_qp,
+        formats,
+        on_device=current_target().supports_device_kernels,
+        tensor_product=use_tensor_product_reference,
+        tensor_product_geometry=use_tensor_product_geometry,
+        reference_gradient_vectors=use_reference_gradient_vectors,
+        affine=is_affine_assembly,
+    )
+    if diagonal_kernel:
+        formats = tuple(matrix_format for matrix_format in formats if matrix_format != "block_diag_sym")
     # A device assembles a higher-order simplex's BSR a thread per element and point
     # (`COOPERATIVE_ASSEMBLY_HEADER`): a thread per element held the element matrix in local memory,
     # 5.5 times slower on TET10. The same element's other formats keep the element-matrix kernel.
@@ -9756,6 +9818,37 @@ def _holding_one_element_hessian_matrix_assembly_function(
         affine=is_affine_assembly,
         projected=projected,
     )
+    tensor_product_launch = (
+        TensorProductBSRLaunch(
+            _sfem_soa_tensor_product_point_tangent_name(local_prefix),
+            quadrature_reference_owner(quadrature_rule, "shape_1d"),
+            quadrature_reference_owner(quadrature_rule, "q_weight_1d"),
+            quadrature_rule.tensor_product_n_qp_1d,
+            quadrature_rule.tensor_product_n_shape_1d,
+        )
+        if use_tensor_product_reference
+        else None
+    )
+    diagonal_lines = (
+        _sfem_soa_block_diagonal_lines(
+            form,
+            prefix,
+            dim,
+            n_nodes,
+            n_qp,
+            quadrature_rule,
+            reference_inputs,
+            function_base,
+            _sfem_soa_direct_hessian_point_tangent_name(local_prefix),
+            geometry_mode,
+            projected,
+            tensor_product_launch,
+        )
+        if diagonal_kernel
+        else []
+    )
+    if not formats:
+        return diagonal_lines
     if block_assembly:
         # A block of threads per element (`TENSOR_PRODUCT_BSR_HESSIAN_HEADER`, included by the hessian
         # header with the point tangent): no kernel here, so no namespace to close either; the entry
@@ -9769,14 +9862,9 @@ def _holding_one_element_hessian_matrix_assembly_function(
                 material_parameter_names,
                 uses_current,
                 geometry_mode=geometry_mode,
-                tensor_product_launch=TensorProductBSRLaunch(
-                    _sfem_soa_tensor_product_point_tangent_name(local_prefix),
-                    quadrature_reference_owner(quadrature_rule, "shape_1d"),
-                    quadrature_reference_owner(quadrature_rule, "q_weight_1d"),
-                    quadrature_rule.tensor_product_n_qp_1d,
-                    quadrature_rule.tensor_product_n_shape_1d,
-                ),
+                tensor_product_launch=tensor_product_launch,
             ),
+            *diagonal_lines,
         ]
     implementation_name = "%s_assemble_impl" % function_base
     # The host assembles BSR owner-computes (`owner_computes.hpp`): a thread owns a range of rows,
@@ -10248,6 +10336,136 @@ def _holding_one_element_hessian_matrix_assembly_function(
             owner=owner,
         )
     )
+    lines.extend(diagonal_lines)
+    return lines
+
+
+def _sfem_soa_block_diagonal_lines(
+    form,
+    prefix,
+    dim,
+    n_nodes,
+    n_qp,
+    quadrature_rule,
+    reference_inputs,
+    function_base,
+    point_tangent_name,
+    geometry_mode,
+    projected,
+    tensor_product_launch,
+):
+    """The device's symmetric diagonal blocks (`plans.direct_assembly.block_diagonal_admits`): the
+    entry points, which launch the library's kernel for a tensor-product element
+    (`TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER`) and the one generated here for a simplex."""
+    n_field_components = form_n_field_components(form, dim)
+    parameters = form_material_parameter_names(form)
+    uses_current = form_reads_current(form, default=True)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    implementation_name = "%s_block_diag_sym_impl" % function_base
+    lines = []
+    if tensor_product_launch is None:
+        reference_prefix = "%s_" % geometry_mode
+        kernel_params = [
+            "const ptrdiff_t nelements",
+            "idx_t **const RSTR elements",
+            "const g_t *const *const RSTR points",
+            *("const s_t %s" % parameter for parameter in parameters),
+            *quadrature_fields.mesh_parameters(streams),
+            *(
+                ["const ptrdiff_t u_stride"]
+                + ["const s_t *const RSTR u%s" % _component_name(d) for d in range(n_field_components)]
+                if uses_current
+                else []
+            ),
+            "s_t *const RSTR values",
+        ]
+        lines.extend(
+            [
+                "namespace sfem {",
+                "namespace codegen {",
+                "",
+                "template <typename s_t, typename g_t%s>" % (", %s" % PROJECT_TEMPLATE_PARAMETER if projected else ""),
+                current_target().cooperative_mesh_function_line(implementation_name, n_qp),
+                *("    %s," % parameter for parameter in kernel_params[:-1]),
+                "    %s) {" % kernel_params[-1],
+                kernel_constant("NC", n_field_components, indent="  "),
+                kernel_constant("ND", dim, indent="  "),
+                kernel_constant("NQ", n_qp, indent="  "),
+                kernel_constant("NS", n_nodes, indent="  "),
+                *(
+                    [
+                        "  const s_t *const u_components[NC] = {%s};"
+                        % ", ".join("u%s" % _component_name(d) for d in range(n_field_components))
+                    ]
+                    if uses_current
+                    else []
+                ),
+                *_sfem_soa_mesh_reference_alias_lines(
+                    prefix,
+                    quadrature_rule,
+                    reference_inputs,
+                    False,
+                    True,
+                    geometry_mode,
+                    emit_reference_basis=True,
+                ),
+                *_sfem_soa_cooperative_assembly_body_lines(
+                    form,
+                    dim,
+                    n_field_components,
+                    parameters,
+                    uses_current,
+                    point_tangent_name,
+                    reference_prefix,
+                    projected,
+                    ("block_diag_sym",),
+                ),
+                "}",
+                "",
+                "} // namespace codegen",
+                "} // namespace sfem",
+                "",
+            ]
+        )
+    for project in (False, True) if projected else (False,):
+        verb = "block_diag_sym_psd" if project else "block_diag_sym"
+        params = _hessian_matrix_public_params(
+            "block_diag_sym",
+            dim,
+            "s_t",
+            parameters,
+            uses_current,
+            geometry_mode=geometry_mode,
+            quadrature_streams=streams,
+        )
+        arguments = [parameter_name(param) for param in params if parameter_name(param) != "nnodes"]
+
+        def launch(scalar_type, _positional, project=project, params=params, arguments=arguments):
+            if tensor_product_launch is not None:
+                return list(
+                    _tensor_product_block_diagonal_launch_lines(
+                        tensor_product_launch, scalar_type, parameters, dim, projected=project
+                    )
+                )
+            return list(
+                current_target().cooperative_mesh_launch_lines(
+                    implementation_name,
+                    "%s, geom_t%s" % (scalar_type, ", true" if project else ""),
+                    cast_arguments(params, arguments, scalar_type),
+                    indent="  ",
+                    n_qp=n_qp,
+                )
+            )
+
+        lines.extend(
+            runtime_typed_entry_point_lines(
+                function_base.replace("_hessian_", "_hessian_%s_" % verb),
+                params,
+                launch,
+                parameter_lines=parameter_list_lines,
+                discards=("nnodes",),
+            )
+        )
     return lines
 
 
@@ -10265,8 +10483,10 @@ def _sfem_soa_cooperative_assembly_body_lines(
     """The body of a device BSR assembly a thread per element and quadrature point
     (`COOPERATIVE_ASSEMBLY_HEADER`): the block's elements gathered into shared memory, their rows'
     places in the BSR found once, each point's tangent formed (`point_tangent_name`), then the
-    elements' node-pair blocks added by the block's threads. No thread holds an element matrix."""
+    elements' node-pair blocks added by the block's threads. No thread holds an element matrix.
+    For the symmetric diagonal blocks there are no rows to find, and the nodes' blocks are added."""
     del n_field_components
+    bsr = tuple(formats) == ("bsr",)
     gradients = [
         "%s%s" % (reference_prefix, _sfem_reference_gradient_vector_name(component))
         for component in range(dim)
@@ -10286,13 +10506,13 @@ def _sfem_soa_cooperative_assembly_body_lines(
     ]
     return [
         "",
-        *_sfem_soa_matrix_format_assertion_lines(formats, "  "),
+        *(_sfem_soa_matrix_format_assertion_lines(formats, "  ") if bsr else []),
         kernel_constant("NE", "sfem::cooperative::ELEMENTS", indent="  "),
         "  __shared__ s_t T[NE][NQ][sfem::cooperative::n_packed<NC * ND>()];",
         "  __shared__ s_t bcoordinate_data[NE][ND][NS];",
         *(["  __shared__ s_t bu_data[NE][NS * NC];"] if uses_current else []),
         "  __shared__ idx_t ev[NE][NS];",
-        "  __shared__ count_t pos[NE][NS][NS];",
+        *(["  __shared__ count_t pos[NE][NS][NS];"] if bsr else []),
         "  const s_t *const grad_ref[ND] = {%s};" % ", ".join(gradients),
         "  const int le = threadIdx.x / NQ;",
         "  const int q = threadIdx.x % NQ;",
@@ -10312,17 +10532,23 @@ def _sfem_soa_cooperative_assembly_body_lines(
         "    }",
         "  }",
         "  __syncthreads();",
-        "  // An element none of whose rows the graph has (a window of the rows) adds nothing.",
-        "  bool touches = false;",
-        "  if (active) {",
-        "    for (int shape = 0; shape < NS; ++shape) touches |= rowptr[ev[le][shape]] < rowptr[ev[le][shape] + 1];",
-        "  }",
-        "  if (active) {",
-        "    for (int shape = q; shape < NS; shape += NQ) {",
-        "      sfem::cooperative::row_map<NS>(ev[le], shape, rowptr, colidx, pos[le]);",
-        "    }",
-        "  }",
-        "  if (active && touches) {",
+        *(
+            [
+                "  // An element none of whose rows the graph has (a window of the rows) adds nothing.",
+                "  bool touches = false;",
+                "  if (active) {",
+                "    for (int shape = 0; shape < NS; ++shape) touches |= rowptr[ev[le][shape]] < rowptr[ev[le][shape] + 1];",
+                "  }",
+                "  if (active) {",
+                "    for (int shape = q; shape < NS; shape += NQ) {",
+                "      sfem::cooperative::row_map<NS>(ev[le], shape, rowptr, colidx, pos[le]);",
+                "    }",
+                "  }",
+            ]
+            if bsr
+            else []
+        ),
+        "  if (active%s) {" % (" && touches" if bsr else ""),
         "    s_t adj[ND * ND];",
         "    s_t det;",
         "    sfem::cooperative::point_geometry<s_t, NS, ND>(bcoordinate_data[le], grad_ref, q, adj, det);",
@@ -10330,7 +10556,11 @@ def _sfem_soa_cooperative_assembly_body_lines(
         "  }",
         "  __syncthreads();",
         "  const int count = (int)(nelements - first < NE ? nelements - first : NE);",
-        "  sfem::cooperative::pair_blocks_bsr<s_t, v_t, NS, NQ, NC, ND>(count, T, grad_ref, pos, values);",
+        (
+            "  sfem::cooperative::pair_blocks_bsr<s_t, v_t, NS, NQ, NC, ND>(count, T, grad_ref, pos, values);"
+            if bsr
+            else "  sfem::cooperative::node_blocks_sym<s_t, NS, NQ, NC, ND>(count, T, grad_ref, ev, values);"
+        ),
     ]
 
 

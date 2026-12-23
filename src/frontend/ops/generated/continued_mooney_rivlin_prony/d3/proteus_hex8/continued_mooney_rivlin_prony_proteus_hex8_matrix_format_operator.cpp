@@ -31,16 +31,45 @@ static const MatrixAssemblyDiagnostics continued_mooney_rivlin_prony_proteus_hex
   size_t(9408),
 };
 
-static const MatrixAssemblyDiagnostics *const continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_variants[1] = {
+static const MatrixAssemblyDiagnostics continued_mooney_rivlin_prony_proteus_hex8_block_diag_sym_standard_matrix_assembly_diagnostics_data = {
+  "block_diag_sym",
+  "standard",
+  "none",
+  "unspecified",
+  "block_diag_sym",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  0,
+  1,
+  1,
+  1,
+  24,
+  24,
+  576,
+  1,
+  24,
+  24,
+  576,
+  48,
+  48,
+  1152,
+  size_t(5184),
+};
+
+static const MatrixAssemblyDiagnostics *const continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_variants[2] = {
   &continued_mooney_rivlin_prony_proteus_hex8_bsr_standard_matrix_assembly_diagnostics_data,
+  &continued_mooney_rivlin_prony_proteus_hex8_block_diag_sym_standard_matrix_assembly_diagnostics_data,
 };
 
 int continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_variant_count() {
-  return 1;
+  return 2;
 }
 
 const MatrixAssemblyDiagnostics *continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_variant(const int variant) {
-  return (variant >= 0 && variant < 1) ? continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_variants[variant] : nullptr;
+  return (variant >= 0 && variant < 2) ? continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_variants[variant] : nullptr;
 }
 
 void continued_mooney_rivlin_prony_proteus_hex8_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements) {

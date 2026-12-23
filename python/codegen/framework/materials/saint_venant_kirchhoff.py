@@ -45,7 +45,7 @@ material = gen.CodeGenerator(
     elements=gen.sfem_supported_element_types(),
     op_name="GeneratedSaintVenantKirchhoff",
     parameter_defaults=(("mu", 1.0), ("lmbda", 1.0)),
-    matrix_formats=("bsr",),
+    matrix_formats=("bsr", "block_diag_sym"),
 )
 
 

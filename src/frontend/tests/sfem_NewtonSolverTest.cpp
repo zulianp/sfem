@@ -109,6 +109,7 @@ int test_block_jacobi() {
         const char *material;
         const char *format;
     } const cases[] = {{"GeneratedNeoHookeanOgden", sfem::op_type::BSR},
+                       {"GeneratedNeoHookeanOgden", sfem::op_type::MATRIX_FREE},
                        {"GeneratedLinearElasticity", sfem::op_type::BSR},
                        {"GeneratedLinearElasticity", sfem::op_type::MATRIX_FREE}};
     for (auto &c : cases) {

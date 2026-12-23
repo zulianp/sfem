@@ -68,6 +68,42 @@ extern "C" int continued_mooney_rivlin_prony_proteus_quad4_gradient_i_msoa(
         void *const RSTR outx,
         void *const RSTR outy
 );
+extern "C" int continued_mooney_rivlin_prony_proteus_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values
+);
+extern "C" int continued_mooney_rivlin_prony_proteus_quad4_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values
+);
 extern "C" int continued_mooney_rivlin_prony_proteus_quad4_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -258,6 +294,60 @@ extern "C" int continued_mooney_rivlin_prony_quad4_gradient_i_msoa(
         elements[2]
     };
     return continued_mooney_rivlin_prony_proteus_quad4_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, out_stride, outx, outy);
+}
+
+extern "C" int continued_mooney_rivlin_prony_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values
+) {
+    idx_t *proteus_elements[4] = {
+        elements[0],
+        elements[1],
+        elements[3],
+        elements[2]
+    };
+    return continued_mooney_rivlin_prony_proteus_quad4_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, values);
+}
+
+extern "C" int continued_mooney_rivlin_prony_quad4_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values
+) {
+    idx_t *proteus_elements[4] = {
+        elements[0],
+        elements[1],
+        elements[3],
+        elements[2]
+    };
+    return continued_mooney_rivlin_prony_proteus_quad4_hessian_block_diag_sym_psd_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, values);
 }
 
 extern "C" int continued_mooney_rivlin_prony_quad4_hessian_bsr_i_msoa(

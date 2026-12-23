@@ -61,6 +61,20 @@ extern "C" int stable_neohookean_proteus_hex8_gradient_i_msoa(
         void *const RSTR outy,
         void *const RSTR outz
 );
+extern "C" int stable_neohookean_proteus_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+);
 extern "C" int stable_neohookean_proteus_hex8_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -798,6 +812,33 @@ extern "C" int stable_neohookean_hex8_gradient_i_msoa(
         elements[6]
     };
     return stable_neohookean_proteus_hex8_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+}
+
+extern "C" int stable_neohookean_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+) {
+    idx_t *proteus_elements[8] = {
+        elements[0],
+        elements[1],
+        elements[3],
+        elements[2],
+        elements[4],
+        elements[5],
+        elements[7],
+        elements[6]
+    };
+    return stable_neohookean_proteus_hex8_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
 }
 
 extern "C" int stable_neohookean_hex8_hessian_bsr_i_msoa(

@@ -46,6 +46,42 @@ extern "C" int cu_mooney_rivlin_prony_proteus_hex8_gradient_i_msoa(
         void *const RSTR outz,
         void *const stream
 );
+extern "C" int cu_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+);
 extern "C" int cu_mooney_rivlin_prony_proteus_hex8_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -380,6 +416,56 @@ extern "C" int cu_mooney_rivlin_prony_hex8_gradient_i_msoa(
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
     return cu_mooney_rivlin_prony_proteus_hex8_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz, stream);
+}
+
+extern "C" int cu_mooney_rivlin_prony_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
+    if (!proteus_elements) return SFEM_FAILURE;
+    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
+    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
+    return cu_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, values, stream);
+}
+
+extern "C" int cu_mooney_rivlin_prony_hex8_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
+    if (!proteus_elements) return SFEM_FAILURE;
+    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
+    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
+    return cu_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_psd_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, values, stream);
 }
 
 extern "C" int cu_mooney_rivlin_prony_hex8_hessian_bsr_i_msoa(

@@ -777,6 +777,29 @@ static SFEM_INLINE void continued_mooney_rivlin_prony_tri3_hessian_a_msoa_scatte
   }
 }
 
+template <typename s_t>
+static SFEM_INLINE void continued_mooney_rivlin_prony_tri3_hessian_a_msoa_scatter_block_diag_sym(
+    const idx_t *const RSTR ev,
+    const s_t *const RSTR element_matrix,
+    s_t *const RSTR values) {
+  static constexpr int NC = 2;
+  static constexpr int NS = 3;
+  static constexpr int NDOFS = NC * NS;
+  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
+  for (int i = 0; i < NS; ++i) {
+    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
+    int sym = 0;
+    for (int bi = 0; bi < NC; ++bi) {
+      const int row = bi * NS + i;
+      for (int bj = bi; bj < NC; ++bj) {
+        const int col = bj * NS + i;
+#pragma omp atomic update
+        block[sym++] += element_matrix[row * NDOFS + col];
+      }
+    }
+  }
+}
+
 template <typename s_t, typename v_t, typename g_t, int FORMAT, bool PROJECT = false>
 static int continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -816,7 +839,7 @@ static int continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl(
   static constexpr int NDOFS = NC * NS;
   const s_t *const u_components[NC] = {ux, uy};
 
-  static_assert(FORMAT == 1,
+  static_assert(FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
   auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
     idx_t ev[NS];
@@ -854,6 +877,8 @@ static int continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl(
 
     if constexpr (FORMAT == 1) {
       continued_mooney_rivlin_prony_tri3_hessian_a_msoa_scatter_bsr(ev, element_matrix, owned, rowptr, colidx, values);
+    } else if constexpr (FORMAT == 6) {
+      continued_mooney_rivlin_prony_tri3_hessian_a_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   };
   if constexpr (FORMAT == 1) {
@@ -928,6 +953,41 @@ extern "C" int continued_mooney_rivlin_prony_tri3_hessian_bsr_a_msoa(
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_tri3_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
 }
 
+extern "C" int continued_mooney_rivlin_prony_tri3_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_tri3_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
+}
+
 extern "C" int continued_mooney_rivlin_prony_tri3_hessian_bsr_psd_a_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -983,6 +1043,41 @@ extern "C" int continued_mooney_rivlin_prony_tri3_hessian_bsr_psd_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_tri3_hessian_bsr_psd_a_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int continued_mooney_rivlin_prony_tri3_hessian_block_diag_sym_psd_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl<double, double, geom_t, 6, true>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::continued_mooney_rivlin_prony_tri3_hessian_a_msoa_assemble_impl<float, float, geom_t, 6, true>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_tri3_hessian_block_diag_sym_psd_a_msoa", -1, (int)scalar_bytes);
 }
 
 

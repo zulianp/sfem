@@ -46,7 +46,7 @@ material = gen.CodeGenerator(
     elements=gen.sfem_default_element_types() + ("TRI6", "HEX27", "PROTEUS_HEX27"),
     op_name="GeneratedNeoHookeanOgden",
     parameter_defaults=(("mu", 1.0), ("lmbda", 1.0)),
-    matrix_formats=("bsr",),
+    matrix_formats=("bsr", "block_diag_sym"),
     # The split apply is part of what this material ships, so it is declared
     # here rather than flipped at the call site -- the same reasoning as
     # linear_elasticity. It is what the BDF2 driver's Newton step applies

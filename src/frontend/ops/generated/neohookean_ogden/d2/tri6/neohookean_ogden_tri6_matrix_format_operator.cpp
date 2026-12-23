@@ -31,16 +31,45 @@ static const MatrixAssemblyDiagnostics neohookean_ogden_tri6_bsr_standard_matrix
   size_t(2400),
 };
 
-static const MatrixAssemblyDiagnostics *const neohookean_ogden_tri6_matrix_assembly_variants[1] = {
+static const MatrixAssemblyDiagnostics neohookean_ogden_tri6_block_diag_sym_standard_matrix_assembly_diagnostics_data = {
+  "block_diag_sym",
+  "standard",
+  "none",
+  "unspecified",
+  "block_diag_sym",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  "unspecified",
+  0,
+  1,
+  1,
+  1,
+  12,
+  12,
+  144,
+  1,
+  12,
+  12,
+  144,
+  24,
+  18,
+  288,
+  size_t(1392),
+};
+
+static const MatrixAssemblyDiagnostics *const neohookean_ogden_tri6_matrix_assembly_variants[2] = {
   &neohookean_ogden_tri6_bsr_standard_matrix_assembly_diagnostics_data,
+  &neohookean_ogden_tri6_block_diag_sym_standard_matrix_assembly_diagnostics_data,
 };
 
 int neohookean_ogden_tri6_matrix_assembly_variant_count() {
-  return 1;
+  return 2;
 }
 
 const MatrixAssemblyDiagnostics *neohookean_ogden_tri6_matrix_assembly_variant(const int variant) {
-  return (variant >= 0 && variant < 1) ? neohookean_ogden_tri6_matrix_assembly_variants[variant] : nullptr;
+  return (variant >= 0 && variant < 2) ? neohookean_ogden_tri6_matrix_assembly_variants[variant] : nullptr;
 }
 
 void neohookean_ogden_tri6_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements) {

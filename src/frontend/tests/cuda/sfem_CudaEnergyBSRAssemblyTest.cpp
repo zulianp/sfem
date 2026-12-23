@@ -106,31 +106,89 @@ namespace {
         return scale > 0 ? worst / scale : 1;
     }
 
-    // The symmetric block diagonal (hessian_block_diag_sym), what the block-Jacobi smoothers of
-    // SSMGC read: max |device - host| / max |host| on `mesh` (a semi-structured one through its
-    // micro elements).
-    real_t block_diag_and_compare(const std::shared_ptr<Mesh> &mesh, const char *const yaml) {
-        auto fs = FunctionSpace::create(mesh, 3);
+    // The symmetric block diagonal (hessian_block_diag_sym), what a block-Jacobi preconditioner of a
+    // matrix-free tangent and the smoothers of SSMGC read, at the deformed state on `mesh` (as for
+    // assemble_and_compare): the larger of max |device - host| and max |device - B| over max |B|, B the
+    // diagonal blocks of the host's BSR. With `projected`, on the projected tangent.
+    real_t block_diag_and_compare(const std::shared_ptr<Mesh> &mesh,
+                                  const char *const            yaml,
+                                  const bool                   high_order = false,
+                                  const bool                   projected  = false) {
+        const int dim = mesh->spatial_dimension(), n_sym = dim * (dim + 1) / 2;
+        auto      fs = FunctionSpace::create(mesh, dim);
+        if (high_order) fs->set_semi_structured_basis(FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
 
         ryml::Tree tree = ryml::parse_in_arena(ryml::to_csubstr(yaml));
         auto       host = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_HOST);
         auto       dev  = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_DEVICE);
         if (!host || !dev) return 1;
+        for (auto &op : {host, dev}) {
+            if (projected) {
+                if (!op->tangent_projection_supported()) return 1;
+                op->set_tangent_projection(true);
+            }
+            if (auto history = std::dynamic_pointer_cast<HistoryDependent>(op)) {
+                auto x0 = create_buffer<real_t>(fs->n_dofs(), op == host ? EXECUTION_SPACE_HOST : EXECUTION_SPACE_DEVICE);
+                history->begin_step(real_t(0.1), real_t(0.1), x0->data());
+            }
+        }
 
-        const ptrdiff_t nvals  = fs->n_dofs() / 3 * 6;
-        auto            values = create_host_buffer<real_t>(nvals);
-        if (host->hessian_block_diag_sym(nullptr, values->data()) != SFEM_SUCCESS) return 1;
+        const ptrdiff_t      n_nodes = fs->n_dofs() / dim, nvals = n_nodes * n_sym;
+        auto                 x   = create_host_buffer<real_t>(fs->n_dofs());
+        const geom_t *const *xyz = mesh->points()->data();
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+            for (int d = 0; d < dim; ++d) {
+                // A bend and a squeeze: the projected tangent differs from the exact one.
+                x->data()[i * dim + d] =
+                        real_t(0.05) * xyz[(d + 1) % dim][i] * xyz[d][i] - real_t(projected ? 0.25 : 0.03) * xyz[d][i];
+            }
+        }
+        auto d_x    = smesh::to_device(x);
+        auto values = create_host_buffer<real_t>(nvals);
+        if (host->hessian_block_diag_sym(x->data(), values->data()) != SFEM_SUCCESS) return 1;
         auto d_values = create_buffer<real_t>(nvals, EXECUTION_SPACE_DEVICE);
-        if (dev->hessian_block_diag_sym(nullptr, d_values->data()) != SFEM_SUCCESS) return 1;
+        if (dev->hessian_block_diag_sym(d_x->data(), d_values->data()) != SFEM_SUCCESS) return 1;
         auto from_device = smesh::to_host(d_values);
 
+        auto graph = fs->element_node_graph();
+        auto bsr   = create_host_buffer<real_t>(graph->nnz() * dim * dim);
+        if (host->hessian_bsr(x->data(), graph->rowptr()->data(), graph->colidx()->data(), bsr->data()) != SFEM_SUCCESS) return 1;
+        const count_t *const rowptr = graph->rowptr()->data();
+        const idx_t *const   colidx = graph->colidx()->data();
+
         real_t worst = 0, scale = 0;
-        for (ptrdiff_t i = 0; i < nvals; ++i) {
-            worst = std::max(worst, std::abs(from_device->data()[i] - values->data()[i]));
-            scale = std::max(scale, std::abs(values->data()[i]));
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+            for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
+                if (colidx[k] != i) continue;
+                const real_t *const h = &values->data()[i * n_sym], *const g = &from_device->data()[i * n_sym];
+                for (int a = 0, c = 0; a < dim; ++a) {
+                    for (int b = a; b < dim; ++b, ++c) {
+                        const real_t entry = bsr->data()[k * dim * dim + a * dim + b];
+                        worst              = std::max({worst, std::abs(g[c] - h[c]), std::abs(g[c] - entry)});
+                        scale              = std::max(scale, std::abs(entry));
+                    }
+                }
+            }
         }
-        printf("  %s block_diag_sym: max |D| %g, worst relative difference %.3g\n", dev->name(), (double)scale, (double)(worst / scale));
+        printf("  %s block_diag_sym%s, %td dofs: max |D| %g, worst relative difference %.3g\n",
+               dev->name(),
+               projected ? " projected" : "",
+               (ptrdiff_t)fs->n_dofs(),
+               (double)scale,
+               (double)(worst / scale));
         return scale > 0 ? worst / scale : 1;
+    }
+
+    // HEX8 with its interior nodes moved, so that no element is a parallelepiped.
+    std::shared_ptr<Mesh> distorted_cube() {
+        auto           mesh = cube();
+        geom_t *const *xyz  = mesh->points()->data();
+        for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+            const real_t p[3] = {xyz[0][i], xyz[1][i], xyz[2][i]};
+            const real_t bump = p[0] * (1 - p[0]) * p[1] * (1 - p[1]) * p[2] * (1 - p[2]);
+            for (int d = 0; d < 3; ++d) xyz[d][i] += geom_t(real_t(1.5 + d) * bump);
+        }
+        return mesh;
     }
 }  // namespace
 
@@ -139,6 +197,54 @@ int test_linear_elasticity_block_diag_on_device() {
     auto              hex  = Mesh::create_hex8_cube(Communicator::world(), 4, 3, 3, 0, 0, 0, 1, 1, 1);
     SFEM_TEST_ASSERT(block_diag_and_compare(hex, yaml) < 1e-12);
     SFEM_TEST_ASSERT(block_diag_and_compare(smesh::to_semistructured(3, hex, true, false), yaml) < 1e-12);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The energy materials' blocks on every element they have on the device: TET4 through its closed form,
+// TET10 and TRI6 a thread per element and point, the hexahedra by sum factorisation.
+int test_material_block_diag_on_device() {
+    const char *const materials[] = {
+            "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}",
+            "{type: GeneratedStableNeoHookean, mu: 1, lmbda: 2}",
+            "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}",
+            "{type: GeneratedModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}",
+            "{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
+            "{type: GeneratedContinuedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
+    };
+    for (const char *const yaml : materials) {
+        SFEM_TEST_ASSERT(block_diag_and_compare(distorted_cube(), yaml) < 1e-12);
+        SFEM_TEST_ASSERT(block_diag_and_compare(tet_cube(), yaml) < 1e-12);
+        SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TET10, tet_cube()), yaml) < 1e-12);
+    }
+    for (int m : {0, 2, 3, 4}) {
+        SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::HEX27, distorted_cube()), materials[m]) < 1e-12);
+    }
+    auto coarse = Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1);
+    SFEM_TEST_ASSERT(block_diag_and_compare(smesh::to_semistructured(2, coarse, true, false), materials[0], true) < 1e-12);
+    SFEM_TEST_ASSERT(block_diag_and_compare(smesh::to_semistructured(3, coarse, true, false), materials[2], true) < 1e-12);
+    SFEM_TEST_ASSERT(block_diag_and_compare(smesh::to_semistructured(2, coarse, true, false), materials[0]) < 1e-12);
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_plane_block_diag_on_device() {
+    const char *const yaml = "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}";
+    auto              tri  = Mesh::create_tri3_square(Communicator::world(), 5, 4, 0, 0, 1, 1);
+    SFEM_TEST_ASSERT(block_diag_and_compare(tri, yaml) < 1e-12);
+    SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TRI6, tri), yaml) < 1e-12);
+    SFEM_TEST_ASSERT(block_diag_and_compare(Mesh::create_quad4_square(Communicator::world(), 5, 4, 0, 0, 1, 1), yaml) < 1e-12);
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_projected_block_diag_on_device() {
+    for (const char *const yaml : {"{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+                                   "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
+                                   "{type: GeneratedNeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}"}) {
+        SFEM_TEST_ASSERT(block_diag_and_compare(distorted_cube(), yaml, false, true) < 1e-10);
+        SFEM_TEST_ASSERT(block_diag_and_compare(tet_cube(), yaml, false, true) < 1e-10);
+        SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TET10, tet_cube()), yaml, false, true) < 1e-10);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -265,6 +371,9 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_prony_bsr_on_device);
     SFEM_RUN_TEST(test_proteus_hex64_bsr_on_device);
     SFEM_RUN_TEST(test_linear_elasticity_block_diag_on_device);
+    SFEM_RUN_TEST(test_material_block_diag_on_device);
+    SFEM_RUN_TEST(test_plane_block_diag_on_device);
+    SFEM_RUN_TEST(test_projected_block_diag_on_device);
     SFEM_RUN_TEST(test_single_precision_tangent_on_device);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

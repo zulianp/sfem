@@ -2099,6 +2099,29 @@ static SFEM_INLINE void neohookean_ogden_tet4_hessian_a_msoa_scatter_bsr(
   }
 }
 
+template <typename s_t>
+static SFEM_INLINE void neohookean_ogden_tet4_hessian_a_msoa_scatter_block_diag_sym(
+    const idx_t *const RSTR ev,
+    const s_t *const RSTR element_matrix,
+    s_t *const RSTR values) {
+  static constexpr int NC = 3;
+  static constexpr int NS = 4;
+  static constexpr int NDOFS = NC * NS;
+  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
+  for (int i = 0; i < NS; ++i) {
+    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
+    int sym = 0;
+    for (int bi = 0; bi < NC; ++bi) {
+      const int row = bi * NS + i;
+      for (int bj = bi; bj < NC; ++bj) {
+        const int col = bj * NS + i;
+#pragma omp atomic update
+        block[sym++] += element_matrix[row * NDOFS + col];
+      }
+    }
+  }
+}
+
 template <typename s_t, typename v_t, typename g_t, int FORMAT>
 static int neohookean_ogden_tet4_hessian_a_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -2139,7 +2162,7 @@ static int neohookean_ogden_tet4_hessian_a_msoa_assemble_impl(
   static constexpr int NDOFS = NC * NS;
   const s_t *const u_components[NC] = {ux, uy, uz};
 
-  static_assert(FORMAT == 1,
+  static_assert(FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
   auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
     idx_t ev[NS];
@@ -2180,6 +2203,8 @@ static int neohookean_ogden_tet4_hessian_a_msoa_assemble_impl(
 
     if constexpr (FORMAT == 1) {
       neohookean_ogden_tet4_hessian_a_msoa_scatter_bsr(ev, element_matrix, owned, rowptr, colidx, values);
+    } else if constexpr (FORMAT == 6) {
+      neohookean_ogden_tet4_hessian_a_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   };
   if constexpr (FORMAT == 1) {
@@ -2253,4 +2278,40 @@ extern "C" int neohookean_ogden_tet4_hessian_bsr_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("neohookean_ogden_tet4_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int neohookean_ogden_tet4_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::neohookean_ogden_tet4_hessian_a_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::neohookean_ogden_tet4_hessian_a_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("neohookean_ogden_tet4_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }
