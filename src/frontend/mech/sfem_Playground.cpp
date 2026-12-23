@@ -46,6 +46,10 @@
 #include "sfem_UnconstrainedStep.hpp"
 #include "smesh_mesh_reorder.hpp"
 #include "smesh_sideset.hpp"
+#include "sfem_mask.hpp"
+#ifdef SFEM_ENABLE_SCCD
+#include "sfem_ALSelfContactSolver.hpp"
+#endif
 
 namespace sfem {
 
@@ -56,6 +60,41 @@ namespace sfem {
     using namespace case_read;
 
     namespace {
+        /// EXPERIMENT(adaptive dt): backward Euler's local error, from the gap to the trapezoidal rule:
+        /// |x - x_n - dt v_n| / 2 at the free dofs (prescribed ones follow their exact path), its largest over
+        /// `tol` (a length). v_n is the velocity the scheme carried out of the last step. Host runs only.
+        class LocalErrorEstimate final : public StepObserver {
+        public:
+            LocalErrorEstimate(const std::shared_ptr<Function> &f, const std::shared_ptr<TimeScheme> &scheme, const real_t tol)
+                : f_(f), scheme_(scheme), tol_(tol), v_n_(f->space()->n_dofs(), 0) {}
+
+            int initial(const StepRecord &) override { return carry(); }
+            int committed(const StepRecord &) override { return carry(); }
+
+            ErrorRatio operator()(const StepContext &context, const real_t *const x_n, const real_t *const x) const {
+                const ptrdiff_t n = f_->space()->n_dofs();
+                std::vector<mask_t> mask(mask_count(n), 0);
+                f_->constraints_mask(mask.data());
+                real_t e = 0;
+#pragma omp parallel for reduction(max : e)
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    if (mask_get(i, mask.data())) continue;
+                    e = std::max(e, std::abs(x[i] - x_n[i] - context.dt * v_n_[i]) / 2);
+                }
+                return {e / tol_, 2};
+            }
+
+        private:
+            int carry() {
+                scheme_->carried_state(v_n_.data(), nullptr);
+                return SFEM_SUCCESS;
+            }
+            std::shared_ptr<Function>   f_;
+            std::shared_ptr<TimeScheme> scheme_;
+            real_t                      tol_;
+            std::vector<real_t>         v_n_;
+        };
+
         /// The case's `log` block: `level` for every component, then each component's own
         /// (sfem_log.hpp): `log: {level: normal, solid: verbose, contact: debug}`.
         int read_log_levels(const ryml::ConstNodeRef &root) {
@@ -1221,6 +1260,10 @@ namespace sfem {
                     fprintf(stderr, "Playground: time.grow_after is a count of steps, 0 (off) or more\n");
                     return SFEM_FAILURE;
                 }
+                // EXPERIMENT(adaptive dt): accuracy-controlled sub-steps (StepperOptions::adaptive):
+                // time: {adaptive: true, error_tol: <length>, strain_tol: <|d ln det F|>, dt_min: <time>}
+                options.adaptive = read<bool>(time, "adaptive", false);
+                options.dt_min   = read<real_t>(time, "dt_min", options.dt / 1024);
             }
 
             // A restart (restart: <checkpoint>) goes on from the checkpoint's step to the case's
@@ -1285,6 +1328,45 @@ namespace sfem {
             for (auto &set : time_dependent) stepper->add_time_dependent(set);
             for (auto &release : releases) stepper->add_release(release.first, release.second);
             if (build_predictor(config) != SFEM_SUCCESS) return SFEM_FAILURE;
+
+            if (options.adaptive) {  // EXPERIMENT(adaptive dt): the estimators
+                auto         time       = child(config.root(), "time");
+                const real_t error_tol  = read<real_t>(time, "error_tol", 0);
+                const real_t strain_tol = read<real_t>(time, "strain_tol", 0);
+                if (f->execution_space() != EXECUTION_SPACE_HOST) {
+                    fprintf(stderr, "Playground: time.adaptive is host only for now\n");
+                    return SFEM_FAILURE;
+                }
+                if (error_tol > 0) {
+                    if (!scheme) {
+                        fprintf(stderr, "Playground: time.error_tol needs a time scheme (regime dynamic)\n");
+                        return SFEM_FAILURE;
+                    }
+                    auto local = std::make_shared<LocalErrorEstimate>(f, scheme, error_tol);
+                    stepper->add_observer(local);
+                    stepper->add_error_estimate("local", [local](const StepContext &c, const real_t *const x_n, const real_t *const x) { return (*local)(c, x_n, x); });
+                }
+                if (strain_tol > 0) {
+#ifdef SFEM_ENABLE_SCCD
+                    auto al = std::dynamic_pointer_cast<ALSelfContactSolver>(nonlinear);
+#else
+                    std::shared_ptr<int> al;
+#endif
+                    if (!al) {
+                        fprintf(stderr, "Playground: time.strain_tol needs contact.backend al_self for now\n");
+                        return SFEM_FAILURE;
+                    }
+#ifdef SFEM_ENABLE_SCCD
+                    stepper->add_error_estimate("strain", [al, strain_tol](const StepContext &, const real_t *const x_n, const real_t *const x) {
+                        return ErrorRatio{al->max_log_det_change(x_n, x) / strain_tol, 1};
+                    });
+#endif
+                }
+                if (!(error_tol > 0) && !(strain_tol > 0)) {
+                    fprintf(stderr, "Playground: time.adaptive needs error_tol or strain_tol\n");
+                    return SFEM_FAILURE;
+                }
+            }
 
             auto output = child(config.root(), "output");
             if (has(output, "path")) {

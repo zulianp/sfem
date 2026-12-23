@@ -20,6 +20,7 @@ namespace sfem {
         cholmod_factor* LDL{nullptr};  // simplicial LDL^T, same ordering
         cholmod_factor* last{nullptr};
         ptrdiff_t       n{0};
+        ptrdiff_t       negative_pivots{-1};  // DEBUG(hexfine)
 
         Impl() {
             cholmod_start(&common);
@@ -106,7 +107,8 @@ namespace sfem {
         const int ok = cholmod_factorize(impl.A, impl.LL, &impl.common);
         if (!ok || impl.common.status != CHOLMOD_OK || impl.LL->minor != (size_t)impl.n) return false;
 
-        impl.last = impl.LL;
+        impl.last            = impl.LL;
+        impl.negative_pivots = -1;  // DEBUG(hexfine)
         return true;
     }
 
@@ -130,10 +132,13 @@ namespace sfem {
         // A zero or non-finite pivot leaves the factor unusable: D is the first entry of each column
         const count_t* const Lp = (const count_t*)impl.LDL->p;
         const real_t* const  Lx = (const real_t*)impl.LDL->x;
+        ptrdiff_t neg = 0;  // DEBUG(hexfine)
         for (ptrdiff_t j = 0; j < impl.n; ++j) {
             const real_t d = Lx[Lp[j]];
             if (!std::isfinite(d) || d == 0) return false;
+            neg += d < 0;  // DEBUG(hexfine)
         }
+        impl.negative_pivots = neg;  // DEBUG(hexfine)
 
         impl.last = impl.LDL;
         return true;
@@ -158,4 +163,8 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+}  // namespace sfem
+
+namespace sfem {
+    ptrdiff_t CholmodSolver::negative_pivots() const { return impl_->negative_pivots; }  // DEBUG(hexfine)
 }  // namespace sfem

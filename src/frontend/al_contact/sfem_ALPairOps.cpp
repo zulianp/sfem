@@ -1,3 +1,5 @@
+#include <string>
+#include <cstdlib>
 #include "sfem_ALPairOps.hpp"
 
 #include <algorithm>
@@ -189,9 +191,10 @@ namespace sfem {
                                     ptrdiff_t* const                  n_inverted) {
         real_t    m   = INFINITY;
         ptrdiff_t inv = 0;
+        static const bool gauss = [] { const char* v = std::getenv("SFEM_AL_DETJ"); return v && std::string(v) == "gauss"; }();  // DEBUG(hexfine)
 #pragma omp parallel for reduction(min : m) reduction(+ : inv)
         for (ptrdiff_t e = 0; e < n_elements; ++e) {
-            const real_t J = al_det_hex8(e, elements, X, x);
+            const real_t J = gauss ? al_det_hex8_gauss(e, elements, X, x) : al_det_hex8(e, elements, X, x);
             m              = std::min(m, J);
             inv += !(J > 0);
         }

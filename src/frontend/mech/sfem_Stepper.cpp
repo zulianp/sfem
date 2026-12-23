@@ -28,6 +28,7 @@ namespace sfem {
         std::vector<Release>                            releases;
         std::vector<std::shared_ptr<StepObserver>>      observers;
         Predictor                                       predictor;
+        std::vector<std::pair<std::string, ErrorEstimate>> estimates;
 
         /// The run's position: the time and count of the last committed step, the grid interval
         /// it is in, the last step's length (0: dt).
@@ -38,6 +39,8 @@ namespace sfem {
         /// grow_after: the steps are dt / 2^level; `streak` steps accepted in a row at it.
         int    level{0};
         int    streak{0};
+        /// adaptive: the next sub-step's length (0: dt).
+        real_t proposal{0};
         bool   restarted{false};
 
         /// Every observer, whatever another returned: an observer can gather from every rank. Its
@@ -118,6 +121,7 @@ namespace sfem {
     }
     void Stepper::add_observer(const std::shared_ptr<StepObserver> &observer) { impl_->observers.push_back(observer); }
     void Stepper::set_predictor(const Predictor &predictor) { impl_->predictor = predictor; }
+    void Stepper::add_error_estimate(const std::string &name, const ErrorEstimate &estimate) { impl_->estimates.emplace_back(name, estimate); }
 
     const StepperOptions &Stepper::options() const { return impl_->options; }
 
@@ -133,6 +137,7 @@ namespace sfem {
                            {"last_dt", (double)impl.last_dt},
                            {"level", (double)impl.level},
                            {"streak", (double)impl.streak},
+                           {"proposal", (double)impl.proposal},
                            {"t0", (double)impl.options.t0},
                            {"dt", (double)impl.options.dt}})) {
             return SFEM_FAILURE;
@@ -165,6 +170,8 @@ namespace sfem {
         impl.last_dt   = (real_t)last_dt;
         impl.level     = (int)level;
         impl.streak    = (int)streak;
+        double proposal = 0;  // optional: checkpoints before adaptive steps have none
+        impl.proposal  = checkpoint_number(numbers, "proposal", &proposal) ? 0 : (real_t)proposal;
         impl.restarted = true;
         for (auto &o : impl.observers) {
             if (o->read_state(c) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -198,6 +205,7 @@ namespace sfem {
             impl.last_dt = opts.dt;
             impl.level   = 0;
             impl.streak  = 0;
+            impl.proposal = 0;
         }
         real_t &t    = impl.t;
         int    &step = impl.step;
@@ -209,7 +217,9 @@ namespace sfem {
         real_t &last_dt = impl.last_dt;
         bool    on_grid = true;
         // grow_after: the level's length, the rest of the interval if that is shorter.
-        const bool levels   = opts.grow_after > 0;
+        const bool adaptive = opts.adaptive;
+        const bool levels   = opts.grow_after > 0 && !adaptive;
+        real_t    &proposal = impl.proposal;
         int       &level    = impl.level;
         int       &streak   = impl.streak;
         auto       at_level = [&](const real_t rest) { return std::min(std::ldexp(opts.dt, -level), rest); };
@@ -234,7 +244,14 @@ namespace sfem {
             const real_t allowed = std::min(opts.dt, opts.max_growth * last_dt);
             const real_t rest    = target - t;
             real_t       dt      = levels ? at_level(rest) : rest / std::max(real_t(1), std::ceil(rest / allowed - real_t(1e-6)));
+            if (adaptive) {
+                // Equal sub-steps of at most the proposal to the interval's end
+                const real_t want = proposal > 0 ? std::min(proposal, allowed) : allowed;
+                dt                = rest / std::max(real_t(1), std::ceil(rest / want - real_t(1e-6)));
+            }
             int          cuts    = 0;
+            int          rejected = 0;
+            real_t       grow     = INFINITY;  // adaptive: the accepted sub-step's next-length factor
 
             NonlinearReport report;
             int             attempts = 0;
@@ -276,6 +293,35 @@ namespace sfem {
                         attempts++;
                     }
 
+                    if (report.accepted() && adaptive && !impl.estimates.empty()) {
+                        // The worst estimate decides: rejected above 1 (unless at dt_min), else the next length
+                        real_t      worst = 0, factor = INFINITY;
+                        const char *which = "";
+                        for (auto &[name, estimate] : impl.estimates) {
+                            const ErrorRatio e = estimate(context, x_n->data(), x);
+                            const real_t     r = std::isfinite(e.ratio) ? e.ratio : real_t(1e30);
+                            const real_t     g = opts.safety * std::pow(std::max(r, real_t(1e-30)), -1 / e.order);
+                            if (r > worst) worst = r, which = name.c_str();
+                            factor = std::min(factor, g);
+                        }
+                        auto comm = f->space()->mesh()->comm();
+                        if (comm->size() > 1) {
+                            real_t m[2] = {worst, -factor};
+                            comm->max(m, 2, smesh::TypeToEnum<real_t>::value());
+                            worst = m[0], factor = -m[1];
+                        }
+                        const bool at_floor = dt <= opts.dt_min * (1 + real_t(1e-6));
+                        if (worst > 1 && !at_floor) {
+                            const real_t shorter = std::max(opts.dt_min, dt * std::max(opts.max_shrink, std::min(factor, real_t(0.9))));
+                            if (comm->rank() == 0)
+                                printf("Stepper: step at t = %g rejected, dt %.4g -> %.4g (%s error ratio %.3g)\n", (double)t, (double)dt, (double)shorter, which,
+                                       (double)worst);
+                            rejected++;
+                            dt = shorter;
+                            continue;
+                        }
+                        grow = std::min(opts.max_grow, std::max(opts.max_shrink, factor));
+                    }
                     if (report.accepted()) break;
 
                     record.step     = step + 1;
@@ -302,6 +348,7 @@ namespace sfem {
                     }
                     cuts++;
                     dt /= 2;
+                    if (adaptive) dt = std::max(dt, opts.dt_min);
                 }
                 record.step     = step + 1;
                 record.t        = t + dt >= target - snap ? target : t + dt;
@@ -327,6 +374,13 @@ namespace sfem {
             grid += on_grid;
             last_dt = dt;
             step++;
+            if (adaptive) {
+                // The next length: the estimators' (a failed attempt caps it at this one's)
+                proposal = std::isfinite(grow) ? dt * grow : dt;
+                if (cuts > 0) proposal = std::min(proposal, dt);
+                proposal = std::max(std::min(proposal, opts.dt), opts.dt_min);
+                (void)rejected;
+            }
             if (levels && ++streak >= opts.grow_after && level > 0) {
                 level--;
                 streak = 0;

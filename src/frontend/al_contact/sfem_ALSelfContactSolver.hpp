@@ -153,6 +153,11 @@ namespace sfem {
         /// ccd_face_face; 0 otherwise), undecided ones included
         ptrdiff_t face_intersections(const real_t* const u) const;
 
+        /// EXPERIMENT(adaptive dt): the largest change of ln det F between the displacements u_a and u_b over the
+        /// elements' quadrature points (HEX8 2 x 2 x 2 Gauss, TET4 its one), +inf if either inverts an element.
+        /// Host runs only (-1 on the device).
+        real_t max_log_det_change(const real_t* const u_a, const real_t* const u_b) const;
+
     private:
         class Impl;
         std::unique_ptr<Impl> impl_;

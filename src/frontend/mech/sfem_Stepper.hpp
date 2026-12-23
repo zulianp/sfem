@@ -4,6 +4,7 @@
 #include <functional>
 #include <limits>
 #include <memory>
+#include <string>
 
 #include "sfem_HistoryDependent.hpp"
 #include "sfem_NonlinearSolver.hpp"
@@ -36,6 +37,24 @@ namespace sfem {
         /// growing back within it (contact: a run of impacts). max_growth does not apply: the
         /// lengths at most double.
         int grow_after{0};
+        /// Accuracy control (in place of grow_after): every interval of dt is crossed in sub-steps
+        /// whose lengths the error estimators choose (Stepper::add_error_estimate). A converged
+        /// sub-step whose largest error ratio is above 1 is solved again, shorter (not below dt_min);
+        /// an accepted one sets the next length, dt (1 / ratio)^(1 / order) times the safety factor,
+        /// within [max_shrink, max_grow] times this one and at most dt. The rest of the interval
+        /// is split into equal sub-steps, the last one ending on the grid. Failures halve as without.
+        bool   adaptive{false};
+        real_t dt_min{0};
+        real_t safety{real_t(0.9)};
+        real_t max_shrink{real_t(0.2)};
+        real_t max_grow{2};
+    };
+
+    /// An error estimate of a converged step from x_n to x: the error over its tolerance (`ratio`,
+    /// accepted at most 1) and how it scales with the step's length (ratio ~ dt^order).
+    struct ErrorRatio {
+        real_t ratio{0};
+        real_t order{1};
     };
 
     /// A step as an observer sees it.
@@ -114,6 +133,10 @@ namespace sfem {
         /// cannot be evaluated is followed, as the scheme's, by a solve from x_n.
         using Predictor = std::function<int(const StepContext &context, const real_t *const x_n, real_t *const x)>;
         void set_predictor(const Predictor &predictor);
+
+        /// With options.adaptive: an estimate of each converged step (StepperOptions::adaptive).
+        using ErrorEstimate = std::function<ErrorRatio(const StepContext &context, const real_t *const x_n, const real_t *const x)>;
+        void add_error_estimate(const std::string &name, const ErrorEstimate &estimate);
 
         /// Runs every step from the state in x, which it leaves at the last solution.
         /// SFEM_FAILURE when a step could not be solved, SFEM_STOPPED_FOR_RESTART when an observer

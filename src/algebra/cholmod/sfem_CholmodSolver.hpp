@@ -32,6 +32,8 @@ namespace sfem {
         bool    factorise_cholesky();
         bool    factorise_ldlt();
         int  solve(const real_t* const SFEM_RESTRICT b, real_t* const SFEM_RESTRICT x);
+        /// DEBUG(hexfine): negative pivots of the last successful LDL^T (its inertia), -1 after a Cholesky
+        ptrdiff_t negative_pivots() const;
 
     private:
         class Impl;

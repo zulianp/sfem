@@ -36,6 +36,10 @@
 #include "smesh_device_buffer.hpp"
 
 #include <algorithm>
+#include <chrono>
+#include <cstdlib>
+#include <random>  // DEBUG(hexfine): the Lanczos saddle check's start vector
+#include <vector>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -937,9 +941,25 @@ namespace sfem {
             }
 #endif
 
+            host_block_diagonal(y, lin);
+            if (!jacobi) {
+                no_mask = create_host_buffer<mask_t>(mask_count(3 * nn));
+                std::fill(no_mask->data(), no_mask->data() + no_mask->size(), mask_t(0));
+                jacobi = h_shiftable_block_sym_jacobi<real_t>(block_diag, no_mask);
+                jacobi->set_relaxation_parameter(1);
+                cg->set_preconditioner_op(jacobi);
+            } else {
+                jacobi->set_diag(block_diag);
+            }
+            if (fused) invert_block_diagonal();
+        }
+
+        /// Host: block_diag = the projected function tangent's 3 x 3 diagonal blocks (at y; null: already there)
+        /// plus the pairs', the identity on the prescribed dofs. Positive definite: the block Jacobi's matrix.
+        void host_block_diagonal(const real_t* const SFEM_RESTRICT y, const ALLinearised& lin) {
             const ptrdiff_t      n   = nn;
             const char* const    fx  = fixed->data();
-            const real_t* const  m3  = M3->data();
+            const real_t* const  m3  = M3 ? M3->data() : nullptr;
             const real_t* const* lw  = lin.w->data();
             const int            npp = lin.nodes_per_pair;
 
@@ -957,7 +977,7 @@ namespace sfem {
             for (ptrdiff_t a = 0; a < n; ++a) {
                 real_t B[9] = {0};
                 for (int s = 0; s < 6; ++s) B[3 * SYM[s][0] + SYM[s][1]] = B[3 * SYM[s][1] + SYM[s][0]] = D[6 * a + s];
-                const idx_t k = node_pc[a];
+                const idx_t k = m3 ? node_pc[a] : idx_t(-1);
                 for (count_t e = k < 0 ? 0 : pc_ptr[k]; k >= 0 && e < pc_ptr[k + 1]; ++e) {
                     const ptrdiff_t pc = pc_slot[e] / npp;
                     const int       l  = pc_slot[e] % npp;
@@ -971,17 +991,6 @@ namespace sfem {
                 }
                 for (int s = 0; s < 6; ++s) D[6 * a + s] = B[3 * SYM[s][0] + SYM[s][1]];
             }
-
-            if (!jacobi) {
-                no_mask = create_host_buffer<mask_t>(mask_count(3 * n));
-                std::fill(no_mask->data(), no_mask->data() + no_mask->size(), mask_t(0));
-                jacobi = h_shiftable_block_sym_jacobi<real_t>(block_diag, no_mask);
-                jacobi->set_relaxation_parameter(1);
-                cg->set_preconditioner_op(jacobi);
-            } else {
-                jacobi->set_diag(block_diag);
-            }
-            if (fused) invert_block_diagonal();
         }
 
         /// jinv = the inverse of each node's symmetric 3 x 3 block of block_diag (cofactors), for the fused CG
@@ -1225,6 +1234,82 @@ namespace sfem {
 #endif
         }
 
+        /// EXPERIMENT(tr): Newton direction of the shifted system (A + lam diag(A)) p = -g by CHOLMOD's Cholesky.
+        /// False if the shifted matrix is not positive definite. The assembled values stay unchanged.
+        bool direction_shifted(const real_t lam) {
+#ifdef SFEM_ENABLE_CHOLMOD
+            const count_t* const rp  = node_rowptr->data();
+            const idx_t* const   ci  = node_colidx->data();
+            const real_t* const  v   = values->data();
+            real_t* const        out = cholmod->values();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < nn; ++i) {
+                const count_t begin = rp[i], ncols = rp[i + 1] - rp[i];
+                for (int a = 0; a < 3; ++a) {
+                    real_t* const dest = out + 9 * (ptrdiff_t)begin + 3 * (ptrdiff_t)ncols * a;
+                    for (count_t k = begin; k < begin + ncols; ++k)
+                        for (int b = 0; b < 3; ++b) {
+                            real_t w = v[9 * k + 3 * a + b];
+                            if (ci[k] == i && a == b) w += lam * std::max(std::abs(w), real_t(1e-300));
+                            dest[3 * (k - begin) + b] = w;
+                        }
+                }
+            }
+            if (!cholmod->factorise_cholesky()) return false;
+            const ptrdiff_t n = n_dofs();
+            for (ptrdiff_t i = 0; i < n; ++i) rhs->data()[i] = -g->data()[i];
+            cholmod->solve(rhs->data(), p->data());
+            return true;
+#else
+            (void)lam;
+            return false;
+#endif
+        }
+
+        /// EXPERIMENT(tr): trust-region step on the exact tangent (assembled in values): the smallest lam tried with
+        /// A + lam diag(A) positive definite and max|p| <= cap (Marquardt), lam by geometric bisection. On return p
+        /// holds the step; false if none was found.
+        bool tr_step(const real_t cap) {
+            const ptrdiff_t n  = n_dofs();
+            real_t*         pp = p->data();
+            const real_t*   v  = values->data();
+            const count_t*  rp = node_rowptr->data();
+            const idx_t*    ci = node_colidx->data();
+            real_t          lam_g = 0;  // max |g_i / A_ii| / cap: the gradient limit fits the cap
+            for (ptrdiff_t i = 0; i < nn; ++i)
+                for (count_t k = rp[i]; k < rp[i + 1]; ++k)
+                    if (ci[k] == i)
+                        for (int a = 0; a < 3; ++a)
+                            lam_g = std::max(lam_g, std::abs(g->data()[3 * i + a]) / std::max(std::abs(v[9 * k + 4 * a]), real_t(1e-300)));
+            lam_g /= cap;
+            std::vector<real_t> best;
+            real_t              lo = 0, hi = 0, best_len = 0;
+            int                 trials = 0;
+            for (real_t lam = std::max(lam_g, real_t(1e-12)); trials < 8; lam *= 4) {  // a fitting lam
+                ++trials;
+                if (direction_shifted(lam) && max_abs(pp) <= cap) {
+                    hi = lam, best_len = max_abs(pp);
+                    best.assign(pp, pp + n);
+                    break;
+                }
+                lo = lam;
+            }
+            if (best.empty()) return false;
+            for (int it = 0; it < 5 && best_len < cap / 2; ++it) {  // shorten lam while the step is well inside
+                const real_t lam = lo > 0 ? std::sqrt(lo * hi) : hi / 16;
+                ++trials;
+                if (direction_shifted(lam) && max_abs(pp) <= cap) {
+                    hi = lam, best_len = max_abs(pp);
+                    best.assign(pp, pp + n);
+                } else {
+                    lo = lam;
+                }
+            }
+            std::copy(best.begin(), best.end(), pp);
+            if (opts.verbose > 1) printf("    trust region: lam %.3e (gradient limit %.3e), max|p| %.3e, %d factorisations\n", hi, lam_g, best_len, trials);
+            return true;
+        }
+
         /// p^T A p on the assembled system
         real_t curvature() const {
             real_t* const q = Ap->data();
@@ -1235,6 +1320,453 @@ namespace sfem {
             }
             A->apply(p->data(), q);
             return dot(p->data(), q);
+        }
+
+        // DEBUG(hexfine): saddle check of a converged subproblem, host only ----------------------------------
+
+        /// Smallest eigenvalue of the symmetric tridiagonal (a, b): b[i] couples i and i + 1. Sturm bisection.
+        static real_t tridiag_min_eig(const std::vector<real_t>& a, const std::vector<real_t>& b) {
+            const int k  = (int)a.size();
+            real_t    lo = INFINITY, hi = -INFINITY;
+            for (int i = 0; i < k; ++i) {
+                const real_t r = (i > 0 ? std::abs(b[i - 1]) : 0) + (i + 1 < k ? std::abs(b[i]) : 0);
+                lo = std::min(lo, a[i] - r), hi = std::max(hi, a[i] + r);
+            }
+            const auto below = [&](const real_t x) {  // eigenvalues < x
+                int    c = 0;
+                real_t q = 1;
+                for (int i = 0; i < k; ++i) {
+                    q = a[i] - x - (i > 0 ? b[i - 1] * b[i - 1] / q : 0);
+                    if (q == 0) q = -1e-300;
+                    c += q < 0;
+                }
+                return c;
+            };
+            for (int it = 0; it < 200 && hi - lo > 1e-14 * std::max(std::abs(lo), std::abs(hi)); ++it) {
+                const real_t mid = (lo + hi) / 2;
+                (below(mid) >= 1 ? hi : lo) = mid;
+            }
+            return (lo + hi) / 2;
+        }
+
+        /// Eigenvector of the tridiagonal for the eigenvalue theta: inverse iteration (Thomas, no pivoting)
+        static std::vector<real_t> tridiag_eigvec(const std::vector<real_t>& a, const std::vector<real_t>& b, const real_t theta) {
+            const int           k = (int)a.size();
+            std::vector<real_t> s(k, 1), c(k), d(k);
+            const real_t        shift = theta - 1e-10 * std::max(real_t(1), std::abs(theta));
+            for (int rep = 0; rep < 4; ++rep) {
+                // forward elimination of (T - shift I) x = s
+                real_t den = a[0] - shift;
+                c[0]       = k > 1 ? b[0] / den : 0;
+                d[0]       = s[0] / den;
+                for (int i = 1; i < k; ++i) {
+                    den  = a[i] - shift - b[i - 1] * c[i - 1];
+                    c[i] = i + 1 < k ? b[i] / den : 0;
+                    d[i] = (s[i] - b[i - 1] * d[i - 1]) / den;
+                }
+                s[k - 1] = d[k - 1];
+                for (int i = k - 2; i >= 0; --i) s[i] = d[i] - c[i] * s[i + 1];
+                real_t nrm = 0;
+                for (const real_t v : s) nrm += v * v;
+                nrm = std::sqrt(nrm);
+                for (real_t& v : s) v /= nrm;
+            }
+            return s;
+        }
+
+        /// Lanczos on the exact tangent at y (assembled here), preconditioned by the block Jacobi of the projected
+        /// one (positive definite, so P^-1 H has H's inertia), from a fixed random start. A negative Ritz value
+        /// proves a saddle: its Ritz vector has negative curvature (checked by a product with H). Prints the
+        /// result; returns the smallest Ritz value.
+        real_t lanczos_check(const ALLinearised& lin, const real_t* const SFEM_RESTRICT y, const int max_it) {
+            const ptrdiff_t n  = n_dofs();
+            const char*     fx = fixed->data();
+            assemble(y, false, lin);
+            host_block_diagonal(y, lin);
+            // the inverse of each 3 x 3 block
+            std::vector<real_t> Pi(9 * (size_t)nn);
+            {
+                const real_t* const D = block_diag->data();
+                for (ptrdiff_t a = 0; a < nn; ++a) {
+                    real_t B[9];
+                    for (int s = 0; s < 6; ++s) B[3 * SYM[s][0] + SYM[s][1]] = B[3 * SYM[s][1] + SYM[s][0]] = D[6 * a + s];
+                    const real_t c00 = B[4] * B[8] - B[5] * B[7], c01 = B[5] * B[6] - B[3] * B[8], c02 = B[3] * B[7] - B[4] * B[6];
+                    const real_t det = B[0] * c00 + B[1] * c01 + B[2] * c02;
+                    real_t* const o = &Pi[9 * a];
+                    o[0] = c00 / det, o[3] = c01 / det, o[6] = c02 / det;
+                    o[1] = (B[2] * B[7] - B[1] * B[8]) / det, o[4] = (B[0] * B[8] - B[2] * B[6]) / det, o[7] = (B[1] * B[6] - B[0] * B[7]) / det;
+                    o[2] = (B[1] * B[5] - B[2] * B[4]) / det, o[5] = (B[2] * B[3] - B[0] * B[5]) / det, o[8] = (B[0] * B[4] - B[1] * B[3]) / det;
+                }
+            }
+            const auto prec = [&](const real_t* r, real_t* z) {
+#pragma omp parallel for
+                for (ptrdiff_t a = 0; a < nn; ++a)
+                    for (int i = 0; i < 3; ++i) z[3 * a + i] = Pi[9 * a + 3 * i] * r[3 * a] + Pi[9 * a + 3 * i + 1] * r[3 * a + 1] + Pi[9 * a + 3 * i + 2] * r[3 * a + 2];
+            };
+            const auto Hx = [&](const real_t* x, real_t* out) {
+                std::fill(out, out + n, real_t(0));
+                A->apply(x, out);
+            };
+            const auto dotv = [&](const real_t* u, const real_t* v) { return al_dot(n, u, v); };
+
+            std::vector<std::vector<real_t>> Q, U;  // Q^T P Q = I, U = P Q
+            std::vector<real_t>              alpha, beta, w(n), z(n), r(n);
+            std::mt19937_64                  rng(12345);
+            std::uniform_real_distribution<real_t> uni(-1, 1);
+            for (ptrdiff_t i = 0; i < n; ++i) r[i] = fx[i] ? 0 : uni(rng);
+            prec(r.data(), z.data());
+            real_t bt = std::sqrt(dotv(r.data(), z.data()));
+            Q.emplace_back(n), U.emplace_back(n);
+            for (ptrdiff_t i = 0; i < n; ++i) Q[0][i] = z[i] / bt, U[0][i] = r[i] / bt;
+
+            real_t      theta = INFINITY, res = INFINITY;
+            const char* verdict = "inconclusive";
+            int         j       = 0;
+            for (; j < max_it; ++j) {
+                Hx(Q[j].data(), w.data());
+                const real_t aj = dotv(Q[j].data(), w.data());
+                alpha.push_back(aj);
+                for (ptrdiff_t i = 0; i < n; ++i) w[i] -= aj * U[j][i] + (j > 0 ? beta[j - 1] * U[j - 1][i] : 0);
+                for (int pass = 0; pass < 2; ++pass)  // full reorthogonalisation in the P inner product
+                    for (int l = 0; l <= j; ++l) {
+                        const real_t c = dotv(Q[l].data(), w.data());
+                        for (ptrdiff_t i = 0; i < n; ++i) w[i] -= c * U[l][i];
+                    }
+                prec(w.data(), z.data());
+                const real_t wz = dotv(w.data(), z.data());
+                const real_t bj = wz > 0 ? std::sqrt(wz) : 0;
+
+                theta                     = tridiag_min_eig(alpha, beta);
+                const std::vector<real_t> s = tridiag_eigvec(alpha, beta, theta);
+                res                       = bj * std::abs(s.back());
+                if (theta < 0) {  // a negative Ritz value: its vector has negative curvature (verified below)
+                    verdict = "saddle";
+                    ++j;
+                    break;
+                }
+                if (theta > 0 && res < 1e-2 * theta) {
+                    verdict = "minimum";
+                    ++j;
+                    break;
+                }
+                if (!(bj > 1e-14 * std::abs(aj))) {
+                    verdict = theta < 0 ? "saddle" : "minimum";  // invariant subspace
+                    ++j;
+                    break;
+                }
+                beta.push_back(bj);
+                Q.emplace_back(n), U.emplace_back(n);
+                for (ptrdiff_t i = 0; i < n; ++i) Q[j + 1][i] = z[i] / bj, U[j + 1][i] = w[i] / bj;
+            }
+            // the Ritz vector's curvature, by a product with H: the certificate
+            const int                 k = (int)alpha.size();
+            const std::vector<real_t> s = tridiag_eigvec(alpha, std::vector<real_t>(beta.begin(), beta.begin() + (k - 1)), theta);
+            std::vector<real_t>       v(n, 0), pv(n, 0);
+            for (int l = 0; l < k; ++l)
+                for (ptrdiff_t i = 0; i < n; ++i) v[i] += s[l] * Q[l][i], pv[i] += s[l] * U[l][i];
+            Hx(v.data(), w.data());
+            const real_t rq = dotv(v.data(), w.data()) / dotv(v.data(), pv.data());
+            printf("    lanczos: %d its, smallest Ritz value %.4e (residual %.2e), Rayleigh quotient %.4e: %s\n", j, theta, res, rq, verdict);
+#ifdef SFEM_ENABLE_CHOLMOD
+            if (!use_cg && cholmod) {  // validation against the factorisation's inertia at the same point
+                const int kind = direction(true);
+                printf("    inertia at the same point: %s, %td negative pivots\n", kind == 1 ? "Cholesky (positive definite)" : kind == 2 ? "LDL^T" : "failed",
+                       kind == 2 ? cholmod->negative_pivots() : ptrdiff_t(0));
+            }
+#endif
+            return theta;
+        }
+
+        // DEBUG(hexfine): LOBPCG saddle check (host prototype) -------------------------------------------------
+
+        /// Eigen-decomposition of the small symmetric k x k matrix a (row major, destroyed): ascending values,
+        /// vectors as columns of v. Cyclic Jacobi.
+        static void small_sym_eig(const int k, std::vector<real_t>& a, std::vector<real_t>& vals, std::vector<real_t>& v) {
+            v.assign((size_t)k * k, 0);
+            for (int i = 0; i < k; ++i) v[i * k + i] = 1;
+            for (int sweep = 0; sweep < 100; ++sweep) {
+                real_t off = 0, diag = 0;
+                for (int i = 0; i < k; ++i) {
+                    diag += a[i * k + i] * a[i * k + i];
+                    for (int j = i + 1; j < k; ++j) off += a[i * k + j] * a[i * k + j];
+                }
+                if (off <= 1e-30 * diag) break;
+                for (int p = 0; p < k; ++p)
+                    for (int q = p + 1; q < k; ++q) {
+                        if (a[p * k + q] == 0) continue;
+                        const real_t th = (a[q * k + q] - a[p * k + p]) / (2 * a[p * k + q]);
+                        const real_t t  = (th >= 0 ? 1 : -1) / (std::abs(th) + std::sqrt(th * th + 1));
+                        const real_t c = 1 / std::sqrt(t * t + 1), sn = t * c;
+                        for (int r = 0; r < k; ++r) {  // a = J^T a J
+                            const real_t arp = a[r * k + p], arq = a[r * k + q];
+                            a[r * k + p] = c * arp - sn * arq, a[r * k + q] = sn * arp + c * arq;
+                        }
+                        for (int r = 0; r < k; ++r) {
+                            const real_t apr = a[p * k + r], aqr = a[q * k + r];
+                            a[p * k + r] = c * apr - sn * aqr, a[q * k + r] = sn * apr + c * aqr;
+                        }
+                        for (int r = 0; r < k; ++r) {
+                            const real_t vrp = v[r * k + p], vrq = v[r * k + q];
+                            v[r * k + p] = c * vrp - sn * vrq, v[r * k + q] = sn * vrp + c * vrq;
+                        }
+                    }
+            }
+            std::vector<int> idx(k);
+            for (int i = 0; i < k; ++i) idx[i] = i;
+            std::sort(idx.begin(), idx.end(), [&](int x, int z) { return a[x * k + x] < a[z * k + z]; });
+            std::vector<real_t> vs((size_t)k * k);
+            vals.resize(k);
+            for (int c = 0; c < k; ++c) {
+                vals[c] = a[idx[c] * k + idx[c]];
+                for (int r = 0; r < k; ++r) vs[r * k + c] = v[r * k + idx[c]];
+            }
+            v.swap(vs);
+        }
+
+        std::vector<std::vector<real_t>> lobpcg_warm;  // the last check's Ritz vectors
+
+        /// Block inverse of block_diag (host_block_diagonal), 9 per node
+        void block_diagonal_inverse(std::vector<real_t>& Pi) const {
+            Pi.resize(9 * (size_t)nn);
+            const real_t* const D = block_diag->data();
+#pragma omp parallel for
+            for (ptrdiff_t a = 0; a < nn; ++a) {
+                real_t B[9];
+                for (int s = 0; s < 6; ++s) B[3 * SYM[s][0] + SYM[s][1]] = B[3 * SYM[s][1] + SYM[s][0]] = D[6 * a + s];
+                const real_t c00 = B[4] * B[8] - B[5] * B[7], c01 = B[5] * B[6] - B[3] * B[8], c02 = B[3] * B[7] - B[4] * B[6];
+                const real_t det = B[0] * c00 + B[1] * c01 + B[2] * c02;
+                real_t* const o = &Pi[9 * a];
+                o[0] = c00 / det, o[3] = c01 / det, o[6] = c02 / det;
+                o[1] = (B[2] * B[7] - B[1] * B[8]) / det, o[4] = (B[0] * B[8] - B[2] * B[6]) / det, o[7] = (B[1] * B[6] - B[0] * B[7]) / det;
+                o[2] = (B[1] * B[5] - B[2] * B[4]) / det, o[5] = (B[2] * B[3] - B[0] * B[5]) / det, o[8] = (B[0] * B[4] - B[1] * B[3]) / det;
+            }
+        }
+
+        /// LOBPCG for the smallest eigenvalues of the exact tangent H at y (standard problem, preconditioned by the
+        /// block Jacobi of the projected tangent), block size m, warm started from the last check. Every Ritz
+        /// value is the Rayleigh quotient of an explicit vector: a negative one proves a saddle. Prints; returns
+        /// the smallest Ritz value.
+        real_t lobpcg_check(const ALLinearised& lin, const real_t* const SFEM_RESTRICT y, const int max_it, const int m, const bool warm, real_t* const rq_out = nullptr) {
+            using V          = std::vector<real_t>;
+            const auto      t0 = std::chrono::steady_clock::now();
+            const ptrdiff_t n  = n_dofs();
+            const char*     fx = fixed->data();
+            assemble(y, false, lin);
+            host_block_diagonal(y, lin);
+            V Pi;
+            block_diagonal_inverse(Pi);
+            int        matvecs = 0;
+            const auto Hx      = [&](const V& x, V& out) {
+                out.assign(n, 0);
+                A->apply(x.data(), out.data());
+                ++matvecs;
+            };
+            const auto dotv = [&](const V& u, const V& v) { return al_dot(n, u.data(), v.data()); };
+            const auto prec = [&](const V& r, V& z) {
+                z.resize(n);
+#pragma omp parallel for
+                for (ptrdiff_t a = 0; a < nn; ++a)
+                    for (int i = 0; i < 3; ++i)
+                        z[3 * a + i] = fx[3 * a + i] ? 0 : Pi[9 * a + 3 * i] * r[3 * a] + Pi[9 * a + 3 * i + 1] * r[3 * a + 1] + Pi[9 * a + 3 * i + 2] * r[3 * a + 2];
+            };
+            static std::mt19937_64                 rng(12345);
+            std::uniform_real_distribution<real_t> uni(-1, 1);
+            const bool                             from_warm = warm && (int)lobpcg_warm.size() == m;
+
+            // basis B (orthonormal) with its images HB; add a vector (with its image, or null: computed)
+            std::vector<V> B, HB;
+            const auto     add = [&](V v, V* hv) {
+                const real_t n0 = std::sqrt(dotv(v, v));
+                for (int pass = 0; pass < 2; ++pass)
+                    for (size_t j = 0; j < B.size(); ++j) {
+                        const real_t c = dotv(B[j], v);
+                        for (ptrdiff_t i = 0; i < n; ++i) v[i] -= c * B[j][i];
+                        if (hv)
+                            for (ptrdiff_t i = 0; i < n; ++i) (*hv)[i] -= c * HB[j][i];
+                    }
+                const real_t nv = std::sqrt(dotv(v, v));
+                if (!(nv > 1e-8 * n0)) return;
+                for (ptrdiff_t i = 0; i < n; ++i) v[i] /= nv;
+                V h;
+                if (hv) {
+                    h = *hv;
+                    for (ptrdiff_t i = 0; i < n; ++i) h[i] /= nv;
+                } else {
+                    Hx(v, h);
+                }
+                B.push_back(std::move(v));
+                HB.push_back(std::move(h));
+            };
+
+            std::vector<V> X(m), HX(m), P, HP;
+            for (int c = 0; c < m; ++c) {
+                V v(n);
+                if (from_warm) {
+                    const real_t nw = std::sqrt(dotv(lobpcg_warm[c], lobpcg_warm[c]) / n);
+                    for (ptrdiff_t i = 0; i < n; ++i) v[i] = fx[i] ? 0 : lobpcg_warm[c][i] + 1e-2 * nw * uni(rng);
+                } else {
+                    for (ptrdiff_t i = 0; i < n; ++i) v[i] = fx[i] ? 0 : uni(rng);
+                }
+                add(std::move(v), nullptr);
+            }
+            V           theta, R;
+            real_t      res     = INFINITY;
+            const char* verdict = "inconclusive";
+            int         it      = 0;
+            for (;; ++it) {
+                // Rayleigh-Ritz on the basis
+                const int k = (int)B.size();
+                V         As((size_t)k * k), vals, C;
+                for (int i = 0; i < k; ++i)
+                    for (int j = i; j < k; ++j) As[i * k + j] = As[j * k + i] = (dotv(B[i], HB[j]) + dotv(B[j], HB[i])) / 2;
+                small_sym_eig(k, As, vals, C);
+                const int mm = std::min(m, k);
+                const int nx = (int)X.size() && it > 0 ? (int)X.size() : 0;  // the first nx basis vectors are the old X
+                std::vector<V> Xn(mm, V(n, 0)), HXn(mm, V(n, 0)), Pn, HPn;
+                for (int c = 0; c < mm; ++c)
+                    for (int j = 0; j < k; ++j) {
+                        const real_t w = C[j * k + c];
+                        for (ptrdiff_t i = 0; i < n; ++i) Xn[c][i] += w * B[j][i], HXn[c][i] += w * HB[j][i];
+                    }
+                if (it > 0) {
+                    Pn.assign(mm, V(n, 0)), HPn.assign(mm, V(n, 0));
+                    for (int c = 0; c < mm; ++c)
+                        for (int j = nx; j < k; ++j) {
+                            const real_t w = C[j * k + c];
+                            for (ptrdiff_t i = 0; i < n; ++i) Pn[c][i] += w * B[j][i], HPn[c][i] += w * HB[j][i];
+                        }
+                }
+                X.swap(Xn), HX.swap(HXn), P.swap(Pn), HP.swap(HPn);
+                theta.assign(vals.begin(), vals.begin() + mm);
+
+                // residuals and the tests
+                std::vector<V> W(mm);
+                real_t         worst = 0;
+                for (int c = 0; c < mm; ++c) {
+                    R.resize(n);
+                    for (ptrdiff_t i = 0; i < n; ++i) R[i] = HX[c][i] - theta[c] * X[c][i];
+                    const real_t rn = std::sqrt(dotv(R, R));
+                    if (c == 0) res = rn;
+                    worst = std::max(worst, rn / std::max(std::abs(theta[c]), real_t(1e-300)));
+                    prec(R, W[c]);
+                }
+                if (theta[0] < 0) {
+                    verdict = "saddle";
+                    break;
+                }
+                if (worst < 1e-2) {
+                    verdict = "minimum";
+                    break;
+                }
+                if (it >= max_it) break;
+
+                // the next basis: X, P (images by recurrence), W (images computed)
+                B.clear(), HB.clear();
+                for (int c = 0; c < mm; ++c) {
+                    B.push_back(X[c]);
+                    HB.push_back(HX[c]);
+                }
+                for (int c = 0; c < (int)P.size(); ++c) add(P[c], &HP[c]);
+                // X stays the first block: re-orthonormalise nothing (it is orthonormal from Rayleigh-Ritz)
+                for (int c = 0; c < mm; ++c) add(W[c], nullptr);
+                X.resize(mm);
+            }
+            // certificate: the first Ritz vector's curvature by an explicit product
+            V hx;
+            Hx(X[0], hx);
+            const real_t rq = dotv(X[0], hx) / dotv(X[0], X[0]);
+            lobpcg_warm     = X;
+            if (rq_out) *rq_out = rq;
+            const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
+            printf("    lobpcg: m %d %s, %d its, %d matvecs, smallest Ritz value %.4e (residual %.2e), Rayleigh quotient %.4e: %s (%.3f s)\n", m,
+                   from_warm ? "warm" : "cold", it, matvecs, theta[0], res, rq, verdict, secs);
+#ifdef SFEM_ENABLE_CHOLMOD
+            static const int show_inertia = smesh::Env::read("SFEM_AL_LOBPCG_INERTIA", 1);
+            if (show_inertia && !use_cg && cholmod) {
+                const int kind = direction(true);
+                printf("    inertia at the same point: %s, %td negative pivots\n", kind == 1 ? "Cholesky (positive definite)" : kind == 2 ? "LDL^T" : "failed",
+                       kind == 2 ? cholmod->negative_pivots() : ptrdiff_t(0));
+            }
+#endif
+            return theta[0];
+        }
+
+        /// DEBUG(hexfine): one step from the saddle y along the last check's negative-curvature vector d
+        /// (d^T H d = rq |d|^2 < 0): |d|_inf scaled to newton_cap, pointed downhill (both signs tried when g^T d
+        /// is negligible), backtracking until L(y + a d) <= L(y) + a g^T d + a^2 d^T H d / 4. True if taken.
+        template <typename Lagrangian>
+        bool escape_step(real_t* const SFEM_RESTRICT y, const real_t rq, const Lagrangian& L, real_t* const E0) {
+            const ptrdiff_t n  = n_dofs();
+            real_t* const   xs = xtrial->data();
+            std::vector<real_t> d = lobpcg_warm[0];
+            real_t          dm = 0;
+            for (const real_t v : d) dm = std::max(dm, std::abs(v));
+            if (!(dm > 0)) return false;
+            for (real_t& v : d) v *= newton_cap / dm;
+            const real_t dd   = al_dot(n, d.data(), d.data());
+            const real_t curv = rq * dd;  // d^T H d
+            real_t       gd   = al_dot(n, g->data(), d.data());
+            const bool   both = std::abs(gd) < 1e-8 * std::sqrt(al_dot(n, g->data(), g->data()) * dd) + 1e-300;
+            if (gd > 0) {
+                for (real_t& v : d) v = -v;
+                gd = -gd;
+            }
+            for (real_t r = 1; r >= real_t(1) / 64; r /= 2) {
+                real_t best = INFINITY;
+                int    sign = 0;
+                for (const int sg : {1, -1}) {
+                    if (sg < 0 && !both) break;
+                    for (ptrdiff_t i = 0; i < n; ++i) xs[i] = y[i] + sg * r * d[i];
+                    const real_t E1 = L(xs);
+                    if (E1 < best) best = E1, sign = sg;
+                }
+                if (best <= *E0 + r * gd + r * r * curv / 4) {  // the curvature must pay: contact can block d
+                    for (ptrdiff_t i = 0; i < n; ++i) y[i] += sign * r * d[i];
+                    printf("    escape: |step|_inf %.3e (r %.4g, sign %d), E %.10e -> %.10e, predicted curvature term %.3e\n", r * newton_cap, r, sign, *E0, best,
+                           r * r * curv / 2);
+                    *E0 = best;
+                    return true;
+                }
+            }
+            printf("    escape: no decrease along the negative-curvature vector\n");
+            return false;
+        }
+
+        /// DEBUG(hexfine): the saddle check once per time step, at the converged state x (linearised there): on a
+        /// verified saddle, y (= x on entry) is moved past it and true is returned (the step goes on from y).
+        bool step_saddle_escape(const ALLinearised& lin, const real_t* const x, real_t* const SFEM_RESTRICT y, const real_t mu) {
+            static const int its    = smesh::Env::read("SFEM_AL_LOBPCG", 0);
+            static const int m      = smesh::Env::read("SFEM_AL_LOBPCG_M", 1);
+            static const int warm   = smesh::Env::read("SFEM_AL_LOBPCG_WARM", 1);
+            static const int escape = smesh::Env::read("SFEM_AL_ESCAPE", 0);
+            if (its <= 0 || dev) return false;
+            gradient(lin, x, y, mu, false, true);
+            real_t       rq    = 0;
+            const real_t theta = lobpcg_check(lin, y, its, m, warm != 0, &rq);
+            if (!(escape && theta < 0 && rq < 0)) return false;
+            const auto L  = [&](const real_t* const z) { return bulk_value(z) + contact_energy(lin, mu, x, z); };
+            real_t     E0 = L(y);
+            if (escape_step(y, rq, L, &E0)) return true;
+            // refused: the energy along +-d (|d|_inf = newton_cap), split into bulk and contact
+            const ptrdiff_t     n = n_dofs();
+            std::vector<real_t> d = lobpcg_warm[0], z(n);
+            real_t              dm = 0;
+            for (const real_t v : d) dm = std::max(dm, std::abs(v));
+            for (real_t& v : d) v *= newton_cap / dm;
+            const real_t dd = al_dot(n, d.data(), d.data()), gd = al_dot(n, g->data(), d.data());
+            const real_t B0 = bulk_value(y), C0 = contact_energy(lin, mu, x, y);
+            printf("    refused escape: pairs %ld mu %.2e |d|_inf %.2e g.d %.2e, d^T H d %.2e\n", (long)lin.size, mu, newton_cap, gd, rq * dd);
+            for (real_t r = 4; r >= real_t(1) / 4096; r /= 4) {
+                real_t db[2], dc[2];
+                for (int k = 0; k < 2; ++k) {
+                    const real_t sg = k ? -1 : 1;
+                    for (ptrdiff_t i = 0; i < n; ++i) z[i] = y[i] + sg * r * d[i];
+                    db[k] = bulk_value(z.data()) - B0, dc[k] = contact_energy(lin, mu, x, z.data()) - C0;
+                }
+                printf("      r %8.2e: +d bulk %+.3e contact %+.3e | -d bulk %+.3e contact %+.3e | model %+.3e\n", r, db[0], dc[0], db[1], dc[1],
+                       r * r * rq * dd / 2);
+            }
+            return false;
         }
 
         // ------------------------------------------------------------------------------------ Lagrangian
@@ -1296,10 +1828,28 @@ namespace sfem {
 
             bool projected  = false;
             bool taken_back = false;
+            int  escapes    = 0;  // DEBUG(hexfine): saddle escapes in this solve
 
             for (int it = 0; it < opts.max_newton; ++it) {
                 *gnorm = gradient(lin, x0, y, mu, !exact, true);
-                if (*gnorm <= opts.tol) return it;
+                if (*gnorm <= opts.tol) {
+                    static const int lanczos_its = smesh::Env::read("SFEM_AL_LANCZOS", 0);  // DEBUG(hexfine)
+                    if (exact && lanczos_its > 0 && !dev) lanczos_check(lin, y, lanczos_its);
+                    static const int lobpcg_its  = smesh::Env::read("SFEM_AL_LOBPCG", 0);  // DEBUG(hexfine)
+                    static const int lobpcg_m    = smesh::Env::read("SFEM_AL_LOBPCG_M", 1);
+                    static const int lobpcg_warm_on = smesh::Env::read("SFEM_AL_LOBPCG_WARM", 1);
+                    static const int escape_on = smesh::Env::read("SFEM_AL_ESCAPE", 0);
+                    static const int at_step   = smesh::Env::read("SFEM_AL_LOBPCG_STEP", 0);
+                    if (exact && lobpcg_its > 0 && !dev && !at_step) {
+                        real_t       rq    = 0;
+                        const real_t theta = lobpcg_check(lin, y, lobpcg_its, lobpcg_m, lobpcg_warm_on != 0, &rq);
+                        if (escape_on && theta < 0 && rq < 0 && escapes < 4 && escape_step(y, rq, L, &E0)) {
+                            ++escapes;
+                            continue;  // Newton again from the point past the saddle
+                        }
+                    }
+                    return it;
+                }
 
                 bool jacobi_ready = false;
                 if (use_cg && !projected) {
@@ -1307,17 +1857,54 @@ namespace sfem {
                     jacobi_ready = true;
                 }
 
-                bool   ok    = false;
-                real_t slope = INFINITY;
+                bool      ok       = false;
+                bool      tr_used  = false;  // EXPERIMENT(tr)
+                real_t    slope    = INFINITY;
+                int       dbg_kind = -1;  // DEBUG(hexfine): the exact tangent's factorisation and its inertia
+                ptrdiff_t dbg_neg  = -1;
                 if (!projected) {
                     assemble(y, false, lin);
                     const int kind = direction(true);
+                    dbg_kind       = kind;
+#ifdef SFEM_ENABLE_CHOLMOD
+                    if (kind == 2 && cholmod) dbg_neg = cholmod->negative_pivots();
+#endif
                     if (kind) {
                         slope = dot(g->data(), pp);
+                        // A descending step with positive curvature that is too long is shortened to newton_cap
+                        // (EXPERIMENT(mode2), SFEM_AL_EXACT_CLIP) instead of giving up the exact tangent
+                        static const int clip = smesh::Env::read("SFEM_AL_EXACT_CLIP", 0);
+                        if (clip && std::isfinite(slope) && slope < 0) {
+                            const real_t mp = max_abs(pp);
+                            if (mp > newton_cap && (kind == 1 || curvature() > 0)) {
+                                const real_t w = newton_cap / mp;
+                                if (dev) {
+                                    blas->scal(n_dofs(), w, pp);
+                                } else {
+                                    for (ptrdiff_t i = 0; i < n_dofs(); ++i) pp[i] *= w;
+                                }
+                                slope *= w;
+                                if (opts.verbose > 1) printf("    exact shortened: max|p| %.3e -> %.3e\n", mp, newton_cap);
+                            }
+                        }
                         // Only a local, descending step with positive curvature along it: an indefinite tangent can
                         // descend far through parts of the surface outside the active set
-                        ok = std::isfinite(slope) && slope < 0 && max_abs(pp) <= newton_cap;
+                        ok = std::isfinite(slope) && slope < 0 && max_abs(pp) <= real_t(1.000001) * newton_cap;
                         if (ok && kind == 2) ok = curvature() > 0;
+                        if (!ok && opts.verbose > 1) {  // DEBUG(hexfine): why the exact tangent's step is refused
+                            const real_t mp = max_abs(pp);
+                            printf("    exact refused: kind %s slope %.3e max|p| %.3e cap %.3e%s\n", kind == 2 ? "ldlt" : "chol", slope, mp, newton_cap,
+                                   (std::isfinite(slope) && slope < 0 && mp <= newton_cap && kind == 2) ? " curvature<=0" : "");
+                        }
+                    } else if (opts.verbose > 1) {
+                        printf("    exact refused: factorisation failed (Cholesky and LDL^T)\n");  // DEBUG(hexfine)
+                    }
+                    static const int tr = smesh::Env::read("SFEM_AL_TR", 0);  // EXPERIMENT(tr)
+                    static const real_t tr_scale = smesh::Env::read("SFEM_AL_TR_CAP", real_t(1));  // radius / newton_cap
+                    if (!ok && tr && !use_cg && cholmod && tr_step(tr_scale * newton_cap)) {
+                        slope = dot(g->data(), pp);
+                        ok    = std::isfinite(slope) && slope < 0;
+                        if (ok) tr_used = true;
                     }
                     if (!ok) projected = true;
                 }
@@ -1351,11 +1938,11 @@ namespace sfem {
                 }
 
                 if (opts.verbose > 1) {
-                    printf("    newton %2d E0 %.10e |g| %.6e %s slope %.6e max|p| %.3e r %.4g E1 %.10e\n", it, E0, *gnorm, ok ? "exact" : "proj ", slope,
-                           max_abs(pp), r, E1);
+                    printf("    newton %2d E0 %.10e |g| %.6e %s slope %.6e max|p| %.3e r %.4g E1 %.10e tangent %s neg %td\n", it, E0, *gnorm, ok ? "exact" : "proj ", slope,
+                           max_abs(pp), r, E1, dbg_kind < 0 ? "-" : dbg_kind == 0 ? "fail" : dbg_kind == 1 ? "chol" : "ldlt", dbg_neg);
                 }
 
-                if (ok && r < real_t(1) / 64) {
+                if (ok && r < real_t(1) / 64 && !tr_used) {
                     projected = true;  // the line search failed on the exact tangent: again from y
                     continue;
                 }
@@ -1408,6 +1995,184 @@ namespace sfem {
 
     ALSelfContactSolver::ALSelfContactSolver() : impl_(std::make_unique<Impl>()) {}
     ALSelfContactSolver::~ALSelfContactSolver() = default;
+
+    // DEBUG(hexfine) -------------------------------------------------------------------------------------------
+    // Per-outer-iteration record and state snapshots of the AL loop, under SFEM_AL_DEBUG_DIR (host runs only)
+    static const char* al_debug_dir() {
+        static const char* d = std::getenv("SFEM_AL_DEBUG_DIR");
+        return d;
+    }
+    static int    g_dbg_solve = 0;
+    static double g_dbg_t = 0, g_dbg_dt = 0;
+    static FILE*  g_dbg_csv = nullptr;
+
+    // DEBUG(drift): the 16 pairs with the largest |lambda change| of an outer iteration, to <dir>/drift.csv
+    static void al_debug_drift(const ALLinearised&         lin,
+                               const real_t* const         lam_old,
+                               const real_t* const         x,
+                               const real_t* const         xn,
+                               const real_t* const         y,
+                               const ALPairs&              pairs,
+                               const int* const            active,
+                               const real_t                delta,
+                               const real_t                mu,
+                               const int                   k) {
+        static FILE* f = nullptr;
+        if (!f) {
+            f = fopen((std::string(al_debug_dir()) + "/drift.csv").c_str(), "w");
+            fprintf(f, "solve,t,k,mu,rank,kind,first,second,active,gamma,lam_old,lam_new,c,dist0,nx,ny,nz");
+            for (int j = 0; j < 8; ++j) fprintf(f, ",v%d", j);
+            for (int j = 0; j < 8; ++j) fprintf(f, ",w%d", j);
+            fprintf(f, "\n");
+        }
+        const ALLinView v = al_view(lin);
+        std::vector<ptrdiff_t> idx(lin.size);
+        for (ptrdiff_t i = 0; i < lin.size; ++i) idx[i] = i;
+        const ptrdiff_t top = std::min<ptrdiff_t>(16, lin.size);
+        std::partial_sort(idx.begin(), idx.begin() + top, idx.end(), [&](const ptrdiff_t a, const ptrdiff_t b) {
+            return std::fabs(v.lambda[a] - lam_old[a]) > std::fabs(v.lambda[b] - lam_old[b]);
+        });
+        const ALPairsView pv = al_view(pairs);
+        for (ptrdiff_t r = 0; r < top; ++r) {
+            const ptrdiff_t i = idx[r];
+            real_t          c, s1, s2;
+            al_gap_and_slip(v, i, x, xn, y, &c, &s1, &s2);
+            fprintf(f, "%d,%.10g,%d,%.6g,%ld,%d,%ld,%ld,%d,%.4g,%.6e,%.6e,%.6e,%.6e,%.6f,%.6f,%.6f", g_dbg_solve, g_dbg_t, k, (double)mu, (long)r, pv.kind[i],
+                    (long)pv.first[i], (long)pv.second[i], active[i], (double)pv.gamma[i], (double)lam_old[i], (double)v.lambda[i], (double)c,
+                    (double)(v.c0[i] + delta), (double)v.frame[0][i], (double)v.frame[1][i], (double)v.frame[2][i]);
+            for (int j = 0; j < 8; ++j) fprintf(f, ",%ld", j < v.npp ? (long)v.nodes[j][i] : -1L);
+            for (int j = 0; j < 8; ++j) fprintf(f, ",%.4f", j < v.npp ? (double)v.w[j][i] : 0.0);
+            fprintf(f, "\n");
+        }
+        fflush(f);
+    }
+
+    struct ALDebugIter {
+        bool              on{false};
+        real_t            alpha_ccd{1};
+        int               halvings{0};
+        ptrdiff_t         n_impacts{0}, n_le1{0}, n_le1_in{0};
+        real_t            toi{INFINITY};
+        int               kind{-1};
+        bool              in_set{false};
+        std::vector<real_t> x_before;
+        std::vector<char>   in_set_flags;
+    };
+
+    static void al_debug_write(const std::string& path, const void* data, const size_t bytes) {
+        FILE* f = fopen(path.c_str(), "wb");
+        if (!f) return;
+        if (bytes) fwrite(data, 1, bytes, f);
+        fclose(f);
+    }
+
+    template <class I>
+    static void al_debug_dets(const I& impl, const real_t* const u, real_t* cmin, long* cinv, real_t* gmin, long* ginv) {
+        *cmin = INFINITY, *gmin = INFINITY, *cinv = 0, *ginv = 0;
+        if (impl.element_type != smesh::HEX8) return;
+        const idx_t* const* el = impl.elements_host->data();
+        const real_t*       XX = impl.X_host->data();
+        for (ptrdiff_t e = 0; e < impl.ne; ++e) {
+            const real_t c = al_det_hex8(e, el, XX, u), g = al_det_hex8_gauss(e, el, XX, u);
+            *cmin = std::min(*cmin, c);
+            *gmin = std::min(*gmin, g);
+            *cinv += !(c > 0);
+            *ginv += !(g > 0);
+        }
+    }
+
+    template <class I>
+    static void al_debug_mesh(const I& impl) {
+        const std::string d = al_debug_dir();
+        al_debug_write(d + "/mesh_X.f64", impl.X_host->data(), sizeof(real_t) * 3 * impl.nn);
+        std::vector<int64_t> el(8 * impl.ne);
+        for (ptrdiff_t e = 0; e < impl.ne; ++e)
+            for (int k = 0; k < 8; ++k) el[8 * e + k] = impl.elements_host->data()[k][e];
+        al_debug_write(d + "/mesh_elements.i64", el.data(), sizeof(int64_t) * el.size());
+        const int       fn = (int)impl.faces->extent(0);
+        const ptrdiff_t nf = (ptrdiff_t)impl.faces->extent(1);
+        std::vector<int64_t> fc(fn * nf);
+        for (ptrdiff_t f = 0; f < nf; ++f)
+            for (int k = 0; k < fn; ++k) fc[fn * f + k] = impl.surface_to_body->data()[impl.faces->data()[k][f]];
+        al_debug_write(d + "/mesh_faces.i64", fc.data(), sizeof(int64_t) * fc.size());
+    }
+
+    template <class I, class L>
+    static void al_debug_row(const I& impl, const ALDebugIter& g, const int it, const bool exact, const int nit, const real_t gn, const L& lin,
+                             const ptrdiff_t n_active, const int added, const real_t alpha, const real_t beta, const real_t dlam, const real_t cmin,
+                             const real_t mu, const real_t caught, const real_t* const xh) {
+        if (!g_dbg_csv) {
+            g_dbg_csv = fopen((std::string(al_debug_dir()) + "/outer.csv").c_str(), "w");
+            fprintf(g_dbg_csv,
+                    "solve,t,dt,k,exact,newton,gnorm,pairs,active,added,alpha_ccd,halvings,alpha,n_impacts,n_le1,n_le1_in_set,toi_min,toi_kind,"
+                    "toi_in_set,beta,dlam_rel,min_c,mu,caught,xh_corner_min,xh_corner_inv,xh_gauss_min,xh_gauss_inv,x_corner_min,x_gauss_min,dist_min\n");
+        }
+        real_t hc, hg, xc, xg;
+        long   hci, hgi, xci, xgi;
+        al_debug_dets(impl, xh, &hc, &hci, &hg, &hgi);
+        al_debug_dets(impl, g.x_before.data(), &xc, &xci, &xg, &xgi);
+        real_t dist = NAN;  // the pairs' smallest distance at the linearisation point (c0 + delta)
+        for (ptrdiff_t i = 0; i < lin.size; ++i) dist = std::isnan(dist) ? lin.c0->data()[i] : std::min(dist, lin.c0->data()[i]);
+        if (!std::isnan(dist)) dist += impl.opts.delta;
+        fprintf(g_dbg_csv, "%d,%.10g,%.6g,%d,%d,%d,%.4e,%ld,%ld,%d,%.6e,%d,%.6e,%ld,%ld,%ld,%.6e,%d,%d,%.4e,%.4e,%.4e,%.4e,%.4e,%.5e,%ld,%.5e,%ld,%.5e,%.5e,%.5e\n",
+                g_dbg_solve, g_dbg_t, g_dbg_dt, it, (int)exact, nit, (double)gn, (long)lin.size, (long)n_active, added, (double)g.alpha_ccd, g.halvings,
+                (double)alpha, (long)g.n_impacts, (long)g.n_le1, (long)g.n_le1_in, std::isfinite(g.toi) ? (double)g.toi : 9.0, g.kind, (int)g.in_set,
+                (double)beta, (double)dlam, (double)cmin, (double)mu, (double)caught, (double)hc, hci, (double)hg, hgi, (double)xc, (double)xg, (double)dist);
+        fflush(g_dbg_csv);
+    }
+
+    template <class I, class L>
+    static void al_debug_snapshot(const I& impl, const ALDebugIter& g, const int it, const L& lin, const int* const active, const real_t* const xh,
+                                  const real_t alpha, const ptrdiff_t n_impacts, const SharedBuffer<int>& kind, const SharedBuffer<idx_t>& first,
+                                  const SharedBuffer<idx_t>& second, const SharedBuffer<real_t>& toi) {
+        char name[256];
+        snprintf(name, sizeof(name), "%s/snap_s%04d_k%03d", al_debug_dir(), g_dbg_solve, it);
+        const std::string d = name;
+        if (system(("mkdir -p '" + d + "'").c_str()) != 0) return;
+        const ptrdiff_t n = 3 * impl.nn;
+        al_debug_write(d + "/x.f64", g.x_before.data(), sizeof(real_t) * n);
+        al_debug_write(d + "/xh.f64", xh, sizeof(real_t) * n);
+        const int       npp = lin.nodes_per_pair;
+        const ptrdiff_t m   = lin.size;
+        std::vector<int64_t> nodes(npp * m), act(m);
+        std::vector<double>  w(npp * m), c0(m), lam(m), nrm(3 * m);
+        for (ptrdiff_t q = 0; q < m; ++q) {
+            for (int a = 0; a < npp; ++a) {
+                nodes[npp * q + a] = lin.nodes->data()[a][q];
+                w[npp * q + a]     = lin.w->data()[a][q];
+            }
+            c0[q]  = lin.c0->data()[q];
+            lam[q] = lin.lambda->data()[q];
+            act[q] = active[q];
+            for (int dd = 0; dd < 3; ++dd) nrm[3 * q + dd] = lin.frame->data()[dd][q];
+        }
+        al_debug_write(d + "/pair_nodes.i64", nodes.data(), 8 * nodes.size());
+        al_debug_write(d + "/pair_w.f64", w.data(), 8 * w.size());
+        al_debug_write(d + "/pair_c0.f64", c0.data(), 8 * c0.size());
+        al_debug_write(d + "/pair_lambda.f64", lam.data(), 8 * lam.size());
+        al_debug_write(d + "/pair_active.i64", act.data(), 8 * act.size());
+        al_debug_write(d + "/pair_normal.f64", nrm.data(), 8 * nrm.size());
+        const int            spp = impl.sv.nodes_per_pair();
+        std::vector<int64_t> ik(n_impacts), inodes(spp * n_impacts), ins(n_impacts);
+        std::vector<double>  it_(n_impacts);
+        for (ptrdiff_t c = 0; c < n_impacts; ++c) {
+            ik[c]  = kind->data()[c];
+            it_[c] = toi->data()[c];
+            ins[c] = g.in_set_flags[c];
+            idx_t v[AL_MAX_PAIR_NODES];
+            al_pair_nodes(impl.sv, kind->data()[c], first->data()[c], second->data()[c], v);
+            for (int a = 0; a < spp; ++a) inodes[spp * c + a] = v[a];
+        }
+        al_debug_write(d + "/impact_kind.i64", ik.data(), 8 * ik.size());
+        al_debug_write(d + "/impact_toi.f64", it_.data(), 8 * it_.size());
+        al_debug_write(d + "/impact_in_set.i64", ins.data(), 8 * ins.size());
+        al_debug_write(d + "/impact_nodes.i64", inodes.data(), 8 * inodes.size());
+        FILE* f = fopen((d + "/meta.txt").c_str(), "w");
+        fprintf(f, "solve %d\nt %.10g\ndt %.6g\nk %d\nnpp %d\npairs %ld\nimpacts %ld\nalpha %.6e\nalpha_ccd %.6e\nhalvings %d\n", g_dbg_solve, g_dbg_t, g_dbg_dt, it, npp,
+                (long)m, (long)n_impacts, (double)alpha, (double)g.alpha_ccd, g.halvings);
+        fclose(f);
+    }
+    // ----------------------------------------------------------------------------------------- DEBUG(hexfine)
 
     std::shared_ptr<ALSelfContactSolver> ALSelfContactSolver::create(const std::shared_ptr<Function>& f, const ALSelfContactOptions& options) {
         SFEM_TRACE_SCOPE("ALSelfContactSolver::create");
@@ -1607,6 +2372,12 @@ namespace sfem {
         const ALSelfContactOptions& params = impl.opts;
         const ptrdiff_t             n      = impl.n_dofs();
         NonlinearReport             report;
+        if (al_debug_dir()) {  // DEBUG(hexfine)
+            if (g_dbg_solve == 0) al_debug_mesh(impl);
+            ++g_dbg_solve;
+            g_dbg_t  = context.t;
+            g_dbg_dt = context.dt;
+        }
 
         impl.scheme = context.scheme;
         if (!impl.scheme || !impl.scheme->inertia_op()) {
@@ -1673,6 +2444,7 @@ namespace sfem {
         real_t             beta = 1, alpha = 0, prev = INFINITY, mu0 = mu, alpha_prev = 0;
         bool               free = false, have_prev = false, softened = false, have_xh_last = false;
         int                floored = 0;
+        int                step_escapes = 0;  // DEBUG(hexfine)
 
         const real_t radius_min = params.delta, radius_max = impl.h;
         real_t       radius     = params.trust_radius > 0 ? params.trust_radius * impl.h : 0;
@@ -1701,7 +2473,16 @@ namespace sfem {
             } else
 #endif
             {
+                // DEBUG(drift): from outer iteration SFEM_AL_DRIFT_FROM on, the pairs with the largest multiplier change
+                static const int drift_from = [] {
+                    const char* e = std::getenv("SFEM_AL_DRIFT_FROM");
+                    return e ? std::atoi(e) : 250;
+                }();
+                const bool          drift = al_debug_dir() && k >= drift_from;
+                std::vector<real_t> lam_old;
+                if (drift) lam_old.assign(lin.lambda->data(), lin.lambda->data() + lin.size);
                 al_update_multipliers(lin, mu, params.friction, x, xn, xh, &dn, &dtn, impl.active->data());
+                if (drift) al_debug_drift(lin, lam_old.data(), x, xn, xh, *impl.pairs, impl.active->data(), params.delta, mu, k);
                 al_store_multipliers(lin, impl.active->data(), params.Gamma, *impl.pairs);
                 al_gap_stats(lin, impl.active->data(), x, xn, xh, &n_active, &cmin);
             }
@@ -1760,12 +2541,40 @@ namespace sfem {
 #endif
             for (ptrdiff_t c = 0; !impl.dev && c < n_impacts; ++c)
                 if (c_toi->data()[c] <= 1) alpha = std::min(alpha, params.ccd_fraction * c_toi->data()[c]);
+            const real_t alpha_ccd = alpha;  // DEBUG(hexfine)
+            int          halvings  = 0;      // DEBUG(hexfine)
             while (alpha > 0) {
                 impl.blend(x, alpha, xh, xa);
                 if (impl.min_det_jacobian(xa) > 0) break;
                 alpha /= 2;
+                ++halvings;  // DEBUG(hexfine)
             }
-
+            // DEBUG(hexfine): the impacts that limit alpha, before the active set takes them
+            ALDebugIter dbg;
+            if (al_debug_dir() && !impl.dev) {
+                dbg.on        = true;
+                dbg.alpha_ccd = alpha_ccd;
+                dbg.halvings  = halvings;
+                dbg.n_impacts = n_impacts;
+                const ALPairsView pv = al_view(*impl.pairs);
+                for (ptrdiff_t c = 0; c < n_impacts; ++c) {
+                    const real_t t   = c_toi->data()[c];
+                    const bool   ins = al_pairs_contain(pv, c_kind->data()[c], c_first->data()[c], c_second->data()[c]);
+                    if (t <= 1) {
+                        dbg.n_le1++;
+                        dbg.n_le1_in += ins;
+                    }
+                    if (t < dbg.toi) {
+                        dbg.toi   = t;
+                        dbg.kind  = c_kind->data()[c];
+                        dbg.in_set = ins;
+                    }
+                }
+                dbg.x_before.assign(x, x + n);
+                dbg.in_set_flags.resize(n_impacts);
+                for (ptrdiff_t c = 0; c < n_impacts; ++c)
+                    dbg.in_set_flags[c] = al_pairs_contain(pv, c_kind->data()[c], c_first->data()[c], c_second->data()[c]);
+            }
             const int added = impl.update_active_set(n_impacts, c_kind, c_first, c_second, c_toi, vertex_cap);
             free            = alpha == 1;
 
@@ -1845,7 +2654,25 @@ namespace sfem {
                 fflush(stdout);
             }
 
+            if (dbg.on) {  // DEBUG(hexfine)
+                const int it = k + 1;
+                al_debug_row(impl, dbg, it, exact, nit, gn, lin, n_active, added, alpha, beta, dn / ref, cmin, mu, caught, xh);
+                static const int snaps[] = {1, 2, 3, 5, 10, 20, 50, 100, 101, 102, 103, 104, 200, 201, 297, 298, 299, 300};
+                for (int sk : snaps)
+                    if (sk == it) al_debug_snapshot(impl, dbg, it, lin, impl.active->data(), xh, alpha, n_impacts, c_kind, c_first, c_second, c_toi);
+            }
+
             if (beta < params.eps && (!params.converge || settled)) {
+                static const int at_step = smesh::Env::read("SFEM_AL_LOBPCG_STEP", 0);  // DEBUG(hexfine)
+                if (at_step && params.converge && !impl.dev && step_escapes < 4) {
+                    auto lin2 = impl.linearise(x);
+                    impl.build_pattern(lin2);
+                    impl.copy(x, xh);
+                    if (impl.step_saddle_escape(lin2, x, xh, mu)) {
+                        ++step_escapes;
+                        continue;  // the outer loop goes on from past the saddle
+                    }
+                }
                 info.converged = true;
                 break;
             }
@@ -2017,6 +2844,23 @@ namespace sfem {
             return SFEM_FAILURE;
         }
         return SFEM_SUCCESS;
+    }
+
+    real_t ALSelfContactSolver::max_log_det_change(const real_t* const u_a, const real_t* const u_b) const {
+        const auto& impl = *impl_;
+        if (impl.dev) return -1;
+        const idx_t* const* const el = impl.elements_host->data();
+        const real_t* const       X  = impl.X_host->data();
+        real_t                    m  = 0;
+        if (impl.element_type == smesh::HEX8) {
+#pragma omp parallel for reduction(max : m)
+            for (ptrdiff_t e = 0; e < impl.ne; ++e) m = std::max(m, al_log_det_change_hex8(e, el, X, u_a, u_b));
+        } else {
+            const real_t* const Di = impl.Dinv_host->data();
+#pragma omp parallel for reduction(max : m)
+            for (ptrdiff_t e = 0; e < impl.ne; ++e) m = std::max(m, al_log_det_change_tet4(e, el, Di, X, u_a, u_b));
+        }
+        return m;
     }
 
     int ALSelfContactSolver::intersections(const real_t* const u, ptrdiff_t* const n_crossings, ptrdiff_t* const n_inverted) const {

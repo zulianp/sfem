@@ -573,6 +573,91 @@ namespace sfem {
         return bad ? fmin(m, real_t(0)) : m;
     }
 
+    // DEBUG(hexfine): det F at the Gauss points, for the corner-vs-Gauss study
+    /// Jacobian determinant of the trilinear map of the corners x (lattice order of al_hex8_det_jacobian) at the
+    /// point p of the unit cube
+    SFEM_HOST_DEVICE SFEM_INLINE real_t al_hex8_det_jacobian_at(const real_t (*const SFEM_RESTRICT x)[3], const real_t p[3]) {
+        const int lat[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
+        real_t    J[9]      = {0, 0, 0, 0, 0, 0, 0, 0, 0};
+        for (int k = 0; k < 8; ++k) {
+            real_t dN[3];
+            for (int a = 0; a < 3; ++a) {
+                real_t v = lat[k][a] ? real_t(1) : real_t(-1);
+                for (int b = 0; b < 3; ++b)
+                    if (b != a) v *= lat[k][b] ? p[b] : real_t(1) - p[b];
+                dN[a] = v;
+            }
+            for (int d = 0; d < 3; ++d)
+                for (int a = 0; a < 3; ++a) J[d * 3 + a] += x[k][d] * dN[a];
+        }
+        return al_det3(J);
+    }
+
+    /// The smallest det F of HEX8 element e at the displacement x, at the 2 x 2 x 2 Gauss points: where the
+    /// material's energy sees it (its quadrature), so the admissible set of the path matches the energy's. A
+    /// non-positive one returns it (the element inverted)
+    SFEM_HOST_DEVICE SFEM_INLINE real_t al_det_hex8_gauss(const ptrdiff_t                   e,
+                                                    const idx_t* const* const         elements,
+                                                    const real_t* const SFEM_RESTRICT X,
+                                                    const real_t* const SFEM_RESTRICT x) {
+        real_t ref[8][3], cur[8][3];
+        for (int k = 0; k < 8; ++k) {
+            const idx_t nk = elements[k][e];
+            for (int d = 0; d < 3; ++d) {
+                ref[k][d] = X[3 * nk + d];
+                cur[k][d] = X[3 * nk + d] + x[3 * nk + d];
+            }
+        }
+        const real_t g[2] = {real_t(0.21132486540518713), real_t(0.78867513459481287)};
+        real_t       m    = INFINITY;
+        bool         bad  = false;
+        for (int q = 0; q < 8; ++q) {
+            const real_t p[3] = {g[q & 1], g[(q >> 1) & 1], g[(q >> 2) & 1]};
+            const real_t J    = al_hex8_det_jacobian_at(cur, p) / al_hex8_det_jacobian_at(ref, p);
+            m                 = fmin(m, J);
+            bad               = bad || !(J > 0);
+        }
+        return bad ? fmin(m, real_t(0)) : m;
+    }
+
+    /// EXPERIMENT(adaptive dt): the largest |ln det F(xb) - ln det F(xa)| of HEX8 element e at its 2 x 2 x 2
+    /// Gauss points (the material's quadrature); +inf if either state inverts it
+    SFEM_HOST_DEVICE SFEM_INLINE real_t al_log_det_change_hex8(const ptrdiff_t                   e,
+                                                         const idx_t* const* const         elements,
+                                                         const real_t* const SFEM_RESTRICT X,
+                                                         const real_t* const SFEM_RESTRICT xa,
+                                                         const real_t* const SFEM_RESTRICT xb) {
+        real_t a[8][3], b[8][3];
+        for (int k = 0; k < 8; ++k) {
+            const idx_t nk = elements[k][e];
+            for (int d = 0; d < 3; ++d) {
+                a[k][d] = X[3 * nk + d] + xa[3 * nk + d];
+                b[k][d] = X[3 * nk + d] + xb[3 * nk + d];
+            }
+        }
+        const real_t g[2] = {real_t(0.21132486540518713), real_t(0.78867513459481287)};
+        real_t       m    = 0;
+        for (int q = 0; q < 8; ++q) {
+            const real_t p[3] = {g[q & 1], g[(q >> 1) & 1], g[(q >> 2) & 1]};
+            const real_t Ja = al_hex8_det_jacobian_at(a, p), Jb = al_hex8_det_jacobian_at(b, p);
+            if (!(Ja > 0) || !(Jb > 0)) return INFINITY;
+            m = fmax(m, fabs(log(Jb / Ja)));
+        }
+        return m;
+    }
+
+    /// EXPERIMENT(adaptive dt): |ln det F(xb) - ln det F(xa)| of TET4 element e; +inf if either state inverts it
+    SFEM_HOST_DEVICE SFEM_INLINE real_t al_log_det_change_tet4(const ptrdiff_t                   e,
+                                                         const idx_t* const* const         elements,
+                                                         const real_t* const SFEM_RESTRICT Dinv,
+                                                         const real_t* const SFEM_RESTRICT X,
+                                                         const real_t* const SFEM_RESTRICT xa,
+                                                         const real_t* const SFEM_RESTRICT xb) {
+        const real_t Ja = al_det_tet4(e, elements, Dinv, X, xa), Jb = al_det_tet4(e, elements, Dinv, X, xb);
+        if (!(Ja > 0) || !(Jb > 0)) return INFINITY;
+        return fabs(log(Jb / Ja));
+    }
+
 }  // namespace sfem
 
 #endif  // SFEM_AL_PAIR_KERNELS_HPP
