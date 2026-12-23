@@ -21,7 +21,7 @@
 #            qblock7 (quant_block at history_tolerance 1e-5, 1e-6, 1e-7), qbudget<E> (quant_block with
 #            each term's step from an error budget of E Pa, history_error_budget, to the run's end,
 #            and q7's tolerance for the terms it does not set; p for the point: qbudget0p3 is
-#            0.3 Pa); _p<P>
+#            0.3 Pa; needs _sr); _p<P>
 #            elements per mean (TET4), _plain no remainder form, _sr stochastic rounding (integer
 #            formats), _s32 float32 stress slots
 # SNAP_RUNS also write the history at the times SNAP (output.history_snapshots). EXTRA: further
@@ -85,7 +85,7 @@ history_args() {  # <history>[_p<P>][_sr][_plain][_s32], _sr and _plain in eithe
   local budget=""
   case $h in qblock[0-9]) tol=1e-${h#qblock}; h=quant_block ;; esac
   # A budget's fallback, for the terms it does not set (PronyRelaxation::budget_step 0): q7's tolerance.
-  case $h in qbudget[0-9]*) budget=$(echo "${h#qbudget}" | tr p .); tol=1e-7; h=quant_block ;; esac
+  case $h in qbudget*[!0-9p]* | qbudget*p*p*) return 1 ;; qbudget[0-9]*) budget=$(echo "${h#qbudget}" | tr p .); tol=1e-7; h=quant_block ;; esac
   case $h in full | float32 | float16 | int16_scaled | int8_scaled | float16_md | int8_md | quant_block) ;; *) return 1 ;; esac
   a="--set material.relaxation.iso.history_storage=$h --set material.relaxation.iso.stress_storage=$stress"
   [ -n "$tol" ] && a="$a --set material.relaxation.iso.history_tolerance=$tol"
