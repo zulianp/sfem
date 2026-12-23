@@ -98,6 +98,10 @@ namespace sfem {
                 const StepperOptions                   &options);
         ~Stepper();
 
+        /// The solver of the steps that follow, in place of the one it was built with: a case assembled
+        /// by Playground solved by a method Playground does not know. Between runs only.
+        void set_solver(const std::shared_ptr<NonlinearSolver> &solver);
+
         /// The scheme the material holds (TimeSteppable::set_time_scheme); none without inertia.
         void set_time_scheme(const std::shared_ptr<TimeScheme> &scheme);
         void add_history(const std::shared_ptr<HistoryDependent> &history);

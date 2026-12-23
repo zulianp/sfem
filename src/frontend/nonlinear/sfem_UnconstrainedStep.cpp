@@ -21,6 +21,10 @@
 #include "smesh_graph.hpp"
 #endif
 
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_BLAS_cuda.hpp"
+#endif
+
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -124,6 +128,8 @@ namespace sfem {
         std::shared_ptr<MatrixFreeLinearSolver<real_t>>   solver;
         SharedBuffer<real_t>                              diag;
         std::shared_ptr<ShiftableJacobi<real_t>>          jacobi;
+        std::shared_ptr<ShiftableBlockSymJacobi<real_t>>  block_jacobi;  // on diag, 6 entries per node
+        SharedBuffer<mask_t>                              constrained_mask;
         SharedBuffer<real_t>                              rhs;
         std::shared_ptr<ErrorProbe>                       probe;  // solver.linear.error_probe
         SharedBuffer<real_t>                              probe_w, probe_e;
@@ -234,6 +240,8 @@ namespace sfem {
             solver->set_max_it(options.max_it);
             if (jacobi) {
                 solver->set_preconditioner_op(jacobi);
+            } else if (block_jacobi) {
+                solver->set_preconditioner_op(block_jacobi);
             }
             return SFEM_SUCCESS;
         }
@@ -308,8 +316,18 @@ namespace sfem {
         if (options.preconditioner == "jacobi") {
             impl.diag   = create_buffer<real_t>(impl.ndofs, es);
             impl.jacobi = create_shiftable_jacobi(impl.diag, es);
+        } else if (options.preconditioner == "block_jacobi") {
+            // Distributed, the ghost nodes' blocks are not complete and would be inverted.
+            if (f->space()->block_size() != 3 || f->space()->mesh()->comm()->size() > 1) {
+                fprintf(stderr, "UnconstrainedStep: preconditioner block_jacobi needs 3 dofs per node and one rank\n");
+                return nullptr;
+            }
+            impl.diag             = create_buffer<real_t>(impl.ndofs / 3 * 6, es);
+            impl.constrained_mask = create_buffer<mask_t>(mask_count(impl.ndofs), es);
         } else if (options.preconditioner != "none") {
-            fprintf(stderr, "UnconstrainedStep: unknown preconditioner \"%s\" (jacobi or none)\n", options.preconditioner.c_str());
+            fprintf(stderr,
+                    "UnconstrainedStep: unknown preconditioner \"%s\" (jacobi, block_jacobi or none)\n",
+                    options.preconditioner.c_str());
             return nullptr;
         }
 
@@ -435,6 +453,29 @@ namespace sfem {
             // The constrained rows of the operator are the identity (compose_constraints_op).
             impl.f->set_value_to_constrained_dofs(1, impl.diag->data());
             impl.jacobi->set_diag(impl.diag);
+        } else if (impl.constrained_mask) {
+            if (impl.tangent) {
+                if (impl.tangent->block_diagonal_sym(impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            } else {
+                impl.blas->zeros((ptrdiff_t)impl.diag->size(), impl.diag->data());
+                if (impl.f->hessian_block_diag_sym(x, impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            }
+            // The constraints as they now stand: a release frees some.
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.es == EXECUTION_SPACE_DEVICE) {
+                d_memset(impl.constrained_mask->data(), 0, impl.constrained_mask->size() * sizeof(mask_t));
+            } else
+#endif
+            {
+                std::fill(impl.constrained_mask->data(), impl.constrained_mask->data() + impl.constrained_mask->size(), mask_t(0));
+            }
+            impl.f->constraints_mask(impl.constrained_mask->data());
+            if (!impl.block_jacobi) {
+                impl.block_jacobi = create_shiftable_block_sym_jacobi(3, impl.diag, impl.constrained_mask, ExecutionContext(impl.es));
+                impl.block_jacobi->set_relaxation_parameter(1);
+            } else {
+                impl.block_jacobi->set_diag(impl.diag);
+            }
         }
 
         std::shared_ptr<Operator<real_t>> applied = impl.op;

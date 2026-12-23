@@ -101,6 +101,48 @@ int test_neohookean_quadratic() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Block Jacobi reaches the solution scalar Jacobi reaches, from the BSR tangent's blocks and from
+// those the operators assemble. The linear iterations are printed, not judged: on a uniform box the
+// couplings within a node are small.
+int test_block_jacobi() {
+    struct {
+        const char *material;
+        const char *format;
+    } const cases[] = {{"GeneratedNeoHookeanOgden", sfem::op_type::BSR},
+                       {"GeneratedLinearElasticity", sfem::op_type::BSR},
+                       {"GeneratedLinearElasticity", sfem::op_type::MATRIX_FREE}};
+    for (auto &c : cases) {
+        std::vector<real_t> reference;
+        for (const char *preconditioner : {"jacobi", "block_jacobi"}) {
+            const bool block = std::string(preconditioner) == "block_jacobi";
+            auto       p     = sfem::test::make_cube_problem(c.material, 4, real_t(0.2));
+
+            sfem::LinearSolverOptions linear;
+            linear.rtol           = 1e-12;
+            linear.preconditioner = preconditioner;
+            // The reference is the tangent every material assembles.
+            linear.format = block ? c.format : sfem::op_type::BSR;
+            auto step     = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
+            SFEM_TEST_ASSERT(step != nullptr);
+
+            sfem::NewtonOptions options;
+            options.rtol  = 1e-10;
+            options.merit = "residual";
+            auto report   = sfem::NewtonSolver(p.f, step, options).solve(sfem::StepContext(), p.x->data());
+            printf("  %s %s %s: %d iterations, %d linear\n",
+                   c.material, linear.format.c_str(), preconditioner, report.iterations, (int)report.linear_iterations);
+            SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED);
+            const ptrdiff_t n = p.fs->n_dofs();
+            if (!block) {
+                reference.assign(p.x->data(), p.x->data() + n);
+                continue;
+            }
+            for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(p.x->data()[i] - reference[i]) < 1e-9);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 namespace {
     // A step whose measure and correction are scripted, to drive the solver into each way of
     // stopping.
@@ -708,6 +750,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_one_iteration);
     SFEM_RUN_TEST(test_neohookean_quadratic);
+    SFEM_RUN_TEST(test_block_jacobi);
     SFEM_RUN_TEST(test_fails_fast);
     SFEM_RUN_TEST(test_reference_of_a_moved_boundary);
     SFEM_RUN_TEST(test_cg_stops_on_negative_curvature);

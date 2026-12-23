@@ -298,6 +298,22 @@ namespace sfem {
         });
     }
 
+    int BSRTangent::block_diagonal_sym(real_t *const out) const {
+        SFEM_TRACE_SCOPE("BSRTangent::block_diagonal_sym");
+
+        auto &impl = *impl_;
+        return impl.visit([&](const auto &values) {
+#ifdef SFEM_ENABLE_CUDA
+            if (impl.context.space() == EXECUTION_SPACE_DEVICE) {
+                return d_bsr_extract_block_diagonal_sym(
+                        block_rows(), impl.block_size, rowptr(), colidx(), values->data(), out, impl.context.stream());
+            }
+#endif
+            bsr_extract_block_diagonal_sym(block_rows(), impl.block_size, rowptr(), colidx(), values->data(), out);
+            return SFEM_SUCCESS;
+        });
+    }
+
     real_t BSRTangent::max_abs_row_sum(const real_t *const scale, const bool valid) const {
         SFEM_TRACE_SCOPE("BSRTangent::max_abs_row_sum");
 

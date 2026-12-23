@@ -44,6 +44,10 @@ namespace sfem {
         /// The scalar diagonal, block_rows() * block_size() entries.
         int diagonal(real_t *const out) const;
 
+        /// The upper triangles of the diagonal blocks, block_rows() * bs (bs + 1) / 2 entries, packed
+        /// as `Function::hessian_block_diag_sym` packs them.
+        int block_diagonal_sym(real_t *const out) const;
+
         /// max_i sum_j |K_ij|, a bound on the largest eigenvalue.
         /// Gershgorin's bound on the largest eigenvalue, of S A S with `scale` (in the tangent's
         /// execution space).

@@ -39,6 +39,16 @@ namespace sfem {
                                T* const SFEM_RESTRICT              out,
                                void* const                         stream);
 
+    /// Device version of `bsr_extract_block_diagonal_sym` (sfem_BSR.hpp): all pointers on the device.
+    template <typename R, typename C, typename TStorage, typename T>
+    int d_bsr_extract_block_diagonal_sym(const ptrdiff_t                     block_rows,
+                                         const int                           block_size,
+                                         const R* const SFEM_RESTRICT        rowptr,
+                                         const C* const SFEM_RESTRICT        colidx,
+                                         const TStorage* const SFEM_RESTRICT values,
+                                         T* const SFEM_RESTRICT              out,
+                                         void* const                         stream);
+
     /// y = scale_output y + A x on the device, A in BSR with square blocks, no library: a group of
     /// threads per block row for blocks up to 4x4 (d_bsr_spmv_grouped), one thread per scalar row
     /// otherwise. scale_output 0 overwrites y. On `stream` (a cudaStream_t; null: the
