@@ -634,6 +634,13 @@ int linear_elasticity_bcrs_sym(const smesh::ElemType              element_type,
     }
 }
 
+bool linear_elasticity_block_diag_sym_supported(const smesh::ElemType element_type) {
+    if (sfem::is_semistructured_type(element_type)) {
+        return smesh::is_hex_ss_family(element_type) || smesh::is_tet_ss_family(element_type);
+    }
+    return element_type == smesh::HEX8 || element_type == smesh::TET4;
+}
+
 int linear_elasticity_block_diag_sym_aos(const smesh::ElemType        element_type,
                                          const ptrdiff_t              nelements,
                                          const ptrdiff_t              nnodes,

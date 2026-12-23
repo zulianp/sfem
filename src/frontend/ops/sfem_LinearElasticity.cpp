@@ -629,6 +629,18 @@ namespace sfem {
         return err;
     }
 
+    bool LinearElasticity::hessian_block_diag_sym_supported() const {
+        if (!impl_->domains) return false;
+        for (const auto &d : impl_->domains->domains()) {
+            const auto element_type = d.second.element_type;
+            if (!is_quad_ss_linear_elasticity(element_type) && element_type != smesh::TET10 &&
+                !linear_elasticity_block_diag_sym_supported(element_type)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
     int LinearElasticity::hessian_block_diag_sym(const real_t *const /*x*/, real_t *const values) {
         SFEM_TRACE_SCOPE("LinearElasticity::hessian_block_diag_sym");
 
@@ -667,6 +679,18 @@ namespace sfem {
                                                                &values[3],
                                                                &values[4],
                                                                &values[5]);
+            }
+
+            if (element_type == smesh::TET10) {
+                return linear_elasticity_hessian_block_diag_sym_3d_i_msoa(element_type,
+                                                                          smesh::TypeToEnum<real_t>::value(),
+                                                                          block->n_elements(),
+                                                                          mesh->n_nodes(),
+                                                                          block->elements()->data(),
+                                                                          const_cast<const geom_t *const *>(mesh->points()->data()),
+                                                                          lambda,
+                                                                          mu,
+                                                                          values);
             }
 
             return linear_elasticity_block_diag_sym_aos(element_type,

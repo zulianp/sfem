@@ -4,6 +4,7 @@
 // `op/cuda/sfem_<Op>_cuda_registration.cpp`; this aggregate is the one unit
 // that calls them all, and it is generated from the device manifests rather
 // than hand-edited.
+#include "sfem_GeneratedLinearElasticity_cuda_c_abi.hpp"
 #include "sfem_generated_device_ops_registration.hpp"
 #include <algorithm>
 #include <cstring>
@@ -1198,7 +1199,14 @@ namespace sfem {
             });
         }
 
-        bool hessian_block_diag_sym_supported() const override { return true; }
+        bool hessian_block_diag_sym_supported() const override {
+            if (!domains) return false;
+            for (const auto &d : domains->domains()) {
+                const auto et = d.second.element_type;
+                if (et != smesh::TET4 && et != smesh::TET10 && !cu_linear_elasticity_block_diag_sym_supported(et)) return false;
+            }
+            return true;
+        }
         int hessian_block_diag_sym(const real_t *const /*x*/, real_t *const values) override {
             SFEM_TRACE_SCOPE("LinearElasticity::hessian_block_diag_sym");
             return iterate([&](const OpDomain &domain) {
@@ -1223,6 +1231,46 @@ namespace sfem {
                                                                       &values[4],
                                                                       &values[5],
                                                                       stream);
+                }
+
+                // The tetrahedra's are the generated operator's.
+                const auto type = real_type == smesh::SMESH_DEFAULT ? smesh::TypeToEnum<real_t>::value() : real_type;
+                if (domain.element_type == smesh::TET4) {
+                    static_assert(sizeof(jacobian_t) == sizeof(geom_t), "the kernel reads the Jacobians as geom_t");
+                    const ptrdiff_t     n   = domain_op->n_elements();
+                    const geom_t *const adj = reinterpret_cast<const geom_t *>(domain_op->jacobian_adjugate->data());
+                    return cu_linear_elasticity_hessian_block_diag_sym_3d_a_msoa(domain.element_type,
+                                                                                 type,
+                                                                                 n,
+                                                                                 space->mesh()->n_nodes(),
+                                                                                 domain_op->elements->data(),
+                                                                                 &adj[0 * n],
+                                                                                 &adj[1 * n],
+                                                                                 &adj[2 * n],
+                                                                                 &adj[3 * n],
+                                                                                 &adj[4 * n],
+                                                                                 &adj[5 * n],
+                                                                                 &adj[6 * n],
+                                                                                 &adj[7 * n],
+                                                                                 &adj[8 * n],
+                                                                                 domain_op->jacobian_determinant->data(),
+                                                                                 lambda,
+                                                                                 mu,
+                                                                                 values,
+                                                                                 stream);
+                }
+                if (domain.element_type == smesh::TET10) {
+                    return cu_linear_elasticity_hessian_block_diag_sym_3d_i_msoa(
+                            domain.element_type,
+                            type,
+                            domain_op->n_elements(),
+                            space->mesh()->n_nodes(),
+                            domain_op->elements->data(),
+                            const_cast<const geom_t *const *>(space->mesh()->device_points_SoA()->data()),
+                            lambda,
+                            mu,
+                            values,
+                            stream);
                 }
 
                 return cu_linear_elasticity_block_diag_sym_aos(domain.element_type,
@@ -1967,7 +2015,9 @@ namespace sfem {
             return linear_elasticity->hessian_diag(x, out);
         }
 
-        bool hessian_block_diag_sym_supported() const override { return true; }
+        bool hessian_block_diag_sym_supported() const override {
+            return linear_elasticity && linear_elasticity->hessian_block_diag_sym_supported();
+        }
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override {
             assert(linear_elasticity);
             return linear_elasticity->hessian_block_diag_sym(x, values);

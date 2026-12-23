@@ -117,6 +117,7 @@ namespace sfem {
         std::shared_ptr<Function>     f;
         ExecutionSpace                es{EXECUTION_SPACE_HOST};
         LinearSolverOptions           options;
+        bool                          automatic{false};  // options.preconditioner came as auto
         std::shared_ptr<BLAS<real_t>> blas;
         ptrdiff_t                     ndofs{0};
         // The residual's measure over the owned rows of every rank: Newton's decisions read it.
@@ -215,6 +216,47 @@ namespace sfem {
 
         bool is_bsr() const { return options.format == op_type::BSR && f->space()->block_size() > 1; }
         bool is_sell() const { return options.format == op_type::SELL && f->space()->block_size() > 1; }
+
+        /// `auto` for the operators the function has now.
+        const char *default_preconditioner() const {
+            if (f->space()->block_size() != 3) return "jacobi";
+            return is_bsr() || f->hessian_block_diag_sym_supported() ? "block_jacobi" : "jacobi";
+        }
+
+        int set_preconditioner(const std::string &name) {
+            diag = owned_diag = nullptr;
+            jacobi            = nullptr;
+            block_jacobi      = nullptr;
+            constrained_mask  = nullptr;
+            if (name == "jacobi") {
+                if (automatic && f->space()->block_size() == 3) {
+                    log_printf(LOG_SETUP,
+                               LOG_NORMAL,
+                               LOG_SUMMARY,
+                               "UnconstrainedStep: an operator here does not assemble its diagonal blocks, format %s takes the "
+                               "scalar Jacobi preconditioner; format BSR has the blocks",
+                               options.format.c_str());
+                }
+                diag   = create_buffer<real_t>(ndofs, es);
+                jacobi = create_shiftable_jacobi(diag, es);
+            } else if (name == "block_jacobi") {
+                if (f->space()->block_size() != 3) {
+                    fprintf(stderr, "UnconstrainedStep: preconditioner block_jacobi needs 3 dofs per node\n");
+                    return SFEM_FAILURE;
+                }
+                diag = create_buffer<real_t>(ndofs / 3 * 6, es);
+                // Distributed, the ghost nodes' blocks are not complete: the owned ones are inverted.
+                owned_diag       = view(diag, 0, reductions->n_owned() / 3 * 6);
+                constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
+            } else if (name != "none") {
+                fprintf(stderr,
+                        "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi or none)\n",
+                        name.c_str());
+                return SFEM_FAILURE;
+            }
+            options.preconditioner = name;
+            return SFEM_SUCCESS;
+        }
 
         int create_solver(const std::shared_ptr<Operator<real_t>> &applied) {
             if (options.type == "cg") {
@@ -315,36 +357,8 @@ namespace sfem {
 #endif
         }
 
-        if (options.preconditioner == "auto") {
-            const bool vector = f->space()->block_size() == 3;
-            const bool blocks = vector && (impl.is_bsr() || f->hessian_block_diag_sym_supported());
-            if (vector && !blocks) {
-                log_printf(LOG_SETUP,
-                           LOG_NORMAL,
-                           LOG_SUMMARY,
-                           "UnconstrainedStep: an operator here does not assemble its diagonal blocks, format %s takes the scalar "
-                           "Jacobi preconditioner; format BSR has the blocks",
-                           options.format.c_str());
-            }
-            impl.options.preconditioner = blocks ? "block_jacobi" : "jacobi";
-        }
-
-        if (impl.options.preconditioner == "jacobi") {
-            impl.diag   = create_buffer<real_t>(impl.ndofs, es);
-            impl.jacobi = create_shiftable_jacobi(impl.diag, es);
-        } else if (impl.options.preconditioner == "block_jacobi") {
-            if (f->space()->block_size() != 3) {
-                fprintf(stderr, "UnconstrainedStep: preconditioner block_jacobi needs 3 dofs per node\n");
-                return nullptr;
-            }
-            impl.diag = create_buffer<real_t>(impl.ndofs / 3 * 6, es);
-            // Distributed, the ghost nodes' blocks are not complete: the owned ones are inverted.
-            impl.owned_diag       = view(impl.diag, 0, impl.reductions->n_owned() / 3 * 6);
-            impl.constrained_mask = create_buffer<mask_t>(mask_count(impl.ndofs), es);
-        } else if (impl.options.preconditioner != "none") {
-            fprintf(stderr,
-                    "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi or none)\n",
-                    options.preconditioner.c_str());
+        impl.automatic = options.preconditioner == "auto";
+        if (impl.set_preconditioner(impl.automatic ? impl.default_preconditioner() : options.preconditioner) != SFEM_SUCCESS) {
             return nullptr;
         }
 
@@ -382,6 +396,11 @@ namespace sfem {
 
         auto &impl = *impl_;
         impl.blas->copy(impl.ndofs, x, impl.state->data());
+
+        // An operator may have joined the function, or been initialised, after the step was created.
+        if (impl.automatic && !impl.solver && impl.options.preconditioner != impl.default_preconditioner()) {
+            if (impl.set_preconditioner(impl.default_preconditioner()) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
 
 #ifdef SFEM_ENABLE_CHOLMOD
         if (impl.options.type == "cholmod") {
