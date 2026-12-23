@@ -127,6 +127,7 @@ stepping.
 |---|---|---|---|
 | `body_force.g` | list, one entry per component | **required** with `body_force` | Acceleration, e.g. `[0, 0, -9.81]`. |
 | `body_force.density` | real | `1` | |
+| `body_force.blocks` | list of `{name, density}` | | The density of single blocks of the mesh; the others keep `body_force.density`. |
 | `neumann` | list, or `{file: f.yaml}` | | Tractions and pressures; passed through. The file form reads the file's `neumann_conditions` key. |
 | `profile` | [profile](#profiles) | constant 1 | Scales every Neumann condition, on top of each condition's own `profile`. |
 
@@ -226,6 +227,7 @@ Used when `regime: dynamic`.
 |---|---|---|---|
 | `scheme` | `newmark`, `bdf2`, `backward_euler` | `newmark` | |
 | `density` | real | `1` | |
+| `blocks` | list of `{name, density}` | | The density of single blocks of the mesh; the others keep `density`. |
 | `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with contact. |
 | `max_order` | `1`, `2` | `2` | `bdf2` only: `1` makes every step BDF2's startup step, the elastodynamic backward Euler (`backward_euler` is first order without inertia). |
 | `beta`, `gamma` | real | `0.25`, `0.5` | Newmark parameters; `gamma >= 0.5` and `beta >= gamma / 2` are required. `beta = (gamma + 1/2)^2 / 4` damps high frequencies. |

@@ -75,12 +75,14 @@ namespace sfem {
                         real_t *const       out) override;
 
         std::shared_ptr<Op> clone() const override;
-        /// The same potential on a coarser space: its density, mass kind and alpha, the mass
+        /// The same potential on a coarser space: its densities, mass kind and alpha, the mass
         /// rediscretised there. No predictor (a coarse level applies and assembles only).
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> &space) override;
 
         void set_alpha(real_t alpha);
+        /// Of every block, or of one, before initialize: the lumped mass is assembled there.
         void set_density(real_t density);
+        void set_density(const std::string &block_name, real_t density);
         /// The consistent mass (GeneratedVectorMass) in the potential instead of the lumped one.
         /// Before initialize. `mass()` stays the lumped mass either way, for its other readers.
         void set_consistent_mass(bool consistent);

@@ -43,7 +43,9 @@ namespace sfem {
 
         void set_beta(real_t beta);
         void set_gamma(real_t gamma);
+        /// Of every block, or of one (before initialize).
         void set_density(real_t density);
+        void set_density(const std::string &block_name, real_t density);
         /// The inertia with the consistent mass instead of the lumped one (before initialize).
         void set_consistent_mass(bool consistent);
 
