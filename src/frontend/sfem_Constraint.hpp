@@ -24,6 +24,8 @@ public:
     virtual int apply_value(const real_t value, real_t *const x) = 0;
     virtual int apply_zero(real_t *const x);
     virtual int gradient(const real_t *const x, real_t *const g) = 0;
+    /// Op::gradient_recordable, on the default device stream.
+    virtual bool gradient_recordable() const { return false; }
     virtual int copy_constrained_dofs(const real_t *const src, real_t *const dest) = 0;
 
     /// copy_constrained_dofs by the threads of a region its caller opened

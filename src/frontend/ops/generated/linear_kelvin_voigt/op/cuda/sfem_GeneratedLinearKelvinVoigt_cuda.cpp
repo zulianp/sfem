@@ -868,6 +868,11 @@ namespace sfem {
     }
   }
 
+  bool GPUGeneratedLinearKelvinVoigt::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+
 #ifdef SFEM_ENABLE_RYAML
   std::shared_ptr<Op> GPUGeneratedLinearKelvinVoigt::create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                                  const ryml::ConstNodeRef             &node) {

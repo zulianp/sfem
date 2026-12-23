@@ -27,6 +27,7 @@
 #include "laplacian_cuda.hpp"
 #include "linear_elasticity_cuda.hpp"
 #include "mask_cuda.hpp"
+#include "sfem_mask.hpp"
 #include "sshex8_elemental_matrix_cuda.hpp"
 
 // C++ includes
@@ -86,6 +87,8 @@ namespace sfem {
         std::vector<struct DirichletConditions::Condition> conditions;
         //! The stream every kernel call is issued on (null: the default device stream).
         void *stream{nullptr};
+        //! Whether condition i shares an entry with one before it.
+        SharedBuffer<int> overlaps;
         //! The merit's buffers, kept across the line search's evaluations.
         ConstraintObjectiveScratch objective_scratch;
 
@@ -102,6 +105,17 @@ namespace sfem {
                                                     .value     = c.value,
                                                     .component = c.component};
                 conditions.push_back(cond);
+            }
+            overlaps          = create_host_buffer<int>(conditions.size());
+            const int  bs     = space->block_size();
+            auto       taken  = create_host_buffer<mask_t>(mask_count(space->n_dofs()));
+            for (size_t i = 0; i < dc->conditions().size(); ++i) {
+                auto &c = dc->conditions()[i];
+                for (size_t k = 0; k < c.nodeset->size(); ++k) {
+                    const ptrdiff_t dof = ptrdiff_t(c.nodeset->data()[k]) * bs + c.component;
+                    if (mask_get(dof, taken->data())) overlaps->data()[i] = 1;
+                }
+                for (size_t k = 0; k < c.nodeset->size(); ++k) mask_set(ptrdiff_t(c.nodeset->data()[k]) * bs + c.component, taken->data());
             }
         }
 
@@ -121,65 +135,61 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
+        /// launch(batch) for the conditions, as many to a batch as it holds. `in_order`: conditions that share an
+        /// entry are in different batches, so the later one's value is the one that stays.
+        template <typename Launch>
+        void each_batch(const bool in_order, Launch &&launch) const {
+            ConstraintNodesBatch batch;
+            for (size_t i = 0; i < conditions.size(); ++i) {
+                auto &c = conditions[i];
+                if (batch.count == ConstraintNodesBatch::capacity || (in_order && batch.count && overlaps->data()[i])) {
+                    launch(batch);
+                    batch = ConstraintNodesBatch();
+                }
+                batch.nodes[batch.count]      = c.nodeset->data();
+                batch.component[batch.count]  = c.component;
+                batch.values[batch.count]     = c.values ? c.values->data() : nullptr;
+                batch.value[batch.count]      = c.value;
+                batch.offset[batch.count + 1] = batch.offset[batch.count] + c.nodeset->size();
+                batch.count++;
+            }
+            if (batch.count) launch(batch);
+        }
+
         // A condition carries either one value or one value per node, as on the
         // host; the per-node values were copied to the device above and are the
         // ones prescribed when present.
         int apply(real_t *const x) override {
-            for (auto &c : conditions) {
-                if (c.values) {
-                    d_constraint_nodes_to_values_vec(
-                            c.nodeset->size(), c.nodeset->data(), space->block_size(), c.component, c.values->data(), x, stream);
-                } else {
-                    d_constraint_nodes_to_value_vec(
-                            c.nodeset->size(), c.nodeset->data(), space->block_size(), c.component, c.value, x, stream);
-                }
-            }
-
+            each_batch(true, [&](const ConstraintNodesBatch &batch) {
+                d_constraint_nodes_to_values_vec_batch(batch, space->block_size(), x, stream);
+            });
             return SFEM_SUCCESS;
         }
 
         int gradient(const real_t *const x, real_t *const g) override {
-            for (auto &c : conditions) {
-                if (c.values) {
-                    d_constraint_gradient_nodes_to_values_vec(c.nodeset->size(),
-                                                              c.nodeset->data(),
-                                                              space->block_size(),
-                                                              c.component,
-                                                              c.values->data(),
-                                                              x,
-                                                              g,
-                                                              stream);
-                } else {
-                    d_constraint_gradient_nodes_to_value_vec(
-                            c.nodeset->size(), c.nodeset->data(), space->block_size(), c.component, c.value, x, g, stream);
-                }
-            }
-
+            each_batch(true, [&](const ConstraintNodesBatch &batch) {
+                d_constraint_gradient_nodes_to_values_vec_batch(batch, space->block_size(), x, g, stream);
+            });
             return SFEM_SUCCESS;
         }
 
-        int apply_value(const real_t value, real_t *const x) override {
-            for (auto &c : conditions) {
-                d_constraint_nodes_to_value_vec(
-                        c.nodeset->size(), c.nodeset->data(), space->block_size(), c.component, value, x, stream);
-            }
+        bool gradient_recordable() const override { return ExecutionContext::device(stream) == ExecutionContext::device(); }
 
+        int apply_value(const real_t value, real_t *const x) override {
+            each_batch(false, [&](ConstraintNodesBatch batch) {
+                for (int c = 0; c < batch.count; ++c) {
+                    batch.values[c] = nullptr;
+                    batch.value[c]  = value;
+                }
+                d_constraint_nodes_to_values_vec_batch(batch, space->block_size(), x, stream);
+            });
             return SFEM_SUCCESS;
         }
 
         int copy_constrained_dofs(const real_t *const src, real_t *const dest) override {
-            ConstraintNodesBatch batch;
-            for (auto &c : conditions) {
-                batch.nodes[batch.count]      = c.nodeset->data();
-                batch.component[batch.count]  = c.component;
-                batch.offset[batch.count + 1] = batch.offset[batch.count] + c.nodeset->size();
-                if (++batch.count == ConstraintNodesBatch::capacity) {
-                    d_constraint_nodes_copy_vec_batch(batch, space->block_size(), src, dest, stream);
-                    batch = ConstraintNodesBatch();
-                }
-            }
-            if (batch.count) d_constraint_nodes_copy_vec_batch(batch, space->block_size(), src, dest, stream);
-
+            each_batch(false, [&](const ConstraintNodesBatch &batch) {
+                d_constraint_nodes_copy_vec_batch(batch, space->block_size(), src, dest, stream);
+            });
             return SFEM_SUCCESS;
         }
 
@@ -350,6 +360,8 @@ namespace sfem {
             }
             return SFEM_SUCCESS;
         }
+
+        bool gradient_recordable() const override { return true; }
 
         int apply(const real_t *const /*x*/, const real_t *const /*h*/, real_t *const /*out*/) override { return SFEM_SUCCESS; }
 

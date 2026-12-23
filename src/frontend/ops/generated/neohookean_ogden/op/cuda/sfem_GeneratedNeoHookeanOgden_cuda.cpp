@@ -672,6 +672,11 @@ namespace sfem {
     }
   }
 
+  bool GPUGeneratedNeoHookeanOgden::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+
   int GPUGeneratedNeoHookeanOgden::gradient(const real_t *const x, real_t *const out) {
     SFEM_TRACE_SCOPE("GPUGeneratedNeoHookeanOgden::gradient");
     if (auto term = time_scheme_term(impl_->time_scheme)) {

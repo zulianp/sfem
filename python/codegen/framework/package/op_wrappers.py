@@ -927,7 +927,7 @@ namespace sfem {
     //! device `gradient` then `atomicAdd`ed into.  `compute-sanitizer`:
     //! "Invalid __global__ atomic of size 8 bytes ... Address 0x3aa240f8 is
     //! out of bounds".
-    ExecutionContext execution_context() const override { return %(execution_context)s; }
+    ExecutionContext execution_context() const override { return %(execution_context)s; }%(gradient_recordable)s
     bool is_linear() const override { return %(linear)s; }
     ptrdiff_t n_dofs_domain() const override;
     ptrdiff_t n_dofs_image() const override;
@@ -981,6 +981,7 @@ namespace sfem {
         "header_stem": _op_file_stem(material),
         "load_methods": _CACHED_LOAD_METHODS if caches_load else "",
         "stream_member": _op_stream_member(),
+        "gradient_recordable": _gradient_recordable_declaration(holds_scheme),
         "extra": extra,
         "time_scheme_declaration": _HEADER_TIME_SCHEME_DECLARATION[holds_scheme],
         "time_scheme_base": _HEADER_TIME_SCHEME_BASE[holds_scheme],
@@ -2124,7 +2125,7 @@ namespace sfem {
       scheme->claim(this);
     }
   }
-%(relaxation_methods)s
+%(gradient_recordable_method)s%(relaxation_methods)s
   int %(op)s::gradient(const real_t *const x, real_t *const out) {
     SFEM_TRACE_SCOPE("%(op)s::gradient");
     if (auto term = time_scheme_term(impl_->time_scheme)) {
@@ -2445,6 +2446,7 @@ namespace sfem {
         "stream_member": _op_stream_member(),
         "c_abi_include": '#include "%s"' % c_abi_header if c_abi_header else "",
         **relaxation_fragments,
+        "gradient_recordable_method": _gradient_recordable_method(_op_class_name(material)),
         "packed_scratch_include": packed_scratch_include,
         "packed_scratch_prealloc": packed_scratch_prealloc,
         "element_scratch_include": _element_scratch_include(),
@@ -3958,7 +3960,8 @@ namespace sfem {
         "previous_state_accessor": _RESIDUAL_PREVIOUS_STATE_ACCESSOR[holds_scheme],
         "scheme_term_helper": _COUPLED_SCHEME_TERM_HELPER[holds_scheme],
         "set_time_scheme_method": _COUPLED_SET_TIME_SCHEME[holds_scheme]
-        % {"op": _op_class_name(material)},
+        % {"op": _op_class_name(material)}
+        + (_gradient_recordable_method(_op_class_name(material)) if holds_scheme else ""),
         "scheme_apply_term": (_RESIDUAL_SCHEME_TEAM_APPLY if team else _RESIDUAL_SCHEME_APPLY)[holds_scheme],
         "scheme_parameter": _COUPLED_SCHEME_PARAMETER[holds_scheme],
         "scheme_argument": _RESIDUAL_SCHEME_ARGUMENT[holds_scheme],
@@ -5899,7 +5902,8 @@ namespace sfem {
         "time_scheme_member": _COUPLED_SCHEME_MEMBER[_has_time_rate(material)],
         "previous_state_accessor": _COUPLED_PREVIOUS_STATE_ACCESSOR[_has_time_rate(material)],
         "set_time_scheme_method": _COUPLED_SET_TIME_SCHEME[_has_time_rate(material)]
-        % {"op": _op_class_name(material)},
+        % {"op": _op_class_name(material)}
+        + (_gradient_recordable_method(_op_class_name(material)) if _has_time_rate(material) else ""),
         "element_connectivity": _element_connectivity_expression(),
         "execution_space": current_target().execution_space(),
         "execution_context": _op_execution_context(),
@@ -6955,6 +6959,28 @@ def _op_stream_member():
     //! stream and silently undo the caller's ordering.
     void *stream{nullptr};
 """
+
+
+def _gradient_recordable_declaration(holds_scheme):
+    """`Op::gradient_recordable` in the header of an `Op` with a stream: its `gradient` only launches
+    kernels on it, so what is left to ask is the term of the scheme it holds."""
+    if not current_target().op_stream_arguments():
+        return ""
+    if holds_scheme:
+        return "\n    bool gradient_recordable() const override;"
+    return "\n    bool gradient_recordable() const override { return true; }"
+
+
+def _gradient_recordable_method(op):
+    """The definition beside `set_time_scheme`, for an `Op` that holds a scheme."""
+    if not current_target().op_stream_arguments():
+        return ""
+    return """
+  bool %(op)s::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+""" % {"op": op}
 
 
 def _op_execution_context():

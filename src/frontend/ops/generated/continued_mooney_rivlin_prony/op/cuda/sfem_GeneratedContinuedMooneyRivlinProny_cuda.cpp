@@ -717,6 +717,11 @@ namespace sfem {
     }
   }
 
+  bool GPUGeneratedContinuedMooneyRivlinProny::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+
   // Null until `initialize`, which every factory route calls; an operator
   // driven without it gets a message instead of a crash.
   RelaxationGroups &GPUGeneratedContinuedMooneyRivlinProny::relaxation_groups() {

@@ -372,6 +372,10 @@ namespace sfem {
          */
         virtual int gradient(const real_t *const x, real_t *const out) = 0;
 
+        /// Whether `gradient`, after its first call, only launches work on the stream of `execution_context`:
+        /// nothing is waited for, read on the host or allocated, and a CUDA graph can record it.
+        virtual bool gradient_recordable() const { return false; }
+
         /**
          * @brief Apply the operator (matrix-vector product)
          * @param x Current solution vector (may be nullptr for linear operators)

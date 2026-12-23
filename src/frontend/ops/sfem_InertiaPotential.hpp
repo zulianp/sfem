@@ -58,6 +58,7 @@ namespace sfem {
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
 
         int gradient(const real_t *const x, real_t *const out) override;
+        bool gradient_recordable() const override;
         int apply(const real_t *const x, const real_t *const h, real_t *const out) override;
         /// The lumped inertia, row by row, on the host; a consistent mass is a matrix product.
         bool team_supported() const override;

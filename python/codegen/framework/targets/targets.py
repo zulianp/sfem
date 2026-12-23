@@ -1094,11 +1094,9 @@ class CUDATarget(TargetPlatform):
 
     def permuted_connectivity_preamble(self):
         return (
-            "#if defined(SFEM_ENABLE_HIP)",
             "#include <unordered_map>",
             "",
             "#include \"sfem_device_thread_scratch.hpp\"",
-            "#endif",
             "",
             "namespace {",
             "  //! Reorder a device table of connectivity rows on the device.",
@@ -1115,11 +1113,10 @@ class CUDATarget(TargetPlatform):
             "    if (k < N) permuted[k] = elements[order.source[k]];",
             "  }",
             "",
-            "#if defined(SFEM_ENABLE_HIP)",
-            "  //! The permuted table's storage under HIP: one per host thread and stream, kept for the",
-            "  //! process and rewritten in stream order before each kernel that reads it. HIP 6.4 does",
-            "  //! not capture a stream-ordered allocation into a graph (a crash in the runtime), and the",
-            "  //! products of a captured solver run (the coarse CG's) allocate nothing this way. The first",
+            "  //! The permuted table's storage: one per host thread and stream, kept for the process and",
+            "  //! rewritten in stream order before each kernel that reads it. A graph's loop takes no",
+            "  //! stream-ordered allocation (HIP 6.4 captures none at all: a crash in the runtime), and",
+            "  //! captured products and gradients allocate nothing this way. The first",
             "  //! call on a stream allocates, in relaxed capture mode: a capture under way on this thread",
             "  //! would otherwise refuse the allocation and be invalidated.",
             "  //! The tables of N rows, owned by device_thread_scratch.",
@@ -1156,7 +1153,6 @@ class CUDATarget(TargetPlatform):
             "    }",
             "    return table;",
             "  }",
-            "#endif",
             "}  // namespace",
             "",
         )
@@ -1166,31 +1162,20 @@ class CUDATarget(TargetPlatform):
         #: is itself in device memory, so the host cannot read its rows to reorder
         #: them: that read was a segmentation fault on every HEX8 device kernel.
         #: The reordered table is built on the device instead, in stream order
-        #: around the call, so nothing synchronises and nothing outlives it.
-        #: Under HIP the table is the thread's and stream's (permuted_connectivity_table), so a
-        #: captured product allocates nothing; the CUDA build allocates it around the call.
+        #: before the call, so nothing synchronises.
+        #: The table is the thread's and stream's (permuted_connectivity_table), so a captured
+        #: product allocates nothing.
         n = len(shape_order)
         stream = "(cudaStream_t)stream"
         before = (
-            "#if defined(SFEM_ENABLE_HIP)",
             "    %s **%s = permuted_connectivity_table<%s, %d>(%s);" % (pointer_type, name, pointer_type, n, stream),
             "    if (!%s) return SFEM_FAILURE;" % name,
-            "#else",
-            "    %s **%s = nullptr;" % (pointer_type, name),
-            "    if (cudaMallocAsync((void **)&%s, %d * sizeof(%s *), %s) != cudaSuccess) return SFEM_FAILURE;"
-            % (name, n, pointer_type, stream),
-            "#endif",
             "    const ConnectivityOrder<%d> %s_order{{%s}};"
             % (n, name, ", ".join(str(index) for index in shape_order)),
             "    permute_connectivity<%s, %d><<<1, %d, 0, %s>>>(elements, %s_order, %s);"
             % (pointer_type, n, n, stream, name, name),
         )
-        after = (
-            "#if !defined(SFEM_ENABLE_HIP)",
-            "    cudaFreeAsync(%s, %s);" % (name, stream),
-            "#endif",
-        )
-        return before, after
+        return before, ()
 
     def op_stream_arguments(self):
         return ("stream",)

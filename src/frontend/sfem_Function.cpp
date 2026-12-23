@@ -580,6 +580,18 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    bool Function::gradient_recordable() const {
+        for (auto &op : impl_->ops) {
+            if (op->execution_context() != ExecutionContext::device() || !op->gradient_recordable()) return false;
+        }
+        if (impl_->handle_constraints) {
+            for (auto &c : impl_->constraints) {
+                if (!c->gradient_recordable()) return false;
+            }
+        }
+        return true;
+    }
+
     std::size_t Function::inexact_bytes() const {
         std::size_t bytes = 0;
         for (auto &op : impl_->ops) bytes += op->inexact_bytes();

@@ -318,6 +318,10 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    bool InertiaPotential::gradient_recordable() const {
+        return impl_->es == EXECUTION_SPACE_DEVICE && !impl_->consistent_mass;
+    }
+
     int InertiaPotential::apply(const real_t *const, const real_t *const SFEM_RESTRICT h, real_t *const SFEM_RESTRICT out) {
         SFEM_TRACE_SCOPE("InertiaPotential::apply");
 

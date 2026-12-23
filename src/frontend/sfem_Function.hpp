@@ -185,6 +185,8 @@ namespace sfem {
          */
         int inexact_apply(const real_t *const h, real_t *const out);
         int gradient(const real_t *const x, real_t *const out, const ElementScope scope = ElementScope::ALL);
+        /// Whether a CUDA graph can record `gradient` (Op::gradient_recordable), all of it on the default device stream.
+        bool gradient_recordable() const;
         int apply(const real_t *const x,
                   const real_t *const h,
                   real_t *const       out,

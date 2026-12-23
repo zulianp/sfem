@@ -875,6 +875,11 @@ namespace sfem {
     }
   }
 
+  bool GPUGeneratedMooneyRivlinKelvinVoigt::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+
 #ifdef SFEM_ENABLE_RYAML
   std::shared_ptr<Op> GPUGeneratedMooneyRivlinKelvinVoigt::create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                                  const ryml::ConstNodeRef             &node) {

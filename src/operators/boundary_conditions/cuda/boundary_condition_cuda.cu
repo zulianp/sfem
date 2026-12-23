@@ -51,6 +51,50 @@ namespace sfem {
         constraint_nodes_copy_vec_batch_kernel<<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(batch, block_size, source, dest);
         SFEM_DEBUG_SYNCHRONIZE(stream);
     }
+
+    // out_i = v_i, or x_i - v_i.
+    template <bool DIFFERENCE>
+    static __global__ void constraint_nodes_to_values_vec_batch_kernel(const ConstraintNodesBatch batch,
+                                                                       const int                  block_size,
+                                                                       const real_t *const        x,
+                                                                       real_t *const              out) {
+        const ptrdiff_t n = batch.offset[batch.count];
+        for (ptrdiff_t k = blockIdx.x * ptrdiff_t(blockDim.x) + threadIdx.x; k < n; k += ptrdiff_t(blockDim.x) * gridDim.x) {
+            int c = 0;
+            while (k >= batch.offset[c + 1]) c++;
+            const ptrdiff_t e = k - batch.offset[c];
+            const ptrdiff_t i = ptrdiff_t(batch.nodes[c][e]) * block_size + batch.component[c];
+            const real_t    v = batch.values[c] ? batch.values[c][e] : batch.value[c];
+            out[i]            = DIFFERENCE ? x[i] - v : v;
+        }
+    }
+
+    template <bool DIFFERENCE>
+    static void launch_nodes_to_values(const ConstraintNodesBatch &batch,
+                                       const int                   block_size,
+                                       const real_t *const         x,
+                                       real_t *const               out,
+                                       void *const                 stream) {
+        const ptrdiff_t n = batch.offset[batch.count];
+        if (!n) return;
+        const int       kernel_block_size = 128;
+        const ptrdiff_t n_blocks          = std::min(ptrdiff_t(sfem_cuda_max_grid_dim_x()), (n + kernel_block_size - 1) / kernel_block_size);
+        constraint_nodes_to_values_vec_batch_kernel<DIFFERENCE><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
+                batch, block_size, x, out);
+        SFEM_DEBUG_SYNCHRONIZE(stream);
+    }
+
+    void d_constraint_nodes_to_values_vec_batch(const ConstraintNodesBatch &batch, const int block_size, real_t *x, void *const stream) {
+        launch_nodes_to_values<false>(batch, block_size, nullptr, x, stream);
+    }
+
+    void d_constraint_gradient_nodes_to_values_vec_batch(const ConstraintNodesBatch &batch,
+                                                         const int                   block_size,
+                                                         const real_t               *x,
+                                                         real_t                     *g,
+                                                         void *const                 stream) {
+        launch_nodes_to_values<true>(batch, block_size, x, g, stream);
+    }
 }  // namespace sfem
 
 extern "C" {
@@ -234,39 +278,6 @@ void d_constraint_gradient_nodes_to_value_vec(const ptrdiff_t                   
             std::max(ptrdiff_t(1), (n_dirichlet_nodes + kernel_block_size - 1) / kernel_block_size);
     constraint_gradient_nodes_to_value_vec_kernel<<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
             n_dirichlet_nodes, dirichlet_nodes, block_size, component, value, x, g);
-
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-}
-
-// The same with one prescribed value per constrained node, as
-// `d_constraint_nodes_to_values_vec` is to `d_constraint_nodes_to_value_vec`.
-__global__ void constraint_gradient_nodes_to_values_vec_kernel(const ptrdiff_t n_dirichlet_nodes,
-                                                               const idx_t *dirichlet_nodes,
-                                                               const int block_size,
-                                                               const int component,
-                                                               const real_t *const SFEM_RESTRICT dirichlet_values,
-                                                               const real_t *const SFEM_RESTRICT x,
-                                                               real_t *const SFEM_RESTRICT g) {
-    for (ptrdiff_t node = blockIdx.x * blockDim.x + threadIdx.x; node < n_dirichlet_nodes;
-         node += blockDim.x * gridDim.x) {
-        idx_t i = dirichlet_nodes[node] * block_size + component;
-        g[i]    = x[i] - dirichlet_values[node];
-    }
-}
-
-void d_constraint_gradient_nodes_to_values_vec(const ptrdiff_t                   n_dirichlet_nodes,
-                                               const idx_t                      *dirichlet_nodes,
-                                               const int                         block_size,
-                                               const int                         component,
-                                               const real_t *const SFEM_RESTRICT dirichlet_values,
-                                               const real_t *const SFEM_RESTRICT x,
-                                               real_t *const SFEM_RESTRICT       g,
-                                               void *const                       stream) {
-    const int kernel_block_size = 128;
-    ptrdiff_t n_blocks =
-            std::max(ptrdiff_t(1), (n_dirichlet_nodes + kernel_block_size - 1) / kernel_block_size);
-    constraint_gradient_nodes_to_values_vec_kernel<<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
-            n_dirichlet_nodes, dirichlet_nodes, block_size, component, dirichlet_values, x, g);
 
     SFEM_DEBUG_SYNCHRONIZE(stream);
 }

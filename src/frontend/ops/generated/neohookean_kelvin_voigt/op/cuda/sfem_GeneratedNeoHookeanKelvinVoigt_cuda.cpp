@@ -731,6 +731,11 @@ namespace sfem {
     }
   }
 
+  bool GPUGeneratedNeoHookeanKelvinVoigt::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+
   int GPUGeneratedNeoHookeanKelvinVoigt::point_field(const std::string &name, const std::string &block, PointFields::View &out) {
     auto it = impl_->point_fields.end();
     if (block.empty()) {
