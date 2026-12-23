@@ -27,6 +27,9 @@ namespace sfem {
             int max_halvings{8};
             /// The network in fused half-precision kernels (FusedNetwork) where they apply; off, in LibTorch.
             bool fused{true};
+            /// The fused iterations as one CUDA graph, the stopping test on the device, for a function whose gradient
+            /// can be recorded; off, launched and judged one by one.
+            bool recorded{true};
         };
 
         struct NeuralIteration {
@@ -50,15 +53,20 @@ namespace sfem {
             int commit(const real_t *const) override { return SFEM_SUCCESS; }
 
             bool fused() const { return fused_ != nullptr; }
+            /// How many times the iterations ran as one graph: 0 where they are launched one by one.
+            int recorded_loops() const { return fused_ ? fused_->recorded_loops() : 0; }
 
-            /// What the network remembers of its last iteration.
+            /// What the network remembers of its last iteration. What is handed out here outlives one more solve;
+            /// the one after that can write into it.
             const History &history() const { return history_; }
-            void           set_history(const History &history) { history_ = history; }
+            void           set_history(const History &h) { history_ = {h.last_gradient.clone(), h.last_update.clone(), h.log_scale.clone()}; }
 
             void add_monitor(const std::function<void(const NeuralIteration &)> &monitor) { monitors_.push_back(monitor); }
 
         private:
             NeuralSolver() = default;
+
+            NonlinearReport solve_fused(real_t *const x);
 
             std::shared_ptr<Problem>                                  problem_;
             Network                                                   network_{nullptr};

@@ -6,7 +6,7 @@
 //   the weights' file round trip;
 //   with arguments (weights from scripts/import_weights.py, reference from tests/reference_from_nedo.py),
 //   the network and its training gradients against the authors' code;
-//   on CUDA, the fused kernels against LibTorch;
+//   on CUDA, the fused kernels against LibTorch, and their iterations in one graph against one by one;
 //   NeDO's start and damping on a free fall, whose steps are known;
 //   the untrained solver stands still, and a failed solve leaves no trace;
 //   the cascade gives Newton's solution to Newton's tolerance, also behind a harmful network.
@@ -50,10 +50,10 @@ dynamics: {scheme: bdf2, max_order: 1, density: 1000}
 time: {dt: 0.01, steps: 2, max_cutbacks: 0}
 )";
 
-    std::unique_ptr<Playground> playground(const int n) {
+    std::unique_ptr<Playground> playground(const int n, const std::vector<std::string> &overrides = {}) {
         char yaml[2048];
         snprintf(yaml, sizeof(yaml), CASE, n);
-        auto config = ElasticityCase::parse(yaml, ".");
+        auto config = ElasticityCase::parse(yaml, ".", overrides);
         return config ? Playground::create(Communicator::world(), *config) : nullptr;
     }
 
@@ -246,21 +246,30 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
 
             auto   history = network->initial_history(m);
             double update = 0, scale = 0, norm = 0, moved = 0, rounding = 0;
+            bool   exact  = true;
+            const ml::FusedLimits limits{0, 0, 1e30, 10};
             for (int it = 0; it < 6; ++it) {
                 // SFEM's gradient is float64 or float32, with any units.
                 const auto type     = it % 2 ? torch::kFloat32 : torch::kFloat64;
                 const auto gradient = torch::randn({n, 3}, torch::TensorOptions(type).device(cuda)) * std::pow(1e3, it - 2);
                 const auto expected = network->forward(m, gradient.to(torch::kFloat32), history);
-                const auto residual = fused->residual(m, gradient);
                 const auto x        = torch::ones({n, 3}, torch::TensorOptions(type).device(cuda));
-                const auto next     = fused->step(m, residual, history, x);
+                torch::cuda::synchronize();
+                fused->begin(m, history, limits);
+                fused->judge(gradient, ml::FusedJudged::START);
+                const double found = fused->wait().norm;
+                fused->step(x);
+                fused->judge(gradient, ml::FusedJudged::ITERATION);
+                fused->wait();
+                const auto &next = fused->history();
                 update              = std::max(update, distance(next.last_update, expected.update));
                 scale               = std::max(scale, (next.log_scale - expected.log_scale).abs().max().item<double>());
                 moved               = std::max(moved, distance(x, 1 + expected.update.to(type)));
-                norm                = std::max(norm, std::abs(residual.norm / (gradient * m.free).norm().item<double>() - 1));
+                norm                = std::max(norm, std::abs(found / (gradient * m.free).norm().item<double>() - 1));
                 const auto coarse   = network_update(rounded, m, gradient, history);
                 rounding            = std::max(rounding, distance(coarse, expected.update));
-                history             = {residual.gradient, expected.update, expected.log_scale};
+                exact = exact && torch::equal(next.last_gradient, (gradient.to(torch::kFloat32) * m.free));
+                history             = {next.last_gradient.clone(), expected.update, expected.log_scale};
             }
             const std::string name = "fused against LibTorch, " + std::to_string(n) + " nodes: ";
             // Half precision moves a badly conditioned input's update by up to a few percent, whoever computes it.
@@ -269,7 +278,100 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
             printf("      with only the weights rounded: %.3e\n", rounding);
             check(moved < 1e-4, (name + "the iterate").c_str(), moved);
             check(norm < 1e-6, (name + "the residual's norm").c_str(), norm);
+            check(exact, (name + "the gradient it remembers").c_str(), 0);
         }
+    }
+
+    /// One graph and launches one by one are the same iterations, whatever ends them, and leave the same history.
+    void test_recorded() {
+        if (!torch::cuda::is_available() || default_device_stream() == nullptr) {
+            printf("skip  the recorded iterations: no CUDA device\n");
+            return;
+        }
+        torch::NoGradGuard  no_grad;
+        const torch::Device cuda(torch::kCUDA);
+        auto                pg = playground(8, {"execution_space=device"});
+        auto                f  = pg->function();
+        const auto          n  = f->space()->n_dofs();
+        const auto          x  = torch::from_blob(pg->solution()->data(), {n}, torch::TensorOptions(torch::CppTypeToScalarType<real_t>::value).device(cuda));
+        pg->scheme()->begin_step(0, 0.01);
+        x.zero_();
+        check(!f->gradient_recordable() ? false : true, "the function's gradient can be recorded", 0);
+
+        struct Run {
+            NonlinearReport     report[2];
+            std::vector<double> norms;
+            std::vector<int>    halvings;
+            torch::Tensor       x;
+            ml::History         history;
+            int                 loops{0};
+        };
+        const auto run = [&](const bool recorded, ml::NeuralSolverOptions options, const double length) {
+            auto network = random_network();
+            network->direction_head[2]->as<torch::nn::Linear>()->weight.mul_(length);
+            network->scale_head[2]->as<torch::nn::Linear>()->weight.mul_(length);
+            network->to(cuda);
+            options.recorded = recorded;
+            auto solver      = ml::NeuralSolver::create(f, network, cuda, options);
+            Run  ret;
+            check(solver->fused(), "the solver takes the fused kernels", 0);
+            solver->add_monitor([&](const ml::NeuralIteration &i) {
+                ret.norms.push_back(i.residual);
+                ret.halvings.push_back(i.halvings);
+            });
+            // Twice: the second updates the first one's graph, and starts from its history.
+            for (auto &report : ret.report) {
+                x.zero_();
+                report = solver->solve({}, pg->solution()->data());
+            }
+            ret.x       = x.clone();
+            ret.history = solver->history();
+            ret.loops   = solver->recorded_loops();
+            return ret;
+        };
+        ml::NeuralSolverOptions options;
+        options.max_it            = 7;
+        options.divergence_factor = 1e30;
+        const auto compare = [&](const char *const name, const double length, const NonlinearReport::Status expected) {
+            const auto a = run(true, options, length), b = run(false, options, length);
+            const std::string head = std::string("one graph against one by one, ") + name + ": ";
+            bool same = a.norms.size() == b.norms.size() && a.halvings == b.halvings;
+            double norms = 0;
+            for (size_t i = 0; same && i < a.norms.size(); ++i) {
+                if (std::isfinite(b.norms[i]) || std::isfinite(a.norms[i])) norms = std::max(norms, std::abs(a.norms[i] / b.norms[i] - 1));
+            }
+            for (int s = 0; s < 2; ++s) {
+                same = same && a.report[s].status == expected && b.report[s].status == expected && a.report[s].iterations == b.report[s].iterations;
+            }
+            check(same, (head + "the iterations and how they end").c_str(), a.report[1].iterations);
+            check(a.loops >= 2 && b.loops == 0, (head + "graphs launched").c_str(), a.loops);
+            // The gradient's sums on the device have no fixed order.
+            check(norms < 1e-4, (head + "the norms").c_str(), norms);
+            if (a.report[1].iterations) check(distance(a.x, b.x) < 1e-4, (head + "the iterate").c_str(), distance(a.x, b.x));
+            check((a.history.log_scale - b.history.log_scale).abs().max().item<double>() < 1e-4, (head + "the history").c_str(), 0);
+            int most = 0;
+            for (const int h : a.halvings) most = std::max(most, h);
+            printf("      %d iterations, %d halvings at most, the last norm %.3e of the first\n", a.report[1].iterations, most, a.norms.back() / a.norms.front());
+            return a;
+        };
+        using Status = NonlinearReport::Status;
+        const auto all = compare("all iterations", 1, Status::ITERATIONS_DONE);
+        // Between the norms that were met, so the stop falls inside the run.
+        options.divergence_factor = 0.5 * (all.norms[2] + all.norms[3]) / all.norms[0];
+        printf("      norms:");
+        for (const double v : all.norms) printf(" %.4e", v);
+        printf("\n");
+        if (all.norms[3] > all.norms[2]) compare("diverging", 1, Status::DIVERGED);
+        options.divergence_factor = 1e30;
+        options.atol              = 1e30;
+        compare("converged at the start", 1, Status::CONVERGED);
+        options.atol             = 1e-9;
+        options.fixed_iterations = false;
+        compare("a cap that is a failure", 1, Status::MAX_IT);
+        options.fixed_iterations = true;
+        options.max_it           = 12;
+        options.max_halvings     = 40;
+        compare("elements inverted on the way", 60, Status::ITERATIONS_DONE);
     }
 
     void test_solver() {
@@ -401,6 +503,7 @@ int main(int argc, char *argv[]) {
     test_weights(argc > 1 ? argv[1] : nullptr);
     if (argc > 2) test_reference(argv[1], argv[2]);
     test_fused(argc > 1 ? argv[1] : nullptr);
+    test_recorded();
     test_solver();
     test_cascade();
     test_step_start();

@@ -6,6 +6,7 @@
 #include "ml_Network.hpp"
 
 #include "sfem_Function.hpp"
+#include "sfem_blas_factory.hpp"
 
 namespace sfem {
     namespace ml {
@@ -19,12 +20,13 @@ namespace sfem {
             /// dofs per node and one rank.
             static std::shared_ptr<Problem> create(const std::shared_ptr<Function> &f, const torch::Device &device);
 
-            /// The gradient at x, zero at the constrained dofs, in SFEM's space: a view, valid until the
-            /// next call.
-            int gradient(const real_t *const x, torch::Tensor &g);
+            /// The gradient at x, in SFEM's space: a view, valid until the next call. Zero at the constrained dofs
+            /// unless the caller leaves them out itself.
+            int gradient(const real_t *const x, torch::Tensor &g, bool zero_constrained = true);
 
-            /// The free dofs as the constraints of the function now stand.
-            void update_free_dofs();
+            /// The free dofs as the constraints of the function now stand, and their number (Network's; the fused
+            /// kernels count for themselves).
+            void update_free_dofs(bool count = true);
 
             const PackedMeshes              &meshes() const { return meshes_; }
             const std::shared_ptr<Function> &function() const { return f_; }
@@ -37,11 +39,12 @@ namespace sfem {
         private:
             Problem() = default;
 
-            std::shared_ptr<Function> f_;
-            SharedBuffer<real_t>      g_;
-            PackedMeshes              meshes_;
-            torch::Device             device_{torch::kCPU}, sfem_device_{torch::kCPU};
-            int64_t                   n_nodes_{0};
+            std::shared_ptr<Function>     f_;
+            SharedBuffer<real_t>          g_;
+            std::shared_ptr<BLAS<real_t>> blas_;
+            PackedMeshes                  meshes_;
+            torch::Device                 device_{torch::kCPU}, sfem_device_{torch::kCPU};
+            int64_t                       n_nodes_{0};
         };
 
         /// To the network's device in float32, and back to SFEM's in real_t. The type changes on the

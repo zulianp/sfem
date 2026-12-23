@@ -1,7 +1,7 @@
 // The elasticity playground with the learned optimizer in Newton's place.
 //
 //   ml_run case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device auto|cuda|mps|cpu]
-//          [--iterations 30] [--rtol r] [--divergence-factor 1e4] [--fused 1|0] [--start inertial|gravity|adaptive]
+//          [--iterations 30] [--rtol r] [--divergence-factor 1e4] [--fused 1|0] [--recorded 1|0] [--start inertial|gravity|adaptive]
 //          [--damping rate] [--set key=value]...
 //
 // neural (the default): the network alone, --iterations a step; solver.* is not read. With --rtol the
@@ -11,7 +11,8 @@
 // such check: its first updates have a fixed size, which a fine mesh turns into a large residual.
 //
 // With SFEM and the network on CUDA, the network runs in fused half-precision kernels (src/ml_FusedNetwork.hpp);
-// --fused 0 runs it in LibTorch, as everywhere else.
+// --fused 0 runs it in LibTorch, as everywhere else; --recorded 0 launches the iterations one by one instead
+// of as one CUDA graph.
 //
 // cascade: the network until the residual is --rtol (0.1) times the step's first, at most --iterations,
 // then the case's own Newton (solver.*) from there.
@@ -56,6 +57,8 @@ int main(int argc, char *argv[]) {
             options.divergence_factor = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--fused") && has_value) {
             options.fused = atoi(argv[++i]) != 0;
+        } else if (!strcmp(argv[i], "--recorded") && has_value) {
+            options.recorded = atoi(argv[++i]) != 0;
         } else if (!strcmp(argv[i], "--start") && has_value) {
             start.mode = argv[++i];
         } else if (!strcmp(argv[i], "--damping") && has_value) {
@@ -71,7 +74,7 @@ int main(int argc, char *argv[]) {
     }
     const bool cascade = mode == "cascade", newton_only = mode == "newton";
     if (path.empty() || (weights.empty() && !newton_only) || (!cascade && !newton_only && mode != "neural")) {
-        fprintf(stderr, "usage: %s case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device name] [--iterations n] [--rtol r] [--divergence-factor f] [--fused 1|0] [--start mode] [--damping rate] [--set key=value]...\n", argv[0]);
+        fprintf(stderr, "usage: %s case.yaml [--weights weights.pt] [--solver neural|cascade|newton] [--device name] [--iterations n] [--rtol r] [--divergence-factor f] [--fused 1|0] [--recorded 1|0] [--start mode] [--damping rate] [--set key=value]...\n", argv[0]);
         return SFEM_FAILURE;
     }
     options.fixed_iterations = cascade || !(options.rtol > 0);

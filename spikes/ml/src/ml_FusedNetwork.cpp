@@ -88,61 +88,63 @@ namespace sfem {
             d.normed     = (uint16_t *)own(torch::zeros({rows + 1, 96}, torch::TensorOptions(torch::kFloat16).device(device)));
             d.direction  = (float *)own(torch::zeros({n, 3}, torch::TensorOptions(torch::kFloat32).device(device)));
             d.pool       = (unsigned long long *)own(torch::zeros({96}, torch::TensorOptions(torch::kInt64).device(device)));
-            ret->partial_ = torch::zeros({2, fused_residual_parts(d.n_nodes)}, torch::TensorOptions(torch::kFloat64).pinned_memory(true));
+
+            const auto on = torch::TensorOptions(device);
+            auto      &r  = ret->run_;
+            r.gradient      = (float *)own(torch::zeros({n, 3}, on.dtype(torch::kFloat32)));
+            r.new_log_scale = (float *)own(torch::zeros({3}, on.dtype(torch::kFloat32)));
+            r.partial       = (double *)own(torch::zeros({2, fused_residual_parts(d.n_nodes)}, on.dtype(torch::kFloat64)));
+            r.state         = (FusedState *)own(torch::zeros({(int64_t)sizeof(FusedState)}, on.dtype(torch::kUInt8)));
+            r.host          = (FusedState *)own(torch::zeros({(int64_t)sizeof(FusedState)}, torch::TensorOptions(torch::kUInt8).pinned_memory(true)));
+            ret->history_   = network->initial_history(meshes);
             return ret;
         }
 
-        FusedNetwork::Residual FusedNetwork::residual(const PackedMeshes &meshes, const torch::Tensor &gradient) {
-            Residual ret;
-            ret.gradient        = torch::empty_like(meshes.free);
-            data_.free          = meshes.free.data_ptr<float>();
-            auto *const partial = partial_.data_ptr<double>();
+        void FusedNetwork::begin(const PackedMeshes &meshes, const History &history, const FusedLimits &limits) {
+            data_.free         = meshes.free.data_ptr<float>();
+            run_.last_gradient = history_.last_gradient.data_ptr<float>();
+            run_.last_update   = history_.last_update.data_ptr<float>();
+            run_.log_scale     = history_.log_scale.data_ptr<float>();
+            fused_copy(run_.last_gradient, history.last_gradient.data_ptr<float>(), history.last_gradient.numel());
+            fused_copy(run_.last_update, history.last_update.data_ptr<float>(), history.last_update.numel());
+            fused_copy(run_.log_scale, history.log_scale.data_ptr<float>(), history.log_scale.numel());
+            if (!norms_.defined() || norms_.size(0) <= limits.max_it) {
+                norms_ = torch::zeros({limits.max_it + 1}, torch::TensorOptions(torch::kFloat64).pinned_memory(true));
+            }
+            run_.norms = norms_.data_ptr<double>();
+            limits_    = limits;
+        }
+
+        void FusedNetwork::judge(const torch::Tensor &gradient, const FusedJudged judged, const unsigned long long handle) {
             if (gradient.scalar_type() == torch::kFloat64) {
-                fused_residual(data_, gradient.data_ptr<double>(), ret.gradient.data_ptr<float>(), partial);
+                fused_judge(data_, run_, gradient.data_ptr<double>(), limits_, judged, handle);
             } else {
-                fused_residual(data_, gradient.data_ptr<float>(), ret.gradient.data_ptr<float>(), partial);
+                fused_judge(data_, run_, gradient.data_ptr<float>(), limits_, judged, handle);
             }
-            fused_wait();
-            const int64_t parts  = partial_.size(1);
-            double        square = 0, dofs = 0;
-            for (int64_t i = 0; i < parts; ++i) {
-                square += partial[i];
-                dofs += partial[parts + i];
-            }
-            ret.norm = std::sqrt(square);
-            ret.rms  = std::max(std::sqrt(square / std::max(dofs, 1.0)), (double)std::numeric_limits<float>::min());
-            return ret;
         }
 
-        History FusedNetwork::step(const PackedMeshes  &meshes,
-                                   const Residual      &residual,
-                                   const History       &history,
-                                   const torch::Tensor &iterate) {
-            History next{residual.gradient, torch::empty_like(meshes.free), torch::empty_like(history.log_scale)};
-            data_.free            = meshes.free.data_ptr<float>();
-            const auto *log_scale = history.log_scale.data_ptr<float>();
-            fused_encode(data_,
-                         residual.gradient.data_ptr<float>(),
-                         history.last_gradient.data_ptr<float>(),
-                         history.last_update.data_ptr<float>(),
-                         log_scale,
-                         (float)residual.rms);
-            fused_update(data_);
-            auto *new_log_scale = next.log_scale.data_ptr<float>();
-            auto *update        = next.last_update.data_ptr<float>();
+        void FusedNetwork::step(const torch::Tensor &iterate) {
             if (iterate.scalar_type() == torch::kFloat64) {
-                fused_finish(data_, log_scale, new_log_scale, update, iterate.data_ptr<double>());
+                fused_step(data_, run_, iterate.data_ptr<double>());
             } else {
-                fused_finish(data_, log_scale, new_log_scale, update, iterate.data_ptr<float>());
+                fused_step(data_, run_, iterate.data_ptr<float>());
             }
-            return next;
+        }
+
+        const FusedState &FusedNetwork::wait() const {
+            fused_wait();
+            return *run_.host;
         }
 
 #else
 
         std::shared_ptr<FusedNetwork> FusedNetwork::create(const Network &, const PackedMeshes &, const torch::Device &) { return nullptr; }
-        FusedNetwork::Residual        FusedNetwork::residual(const PackedMeshes &, const torch::Tensor &) { return {}; }
-        History FusedNetwork::step(const PackedMeshes &, const Residual &, const History &history, const torch::Tensor &) { return history; }
+        void              FusedNetwork::begin(const PackedMeshes &, const History &, const FusedLimits &) {}
+        void              FusedNetwork::judge(const torch::Tensor &, FusedJudged, unsigned long long) {}
+        void              FusedNetwork::step(const torch::Tensor &) {}
+        const FusedState &FusedNetwork::wait() const { return *run_.host; }
+        FusedLoop::~FusedLoop() = default;
+        bool FusedLoop::launch(const FusedState *, const std::function<bool(unsigned long long)> &) { return false; }
 
 #endif
 

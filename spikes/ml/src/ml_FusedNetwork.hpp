@@ -10,7 +10,7 @@
 namespace sfem {
     namespace ml {
 
-        /// The network for inference on one CUDA device, one mesh: four launches an iteration in place
+        /// The network for inference on one CUDA device, one mesh: a few launches an iteration in place
         /// of LibTorch's one per operation (cuda/ml_fused_kernels.hpp). Its products are in half
         /// precision. Network is what it is a copy of, and what it is tested against.
         class FusedNetwork {
@@ -22,26 +22,39 @@ namespace sfem {
                                                         const PackedMeshes  &meshes,
                                                         const torch::Device &sfem_device);
 
-            /// A gradient as the network reads it, and its norms over the free dofs.
-            struct Residual {
-                torch::Tensor gradient;  ///< [n_nodes, 3], float32
-                double        norm{0};
-                double        rms{0};
-            };
+            /// Starts a run from a copy of `history`, over the free dofs as they stand.
+            void begin(const PackedMeshes &meshes, const History &history, const FusedLimits &limits);
 
-            /// Of SFEM's gradient, float64 or float32. Waits for the device.
-            Residual residual(const PackedMeshes &meshes, const torch::Tensor &gradient);
+            /// Takes in SFEM's gradient (float64 or float32). `handle`: FusedLoop's, while it records.
+            void judge(const torch::Tensor &gradient, FusedJudged judged, unsigned long long handle = 0);
 
-            /// One iteration: adds the update to `iterate`, SFEM's vector, and returns what the next one
-            /// remembers. Does not wait. `history` is left as it is.
-            History step(const PackedMeshes &meshes, const Residual &residual, const History &history, const torch::Tensor &iterate);
+            /// One iteration: adds the network's update to `iterate`, SFEM's vector.
+            void step(const torch::Tensor &iterate);
+
+            /// Iterations until the state says stop, in one launch; `iteration` as FusedLoop's. False where it cannot
+            /// be recorded.
+            bool loop(const std::function<bool(unsigned long long)> &iteration) { return loop_.launch(run_.state, iteration); }
+
+            int recorded_loops() const { return loop_.launches(); }
+
+            /// The state after everything launched so far, for which it waits.
+            const FusedState &wait() const;
+            /// The residual's norm after each of its iterations, and before the first.
+            const double *norms() const { return run_.norms; }
+
+            /// What the run remembers, to be taken over when it is accepted (`history` is then the next run's).
+            History &history() { return history_; }
 
         private:
             FusedNetwork() = default;
 
             FusedNetworkData           data_;
-            std::vector<torch::Tensor> owned_;    ///< what data_ points to
-            torch::Tensor              partial_;  ///< pinned
+            FusedRun                   run_;
+            FusedLimits                limits_;
+            FusedLoop                  loop_;
+            History                    history_;
+            std::vector<torch::Tensor> owned_;  ///< what data_ and run_ point to
+            torch::Tensor              norms_;
         };
 
     }  // namespace ml

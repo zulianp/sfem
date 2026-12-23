@@ -32,6 +32,7 @@ namespace sfem {
             p.sfem_device_ = torch::Device(f->execution_space() == EXECUTION_SPACE_DEVICE ? torch::kCUDA : torch::kCPU);
             p.n_nodes_     = space->n_dofs() / 3;
             p.g_           = create_buffer<real_t>(space->n_dofs(), f->execution_space());
+            p.blas_        = blas<real_t>(f->execution_space());
 
             // SFEM's node graph with its diagonal: a node is one of its neighbours, as in NeDO.
             auto       graph  = space->node_to_node_graph();
@@ -51,23 +52,23 @@ namespace sfem {
             return ret;
         }
 
-        void Problem::update_free_dofs() {
+        void Problem::update_free_dofs(const bool count) {
             auto free = view(g_->data());
-            free.fill_(1);
+            blas_->values(g_->size(), 1, g_->data());
             f_->set_value_to_constrained_dofs(0, g_->data());
             meshes_.free              = to_network(free, device_);
-            meshes_.inverse_free_dofs = meshes_.free.sum().clamp_min(1).reciprocal().reshape({1, 1});
+            if (count) meshes_.inverse_free_dofs = meshes_.free.sum().clamp_min(1).reciprocal().reshape({1, 1});
         }
 
         torch::Tensor Problem::view(real_t *const x) const {
             return torch::from_blob(x, {n_nodes_, 3}, torch::TensorOptions(REAL).device(sfem_device_));
         }
 
-        int Problem::gradient(const real_t *const x, torch::Tensor &g) {
+        int Problem::gradient(const real_t *const x, torch::Tensor &g, const bool zero_constrained) {
             g = view(g_->data());
-            g.zero_();
+            blas_->zeros(g_->size(), g_->data());
             if (f_->gradient(x, g_->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
-            return f_->apply_zero_constraints(g_->data());
+            return zero_constrained ? f_->apply_zero_constraints(g_->data()) : SFEM_SUCCESS;
         }
 
     }  // namespace ml

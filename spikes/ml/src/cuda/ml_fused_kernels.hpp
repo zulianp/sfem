@@ -2,14 +2,15 @@
 #define SFEM_ML_FUSED_KERNELS_HPP
 
 #include <cstdint>
+#include <functional>
 
-// The network of ml_Network.hpp (width 96, one graph block, one mesh) in four CUDA kernels, after
+// The network of ml_Network.hpp (width 96, one graph block, one mesh) in fused CUDA kernels, after
 // NeDO's nedo/nn/fused.py (Apache-2.0; see NOTICE). Matrix products run on the tensor cores in half
 // precision and accumulate in single; everything else is in single precision. The tensor cores are
 // addressed as only sm_90 (H100, H200, GH200) has them; elsewhere the network runs in LibTorch.
 //
 // No LibTorch and no SFEM here: ml_FusedNetwork owns the memory. All pointers are the device's unless
-// said otherwise; everything is launched on the default stream, which SFEM and LibTorch use.
+// said otherwise; everything is launched on the calling thread's default stream, SFEM's.
 
 namespace sfem {
     namespace ml {
@@ -49,28 +50,67 @@ namespace sfem {
         /// Whether the current device can run them.
         bool fused_supported();
 
-        /// How many entries `fused_residual` writes to its `partial`.
+        /// Why a run stopped.
+        enum class FusedStop : int { RUNNING, CONVERGED, MAX_IT, DIVERGED, NON_FINITE };
+
+        struct FusedLimits {
+            double atol{0}, rtol{0}, divergence_factor{0};
+            int    max_it{0};
+        };
+
+        struct FusedState {
+            int       iterations{0};
+            FusedStop stop{FusedStop::RUNNING};
+            float     rms{0};  ///< of the gradient over the free dofs
+            double    norm{0}, reference{0}, tolerance{0};
+        };
+
+        /// What a run reads and writes: the history in place, the rest its own.
+        struct FusedRun {
+            float      *gradient{nullptr};                                ///< [n_nodes, 3], as the network reads it
+            float      *last_gradient{nullptr}, *last_update{nullptr};    ///< [n_nodes, 3]
+            float      *log_scale{nullptr}, *new_log_scale{nullptr};      ///< [3]
+            double     *partial{nullptr};                                 ///< [2, fused_residual_parts]
+            FusedState *state{nullptr};
+            FusedState *host{nullptr};   ///< its copy, pinned
+            double     *norms{nullptr};  ///< pinned: the norm after each iteration, and the first
+        };
+
+        /// What a gradient is of: the run's start, the state after an iteration, or that state moved back.
+        enum class FusedJudged : int { START, ITERATION, AGAIN };
+
         int fused_residual_parts(int n_nodes);
 
-        /// raw = gradient * free, and into `partial` (host, pinned) sums of raw^2, then the number of free
-        /// dofs, part by part. The caller synchronises before it reads them.
+        /// SFEM's gradient to the network's, zero at the constrained dofs; its norm, and whether the run goes on.
+        /// `handle`: of the graph's loop that is being recorded, or 0.
         template <typename real_t>
-        void fused_residual(const FusedNetworkData &d, const real_t *gradient, float *raw, double *partial);
+        void fused_judge(const FusedNetworkData &d, const FusedRun &r, const real_t *gradient, const FusedLimits &limits, FusedJudged judged, unsigned long long handle);
 
-        /// The nine features of a node through the encoder and the first normalisation.
-        void fused_encode(const FusedNetworkData &d,
-                          const float            *raw,
-                          const float            *last_gradient,
-                          const float            *last_update,
-                          const float            *log_scale,
-                          float                   rms);
-
-        /// The graph block, the last normalisation, its sum over the nodes and the direction.
-        void fused_update(const FusedNetworkData &d);
-
-        /// The scale; update = scale * direction * free, added to x.
+        /// The network: the update into the history, and added to x.
         template <typename real_t>
-        void fused_finish(const FusedNetworkData &d, const float *log_scale, float *new_log_scale, float *update, real_t *x);
+        void fused_step(const FusedNetworkData &d, const FusedRun &r, real_t *x);
+
+        void fused_copy(float *to, const float *from, int64_t n);
+
+        /// Iterations as one launch: a graph whose loop runs on the device until the state says stop.
+        class FusedLoop {
+        public:
+            FusedLoop() = default;
+            ~FusedLoop();
+            FusedLoop(const FusedLoop &)            = delete;
+            FusedLoop &operator=(const FusedLoop &) = delete;
+
+            /// Records `iteration`, which launches one and ends with fused_judge and the handle it is given, and
+            /// starts the loop. False, with nothing launched, where it cannot be recorded.
+            bool launch(const FusedState *state, const std::function<bool(unsigned long long)> &iteration);
+
+            /// How many launches there were.
+            int launches() const { return launches_; }
+
+        private:
+            void *graph_{nullptr};  ///< a cudaGraphExec_t, updated by the next launch
+            int   launches_{0};
+        };
 
         /// Waits for what was launched.
         void fused_wait();

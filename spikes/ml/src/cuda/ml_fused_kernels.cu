@@ -32,7 +32,10 @@ namespace sfem {
 
             constexpr int RESIDUAL_BLOCK = 256, RESIDUAL_ROWS = 2048;
             constexpr int FINISH_BLOCK = 128, FINISH_ROWS = 512;
+            constexpr int JUDGE_BLOCK = 256;
 
+            /// The calling thread's default stream, SFEM's; unlike LibTorch's, the legacy one, a graph can record it.
+            const cudaStream_t STREAM = cudaStreamPerThread;
 
             void ok(const cudaError_t error, const char *const what) {
                 if (error == cudaSuccess) return;
@@ -265,23 +268,79 @@ namespace sfem {
                 }
             }
 
+            /// The run goes on while this holds.
+            __global__ void condition_kernel(const FusedState *const state, const cudaGraphConditionalHandle handle) {
+                cudaGraphSetConditional(handle, state->stop == FusedStop::RUNNING);
+            }
+
+            /// The sums of residual_kernel, and what they say about the run.
+            __global__ void judge_kernel(const FusedRun     r,
+                                         const FusedLimits  limits,
+                                         const FusedJudged  judged,
+                                         const int          parts,
+                                         const cudaGraphConditionalHandle handle) {
+                __shared__ double sums[JUDGE_BLOCK / LANES][2];
+                double            square = 0, dofs = 0;
+                for (int i = threadIdx.x; i < parts; i += JUDGE_BLOCK) {
+                    square += r.partial[i];
+                    dofs += r.partial[parts + i];
+                }
+                for (int l = LANES / 2; l > 0; l /= 2) {
+                    square += __shfl_xor_sync(~0u, square, l);
+                    dofs += __shfl_xor_sync(~0u, dofs, l);
+                }
+                if (threadIdx.x % LANES == 0) {
+                    sums[threadIdx.x / LANES][0] = square;
+                    sums[threadIdx.x / LANES][1] = dofs;
+                }
+                __syncthreads();
+                if (threadIdx.x) return;
+                square = dofs = 0;
+                for (int w = 0; w < JUDGE_BLOCK / LANES; ++w) {
+                    square += sums[w][0];
+                    dofs += sums[w][1];
+                }
+                FusedState s = *r.state;
+                s.norm       = sqrt(square);
+                s.rms        = fmaxf((float)sqrt(square / fmax(dofs, 1.)), TINY);
+                if (judged == FusedJudged::START) {
+                    s.iterations = 0;
+                    s.reference  = s.norm;
+                    s.tolerance  = fmax(limits.atol, limits.rtol * s.norm);
+                } else if (judged == FusedJudged::ITERATION) {
+                    s.iterations++;
+                    for (int c = 0; c < 3; ++c) r.log_scale[c] = r.new_log_scale[c];
+                }
+                s.stop = !isfinite(s.norm)                                                   ? FusedStop::NON_FINITE
+                         : s.iterations && s.norm > limits.divergence_factor * s.reference ? FusedStop::DIVERGED
+                         : s.norm <= s.tolerance                                             ? FusedStop::CONVERGED
+                         : s.iterations >= limits.max_it                                     ? FusedStop::MAX_IT
+                                                                                             : FusedStop::RUNNING;
+                *r.state                = s;
+                *r.host                 = s;
+                r.norms[s.iterations]   = s.norm;
+                if (handle) cudaGraphSetConditional(handle, s.stop == FusedStop::RUNNING);
+            }
+
             __global__ __maxnreg__(REGISTERS) void encode_kernel(const FusedNetworkData          d,
                                           const float *__restrict__ const raw,
-                                          const float *__restrict__ const last_gradient,
+                                          float *__restrict__ const       last_gradient,
                                           const float *__restrict__ const last_update,
                                           const float *__restrict__ const log_scale,
-                                          const float                     rms) {
+                                          const FusedState *__restrict__ const state) {
                 extern __shared__ __align__(16) char memory[];
                 const Place                          p;
                 if (blockIdx.x == 0 && threadIdx.x < WIDTH) d.pool[threadIdx.x] = 0;
                 const auto    &w       = load(d.encode, memory);
                 const uint64_t first   = descriptor(w.encoder1, 16 / 8), second = descriptor(w.encoder2, WIDTH / 8);
                 const float    step[3] = {fmaxf(expf(log_scale[0]), TINY), fmaxf(expf(log_scale[1]), TINY), fmaxf(expf(log_scale[2]), TINY)};
+                const float    rms     = state->rms;
 
                 const auto feature = [&](const int node, const int c) {
                     if (node >= d.n_nodes || c >= 9) return 0.f;
                     const int   at = 3 * node + c % 3;
                     const float v  = c < 3 ? raw[at] / rms : (c < 6 ? last_gradient[at] / rms : last_update[at] / step[c % 3]) * d.free[at];
+                    if (c >= 3 && c < 6) last_gradient[at] = raw[at];  // one thread alone asks for each entry, once
                     return 10 * tanhf(v / 10);
                 };
 
@@ -497,43 +556,87 @@ namespace sfem {
         int fused_residual_parts(const int n_nodes) { return cdiv(n_nodes, RESIDUAL_ROWS); }
 
         template <typename real_t>
-        void fused_residual(const FusedNetworkData &d, const real_t *const gradient, float *const raw, double *const partial) {
+        void fused_judge(const FusedNetworkData &d, const FusedRun &r, const real_t *const gradient, const FusedLimits &limits, const FusedJudged judged, const unsigned long long handle) {
             const int parts = fused_residual_parts(d.n_nodes);
-            residual_kernel<real_t><<<parts, RESIDUAL_BLOCK>>>(d.n_nodes, d.free, gradient, raw, partial, parts);
+            residual_kernel<real_t><<<parts, RESIDUAL_BLOCK, 0, STREAM>>>(d.n_nodes, d.free, gradient, r.gradient, r.partial, parts);
             ok(cudaGetLastError(), "residual");
-        }
-
-        void fused_encode(const FusedNetworkData &d,
-                          const float *const      raw,
-                          const float *const      last_gradient,
-                          const float *const      last_update,
-                          const float *const      log_scale,
-                          const float             rms) {
-            encode_kernel<<<blocks(d), BLOCK, sizeof(EncodeWeights)>>>(d, raw, last_gradient, last_update, log_scale, rms);
-            ok(cudaGetLastError(), "encode");
-        }
-
-        void fused_update(const FusedNetworkData &d) {
-            update_kernel<<<blocks(d), BLOCK, sizeof(UpdateMemory)>>>(d);
-            ok(cudaGetLastError(), "update");
+            judge_kernel<<<1, JUDGE_BLOCK, 0, STREAM>>>(r, limits, judged, parts, handle);
+            ok(cudaGetLastError(), "judge");
         }
 
         template <typename real_t>
-        void fused_finish(const FusedNetworkData &d,
-                          const float *const      log_scale,
-                          float *const            new_log_scale,
-                          float *const            update,
-                          real_t *const           x) {
-            finish_kernel<real_t><<<cdiv(d.n_nodes, FINISH_ROWS), FINISH_BLOCK>>>(d, log_scale, new_log_scale, update, x);
+        void fused_step(const FusedNetworkData &d, const FusedRun &r, real_t *const x) {
+            encode_kernel<<<blocks(d), BLOCK, sizeof(EncodeWeights), STREAM>>>(d, r.gradient, r.last_gradient, r.last_update, r.log_scale, r.state);
+            ok(cudaGetLastError(), "encode");
+            update_kernel<<<blocks(d), BLOCK, sizeof(UpdateMemory), STREAM>>>(d);
+            ok(cudaGetLastError(), "update");
+            finish_kernel<real_t><<<cdiv(d.n_nodes, FINISH_ROWS), FINISH_BLOCK, 0, STREAM>>>(d, r.log_scale, r.new_log_scale, r.last_update, x);
             ok(cudaGetLastError(), "finish");
         }
 
-        void fused_wait() { ok(cudaStreamSynchronize(nullptr), "wait"); }
+        void fused_copy(float *const to, const float *const from, const int64_t n) {
+            ok(cudaMemcpyAsync(to, from, n * sizeof(float), cudaMemcpyDeviceToDevice, STREAM), "copy");
+        }
 
-        template void fused_residual(const FusedNetworkData &, const double *, float *, double *);
-        template void fused_residual(const FusedNetworkData &, const float *, float *, double *);
-        template void fused_finish(const FusedNetworkData &, const float *, float *, float *, double *);
-        template void fused_finish(const FusedNetworkData &, const float *, float *, float *, float *);
+        void fused_wait() { ok(cudaStreamSynchronize(STREAM), "wait"); }
+
+        FusedLoop::~FusedLoop() {
+            if (graph_) cudaGraphExecDestroy((cudaGraphExec_t)graph_);
+        }
+
+        bool FusedLoop::launch(const FusedState *const state, const std::function<bool(unsigned long long)> &iteration) {
+            cudaGraph_t                graph = nullptr, body = nullptr;
+            cudaGraphNode_t            root = nullptr, loop = nullptr;
+            cudaGraphConditionalHandle handle = 0;
+            ok(cudaGraphCreate(&graph, 0), "a graph");
+            ok(cudaGraphConditionalHandleCreate(&handle, graph, 0, cudaGraphCondAssignDefault), "a condition");
+
+            // Whether there is a first iteration, which the host does not know yet.
+            void                *arguments[] = {(void *)&state, (void *)&handle};
+            cudaKernelNodeParams first       = {};
+            first.func                       = (void *)condition_kernel;
+            first.gridDim                    = dim3(1);
+            first.blockDim                   = dim3(1);
+            first.kernelParams               = arguments;
+            ok(cudaGraphAddKernelNode(&root, graph, nullptr, 0, &first), "the first condition");
+
+            cudaGraphNodeParams params = {};
+            params.type                = cudaGraphNodeTypeConditional;
+            params.conditional.handle  = handle;
+            params.conditional.type    = cudaGraphCondTypeWhile;
+            params.conditional.size    = 1;
+            ok(cudaGraphAddNode(&loop, graph, &root, 1, &params), "a loop");
+            body = params.conditional.phGraph_out[0];
+
+            ok(cudaStreamBeginCaptureToGraph(STREAM, body, nullptr, nullptr, 0, cudaStreamCaptureModeThreadLocal), "recording");
+            bool good = iteration(handle);
+            good      = cudaStreamEndCapture(STREAM, &body) == cudaSuccess && good;
+            // Updated in place where the iteration has the kernels it had.
+            if (good && graph_) {
+                cudaGraphExecUpdateResultInfo info;
+                if (cudaGraphExecUpdate((cudaGraphExec_t)graph_, graph, &info) != cudaSuccess) {
+                    ok(cudaGraphExecDestroy((cudaGraphExec_t)graph_), "the last graph");
+                    graph_ = nullptr;
+                }
+            }
+            if (good && !graph_) {
+                cudaGraphExec_t made = nullptr;
+                good                 = cudaGraphInstantiate(&made, graph, 0) == cudaSuccess;
+                graph_               = made;
+            }
+            cudaGetLastError();
+            ok(cudaGraphDestroy(graph), "a graph");
+            if (good) {
+                ok(cudaGraphLaunch((cudaGraphExec_t)graph_, STREAM), "the loop");
+                ++launches_;
+            }
+            return good;
+        }
+
+        template void fused_judge(const FusedNetworkData &, const FusedRun &, const double *, const FusedLimits &, FusedJudged, unsigned long long);
+        template void fused_judge(const FusedNetworkData &, const FusedRun &, const float *, const FusedLimits &, FusedJudged, unsigned long long);
+        template void fused_step(const FusedNetworkData &, const FusedRun &, double *);
+        template void fused_step(const FusedNetworkData &, const FusedRun &, float *);
 
     }  // namespace ml
 }  // namespace sfem

@@ -16,7 +16,9 @@ namespace sfem {
                     : scheme_(scheme), options_(options), device_(device) {
                     velocity_ = view(scheme_->velocity()->data()).clone();
                     previous_ = velocity_.clone();
-                    g_        = torch::tensor(options.g, torch::TensorOptions(torch::kFloat64)).to(velocity_);
+                    const auto g = torch::tensor(options.g, torch::TensorOptions(torch::kFloat64));
+                    length_      = g.norm().item<double>();
+                    down_        = (length_ > 0 ? g / length_ : g).to(velocity_);
                 }
 
                 int initial(const StepRecord &) override {
@@ -28,7 +30,7 @@ namespace sfem {
                 /// The scheme now holds the step's velocity; the next step reads it.
                 int committed(const StepRecord &record) override {
                     auto v = view(scheme_->velocity()->data());
-                    previous_.copy_(velocity_);
+                    std::swap(previous_, velocity_);
                     velocity_.copy_(v);
                     v *= std::exp(-options_.damping_rate * record.dt);
                     return SFEM_SUCCESS;
@@ -37,14 +39,13 @@ namespace sfem {
                 int predict(const StepContext &context, real_t *const x) const {
                     scheme_->start(x);
                     if (options_.mode == "inertial") return SFEM_SUCCESS;
-                    const double dt = context.dt, length = g_.norm().item<double>();
-                    if (!(length > 0)) return SFEM_SUCCESS;
-                    auto start = view(x);
+                    if (!(length_ > 0)) return SFEM_SUCCESS;
+                    const double most  = length_ * context.dt * context.dt;
+                    auto         start = view(x);
                     if (options_.mode == "gravity") {
-                        start += dt * dt * g_;
+                        start.add_(down_, most);
                     } else {
-                        const auto down = g_ / length;
-                        start += (dt * (velocity_ - previous_).matmul(down)).clamp(0, length * dt * dt).unsqueeze(1) * down;
+                        start.addr_(torch::mv(velocity_ - previous_, down_).clamp_(0, most / context.dt), down_, 1, context.dt);
                     }
                     return SFEM_SUCCESS;
                 }
@@ -59,7 +60,9 @@ namespace sfem {
                 std::shared_ptr<BDF2Scheme> scheme_;
                 StepStartOptions            options_;
                 torch::Device               device_;
-                torch::Tensor               velocity_, previous_, g_;  // the last two steps' velocities, undamped
+                torch::Tensor               velocity_, previous_;  // the last two steps' velocities, undamped
+                torch::Tensor               down_;                 // g's direction
+                double                      length_{0};
             };
         }  // namespace
 
