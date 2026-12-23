@@ -1,19 +1,20 @@
 // The learned optimizer against SFEM's Newton, on the same steps from the same starts.
 //
 //   ml_compare case.yaml --weights weights.pt [--device auto|cuda|mps|cpu] [--budgets 10,30,100]
-//              [--switches 1e-1,1e-2] [--rtol 1e-3] [--csv file] [--set key=value]...
+//              [--switches 1e-1,1e-2] [--formats BSR,MF] [--rtol 1e-3] [--csv file] [--set key=value]...
 //
 // The run follows the reference, Newton with a tight tolerance. At every step each
 // candidate solves the same problem from the same start (the learned one with its history of the
 // steps before):
 //
 //   neural K       K iterations of the network: K gradients, K passes of the network
-//   cg K           one Newton step on the assembled tangent (BSR), CG capped at K
+//   cg K           one Newton step, CG capped at K
 //   newton         Newton to --rtol, CG to 1e-2
 //   cascade s      the network until the residual is s times the first (at most 30 iterations), then
-//                  that Newton (block) to the same tolerance; its, CG its: Newton's
+//                  that Newton to the same tolerance; its, CG its: Newton's
 //
-// CG and Newton with the scalar (jacobi) and the 3 x 3 block diagonal (block) as preconditioner,
+// cg, newton and cascade once per tangent format (--formats: BSR assembled, MF matrix-free, INEXACT
+// stored), CG with SFEM's default preconditioner, the 3 x 3 block diagonal,
 //
 // and is measured by the energy it leaves, (G - G*) / (G_start - G*), the residual, |g| / |g_start|,
 // and its wall time. The table gives geometric means over the steps, and median times (the first call
@@ -162,7 +163,7 @@ namespace {
 int main(int argc, char *argv[]) {
     auto ctx = sfem::initialize(argc, argv);
 
-    std::string              path, weights, device_name = "auto", csv_path, budgets = "10,30,100", switches = "1e-1,1e-2";
+    std::string path, weights, device_name = "auto", csv_path, budgets = "10,30,100", switches = "1e-1,1e-2", formats = "BSR,MF";
     double                   rtol = 1e-3;
     std::vector<std::string> overrides;
     for (int i = 1; i < argc; ++i) {
@@ -175,6 +176,8 @@ int main(int argc, char *argv[]) {
             budgets = argv[++i];
         } else if (!strcmp(argv[i], "--switches") && has_value) {
             switches = argv[++i];
+        } else if (!strcmp(argv[i], "--formats") && has_value) {
+            formats = argv[++i];
         } else if (!strcmp(argv[i], "--rtol") && has_value) {
             rtol = atof(argv[++i]);
         } else if (!strcmp(argv[i], "--csv") && has_value) {
@@ -189,7 +192,10 @@ int main(int argc, char *argv[]) {
         }
     }
     if (path.empty() || weights.empty()) {
-        fprintf(stderr, "usage: %s case.yaml --weights weights.pt [--device name] [--budgets a,b] [--switches a,b] [--rtol r] [--csv file] [--set key=value]...\n", argv[0]);
+        fprintf(stderr,
+                "usage: %s case.yaml --weights weights.pt [--device name] [--budgets a,b] [--switches a,b] [--formats a,b] "
+                "[--rtol r] [--csv file] [--set key=value]...\n",
+                argv[0]);
         return SFEM_FAILURE;
     }
 
@@ -224,16 +230,15 @@ int main(int argc, char *argv[]) {
             c.solver = neural;
             candidates.push_back(c);
         }
-        for (const std::string preconditioner : {"jacobi", "block_jacobi"}) {
-            const std::string suffix = preconditioner == "jacobi" ? " jacobi" : " block";
+        for (const auto &format : read(formats)) {
             auto add = [&](const std::string &name, const LinearSolverOptions &linear, const NewtonOptions &options) {
                 Candidate c;
-                c.name   = name + suffix;
+                c.name   = name + " " + format;
                 c.solver = newton(f, linear, options);
                 candidates.push_back(c);
             };
             LinearSolverOptions linear;
-            linear.preconditioner = preconditioner;
+            linear.format = format;
             for (const int k : its) {
                 NewtonOptions one_step;
                 one_step.max_it           = 1;
@@ -249,22 +254,25 @@ int main(int argc, char *argv[]) {
             add("newton", linear, options);
         }
         std::vector<std::shared_ptr<ml::CascadeSolver>> cascaded;
-        for (const auto &reduction : read(switches)) {
-            ml::NeuralSolverOptions options;
-            options.rtol = std::stod(reduction);
-            LinearSolverOptions linear;
-            linear.preconditioner = "block_jacobi";
-            linear.rtol           = 1e-2;
-            NewtonOptions newton_options;
-            newton_options.rtol = rtol;
-            auto neural         = ml::NeuralSolver::create(f, network, device, options);
-            if (!neural) return SFEM_FAILURE;
-            cascaded.push_back(ml::CascadeSolver::create(f, neural, newton(f, linear, newton_options)));
-            Candidate c;
-            c.name   = "cascade " + reduction;
-            c.solver = cascaded.back();
-            candidates.push_back(c);
-        }
+        std::vector<std::string>                        cascade_names;
+        for (const auto &reduction : read(switches))
+            for (const auto &format : read(formats)) {
+                ml::NeuralSolverOptions options;
+                options.rtol = std::stod(reduction);
+                LinearSolverOptions linear;
+                linear.format = format;
+                linear.rtol   = 1e-2;
+                NewtonOptions newton_options;
+                newton_options.rtol = rtol;
+                auto neural         = ml::NeuralSolver::create(f, network, device, options);
+                if (!neural) return SFEM_FAILURE;
+                cascaded.push_back(ml::CascadeSolver::create(f, neural, newton(f, linear, newton_options)));
+                Candidate c;
+                c.name = "cascade " + reduction + " " + format;
+                cascade_names.push_back(c.name);
+                c.solver = cascaded.back();
+                candidates.push_back(c);
+            }
 
         NewtonOptions tight;
         tight.rtol       = 1e-9;
@@ -277,8 +285,14 @@ int main(int argc, char *argv[]) {
         comparison->print();
         for (size_t i = 0; i < cascaded.size(); ++i) {
             const auto &s = cascaded[i]->stats();
-            printf("cascade %s: %.1f network iterations a step, reduction met in %d of %d steps, state discarded in %d, Newton restarted in %d\n",
-                   read(switches)[i].c_str(), (double)s.network_iterations / std::max(1, s.solves), s.reached, s.solves, s.discarded, s.restarted);
+            printf("%s: %.1f network iterations a step, reduction met in %d of %d steps, state discarded in %d, Newton restarted "
+                   "in %d\n",
+                   cascade_names[i].c_str(),
+                   (double)s.network_iterations / std::max(1, s.solves),
+                   s.reached,
+                   s.solves,
+                   s.discarded,
+                   s.restarted);
         }
         if (csv) fclose(csv);
         return status;

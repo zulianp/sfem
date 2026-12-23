@@ -30,8 +30,8 @@ and three helper scripts: `scripts/import_weights.py` converts the authors' chec
 
 Changes the spike made in the library: `Stepper::set_solver`, NeDO's material
 `GeneratedStableNeoHookean`, a density per block (`dynamics.blocks`, `loads.body_force.blocks`), and
-`solver.linear.preconditioner: block_jacobi` (the 3 × 3 diagonal blocks), the baseline it is measured
-against.
+the 3 × 3 diagonal blocks as preconditioner (`solver.linear.preconditioner: block_jacobi`, the default for
+3 dofs per node), the baseline it is measured against.
 
 ## Build and run
 
@@ -42,7 +42,7 @@ uenv run --view=default prgenv-gnu/24.11:v2 -- spikes/ml/scripts/setup_alps.sh $
 ml_train   cases/train.yaml --out runs/a --device mps      # or cuda, cpu; --resume runs/a goes on
 ml_run     cases/cantilever.yaml --weights runs/a/weights.pt
 ml_run     cases/cantilever.yaml --weights runs/a/weights.pt --solver cascade --rtol 0.1
-ml_compare cases/cantilever.yaml --weights runs/a/weights.pt --budgets 10,30 --switches 0.5,1e-1
+ml_compare cases/cantilever.yaml --weights runs/a/weights.pt --budgets 10,30 --switches 0.5,1e-1 --formats BSR,INEXACT
 sbatch -A <account> spikes/ml/scripts/train_alps.sbatch $SCRATCH/sfem-ml train.yaml runs/a
 ```
 
@@ -123,7 +123,9 @@ cloth examples need a shell model.
 ## Results so far
 
 Cantilever (HEX8, Neo-Hookean, E = 1e5 unless said, 10 steps). One network, trained on a GH200 for
-100 000 steps (11 min). Newton: CG with block Jacobi, to rtol 1e-6. Energy gap: the part of the
+100 000 steps (11 min). Newton: CG with block Jacobi, to rtol 1e-6, with the tangent format that is fastest
+on the machine: stored at the integration points in single precision (`solver.linear.format: INEXACT`) on the
+GH200, assembled (`BSR`) on the laptop. Energy gap: the part of the
 step's decrease of $G$ still missing, geometric mean over the steps, the worst step in brackets;
 Newton's is at round-off (1e-14) throughout. Time: median per step.
 
@@ -132,32 +134,48 @@ threads, the network on the GPU.
 
 | dofs | dt | energy gap | GH200, network | Newton | M1 Max, network | Newton |
 |---:|---|---:|---:|---:|---:|---:|
-| 1 275 | 1/300 | 4e-14 (2e-13) | 2.3 ms | 4.2 ms | 54 ms | 9.5 ms |
-| 8 019 | 1/300 | 7e-13 (2e-12) | 2.5 ms | 4.5 ms | 87 ms | 26 ms |
-| 56 355 | 1/300 | 2e-9 (6e-8) | 3.2 ms | 7.0 ms | 249 ms | 100 ms |
-| 421 443 | 1/300 | 9e-4 (3e1) | 12.7 ms | 31.9 ms | | |
-| 1 275 | 1/60 | 2e-7 (1e-6) | 2.3 ms | 4.8 ms | 55 ms | 15 ms |
-| 8 019 | 1/60 | 2e-3 (5e-3) | 2.5 ms | 7.6 ms | 90 ms | 53 ms |
-| 56 355 | 1/60 | 0.26 (0.5) | 3.2 ms | 15.1 ms | 253 ms | 258 ms |
-| 421 443 | 1/60 | 0.73 (0.9) | 13.0 ms | 101 ms | | |
+| 1 275 | 1/300 | 5e-14 (1e-13) | 2.3 ms | 2.9 ms | 54 ms | 9.5 ms |
+| 8 019 | 1/300 | 4e-13 (5e-12) | 2.5 ms | 3.2 ms | 87 ms | 26 ms |
+| 56 355 | 1/300 | 2e-9 (6e-8) | 3.1 ms | 4.2 ms | 249 ms | 100 ms |
+| 421 443 | 1/300 | 1e-3 (3e1) | 12.6 ms | 15.5 ms | | |
+| 1 275 | 1/60 | 2e-7 (1e-6) | 2.3 ms | 3.8 ms | 55 ms | 15 ms |
+| 8 019 | 1/60 | 2e-3 (3e-3) | 2.5 ms | 6.6 ms | 90 ms | 53 ms |
+| 56 355 | 1/60 | 0.27 (1.2) | 3.3 ms | 11.5 ms | 253 ms | 258 ms |
+| 421 443 | 1/60 | 0.78 (1.1) | 13.4 ms | 69.7 ms | | |
+
+Newton by tangent format, GH200, ms per step at rtol 1e-6, the CG iterations equal to 0.3 %:
+
+| dofs | dt | CG its | BSR | matrix-free | stored |
+|---:|---|---:|---:|---:|---:|
+| 1 275 | 1/300 | 8 | 4.2 | 3.3 | 2.9 |
+| 8 019 | 1/300 | 19 | 4.5 | 3.9 | 3.2 |
+| 56 355 | 1/300 | 39 | 6.9 | 5.3 | 4.2 |
+| 421 443 | 1/300 | 80 | 31.7 | 26.2 | 15.5 |
+| 1 275 | 1/60 | 51 | 4.8 | 5.3 | 3.8 |
+| 8 019 | 1/60 | 128 | 7.6 | 10.4 | 6.6 |
+| 56 355 | 1/60 | 285 | 14.9 | 20.2 | 11.5 |
+| 421 443 | 1/60 | 577 | 101 | 145 | 69.7 |
 
 - At dt = 1/300, the step NeDO is trained at, the network solves up to 56 355 dofs well. At 1/60 it
   is accurate on the coarse mesh only: at a fixed number of iterations it loses accuracy with the
   mesh size and the time step.
 - At 421 443 dofs and 1/300 some steps blow up (a gap above 1 is an energy above the start's). The
   authors' weights do not (2e-4, worst 3e-4).
-- The times above are not at equal accuracy. Newton to rtol 1e-3 (two iterations) on the GH200:
+- The times above are not at equal accuracy. Accuracy against time on the GH200, both solvers stopped earlier
+  (energy gap @ ms per step; Newton 1: one iteration, CG capped at 10 or 30; Newton 2: to rtol 1e-3):
 
-| dofs | dt | network: gap | ms | Newton: gap | ms |
-|---:|---|---:|---:|---:|---:|
-| 1 275 | 1/300 | 5e-14 | 2.3 | 7e-11 | 2.8 |
-| 8 019 | 1/300 | 6e-13 | 2.5 | 7e-11 | 3.0 |
-| 56 355 | 1/300 | 4e-9 | 3.2 | 2e-10 | 4.6 |
-| 421 443 | 1/300 | 7e-4 | 12.6 | 3e-10 | 20.6 |
-| 1 275 | 1/60 | 2e-7 | 2.3 | 1e-9 | 3.2 |
+| dofs | dt | network, 10 its | 20 its | 30 its | Newton 1, 10 CG its | 30 CG its | Newton 2 |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 1 275 | 1/300 | 1e-7 @ 0.8 | 5e-12 @ 1.5 | 5e-14 @ 2.3 | 2e-10 @ 1.2 | 2e-10 @ 1.4 | 7e-11 @ 1.9 |
+| 8 019 | 1/300 | 1e-6 @ 0.9 | 5e-10 @ 1.7 | 4e-13 @ 2.5 | 2e-8 @ 1.2 | 9e-10 @ 1.6 | 7e-11 @ 2.1 |
+| 56 355 | 1/300 | 2e-2 @ 1.1 | 3e-7 @ 2.1 | 3e-9 @ 3.2 | 7e-6 @ 1.4 | 2e-9 @ 1.9 | 2e-10 @ 2.8 |
+| 421 443 | 1/300 | 0.2 @ 4.4 | 3e-3 @ 8.5 | 8e-4 @ 12.6 | 2e-4 @ 3.6 | 2e-7 @ 5.6 | 3e-10 @ 9.9 |
+| 1 275 | 1/60 | 4e-3 @ 0.8 | 9e-6 @ 1.6 | 2e-7 @ 2.3 | 4e-4 @ 1.2 | 6e-6 @ 1.5 | 1e-9 @ 2.6 |
+| 8 019 | 1/60 | 0.1 @ 0.9 | 1e-2 @ 1.7 | 2e-3 @ 2.5 | 6e-3 @ 1.2 | 4e-5 @ 1.6 | 2e-9 @ 3.4 |
 
-  On a GH200 at 1/300 the network is ahead up to 8 019 dofs; at 56 355 it is faster and less accurate. At 421 443 dofs
-  one Newton iteration takes 9.6 ms and leaves 4e-6. On the M1 Max Newton is ahead throughout.
+  At 1/300 the network is ahead on the coarsest mesh and about level at 8 019 dofs; from 56 355 dofs on Newton is
+  ahead. At 1/60 the two are level on the coarsest mesh and Newton is ahead on the others. Below about 1.2 ms, the
+  least a Newton iteration takes, there is only the network. On the M1 Max Newton is ahead throughout.
 
 ### The cascade
 
@@ -169,26 +187,26 @@ GH200, fused kernels, median ms per step; "reached": the steps in which the netw
 
 | dofs | E, dt | Newton its / CG its | ms | network its | reached | then Newton its / CG its | ms |
 |---:|---|---:|---:|---:|---:|---:|---:|
-| 1 275 | 1e5, 1/300 | 2.9 / 8 | 4.2 | 5.6 | 10/10 | 2.0 / 8 | 3.8 |
-| 8 019 | 1e5, 1/300 | 3.0 / 19 | 4.5 | 7.5 | 10/10 | 2.8 / 20 | 5.6 |
-| 56 355 | 1e5, 1/300 | 3.0 / 39 | 7.0 | 10.2 | 10/10 | 3.0 / 45 | 8.7 |
-| 421 443 | 1e5, 1/300 | 3.0 / 80 | 31.9 | 21.4 | 8/10 | 3.0 / 88 | 42.8 |
-| 1 275 | 1e5, 1/60 | 3.0 / 51 | 4.8 | 9.9 | 10/10 | 3.0 / 56 | 6.1 |
-| 8 019 | 1e5, 1/60 | 3.7 / 128 | 7.6 | 30 | 2/10 | 3.0 / 107 | 8.7 |
-| 56 355 | 1e5, 1/60 | 4.0 / 285 | 15.1 | 30 | 0/10 | 4.0 / 273 | 18.4 |
-| 421 443 | 1e5, 1/60 | 4.0 / 577 | 101 | 30 | 0/10 | 4.0 / 524 | 108 |
-| 1 275 | 1e4, 1/10 | 5.3 / 157 | 9.0 | 21.6 | 7/10 | 3.5 / 117 | 8.9 |
-| 8 019 | 1e4, 1/10 | 5.9 / 353 | 11.5 | 30 | 0/10 | 4.1 / 255 | 12.6 |
-| 56 355 | 1e4, 1/10 | 5.4 / 596 | 24.5 | 30 | 0/11 | 8.2 / 579 | 36.9 |
-| 421 443 | 1e4, 1/10 | 5.3 / 1053 | 178 | 30 | 0/12 | 6.6 / 1088 | 220 |
+| 1 275 | 1e5, 1/300 | 2.9 / 8 | 2.9 | 5.6 | 10/10 | 2.0 / 8 | 3.1 |
+| 8 019 | 1e5, 1/300 | 3.0 / 19 | 3.2 | 7.8 | 10/10 | 3.0 / 21 | 4.5 |
+| 56 355 | 1e5, 1/300 | 3.0 / 39 | 4.2 | 10.1 | 10/10 | 3.0 / 45 | 6.0 |
+| 421 443 | 1e5, 1/300 | 3.0 / 80 | 15.5 | 26.3 | 5/10 | 3.1 / 89 | 29.0 |
+| 1 275 | 1e5, 1/60 | 3.0 / 51 | 3.8 | 9.9 | 10/10 | 3.0 / 56 | 5.2 |
+| 8 019 | 1e5, 1/60 | 3.7 / 128 | 6.6 | 30 | 3/10 | 3.0 / 107 | 8.1 |
+| 56 355 | 1e5, 1/60 | 4.0 / 285 | 11.5 | 30 | 0/10 | 4.0 / 280 | 15.2 |
+| 421 443 | 1e5, 1/60 | 4.0 / 578 | 69.7 | 30 | 0/10 | 4.0 / 534 | 78.2 |
+| 1 275 | 1e4, 1/10 | 5.3 / 157 | 7.7 | 20.5 | 7/10 | 3.4 / 112 | 7.6 |
+| 8 019 | 1e4, 1/10 | 6.6 / 372 | 11.1 | 30 | 0/10 | 4.6 / 274 | 12.7 |
+| 56 355 | 1e4, 1/10 | 6.6 / 675 | 24.5 | 30 | 0/10 | 5.4 / 576 | 26.6, one step failed |
+| 421 443 | 1e4, 1/10 | 5.0 / 1006 | 127 | 30 | 0/13 | 8.7 / 1038 | 155 |
 
-- It takes 0.9 to 1.5 times as long as Newton alone.
+- It takes 1.0 to 1.9 times as long as Newton alone.
 - It takes most work off Newton on small meshes with hard steps (E = 1e4, dt = 1/10): up to two of
   five iterations and a quarter of the CG iterations.
 - At dt = 1/300 the network reaches the switch at almost every step, but Newton needs three
   iterations with or without it, except on the coarsest mesh: there is little left to save.
-- On fine meshes with hard steps it does harm: Newton started over in 5 of 11 solves at 56 355 dofs
-  and in 4 of 12 at 421 443. E = 1e4 with dt = 1/10 is outside the range of time steps it is
+- On fine meshes with hard steps it does harm: Newton started over in 3 of 10 solves at 56 355 dofs
+  and in 4 of 13 at 421 443. E = 1e4 with dt = 1/10 is outside the range of time steps it is
   trained on.
 
 ## Limits
