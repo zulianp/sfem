@@ -2449,7 +2449,7 @@ namespace sfem {
         "gradient_recordable_method": _gradient_recordable_method(_op_class_name(material)),
         "packed_scratch_include": packed_scratch_include,
         "packed_scratch_prealloc": packed_scratch_prealloc,
-        "element_scratch_include": _element_scratch_include(),
+        "element_scratch_include": _element_scratch_include() + _metric_include(any(affine_metric_flags)),
         "element_scratch_fields": "\n".join(_element_scratch_fields()),
         "element_scratch_alloc": _element_scratch_allocation("    ", "impl_->element_capacity"),
         "element_scratch_grow": _element_scratch_allocation("        ", "nvalues"),
@@ -4512,6 +4512,10 @@ def _residual_affine_geometry_lines(op_name, label, affine_flag, uses, body, for
         for name, _, _ in pointers
         if _wrapper_reads(body, name)
     }
+    if "geom_metric" in read and current_target().geometry_tables_on_device():
+        raise NotImplementedError(
+            "%s: the metric's components need a table the host reads (_metric_cache_field)" % op_name
+        )
     lines = [
         "      %s%s = nullptr;" % (pointer_type, name)
         for _, _, _, pointers in groups
@@ -11464,7 +11468,7 @@ def _hyperelastic_objective_steps_dispatch_body(material_name, kernel_sources, o
         components = _components((n_field_components_by_dim or {}).get(dim, dim))
         parameter_args = list(_dependency_domain_parameter_args(dependencies))
         current_args = [str(arg) for arg in _energy_field_args(dependencies, components, current="x")]
-        direction_args = [str(dim), _offsets("h", components)]
+        direction_args = [str(len(components)), _offsets("h", components)]
         affine = "%s_objective_steps_%dd_a_msoa" % (material_name, dim)
         isop = "%s_objective_steps_%dd_i_msoa" % (material_name, dim)
         lines.append("%s%s (dim == %d) {" % (indent, prefix, dim))
@@ -12542,7 +12546,20 @@ def _metric_cache_field(uses_metric):
     """
     if not uses_metric:
         return ""
-    return "      std::shared_ptr<smesh::FFF> metric_soa;\n"
+    field = "      std::shared_ptr<smesh::FFF> metric_soa;\n"
+    if current_target().geometry_tables_on_device():
+        field += (
+            "      //! metric_soa's components in an array the host reads: the buffer's own is on the device.\n"
+            "      std::vector<smesh::jacobian_t *> metric_components;\n"
+        )
+    return field
+
+
+def _metric_include(uses_metric):
+    """The header of the copy in `_metric_cache_setup`, on the device."""
+    if not (uses_metric and current_target().geometry_tables_on_device()):
+        return ""
+    return '#include "smesh_device_arrays.hpp"\n'
 
 
 def _metric_cache_bytes(uses_metric):
@@ -12564,7 +12581,14 @@ def _metric_cache_setup(uses_metric):
         "        if (!cache->metric_soa) {\n"
         "          return SFEM_FAILURE;\n"
         "        }\n"
-    ) % _geometry_memory_space_expression()
+    ) % _geometry_memory_space_expression() + (
+        "        cache->metric_components.resize(cache->metric_soa->fff_SoA()->extent(0));\n"
+        "        smesh::device::device_to_host(cache->metric_components.size(),\n"
+        "                                      cache->metric_soa->fff_SoA()->data(),\n"
+        "                                      cache->metric_components.data());\n"
+        if current_target().geometry_tables_on_device()
+        else ""
+    )
 
 
 def _metric_declaration(uses_metric):
@@ -12588,8 +12612,14 @@ def _metric_binding(uses_metric, op_name, label):
         "          return SFEM_FAILURE;\n"
         "        }\n"
         "        geom_metric = reinterpret_cast<const geom_t *const *>(\n"
-        "            cache->metric_soa->fff_SoA()->data());\n"
-    ) % (op_name, label)
+        "            %s);\n"
+    ) % (
+        op_name,
+        label,
+        "cache->metric_components.data()"
+        if current_target().geometry_tables_on_device()
+        else "cache->metric_soa->fff_SoA()->data()",
+    )
 
 
 def _cpp_bool(value):

@@ -71,6 +71,7 @@ namespace {
     }
 
     int check_all(const std::shared_ptr<Mesh> &mesh, const char *const element) {
+        SFEM_TEST_ASSERT(check("GeneratedLaplace", 1, mesh, element) == SFEM_TEST_SUCCESS);
         for (const char *name : {"GeneratedBodyForce",
                                  "GeneratedLinearElasticity",
                                  "GeneratedNeoHookeanOgden",
@@ -84,9 +85,6 @@ namespace {
 }  // namespace
 
 int test_tet4() { return check_all(Mesh::create_tet4_cube(Communicator::world(), 4, 4, 4, 0, 0, 0, 1, 1, 1), "TET4"); }
-int test_laplace() {
-    return check("GeneratedLaplace", 1, Mesh::create_hex8_cube(Communicator::world(), 4, 4, 4, 0, 0, 0, 1, 1, 1), "HEX8");
-}
 int test_hex8() { return check_all(Mesh::create_hex8_cube(Communicator::world(), 4, 4, 4, 0, 0, 0, 1, 1, 1), "HEX8"); }
 int test_tet10() {
     return check_all(promote_to(smesh::TET10, Mesh::create_tet4_cube(Communicator::world(), 3, 3, 3, 0, 0, 0, 1, 1, 1)), "TET10");
@@ -94,7 +92,6 @@ int test_tet10() {
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
-    SFEM_RUN_TEST(test_laplace);
     SFEM_RUN_TEST(test_tet4);
     SFEM_RUN_TEST(test_hex8);
     SFEM_RUN_TEST(test_tet10);

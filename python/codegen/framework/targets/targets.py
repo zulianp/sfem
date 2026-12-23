@@ -625,6 +625,10 @@ class TargetPlatform:
         """
         return "smesh::MEMORY_SPACE_HOST"
 
+    def geometry_tables_on_device(self):
+        """Whether the pointer table of a cached SoA geometry is device memory the `Op` cannot read."""
+        return False
+
     def op_stream_arguments(self):
         """What a generated `Op` passes after a kernel's own arguments."""
         return ()
@@ -1091,6 +1095,9 @@ class CUDATarget(TargetPlatform):
 
     def geometry_memory_space(self):
         return "smesh::MEMORY_SPACE_DEVICE"
+
+    def geometry_tables_on_device(self):
+        return True
 
     def permuted_connectivity_preamble(self):
         return (
