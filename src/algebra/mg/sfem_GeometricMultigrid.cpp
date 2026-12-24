@@ -4,18 +4,59 @@
 
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
-#include "sfem_Transfer.hpp"
 #include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
+#include "sfem_PowerMethod.hpp"
 #include "sfem_ShiftableJacobi.hpp"
+#include "sfem_SolverExec.hpp"
 #include "sfem_Stationary.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_Transfer.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
 #include "smesh_env.hpp"
 #include "smesh_semistructured.hpp"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
 
 namespace sfem {
+
+    namespace {
+        /// The largest eigenvalue of D^-1 A: power iterations from a vector with every frequency, and a
+        /// tenth more for what so few leave out.
+        real_t largest_eigenvalue(Operator<real_t> &A, Operator<real_t> &D_inv, const ExecutionSpace es) {
+            SFEM_TRACE_SCOPE("largest_eigenvalue");
+            const auto      span = SolveSpan<real_t>::of(A);
+            const ptrdiff_t n    = A.rows();
+            const ptrdiff_t size = span.size(n);
+
+            // Fixed pseudo-random signs: the same estimate at every run.
+            auto start = create_host_buffer<real_t>(size);
+            for (ptrdiff_t i = 0; i < n; ++i) start->data()[i] = ((uint32_t)i * 2654435761u) >> 31 ? 1 : -1;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) start = smesh::to_device(start);
+#endif
+            auto next = create_buffer<real_t>(size, es);
+            auto Ax   = create_buffer<real_t>(size, es);
+            auto blas = sfem::blas<real_t>(es);
+
+            PowerMethod<real_t> power;
+            power.norm2      = [&](const ptrdiff_t m, const real_t *const x) { return std::sqrt(span.sum(blas->dot(m, x, x))); };
+            power.scal       = [&](const ptrdiff_t m, const real_t alpha, real_t *const x) { blas->scal(m, alpha, x); };
+            power.zeros      = [&](const size_t m, real_t *const x) { blas->zeros(m, x); };
+            const auto apply = [&](const real_t *const x, real_t *const y) {
+                blas->zeros(size, Ax->data());
+                A.apply(x, Ax->data());
+                D_inv.apply(Ax->data(), y);
+            };
+            const real_t lambda = power.max_eigen_value(apply, 14, 0, n, start->data(), next->data());
+            if (!(lambda > 0) || !std::isfinite(lambda)) {
+                SFEM_ERROR("create_gmg_default_smoothers_and_solver: the largest eigenvalue of D^-1 A is %g\n", (double)lambda);
+            }
+            return real_t(1.1) * lambda;
+        }
+    }  // namespace
 
     std::shared_ptr<MultigridData> create_gmg_data(const std::shared_ptr<Function> &f) {
         SFEM_TRACE_SCOPE("create_gmg_data");
@@ -126,30 +167,24 @@ namespace sfem {
         const int  nlevels        = data->functions.size();
         const int  sym_block_size = (block_size == 3 ? 6 : 3);
 
-        bool mixed_hex_tet = false;
-        {
-            auto &mesh = *data->functions.front()->space()->mesh();
-            bool  has_hex = false;
-            bool  has_tet = false;
-            for (size_t b = 0; b < mesh.n_blocks(); ++b) {
-                const auto fam = smesh::ss_source_family(mesh.element_type(static_cast<smesh::block_idx_t>(b)));
-                has_hex |= fam == smesh::HEX8;
-                has_tet |= fam == smesh::TET4;
-            }
-            mixed_hex_tet = has_hex && has_tet;
-        }
-        // ω=1 is unstable on mixed HEX+TET rediscretization (interface modes).
-        const real_t jacobi_omega =
-                smesh::Env::read("SFEM_MG_JACOBI_RELAXATION", mixed_hex_tet ? real_t(0.5) : real_t(1));
+        // Damped Jacobi reduces the upper part of the spectrum of D^-1 A best with 4 / (3 lambda_max).
+        // lambda_max depends on the elements: 1.5 on cubes, above 2 (where an undamped sweep amplifies)
+        // once they are thinner than 2 : 1 or where hexahedra meet tetrahedra.
+        const real_t given_omega = smesh::Env::read("SFEM_MG_JACOBI_RELAXATION", real_t(0));
+        auto         damp        = [&](auto &jacobi, const std::shared_ptr<Operator<real_t>> &op) {
+            jacobi.set_relaxation_parameter(1);
+            jacobi.set_relaxation_parameter(given_omega > 0 ? given_omega : 4 / (3 * largest_eigenvalue(*op, jacobi, es)));
+        };
 
-        auto create_jacobi = [&](const std::shared_ptr<Function> &f) -> std::shared_ptr<Operator<real_t>> {
+        auto create_jacobi = [&](const std::shared_ptr<Function>         &f,
+                                 const std::shared_ptr<Operator<real_t>> &op) -> std::shared_ptr<Operator<real_t>> {
             if (block_size == 1) {
                 auto diag = sfem::create_buffer<real_t>(f->space()->n_dofs(), es);
                 f->hessian_diag(nullptr, diag->data());
                 f->set_value_to_constrained_dofs(1, diag->data());
 
                 auto jacobi = sfem::create_shiftable_jacobi(diag, es);
-                jacobi->set_relaxation_parameter(jacobi_omega);
+                damp(*jacobi, op);
                 return jacobi;
             } else {
                 auto fs   = f->space();
@@ -163,11 +198,11 @@ namespace sfem {
                 if (enable_mixed_precision) {
                     auto temp =
                             sfem::create_mixed_precision_shiftable_block_sym_jacobi<real_t, float>(block_size, diag, mask, es);
-                    temp->set_relaxation_parameter(1. / block_size);
+                    damp(*temp, op);
                     jacobi = temp;
                 } else {
                     auto temp = sfem::create_shiftable_block_sym_jacobi(block_size, diag, mask, es);
-                    temp->set_relaxation_parameter(1. / block_size);
+                    damp(*temp, op);
                     jacobi = temp;
                 }
 
@@ -177,7 +212,7 @@ namespace sfem {
 
         for (int i = 0; i < nlevels - 1; i++) {
             auto f        = data->functions[i];
-            auto smoother = sfem::create_stationary<real_t>(ops[i], create_jacobi(f), es);
+            auto smoother = sfem::create_stationary<real_t>(ops[i], create_jacobi(f, ops[i]), es);
             smoother->set_max_it(smoothing_steps);
             smoothers.push_back(smoother);
         }
@@ -193,7 +228,7 @@ namespace sfem {
             coarse_solver = cg;
         }
 
-        coarse_solver->set_preconditioner_op(create_jacobi(data->functions.back()));
+        coarse_solver->set_preconditioner_op(create_jacobi(data->functions.back(), ops.back()));
         smoothers.push_back(coarse_solver);
 
         return smoothers;
