@@ -29,6 +29,7 @@ namespace sfem {
         HP                   relaxation_parameter{1. / 3};
         int                  block_size{3};
         bool                 is_symmetric{true};
+        ShiftedBlocks        shifted_;
         // SFEM_JACOBI_SPARSE_UPDATE=0 forces full inv_diag rebuild (debug / A-B vs sparse path).
         bool enable_sparse_update_{true};
         // bool                 sparse_update_policy_logged_{false};
@@ -79,6 +80,7 @@ namespace sfem {
             impl.apply_mask(n_blocks, constraints_mask->data(), inv_diag->data());
             impl.inplace_invert(n_blocks, inv_diag->data());
             blas->scal(inv_diag->size(), relaxation_parameter, inv_diag->data());
+            shifted_.none();
         }
 
         int shift(const SharedBuffer<HP>& d) override {
@@ -92,6 +94,7 @@ namespace sfem {
             impl.apply_mask(n_blocks, constraints_mask->data(), inv_diag->data());
             impl.inplace_invert(n_blocks, inv_diag->data());
             blas->scal(inv_diag->size(), relaxation_parameter, inv_diag->data());
+            shifted_.all();
             return SFEM_SUCCESS;
         }
 
@@ -101,7 +104,8 @@ namespace sfem {
             const ptrdiff_t n_blocks = inv_diag->size() / 9;
             const ptrdiff_t n_sparse = block_diag->idx()->size();
 
-            if (enable_sparse_update_ && impl.sparse_update_inv_diag) {
+            const bool others_unshifted = shifted_.only(block_diag->idx());
+            if (enable_sparse_update_ && impl.sparse_update_inv_diag && others_unshifted) {
                 impl.sparse_update_inv_diag(n_sparse,
                                             block_diag->idx()->data(),
                                             diag->data(),
@@ -125,11 +129,13 @@ namespace sfem {
         }
 
         /// The sparse update (shift(block_diag, scaling)) from inside a region by every thread of it,
-        /// ending on the loop's barrier.
+        /// ending on the loop's barrier; on the nodes of the last shift(block_diag, scaling), taken
+        /// outside the region.
         bool team_shift_capable() const override {
             return this->execution_space() == EXECUTION_SPACE_HOST && enable_sparse_update_ && block_size == 3;
         }
         void team_shift(const std::shared_ptr<SparseBlockVector<HP>>& block_diag, const SharedBuffer<HP>& scaling) override {
+            assert(shifted_.on(block_diag->idx()));
             block_sym_jacobi_sparse_update_team<HP, LP>(block_diag->idx()->size(),
                                                     block_diag->idx()->data(),
                                                     diag->data(),
@@ -167,8 +173,8 @@ namespace sfem {
             return inv_diag->data();
         }
 
-        inline std::ptrdiff_t rows() const override { return diag->size(); }
-        inline std::ptrdiff_t cols() const override { return diag->size(); }
+        inline std::ptrdiff_t rows() const override { return diag->size() / 6 * block_size; }
+        inline std::ptrdiff_t cols() const override { return diag->size() / 6 * block_size; }
         ExecutionContext      execution_context() const override { return blas ? blas->context() : ExecutionContext(EXECUTION_SPACE_INVALID); }
     };
 

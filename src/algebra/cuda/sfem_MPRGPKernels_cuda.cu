@@ -484,7 +484,7 @@ namespace sfem {
             const bool done = norm_gp < atol || rel < rtol;
             loop[0] += 1;
             loop[3] = done;
-            if (loop[0] >= T(max_it) || done) {
+            if (loop[0] >= T(max_it) || done || !isfinite(norm_gp)) {
                 loop[2] = T(MPRGPExit::DONE);
                 return false;
             }

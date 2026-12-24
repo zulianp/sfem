@@ -42,7 +42,7 @@ namespace sfem {
         T gamma{1};  // gamma > 0
         T eps{1e-14};
         T infty{1e15};
-        T eigen_solver_tol{1e-1};
+        T         eigen_solver_tol{1e-3};  // relative; the estimate bounds the expansion step
         int max_it{10000};
         int check_each{10};
         ptrdiff_t n_dofs{SFEM_PTRDIFF_INVALID};
@@ -149,6 +149,8 @@ namespace sfem {
             };
             team_op_ = std::dynamic_pointer_cast<TeamOperator<T>>(op);
             n_dofs = op->rows();
+            // Another operator's: estimated again, or set after this call.
+            max_eig_ = 0;
             comm_.reset();
             n_alloc_ = -1;
             if (auto parallel = std::dynamic_pointer_cast<ParallelOperator<T>>(op)) {
@@ -494,6 +496,7 @@ namespace sfem {
                         const T rel_norm_gp = gr.norm_gp / norm_gp0;
                         done                = gr.norm_gp < atol || rel_norm_gp < rtol;
                         if (team.leader()) monitor(it, gr.norm_gp, rel_norm_gp);
+                        if (!std::isfinite(gr.norm_gp)) break;
                         if (!done && mprgp_diverging(gr.norm_gp, least_norm_gp, divergence_growth)) {
                             diverging = true;
                             if (team.leader() && log_enabled(LOG_CONTACT, LOG_VERBOSE))
@@ -657,6 +660,11 @@ namespace sfem {
             T norm_g = norm2(norm_weight_ ? Ap_or_Ag : g);
             this->monitor(0, norm_g, 1);
             T norm_gp0 = norm_g;
+            iterations_         = 0;
+            negative_curvature_ = false;
+            diverged_           = false;
+            // A right-hand side, start or operator that is not finite: every rank's, as the sums are.
+            if (!std::isfinite(norm_gp0)) return SFEM_FAILURE;
 
             // The first direction: the free gradient at the feasible start.
             this->step(nullptr, nullptr, x, g, p, false, work);
@@ -666,10 +674,7 @@ namespace sfem {
             int count_expansion_steps = 0;
             int count_proportioning_steps = 0;
 
-            iterations_         = 0;
-            negative_curvature_ = false;
-            diverged_           = false;
-            T least_norm_gp     = norm_gp0;
+            T least_norm_gp = norm_gp0;
 
             if (team_op_) {
                 // The whole iteration in one region.
@@ -743,6 +748,7 @@ namespace sfem {
                 converged = norm_gp < atol || rel_norm_gp < rtol;
 
                 monitor(iterations_, norm_gp, rel_norm_gp);
+                if (!std::isfinite(norm_gp)) break;
                 if (!converged && mprgp_diverging(norm_gp, least_norm_gp, divergence_growth)) {
                     if (log_enabled(LOG_CONTACT, LOG_VERBOSE)) {
                         log_printf(LOG_CONTACT,

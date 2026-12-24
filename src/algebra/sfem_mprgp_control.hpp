@@ -116,8 +116,9 @@ namespace sfem {
         }
     }
 
-    /// Along the chopped gradient: the CG step, or to the first bound where it has no curvature;
-    /// unbounded where no bound stops it either, or where its curvature is negative.
+    /// Along the chopped gradient: the CG step, no longer than to the first bound (a dof leaving one
+    /// bound may meet the other), or to that bound where it has no curvature; unbounded where no
+    /// bound stops it either, or where its curvature is negative.
     template <typename T>
     SFEM_DEVICE_INLINE void mprgp_decide_proportioning(MPRGPControl<T>& c, const MPRGPParams<T>& p) {
         if (mprgp_no_curvature(c.dAd, c.dd, p)) {
@@ -128,7 +129,8 @@ namespace sfem {
             }
             c.alpha = mprgp_flat_step(c.alpha_feas, p);
         } else {
-            c.alpha = c.gd / c.dAd;
+            const T alpha_cg = c.gd / c.dAd;
+            c.alpha          = (c.alpha_feas < alpha_cg) ? c.alpha_feas : alpha_cg;
         }
         c.alpha_cg = c.alpha;
         c.move     = T(MPRGPMove::STEP);

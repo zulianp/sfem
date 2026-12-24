@@ -46,6 +46,7 @@ namespace sfem {
         void set_op(const std::shared_ptr<Operator<T>>& op) override {
             this->apply_op = [=](const T* const x, T* const y) { op->apply(x, y); };
             op_            = op;
+            n_dofs         = op->rows();
             span_          = SolveSpan<T>::of(*op);
         }
 

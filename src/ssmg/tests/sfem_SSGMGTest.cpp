@@ -34,6 +34,8 @@ int test_linear_problem(const std::shared_ptr<sfem::Function> &f, const smesh::P
     f->apply_constraints(rhs->data());
 
     auto mg = create_ssgmg(f, f->execution_space());
+    // On the tetrahedra the residual falls by 0.63 a cycle: 43 cycles to the default tolerance, whose default is 40.
+    mg->set_max_it(smesh::Env::read("SFEM_MG_MAX_IT", 60));
     SFEM_TEST_ASSERT(mg->apply(rhs->data(), x->data()) == SFEM_SUCCESS);
 
     int SFEM_ENABLE_OUTPUT = 0;

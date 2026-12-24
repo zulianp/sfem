@@ -243,13 +243,24 @@ namespace sfem {
             }
         }
 
-        // The curvature stop (CGDeviceRun::stop_on_negative_curvature), in the x and r update that reads
-        // p.Ap anyway: every block sees the same p.Ap and skips the update, the first marks the stop
-        // (RUN_STOP 3), after which the decision and the batch's later iterations do nothing.
+        // The stops before the step, in the x and r update that reads the sums anyway: every block sees
+        // the same sums and skips the update, the first marks the stop, after which the decision and the
+        // batch's later iterations do nothing. r.z = 0: converged (1), the step is 0 / 0. A sum that is
+        // not finite, or p.Ap = 0: failed (2). The curvature stop
+        // (CGDeviceRun::stop_on_negative_curvature): 3.
         template <typename T>
-        __device__ inline bool run_negative_curvature(T* const SFEM_RESTRICT s, const bool stop_on_negative_curvature) {
-            if (!stop_on_negative_curvature || s[RUN_PTAP] > T(0)) return false;
-            if (!blockIdx.x && !threadIdx.x) s[RUN_STOP] = T(3);
+        __device__ inline bool run_no_step(T* const SFEM_RESTRICT s, const bool stop_on_negative_curvature) {
+            const T rtz = s[RUN_RTZ_NEW], ptAp = s[RUN_PTAP];
+            int     stop = 0;
+            if (rtz == T(0)) {
+                stop = 1;
+            } else if (!isfinite(rtz) || !isfinite(ptAp)) {
+                stop = 2;
+            } else if (!(ptAp > T(0))) {
+                stop = stop_on_negative_curvature ? 3 : (ptAp == T(0) ? 2 : 0);
+            }
+            if (!stop) return false;
+            if (!blockIdx.x && !threadIdx.x) s[RUN_STOP] = T(stop);
             return true;
         }
 
@@ -266,7 +277,7 @@ namespace sfem {
                                               T* const SFEM_RESTRICT       z,
                                               const bool                   stop_on_negative_curvature) {
             if (s[RUN_STOP] != T(0)) return;
-            if (run_negative_curvature(s, stop_on_negative_curvature)) return;
+            if (run_no_step(s, stop_on_negative_curvature)) return;
             const T alpha = s[RUN_RTZ_NEW] / s[RUN_PTAP];
             for (ptrdiff_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n; i += blockDim.x * gridDim.x) {
                 x[i] += alpha * p[i];
@@ -297,7 +308,7 @@ namespace sfem {
                                          T* const SFEM_RESTRICT       z,
                                          const bool                   stop_on_negative_curvature) {
             if (s[RUN_STOP] != T(0)) return;
-            if (run_negative_curvature(s, stop_on_negative_curvature)) return;
+            if (run_no_step(s, stop_on_negative_curvature)) return;
             const T alpha = s[RUN_RTZ_NEW] / s[RUN_PTAP];
 
             T acc = 0;

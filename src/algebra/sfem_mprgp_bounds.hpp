@@ -38,8 +38,11 @@ namespace sfem {
             return gi;
         }
 
-        /// The gradient's part leaving an active bound, zero elsewhere.
+        /// The gradient's part leaving an active bound, zero elsewhere and between equal bounds.
         SFEM_DEVICE_INLINE T chopped(const ptrdiff_t i, const T xi, const T gi, const T eps) const {
+            if constexpr (LB && UB) {
+                if (near(lb[i], xi, eps) && near(ub[i], xi, eps)) return T(0);
+            }
             if constexpr (LB) {
                 if (near(lb[i], xi, eps)) return min(T(0), gi);
             }
