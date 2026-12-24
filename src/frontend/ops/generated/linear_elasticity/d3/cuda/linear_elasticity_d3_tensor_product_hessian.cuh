@@ -388,7 +388,7 @@ struct linear_elasticity_d3_tensor_product_point_tangent {
 
   template <typename s_t>
   static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
-                                               const s_t *const RSTR gu_ref,
+                                               const s_t *const RSTR,
                                                const s_t *const RSTR adj,
                                                const s_t det,
                                                const s_t w,
@@ -396,35 +396,8 @@ struct linear_elasticity_d3_tensor_product_point_tangent {
                                                s_t *const RSTR T) {
     const s_t lmbda = parameters[0];
     const s_t mu = parameters[1];
-    const s_t gu_ref0 = gu_ref[0];
-    const s_t gu_ref1 = gu_ref[1];
-    const s_t gu_ref2 = gu_ref[2];
-    const s_t gu_ref3 = gu_ref[3];
-    const s_t gu_ref4 = gu_ref[4];
-    const s_t gu_ref5 = gu_ref[5];
-    const s_t gu_ref6 = gu_ref[6];
-    const s_t gu_ref7 = gu_ref[7];
-    const s_t gu_ref8 = gu_ref[8];
-    const s_t adj_value0 = adj[0];
-    const s_t adj_value1 = adj[1];
-    const s_t adj_value2 = adj[2];
-    const s_t adj_value3 = adj[3];
-    const s_t adj_value4 = adj[4];
-    const s_t adj_value5 = adj[5];
-    const s_t adj_value6 = adj[6];
-    const s_t adj_value7 = adj[7];
-    const s_t adj_value8 = adj[8];
     const s_t det_value0 = det;
     const s_t idet = s_t(1) / det_value0;
-    const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
-    const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
-    const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
-    const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
-    const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
-    const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
-    const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
-    const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
-    const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
     s_t D[81];
     const s_t weak_hess_tmp0 = lmbda + s_t(2)*mu;
     D[0] = weak_hess_tmp0;

@@ -1724,6 +1724,11 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False
     det_name = current_target().work_item_name("det", 0)
     at = "    "
     n_components = form_n_field_components(form, dim)
+    # A tangent that does not read the state needs neither its gradient nor its push forward.
+    reads_state = form_reads_current(form, default=True)
+    state_reference = ["%sconst s_t gu_ref%d = gu_ref[%d];" % (at, k, k) for k in range(n_components * dim)]
+    state_reference += ["%sconst s_t %s = adj[%d];" % (at, adj_name, k) for k, adj_name in enumerate(adj_names)]
+    push_forward = _sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, at)
     return [
         "// %s: the tangent at one point, pulled back to the reference cell and weighted, packed" % name,
         "// (`sfem::cooperative::packed`); the device's assembly a block per element reads it",
@@ -1739,7 +1744,7 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False
         "",
         "  template <typename s_t%s>" % (", %s" % PROJECT_TEMPLATE_PARAMETER if project else ""),
         "  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,",
-        "                                               const s_t *const RSTR gu_ref,",
+        "                                               const s_t *const RSTR%s," % (" gu_ref" if reads_state else ""),
         "                                               const s_t *const RSTR adj,",
         "                                               const s_t det,",
         "                                               const s_t w,",
@@ -1750,11 +1755,10 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False
             "%sconst s_t *const RSTR %s = qp + %d;" % (at, stream.local, offset)
             for stream, offset in zip(streams, offsets)
         ),
-        *("%sconst s_t gu_ref%d = gu_ref[%d];" % (at, k, k) for k in range(n_components * dim)),
-        *("%sconst s_t %s = adj[%d];" % (at, adj_name, component) for component, adj_name in enumerate(adj_names)),
+        *(state_reference if reads_state else ()),
         "%sconst s_t %s = det;" % (at, det_name),
         "%sconst s_t idet = s_t(1) / %s;" % (at, det_name),
-        *_sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, at),
+        *(push_forward if reads_state else ()),
         *_sfem_soa_direct_hessian_tangent_lines(material, dim, at),
         *(_projected_point_tangent_lines(len(material), at) if project else ()),
         "%ssfem::cooperative::pullback_symmetric<s_t, %d, %d>(adj, w * idet, D, T);" % (at, n_components, dim),
