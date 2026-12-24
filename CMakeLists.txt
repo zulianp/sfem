@@ -103,24 +103,6 @@ if(SFEM_ENABLE_AMG)
     list(APPEND SFEM_MODULES amg)
 endif()
 
-if(WIN32)
-set(SFEM_ENABLE_RESAMPLING OFF)
-endif()
-
-if(SFEM_ENABLE_RESAMPLING)
-    list(APPEND SFEM_MODULES
-        resampling
-        resampling/tet10
-        resampling/hyteg
-        resampling/adjoint
-        resampling/data_structures
-    )
-
-    if(SFEM_ENABLE_CUDA)
-        list(APPEND SFEM_MODULES resampling/cuda)
-    endif()
-endif()
-
 list(APPEND SFEM_MODULES 
     frontend
     frontend/constraints
@@ -426,21 +408,11 @@ if(NOT SFEM_ENABLE_MINIMAL)
         list(APPEND SFEM_EXCLUDED_EXEC "al_twist")
     endif()
 
-    if(SFEM_ENABLE_RESAMPLING)
-        file(GLOB RESAMPLING_C_EXAMPLES CONFIGURE_DEPENDS "drivers/resampling/*.c")
+    if(SFEM_ENABLE_SRESAMPLE AND SFEM_ENABLE_MPI)
+        # They sample an SDF with sresample, and are written against MPI communicators
+        # (Communicator::wrap, distributed reads).
         file(GLOB RESAMPLING_CXX_EXAMPLES CONFIGURE_DEPENDS "drivers/resampling/*.cpp")
-
-        list(APPEND DRIVERS "${RESAMPLING_C_EXAMPLES}")
         list(APPEND DRIVERS "${RESAMPLING_CXX_EXAMPLES}")
-
-        if(NOT SFEM_ENABLE_MPI)
-            # Written against MPI communicators (Communicator::wrap, distributed reads).
-            list(APPEND SFEM_EXCLUDED_EXEC "gap_from_sdf;geometry_aware_gap_from_sdf;grid_to_mesh")
-        endif()
-        if(NOT SFEM_ENABLE_SRESAMPLE)
-            # They sample an SDF with sresample.
-            list(APPEND SFEM_EXCLUDED_EXEC "gap_from_sdf;geometry_aware_gap_from_sdf")
-        endif()
     endif()
 
     if(SFEM_ENABLE_CUDA)

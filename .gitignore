@@ -90,7 +90,6 @@ venv/
 api/
 pysfem.egg-info/
 external/nanobind
-workflows/resample/sdf.float32.xdmf
 *.xdmf
 
 
@@ -119,7 +118,6 @@ dev-debug.log
 # Task files
 # tasks.json
 # tasks/ 
-workflows/resample/metadata_test_field_t10.yml
 
 
 

@@ -42,7 +42,6 @@ llvm)/bin/clang -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++`) works w
 | `SFEM_ENABLE_SCCD`, `SFEM_ENABLE_SSDF` | OFF | Continuous collision detection and signed distances (self-contact). |
 | `SFEM_ENABLE_METIS` | OFF | METIS partitioning. |
 | `SFEM_ENABLE_BLAS`, `SFEM_ENABLE_LAPACK` | OFF | BLAS/LAPACK kernels. |
-| `SFEM_ENABLE_RESAMPLING` | OFF | The grid-to-mesh field transfer drivers (being moved to sresample). |
 | `SFEM_ENABLE_TESTING` | ON | The unit tests (off when SFEM is a subproject). |
 | `SFEM_ENABLE_MINIMAL` | OFF | The library only, no drivers or tests. |
 | `SFEM_ENABLE_DEV_MODE` | OFF | Warnings are errors in SFEM's own C, C++ and CUDA sources. |
