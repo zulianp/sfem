@@ -13,57 +13,6 @@
 #define MAX(a, b) ((a) > (b) ? (a) : (b))
 #endif
 
-template <typename geom_t, typename jacobian_t, typename jacobian_determinant_t>
-static inline __device__ __host__ void cu_tet4_adjugate_and_det(const geom_t                    px0,
-                                                                const geom_t                    px1,
-                                                                const geom_t                    px2,
-                                                                const geom_t                    px3,
-                                                                const geom_t                    py0,
-                                                                const geom_t                    py1,
-                                                                const geom_t                    py2,
-                                                                const geom_t                    py3,
-                                                                const geom_t                    pz0,
-                                                                const geom_t                    pz1,
-                                                                const geom_t                    pz2,
-                                                                const geom_t                    pz3,
-                                                                const ptrdiff_t                 stride,
-                                                                jacobian_t *const SFEM_RESTRICT adjugate,
-                                                                jacobian_determinant_t *const SFEM_RESTRICT
-                                                                        jacobian_determinant) {
-    // Compute jacobian in high precision
-    geom_t jacobian[9];
-    jacobian[0] = -px0 + px1;
-    jacobian[1] = -px0 + px2;
-    jacobian[2] = -px0 + px3;
-    jacobian[3] = -py0 + py1;
-    jacobian[4] = -py0 + py2;
-    jacobian[5] = -py0 + py3;
-    jacobian[6] = -pz0 + pz1;
-    jacobian[7] = -pz0 + pz2;
-    jacobian[8] = -pz0 + pz3;
-
-    const geom_t x0 = jacobian[4] * jacobian[8];
-    const geom_t x1 = jacobian[5] * jacobian[7];
-    const geom_t x2 = jacobian[1] * jacobian[8];
-    const geom_t x3 = jacobian[1] * jacobian[5];
-    const geom_t x4 = jacobian[2] * jacobian[4];
-
-    // Store adjugate in lower precision
-    adjugate[0 * stride] = x0 - x1;
-    adjugate[1 * stride] = jacobian[2] * jacobian[7] - x2;
-    adjugate[2 * stride] = x3 - x4;
-    adjugate[3 * stride] = -jacobian[3] * jacobian[8] + jacobian[5] * jacobian[6];
-    adjugate[4 * stride] = jacobian[0] * jacobian[8] - jacobian[2] * jacobian[6];
-    adjugate[5 * stride] = -jacobian[0] * jacobian[5] + jacobian[2] * jacobian[3];
-    adjugate[6 * stride] = jacobian[3] * jacobian[7] - jacobian[4] * jacobian[6];
-    adjugate[7 * stride] = -jacobian[0] * jacobian[7] + jacobian[1] * jacobian[6];
-    adjugate[8 * stride] = jacobian[0] * jacobian[4] - jacobian[1] * jacobian[3];
-
-    // Store determinant in lower precision
-    jacobian_determinant[0] = jacobian[0] * x0 - jacobian[0] * x1 + jacobian[2] * jacobian[3] * jacobian[7] - jacobian[3] * x2 +
-                              jacobian[6] * x3 - jacobian[6] * x4;
-}
-
 template <typename geom_t, typename fff_t>
 static inline __device__ __host__ void cu_tet4_fff(const geom_t    px0,
                                                    const geom_t    px1,

@@ -8,29 +8,6 @@
 // ============= 1. SINGLE PRONY-TERM Hi UPDATE =============
 // Updates one H_i tensor. Loop over all Prony terms in C.
 
-static SFEM_INLINE void hex8_mooney_rivlin_update_Hi_single(
-    const scalar_t                      dt,
-    const scalar_t                      g,
-    const scalar_t                      tau,
-    const scalar_t *const SFEM_RESTRICT S_dev_prev,  // 6 Voigt components
-    const scalar_t *const SFEM_RESTRICT S_dev_curr,  // 6 Voigt components
-    const scalar_t *const SFEM_RESTRICT H_old,       // 6 Voigt components
-          scalar_t *const SFEM_RESTRICT H_new)       // 6 Voigt components
-{
-    const scalar_t x = dt / tau;
-    const scalar_t alpha = exp(-x);
-    const scalar_t beta  = g * (1 - alpha) / x;
-
-    // Voigt order: (xx, yy, zz, xy, xz, yz)
-    for (int c = 0; c < 6; ++c) {
-        const scalar_t S_prev = S_dev_prev[c];
-        const scalar_t S_curr = S_dev_curr[c];
-        const scalar_t H_i    = H_old[c];
-        H_new[c] = alpha * H_i + beta * (S_curr - S_prev);
-    }
-}
-
-
 // ============= 2. S_DEV FROM DISPLACEMENT =============
 // Computes elastic deviatoric stress S_dev from displacement.
 // No history access needed. Used for S_dev_prev and S_dev_curr.

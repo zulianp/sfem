@@ -39,44 +39,6 @@ extern "C" {
 // Utility functions
 // ============================================================================
 
-/**
- * @brief Precompute Prony coefficients (alpha, beta, gamma).
- *
- * MUST be called once per timestep before using any operator.
- */
-static inline void precompute_prony_coeffs(
-    const real_t                      dt,
-    const int                         num_prony_terms,
-    const real_t *const SFEM_RESTRICT g,
-    const real_t *const SFEM_RESTRICT tau,
-    real_t *const SFEM_RESTRICT       alpha_out,
-    real_t *const SFEM_RESTRICT       beta_out,
-    real_t *                          gamma_out) {
-    
-    real_t g_inf = 1.0;
-    real_t gamma_sum = 0.0;
-    
-    for (int i = 0; i < num_prony_terms; ++i) {
-        g_inf -= g[i];
-        const real_t x = dt / tau[i];
-        const real_t alpha = exp(-x);
-        const real_t beta = g[i] * (1.0 - alpha) / x;
-        
-        alpha_out[i] = alpha;
-        beta_out[i] = beta;
-        gamma_sum += beta;
-    }
-    
-    *gamma_out = g_inf + gamma_sum;
-}
-
-/**
- * @brief Get history size per quadrature point.
- */
-static inline ptrdiff_t history_size_per_qp_flexible(const int num_prony_terms) {
-    return num_prony_terms * 6;
-}
-
 // ============================================================================
 // Operators
 // ============================================================================

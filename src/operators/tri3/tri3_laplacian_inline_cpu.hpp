@@ -105,20 +105,4 @@ static SFEM_INLINE void tri3_laplacian_energy_fff(const scalar_t *const SFEM_RES
                         POW2(u1) * x4 + POW2(u2) * x5 + u2 * x2 + x1 * x3 + x3 * x4 + x3 * x5;
 }
 
-static SFEM_INLINE void tri3_laplacian_energy_add_fff(const scalar_t *const SFEM_RESTRICT fff,
-                                                      const scalar_t u0,
-                                                      const scalar_t u1,
-                                                      const scalar_t u2,
-                                                      accumulator_t *const SFEM_RESTRICT
-                                                              element_scalar) {
-    const scalar_t x0 = (1.0 / 2.0) * u0;
-    const scalar_t x1 = (1.0 / 2.0) * fff[1];
-    const scalar_t x2 = u1 * x1;
-    const scalar_t x3 = POW2(u0);
-    const scalar_t x4 = (1.0 / 4.0) * fff[0];
-    const scalar_t x5 = (1.0 / 4.0) * fff[2];
-    element_scalar[0] += -fff[0] * u1 * x0 - fff[2] * u2 * x0 - u0 * u2 * x1 - u0 * x2 +
-                         POW2(u1) * x4 + POW2(u2) * x5 + u2 * x2 + x1 * x3 + x3 * x4 + x3 * x5;
-}
-
 #endif  // TRI3_LAPLACIAN_INLINE_CPU_H
