@@ -14,23 +14,46 @@
 
 #include <string.h>
 
-int sshex8_neohookean_ogden_objective(int                               /*level*/,
-                                      const ptrdiff_t                   /*nelements*/,
-                                      const ptrdiff_t                   /*stride*/,
-                                      const ptrdiff_t                   /*nnodes*/,
-                                      idx_t **const SFEM_RESTRICT       /*elements*/,
-                                      geom_t **const SFEM_RESTRICT      /*points*/,
-                                      const real_t                      /*mu*/,
-                                      const real_t                      /*lambda*/,
-                                      const ptrdiff_t                   /*u_stride*/,
-                                      const real_t *const SFEM_RESTRICT /*ux*/,
-                                      const real_t *const SFEM_RESTRICT /*uy*/,
-                                      const real_t *const SFEM_RESTRICT /*uz*/,
-                                      const int                         /*is_element_wise*/,
+int sshex8_neohookean_ogden_objective(int                               level,
+                                      const ptrdiff_t                   nelements,
+                                      const ptrdiff_t                   stride,
+                                      const ptrdiff_t                   nnodes,
+                                      idx_t **const SFEM_RESTRICT       elements,
+                                      geom_t **const SFEM_RESTRICT      points,
+                                      const real_t                      mu,
+                                      const real_t                      lambda,
+                                      const ptrdiff_t                   u_stride,
+                                      const real_t *const SFEM_RESTRICT ux,
+                                      const real_t *const SFEM_RESTRICT uy,
+                                      const real_t *const SFEM_RESTRICT uz,
+                                      const int                         is_element_wise,
                                       real_t *const SFEM_RESTRICT       out) {
-    // FIXME
-    out[0] = 1;
-    return SFEM_SUCCESS;
+    if (is_element_wise) {
+        SFEM_ERROR("sshex8_neohookean_ogden_objective: no element-wise energy\n");
+        return SFEM_FAILURE;
+    }
+
+    // The step of length zero.
+    const real_t step = 0;
+    return sshex8_neohookean_ogden_objective_steps(level,
+                                                   nelements,
+                                                   stride,
+                                                   nnodes,
+                                                   elements,
+                                                   points,
+                                                   mu,
+                                                   lambda,
+                                                   u_stride,
+                                                   ux,
+                                                   uy,
+                                                   uz,
+                                                   u_stride,
+                                                   ux,
+                                                   uy,
+                                                   uz,
+                                                   1,
+                                                   &step,
+                                                   out);
 }
 
 int sshex8_neohookean_ogden_objective_steps(int                               level,

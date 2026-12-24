@@ -33,11 +33,15 @@ namespace sfem {
 
     static constexpr int IKMN_SIZE = 45;
 
+    struct HyperelasticityKernels;
+
     struct HyperelasticityAssemblyData {
         SharedBuffer<metric_tensor_t> partial_assembly_buffer;
         SharedBuffer<scaling_t>       compression_scaling;
         SharedBuffer<compressed_t>    partial_assembly_compressed;
         SharedBuffer<idx_t *>         elements;
+
+        std::shared_ptr<HyperelasticityKernels> kernels;
         ptrdiff_t                     elements_stride{1};
 
         bool use_partial_assembly{false};
@@ -96,6 +100,10 @@ namespace sfem {
     };
 
     struct HyperelasticityKernels {
+        /// The material of the block the kernels belong to.
+        real_t shear_modulus{1};
+        real_t first_lame_parameter{1};
+
         virtual int hessian_aos(const ptrdiff_t,
                                 const ptrdiff_t,
                                 idx_t **const,
@@ -228,8 +236,8 @@ namespace sfem {
                             const count_t *const   rowptr,
                             const idx_t *const     colidx,
                             real_t *const          values) override {
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
                 return neohookean_ogden_hessian_aos(
                         smesh::HEX8, nelements, nnodes, elements, points, mu, lambda, u, rowptr, colidx, values);
             }
@@ -240,8 +248,8 @@ namespace sfem {
                                  geom_t **const        points,
                                  const real_t *const   u,
                                  real_t *const         out) override {
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
 
                 auto diag_micro = [mu, lambda](const scalar_t *lx,
                                                const scalar_t *ly,
@@ -307,9 +315,8 @@ namespace sfem {
                              geom_t **const  points,
                              const real_t *const u,
                              real_t *const       out) override {
-
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
 
                 auto micro_kernel = [mu, lambda](const scalar_t *lx,
                                                  const scalar_t *ly,
@@ -372,8 +379,8 @@ namespace sfem {
                           const real_t *const  u,
                           const real_t *const  h,
                           real_t *const        out) override {
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
 
                 auto s_kernel = [mu, lambda](const scalar_t *lx,
                                              const scalar_t *ly,
@@ -486,9 +493,8 @@ namespace sfem {
                                          const real_t *const     uy,
                                          const real_t *const     uz,
                                          metric_tensor_t *const  pa) override {
-
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
 
                 return neohookean_ogden_hessian_partial_assembly(
                         smesh::HEX8, nelements, stride, elements, points, mu, lambda, u_stride, ux, uy, uz, pa);
@@ -506,9 +512,8 @@ namespace sfem {
                           const real_t *const uz,
                           const int          is_elem_wise,
                           real_t *const      out) override {
-
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
 
                 auto micro_kernel = [mu, lambda](const scalar_t *lx,
                                                  const scalar_t *ly,
@@ -553,9 +558,8 @@ namespace sfem {
                                 const int          nsteps,
                                 const real_t *const steps,
                                 real_t *const      out) override {
-
-                const real_t mu     = smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1));
-                const real_t lambda = smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1));
+                const real_t mu     = shear_modulus;
+                const real_t lambda = first_lame_parameter;
 
                 auto micro_kernel = [mu, lambda](const scalar_t *lx,
                                                  const scalar_t *ly,
@@ -599,120 +603,6 @@ namespace sfem {
             }
         };
 
-        class MooneyRivlin final : public HyperelasticityKernels {
-        public:
-            int hessian_aos(const ptrdiff_t,
-                            const ptrdiff_t,
-                            idx_t **const,
-                            geom_t **const,
-                            const real_t *const,
-                            const count_t *const,
-                            const idx_t *const,
-                            real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            int hessian_diag_aos(const ptrdiff_t,
-                                 const ptrdiff_t,
-                                 idx_t **const,
-                                 geom_t **const,
-                                 const real_t *const,
-                                 real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            int gradient_aos(const ptrdiff_t, const ptrdiff_t, idx_t **const, geom_t **const, const real_t *const, real_t *const)
-                    override {
-                return SFEM_SUCCESS;
-            }
-
-            int apply_aos(const ptrdiff_t,
-                          const ptrdiff_t,
-                          idx_t **const,
-                          geom_t **const,
-                          const real_t *const,
-                          const real_t *const,
-                          real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            int partial_assembly_apply(const ptrdiff_t,
-                                       const ptrdiff_t,
-                                       idx_t **const,
-                                       const metric_tensor_t *const,
-                                       const ptrdiff_t,
-                                       const real_t *const,
-                                       const real_t *const,
-                                       const real_t *const,
-                                       const ptrdiff_t,
-                                       real_t *const,
-                                       real_t *const,
-                                       real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            int compressed_partial_assembly_apply(const ptrdiff_t,
-                                                  const ptrdiff_t,
-                                                  idx_t **const,
-                                                  const compressed_t *const,
-                                                  const scaling_t *const,
-                                                  const ptrdiff_t,
-                                                  const real_t *const,
-                                                  const real_t *const,
-                                                  const real_t *const,
-                                                  const ptrdiff_t,
-                                                  real_t *const,
-                                                  real_t *const,
-                                                  real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            int hessian_partial_assembly(const ptrdiff_t,
-                                         const ptrdiff_t,
-                                         idx_t **const,
-                                         geom_t **const,
-                                         const ptrdiff_t,
-                                         const real_t *const,
-                                         const real_t *const,
-                                         const real_t *const,
-                                         metric_tensor_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            // Objective and path-evaluated objective (smesh::HEX8 specialized forms)
-            int objective(const ptrdiff_t,
-                          const ptrdiff_t,
-                          const ptrdiff_t,
-                          idx_t **const,
-                          geom_t **const,
-                          const ptrdiff_t,
-                          const real_t *const,
-                          const real_t *const,
-                          const real_t *const,
-                          const int,
-                          real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-
-            int objective_steps(const ptrdiff_t,
-                                const ptrdiff_t,
-                                const ptrdiff_t,
-                                idx_t **const,
-                                geom_t **const,
-                                const ptrdiff_t,
-                                const real_t *const,
-                                const real_t *const,
-                                const real_t *const,
-                                const ptrdiff_t,
-                                const real_t *const,
-                                const real_t *const,
-                                const real_t *const,
-                                const int,
-                                const real_t *const,
-                                real_t *const) override {
-                return SFEM_SUCCESS;
-            }
-        };
     }  // namespace hex8
 
     class Hyperelasticity::Impl {
@@ -723,11 +613,20 @@ namespace sfem {
         Impl(const std::shared_ptr<FunctionSpace> &space) : space(space) {}
         int iterate(const std::function<int(const OpDomain &)> &func) { return domains->iterate(func); }
 
-        std::unordered_map<smesh::ElemType, std::shared_ptr<HyperelasticityKernels>> kernels;
         /// The mesh's points and their number, taken by team_prepare for the team product.
         geom_t  **points{nullptr};
         ptrdiff_t n_nodes{0};
-        std::shared_ptr<HyperelasticityKernels> find_kernels(const OpDomain &domain) { return kernels[domain.element_type]; }
+        std::shared_ptr<HyperelasticityKernels> find_kernels(const OpDomain &domain) {
+            return std::static_pointer_cast<HyperelasticityAssemblyData>(domain.user_data)->kernels;
+        }
+
+        void update_material() {
+            for (auto &domain : domains->domains()) {
+                auto kernels                  = find_kernels(domain.second);
+                kernels->shear_modulus        = domain.second.parameters->require_real_value("mu");
+                kernels->first_lame_parameter = domain.second.parameters->require_real_value("lambda");
+            }
+        }
     };
 
     ptrdiff_t Hyperelasticity::n_dofs_domain() const { return impl_->space->n_dofs(); }
@@ -738,13 +637,7 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Hyperelasticity::create");
 
         assert(space->mesh()->spatial_dimension() == space->block_size());
-        auto ret           = std::make_unique<Hyperelasticity>(space);
-        // Register smesh::HEX8 kernels
-        ret->impl_->kernels[smesh::HEX8] = std::make_shared<hex8::NeoHookeanOgden>();
-        // auto plugin_folder = smesh::Env::read_string("SFEM_HYPERELASTICITY_PLUGIN_FOLDER", "./");
-        // if (!plugin_folder.empty()) {
-        //     ret->impl_->hyperelasticity_load_plugins(plugin_folder);
-        // }
+        auto ret = std::make_unique<Hyperelasticity>(space);
         return ret;
     }
 
@@ -777,8 +670,12 @@ namespace sfem {
         auto mesh = impl_->space->mesh();
         return impl_->iterate([&](const OpDomain &domain) -> int {
             auto kernels = impl_->find_kernels(domain);
-            return kernels->hessian_diag_aos(
-                    mesh->n_elements(), mesh->n_nodes(), domain.block->elements()->data(), mesh->points()->data(), x, out);
+            return kernels->hessian_diag_aos(domain.block->n_elements(),
+                                             mesh->n_nodes(),
+                                             domain.block->elements()->data(),
+                                             mesh->points()->data(),
+                                             x,
+                                             out);
         });
     }
 
@@ -800,7 +697,7 @@ namespace sfem {
     int Hyperelasticity::apply_domains(const real_t *const x, const real_t *const h, real_t *const out) {
         return impl_->iterate([&](const OpDomain &domain) -> int {
             auto *const ua      = static_cast<struct HyperelasticityAssemblyData *>(domain.user_data.get());
-            auto *const kernels = impl_->kernels.find(domain.element_type)->second.get();
+            auto *const kernels = ua->kernels.get();
             if (ua->partial_assembly_buffer) {
                 if (ua->use_compression) {
                     return kernels->compressed_partial_assembly_apply(domain.block->n_elements(),
@@ -871,6 +768,12 @@ namespace sfem {
 
     int Hyperelasticity::initialize(const std::vector<std::string> &block_names) {
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
+        if (impl_->domains->require_supported_types(
+                    "Hyperelasticity", [](const smesh::ElemType type) { return type == smesh::HEX8; }) != SFEM_SUCCESS) {
+            return SFEM_FAILURE;
+        }
+        impl_->domains->set_value_in_block("", "mu", smesh::Env::read("SFEM_SHEAR_MODULUS", real_t(1)));
+        impl_->domains->set_value_in_block("", "lambda", smesh::Env::read("SFEM_FIRST_LAME_PARAMETER", real_t(1)));
 
         bool use_partial_assembly = smesh::Env::read("SFEM_USE_PARTIAL_ASSEMBLY", false);
         bool use_compression      = smesh::Env::read("SFEM_USE_COMPRESSION", false);
@@ -883,6 +786,7 @@ namespace sfem {
             ua->use_AoS              = use_AoS;
             ua->elements             = domain.second.block->elements();
             ua->elements_stride      = 1;
+            ua->kernels              = std::make_shared<hex8::NeoHookeanOgden>();
             domain.second.user_data  = ua;
 
             if (use_AoS) {
@@ -892,6 +796,7 @@ namespace sfem {
             }
         }
 
+        impl_->update_material();
         return SFEM_SUCCESS;
     }
 
@@ -964,7 +869,7 @@ namespace sfem {
             auto ua = std::static_pointer_cast<HyperelasticityAssemblyData>(domain.user_data);
             if (domain.element_type == smesh::HEX8) {
                 auto kernels = impl_->find_kernels(domain);
-                return kernels->objective_steps(mesh->n_elements(),
+                return kernels->objective_steps(domain.block->n_elements(),
                                                 ua->elements_stride,
                                                 mesh->n_nodes(),
                                                 ua->elements->data(),
@@ -989,22 +894,14 @@ namespace sfem {
 
     int Hyperelasticity::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> Hyperelasticity::lor(const std::shared_ptr<FunctionSpace> &space) {
-        SFEM_TRACE_SCOPE("Hyperelasticity::lor");
-
-        // FIXME: Must work for all element types and multi-block
-        auto ret            = std::make_shared<Hyperelasticity>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        return ret;
+    std::shared_ptr<Op> Hyperelasticity::lor(const std::shared_ptr<FunctionSpace> & /*space*/) {
+        SFEM_ERROR("Hyperelasticity::lor NOT IMPLEMENTED!\n");
+        return nullptr;
     }
 
-    std::shared_ptr<Op> Hyperelasticity::derefine(const std::shared_ptr<FunctionSpace> &space) {
-        SFEM_TRACE_SCOPE("Hyperelasticity::derefine");
-
-        // FIXME: Must work for all element types and multi-block
-        auto ret            = std::make_shared<Hyperelasticity>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
-        return ret;
+    std::shared_ptr<Op> Hyperelasticity::derefine(const std::shared_ptr<FunctionSpace> & /*space*/) {
+        SFEM_ERROR("Hyperelasticity::derefine NOT IMPLEMENTED!\n");
+        return nullptr;
     }
 
     std::shared_ptr<Op> Hyperelasticity::clone() const {
@@ -1017,6 +914,7 @@ namespace sfem {
 
     void Hyperelasticity::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
+        impl_->update_material();
     }
 
     void Hyperelasticity::override_element_types(const std::vector<smesh::ElemType> &element_types) {
