@@ -272,6 +272,39 @@ int test_projected_block_diag_on_device() {
     return SFEM_TEST_SUCCESS;
 }
 
+// One value per node: the device assembles CRS by the kernels of the BSR format, the host by its own.
+int test_laplace_crs_on_device() {
+    ryml::Tree tree = ryml::parse_in_arena("{type: GeneratedLaplace, kappa: 3}");
+    for (const auto &mesh :
+         {cube(), tet_cube(), smesh::promote_to(smesh::TET10, tet_cube()), smesh::to_semistructured(3, cube(), true, false)}) {
+        auto fs   = FunctionSpace::create(mesh, 1);
+        auto host = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_HOST);
+        auto dev  = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_DEVICE);
+        SFEM_TEST_ASSERT(host && dev);
+        auto graph    = fs->element_node_graph();
+        auto values   = create_host_buffer<real_t>(graph->nnz());
+        auto d_values = create_buffer<real_t>(graph->nnz(), EXECUTION_SPACE_DEVICE);
+        auto d_rowptr = smesh::to_device(graph->rowptr());
+        auto d_colidx = smesh::to_device(graph->colidx());
+        SFEM_TEST_ASSERT(host->hessian_crs(nullptr, graph->rowptr()->data(), graph->colidx()->data(), values->data()) ==
+                         SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(dev->hessian_crs(nullptr, d_rowptr->data(), d_colidx->data(), d_values->data()) == SFEM_SUCCESS);
+        auto   from_device = smesh::to_host(d_values);
+        real_t worst = 0, scale = 0;
+        for (ptrdiff_t i = 0; i < graph->nnz(); ++i) {
+            worst = std::max(worst, std::abs(from_device->data()[i] - values->data()[i]));
+            scale = std::max(scale, std::abs(values->data()[i]));
+        }
+        printf("  %s CRS, %td dofs: max |A| %g, worst relative difference %.3g\n",
+               dev->name(),
+               fs->n_dofs(),
+               (double)scale,
+               (double)(worst / scale));
+        SFEM_TEST_ASSERT(scale > 0 && worst <= 1e-12 * scale);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // The node_sdf obstacle assembles this tangent on the device every Newton iteration.
 int test_linear_elasticity_bsr_on_device() {
     const char *const yaml = "{type: GeneratedLinearElasticity, mu: 1, lmbda: 2}";
@@ -396,6 +429,7 @@ int test_single_precision_tangent_on_device() {
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
+    SFEM_RUN_TEST(test_laplace_crs_on_device);
     SFEM_RUN_TEST(test_linear_elasticity_bsr_on_device);
     SFEM_RUN_TEST(test_neohookean_bsr_on_device);
     SFEM_RUN_TEST(test_prony_bsr_on_device);

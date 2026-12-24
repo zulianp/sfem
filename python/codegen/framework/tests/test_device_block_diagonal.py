@@ -76,6 +76,15 @@ class DeviceBlockDiagonalTest(unittest.TestCase):
         self.assertNotIn("scatter_block_diag_sym", source)
         self.assertIn("linear_elasticity_proteus_hex8_hessian_i_msoa_scatter_bsr(", source)
 
+    def test_a_scalar_operator_assembles_crs_as_blocks_of_one_row(self):
+        name = "op/cuda/sfem_GeneratedLaplace_cuda.cpp"
+        wrapper = _generate("laplace", "PROTEUS_HEX8", BOTH)[name]
+        crs = wrapper[wrapper.index("::hessian_crs(") :]
+        self.assertIn("return hessian_bsr(x, rowptr, colidx, values);", crs[: crs.index("\n  }\n")])
+        vector = _generate("linear_elasticity", "PROTEUS_HEX8", BOTH)["op/cuda/sfem_GeneratedLinearElasticity_cuda.cpp"]
+        crs = vector[vector.index("::hessian_crs(") :]
+        self.assertNotIn("hessian_bsr", crs[: crs.index("\n  }\n")])
+
     def test_integration_point_fields_are_read_at_the_point(self):
         # The history of a Prony series and the rate of a Kelvin-Voigt solid: without them the blocks
         # came from the element matrix, 14 to 29 products on a GH200.

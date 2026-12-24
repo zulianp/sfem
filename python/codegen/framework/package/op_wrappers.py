@@ -2288,24 +2288,7 @@ namespace sfem {
     });
   }
 
-  int %(op)s::hessian_crs(%(hessian_crs_current_parameter)s,
-              const count_t *const rowptr,
-              const idx_t *const colidx,
-              real_t *const values) {
-    SFEM_TRACE_SCOPE("%(op)s::hessian_crs");
-%(hessian_crs_graph_check)s    if (auto term = time_scheme_term(impl_->time_scheme)) {
-      if (term->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
-        return SFEM_FAILURE;
-      }
-    }
-%(hessian_crs_current_prologue)s
-    auto mesh = impl_->space->mesh();
-%(hessian_crs_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_crs_domain_parameter)s) {
-%(hessian_crs_dispatch_body)s
-    });
-  }
-
-%(hessian_bsr_forwarder)s  int %(op)s::hessian_bsr_typed(%(hessian_bsr_current_parameter)s,
+%(hessian_crs_method)s%(hessian_bsr_forwarder)s  int %(op)s::hessian_bsr_typed(%(hessian_bsr_current_parameter)s,
               const count_t *const rowptr,
               const idx_t *const colidx,
               const enum smesh::PrimitiveType values_type,
@@ -2651,6 +2634,15 @@ namespace sfem {
         ),
     }
     substitutions.update(_hyperelastic_signature_names(substitutions))
+    kernels = _c_abi_signatures(kernel_sources)
+    crs_from_bsr = (
+        all(n == 1 for n in n_field_components_by_dim.values())
+        and any("_hessian_bsr_" in name for name in kernels)
+        and not any("_hessian_crs_" in name for name in kernels)
+    )
+    substitutions["hessian_crs_method"] = (
+        _HESSIAN_CRS_FROM_BSR if crs_from_bsr else _HESSIAN_CRS_METHOD
+    ) % substitutions
     source = template % substitutions
     # The inexact methods are appended rather than woven into the template: they
     # are additive, reached only through their own entry points, and absent
@@ -6519,6 +6511,37 @@ def _coupled_cases(
             )
     return cases
 
+
+_HESSIAN_CRS_METHOD = """\
+  int %(op)s::hessian_crs(%(hessian_crs_current_parameter)s,
+              const count_t *const rowptr,
+              const idx_t *const colidx,
+              real_t *const values) {
+    SFEM_TRACE_SCOPE("%(op)s::hessian_crs");
+%(hessian_crs_graph_check)s    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (term->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+    }
+%(hessian_crs_current_prologue)s
+    auto mesh = impl_->space->mesh();
+%(hessian_crs_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_crs_domain_parameter)s) {
+%(hessian_crs_dispatch_body)s
+    });
+  }
+
+"""
+
+#: One value per node: the matrix of blocks of one row is the CRS matrix, values and graph.
+_HESSIAN_CRS_FROM_BSR = """\
+  int %(op)s::hessian_crs(const real_t *const x,
+              const count_t *const rowptr,
+              const idx_t *const colidx,
+              real_t *const values) {
+    return hessian_bsr(x, rowptr, colidx, values);
+  }
+
+"""
 
 #: `Op::hessian_bsr`, into values of the scalar: the typed assembly with the
 #: values' type left to the scalar's.  One per op, before its typed method.

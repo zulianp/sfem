@@ -902,31 +902,7 @@ namespace sfem {
               const count_t *const rowptr,
               const idx_t *const colidx,
               real_t *const values) {
-    SFEM_TRACE_SCOPE("GPUGeneratedLaplace::hessian_crs");
-    if (check_graph(impl_->crs_graph, rowptr, colidx, impl_->space->n_dofs()) != SFEM_SUCCESS) {
-      SFEM_ERROR("GPUGeneratedLaplace::hessian_crs: the graph is malformed; the assembly kernels assume it is not\n");
-      return SFEM_FAILURE;
-    }
-    if (auto term = time_scheme_term(impl_->time_scheme)) {
-      if (term->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
-        return SFEM_FAILURE;
-      }
-    }
-
-    auto mesh = impl_->space->mesh();
-    return impl_->domains->iterate([&](const OpDomain &/*domain*/) {
-      const int dim = mesh->spatial_dimension();
-      if (dim == 2) {
-        SFEM_ERROR("laplace hessian_crs 2d dispatch was not generated\n");
-        return SFEM_FAILURE;
-      }
-      else if (dim == 3) {
-        SFEM_ERROR("laplace hessian_crs 3d dispatch was not generated\n");
-        return SFEM_FAILURE;
-      }
-      SFEM_ERROR("laplace hessian_crs does not support spatial dimension %d\n", dim);
-      return SFEM_FAILURE;
-    });
+    return hessian_bsr(x, rowptr, colidx, values);
   }
 
   int GPUGeneratedLaplace::hessian_bsr(const real_t *const x,
