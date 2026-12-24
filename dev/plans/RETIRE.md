@@ -2,7 +2,9 @@
 
 Item from TIGHT_API.md: "Retire sub-optimal implementations".
 
-Surveyed at `717c5cfbf` (branch `tight-api`) by reading the code. Nothing was built, run or timed. Every "Result" cell says *to be measured*.
+Surveyed at `717c5cfbf` (branch `tight-api`) by reading the code. The survey itself built and timed nothing.
+
+**Measured 2026-12-24** on one Grace socket (72 threads) and one GH200, on cubes ordered along a space-filling curve. Results are milliseconds for one call, the fastest of the repetitions; HEX8 / TET4 / TET10 at 4.17 / 8.27 / 8.27 M dofs for the Laplacian and 3.89 / 7.66 / 8.54 M for the vector operators, semi-structured meshes at 4.17 M and 3.47 M (SSTET4 6.85 M). Cells that still say *to be measured* are open. The Laplacian and elasticity pairs agree to 1e-6 under the same geometry assumption; affine and isoparametric differ by 2e-3 (HEX8) and up to 3e-2 (TET10) on the distorted mesh.
 
 ## Ground rules
 
@@ -48,7 +50,7 @@ Surveyed at `717c5cfbf` (branch `tight-api`) by reading the code. Nothing was bu
 | `bench/cuda/bench_packed_laplacian.{cpp,cu}` | Host `Laplacian` and `PackedLaplacian` vs raw and packed CUDA prototypes | `#elements`, `#nodes`, `#dofs`, `#packs` |
 
 **Drivers that cannot be used as they stand**
-- `workflows/poisson/bench.sh` is broken: `drivers/simulations/poisson.exe.cpp:119` creates op `"MF"` and never uses `SFEM_OPERATOR`, so it dereferences a null op.
+- `workflows/poisson/bench.sh` was broken until `9af72c293`, which rewrote `poisson` and the workflow; it times `GeneratedLaplace` only.
 - No driver times the sshex8 kernels at L=1 (`bench_op` builds a semi-structured mesh only for `SFEM_ELEMENT_REFINE_LEVEL > 1`, :249). This is needed for section 6.
 
 Example run (host, packed):
@@ -66,6 +68,14 @@ SFEM_EXTRA_OP=GeneratedLaplace SFEM_EXTRA_OP_TYPE=MF SFEM_EXTRA_OP_BLOCK_SIZE=1 
 - **Generated host:** `frontend/ops/generated/sfem_generated_ops_registration.cpp:17-32`. Every material registers `Generated<X>` and `ss:Generated<X>`, which map to the same `create`.
 - **Device:** `register_device_ops`, `frontend/cuda/sfem_Function_incore_cuda.cpp:1959-1969`, plus `generated/cuda/sfem_generated_device_ops_registration.cpp:19-34` (`gpu:Generated<X>`, `gpu:ss:Generated<X>`).
 - **Name resolution:** `create_op(..., DEVICE)` adds the `gpu:` prefix (sfem_OpFactory.cpp:98-122). There is no switch between handwritten and generated; callers choose by name.
+
+## What the measurements say
+
+- **Laplacian, host.** `PackedLaplacian` stays for HEX8 (2.1x) and TET10 (1.2x); the generated packed kernel wins for TET4 (1.6x). The condition for retiring L2, "L5 at least as fast", holds for TET4 only.
+- **Laplacian and elasticity, semi-structured.** On the host `em:Laplacian` is no faster than `Laplacian` and has fewer methods: a candidate to retire. For SSTET4 `em:LinearElasticity` is twice as fast as `LinearElasticity`. `LinearElasticityHyTeG` wins at L=8 only, by 1.16x.
+- **Device.** The hand-written operators are 1.0 to 1.25x faster in the product, and 2x to 5x in the block diagonal and the BSR assembly on HEX8. The generated ones do not replace them yet.
+- **Neo-Hookean.** Generated for gradient on HEX8 and TET10, and for every BSR assembly (2.4x to 4.6x). `NeoHookeanOgdenPacked` is faster on TET4 (gradient 1.4x, product 1.1x) and in the TET10 product (1.26x), with a coarser tangent: a Newton solve at equal accuracy decides.
+- **Mooney-Rivlin.** `GeneratedMooneyRivlinProny` costs what `GeneratedModifiedMooneyRivlin` does, to within 4 % on the host and 9 % on the device, and its device product is faster (1.2x to 1.3x).
 
 ---
 
@@ -104,11 +114,11 @@ Not a factory entry: `bench/cuda/bench_packed_laplacian.cu` holds packed CUDA pr
 
 | Comparison | Driver | Element / sizes | Packed | Standard | Agreement | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| L1 vs L5 vs L2, apply, host | bench_laplace (`SFEM_RUN_*`), bench_op + `SFEM_EXTRA_OP=GeneratedLaplace` | TET4, TET10, HEX8; saturation sweep | L2 vs L5 packed (both reductions) | L1 vs L5 | max rel. diff vs L1 | to be measured |
-| L1 vs L3, SS apply, host | bench_op L∈{2,4,8} | SSHEX8 | – | yes | vs L1 | to be measured |
-| L4 vs L5 PROTEUS, host | bench_op `SFEM_EXTRA_OP=SpectralElementLaplacian` and `GeneratedLaplace` | SS hex L∈{2,4} | – | yes | discretisation check first | to be measured |
-| L6 vs L8, device | bench_op `SFEM_EXECUTION_SPACE=device`, `SFEM_EXTRA_OP=GeneratedLaplace` | TET4, HEX8 | – | yes | vs host L1 | to be measured |
-| L6 vs L7a vs L7b, device SS | bench_op device L∈{2,4,8} | SSHEX8 | – | yes | vs host L1 | to be measured |
+| L1 vs L5 vs L2, apply, host | bench_laplace (`SFEM_RUN_*`), bench_op + `SFEM_EXTRA_OP=GeneratedLaplace` | TET4, TET10, HEX8; saturation sweep | L2 vs L5 packed (both reductions) | L1 vs L5 | max rel. diff vs L1 | Standard, L1 / L5 affine: HEX8 3.93 / 6.04, TET4 17.1 / 16.6, TET10 8.50 / 9.85. Packed, L2 / L5: HEX8 **1.84** / 3.94, TET4 7.02 / **4.50**, TET10 **4.76** / 5.73. L5 isoparametric: HEX8 9.85, TET10 35.4. One-pass and two-pass reductions within 2 % |
+| L1 vs L3, SS apply, host | bench_op L∈{2,4,8} | SSHEX8 | – | yes | vs L1 | equal: 3.22 / 3.33 (L=2), 1.76 / 1.70 (4), 1.03 / 1.03 (8) |
+| L4 vs L5 PROTEUS, host | bench_op `SFEM_EXTRA_OP=SpectralElementLaplacian` and `GeneratedLaplace` | SS hex L∈{2,4} | – | yes | discretisation check first | L4 / L5: 13.9 / 10.7 (L=2), 18.7 / 12.3 (4), 40.8 / 15.1 (8). L5 ran the micro elements here, so the results differ (0.8 at L=2); the high-order pair is open |
+| L6 vs L8, device | bench_op `SFEM_EXECUTION_SPACE=device`, `SFEM_EXTRA_OP=GeneratedLaplace` | TET4, HEX8 | – | yes | vs host L1 | L6 / L8 affine: HEX8 0.216 / 0.254, TET4 2.24 / 2.27, TET10 0.662 / 0.822. L8 isoparametric: HEX8 0.525, TET10 2.91 |
+| L6 vs L7a vs L7b, device SS | bench_op device L∈{2,4,8} | SSHEX8 | – | yes | vs host L1 | 0.134 / 0.346 / – (L=2), 0.305 / 0.297 / **0.266** (4), 0.246 / 0.269 / 0.247 (8) |
 
 ### Checklist
 
@@ -152,11 +162,11 @@ Not a factory entry: `bench/cuda/bench_packed_laplacian.cu` holds packed CUDA pr
 
 | Comparison | Driver | Element / sizes | Packed | Standard | Agreement | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| E1 vs E2, apply and BSR, host | bench_linear_elasticity; bench_op `SFEM_EXTRA_OP=GeneratedLinearElasticity SFEM_EXTRA_OP_BLOCK_SIZE=3` (MF and BSR) | TET4, TET10, HEX8; affine and iso | E2 packed vs E1 standard | yes | vs E2 iso | to be measured |
-| E1 vs E3 vs E4, SS, host | bench_op L∈{2,4,8}, `SFEM_EXTRA_OP=LinearElasticityHyTeG` | SSHEX8 (+SSTET4 for E1/E3) | – | yes | vs HEX8 on micro elements | to be measured |
+| E1 vs E2, apply and BSR, host | bench_linear_elasticity; bench_op `SFEM_EXTRA_OP=GeneratedLinearElasticity SFEM_EXTRA_OP_BLOCK_SIZE=3` (MF and BSR) | TET4, TET10, HEX8; affine and iso | E2 packed vs E1 standard | yes | vs E2 iso | apply, E1 / E2 affine / E2 iso: HEX8 5.56 / 5.41 / 6.50, TET4 **16.6** / 21.2 / 20.8, TET10 14.6 / **10.8** / 24.8; E2 packed 4.73 / 7.38 / 6.35. With the elements in the mesh generator's order, at 3.89 / 7.66 / 7.66 M dofs, E1 / E2: BSR HEX8 73.3 / 68.1, TET4 186 / **55.7**, TET10 – / 218; block diagonal 56.7 / **36.9**, **32.7** / 40.9, 96.3 / 96.2 |
+| E1 vs E3 vs E4, SS, host | bench_op L∈{2,4,8}, `SFEM_EXTRA_OP=LinearElasticityHyTeG` | SSHEX8 (+SSTET4 for E1/E3) | – | yes | vs HEX8 on micro elements | E1 affine / E1 exact / E3 / E4: 3.96 / 8.35 / 5.49 / 18.1 (L=2), 2.13 / 7.93 / 4.91 / 2.82 (4), 1.54 / 7.61 / 4.82 / **1.33** (8). SSTET4, E1 / E3: 16.7 / **8.90**, 17.1 / **7.51**, 16.8 / **8.47**. E3 and E4 hold one matrix per macro element: affine, 8e-7 from E1 affine and 5e-3 to 1e-2 from E1 exact |
 | Diag and block-diag as smoothers | bench_bgs_vs_cheb, bench_solver (`SFEM_OPERATOR`) | HEX8, SSHEX8 | – | yes | equal stopping accuracy | to be measured |
-| E5 vs E7, device | bench_op device; bench_merit (value) | TET4, HEX8 | – | yes | vs host | to be measured |
-| E5 vs E6, device SS | bench_op device L∈{2,4,8} | SSHEX8 | – | yes | vs host | to be measured |
+| E5 vs E7, device | bench_op device; bench_merit (value) | TET4, HEX8 | – | yes | vs host | apply, E5 / E7 affine / E7 iso: HEX8 0.289 / 0.342 / 0.396, TET4 2.15 / 2.10 / 2.09, TET10 0.725 / 0.753 / 1.57. HEX8 at 5.31 M dofs, E5 / E7: BSR 13.8 / 65.0, block diagonal 1.06 / 2.09 |
+| E5 vs E6, device SS | bench_op device L∈{2,4,8} | SSHEX8 | – | yes | vs host | E5 affine / E5 exact / E6: 0.332 / 0.383 / 0.475 (L=2), 0.310 / 0.685 / **0.265** (4), 0.220 / 3.94 / 0.234 (8) |
 
 ### Checklist
 
@@ -194,9 +204,9 @@ Not a factory entry: `bench/cuda/bench_packed_laplacian.cu` holds packed CUDA pr
 
 | Comparison | Driver | Element / sizes | Packed | Standard | Agreement | Result |
 | --- | --- | --- | --- | --- | --- | --- |
-| N1 vs N2 vs N4, gradient and apply (PA / inexact) | bench_hyperelasticity; bench_op | HEX8, TET10 (TET4 gradient) | N2 vs N4 packed | N1 vs N4 | vs N4 iso | to be measured |
-| N1 vs N4, BSR assembly | bench_op `NeoHookeanOgden` BSR vs `SFEM_EXTRA_OP=GeneratedNeoHookeanOgden SFEM_EXTRA_OP_TYPE=BSR`; neohookean_assemble | HEX8, TET4, TET10 | – | yes | vs N4 | to be measured |
-| N1-SS vs `ss:GeneratedNeoHookeanOgden` | bench_op L∈{2,4} | SS hex | – | yes | discretisation check | to be measured |
+| N1 vs N2 vs N4, gradient and apply (PA / inexact) | bench_hyperelasticity; bench_op | HEX8, TET10 (TET4 gradient) | N2 vs N4 packed | N1 vs N4 | vs N4 iso | Gradient, N1 / N4: HEX8 12.1 / 11.2, TET4 17.4 / 26.7, TET10 70.8 / 33.8; packed, N2 / N4: HEX8 13.5 / 12.8, TET4 **10.2** / 14.2, TET10 72.0 / **32.0**. Product with a stored tangent (its update), packed, N2 / N4: HEX8 5.49 (19.0) / 5.13 (40.3), TET4 7.56 (28.0) / 8.62 (51.1), TET10 **8.74** (131) / 11.0 (183). N4 without a stored tangent: 22.5 / 25.7 / 56.4 packed. N1 and N2 store one averaged tangent per element: 7e-3 (HEX8) and 2e-2 to 6e-2 (TET10) from N4 |
+| N1 vs N4, BSR assembly | bench_op `NeoHookeanOgden` BSR vs `SFEM_EXTRA_OP=GeneratedNeoHookeanOgden SFEM_EXTRA_OP_TYPE=BSR`; neohookean_assemble | HEX8, TET4, TET10 | – | yes | vs N4 | with the elements in the mesh generator's order, N1 / N4: HEX8 218 / **86.9**, TET4 213 / **87.2**, TET10 1180 / **258** (7.66 M dofs) |
+| N1-SS vs `ss:GeneratedNeoHookeanOgden` | bench_op L∈{2,4} | SS hex | – | yes | discretisation check | gradient 10.3 / 10.4 (L=2), 9.85 / 11.4 (4). Product, N1 (update) / N4 stored (update) / N4 without: 2.75 (17.3) / 6.02 (36.7) / 16.3 (L=2), 1.97 (17.2) / – / 18.2 (4). The product of N1 is 9e-2 from the tangent of N4 on the distorted mesh |
 | Newton solve end to end | playground on workflows/hyperelasticity/hyperelasticity.yaml with `material.type` swapped | as in the YAML | – | yes | equal stopping accuracy | to be measured |
 
 ### Checklist
@@ -232,7 +242,7 @@ Not a factory entry: `bench/cuda/bench_packed_laplacian.cu` holds packed CUDA pr
 | Comparison | Driver | Element / sizes | Packed | Standard | Agreement | Result |
 | --- | --- | --- | --- | --- | --- | --- |
 | M2 vs M4, gradient and BSR | bench_op `SFEM_EXTRA_OP=GeneratedMooneyRivlinProny` (MF/BSR, `SFEM_EXTRA_OP_FIELDS=previous`); M2 needs a driver hook (unregistered) | HEX8 | – | yes | GeneratedMooneyRivlinProny parity tolerances | to be measured |
-| M3 vs M4 with zero Prony terms | bench_op with `SFEM_EXTRA_OP` | HEX8, TET10 | yes | yes | vs each other | to be measured |
+| M3 vs M4 with zero Prony terms | bench_op with `SFEM_EXTRA_OP` | HEX8, TET10 | yes | yes | vs each other | Host, M3 / M4: gradient HEX8 18.6 / 19.3, TET4 38.0 / 38.2, TET10 51.0 / 51.6; apply 57.6 / 56.5, 96.5 / 97.9, 145 / 141. Device: gradient 1.61 / 1.72, 3.00 / 3.02, 3.62 / 3.95; apply 4.98 / 4.16, 7.30 / 6.11, 18.7 / 14.5. The defaults of the two are different energies (0.52 apart): equal parameters are to be compared before M3 goes |
 
 ### Checklist
 
@@ -314,7 +324,7 @@ Not a factory entry: `bench/cuda/bench_packed_laplacian.cu` holds packed CUDA pr
 ## 7. Defects found while surveying (they block or bias the measurements)
 
 1. `sfem_PartialAssemblyTest.cpp:238-245`: `return A; +B;`, so the Mooney-Rivlin and active-strain halves never run.
-2. `drivers/simulations/poisson.exe.cpp:119` creates op `"MF"` (null) and ignores `SFEM_OPERATOR`. This breaks workflows/poisson.
+2. Fixed in `9af72c293`: `drivers/simulations/poisson.exe.cpp` created op `"MF"` (null) and ignored `SFEM_OPERATOR`.
 3. `em:Laplacian` coarsest derefine calls `Laplacian::override_element_types` on an uninitialised op, which dereferences null (sfem_SemiStructuredEMLaplacian.cpp:95-98; sfem_Laplacian.cpp:490-492).
 4. `LinearElasticity::hessian_{crs,bsr}` discard the `iterate` result and always return success (sfem_LinearElasticity.cpp:538-624).
 5. `ASSUME_AFFINE` set after `initialize` does nothing in `LinearElasticity`/`GPULinearElasticity`. Their `derefine` and YAML paths do exactly that, so coarse SS levels always run affine.
