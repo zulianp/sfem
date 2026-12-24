@@ -2276,8 +2276,7 @@ namespace sfem {
 %(element_scratch_grow)s
         impl_->element_capacity = nvalues;
       }
-%(element_scratch_zero)s
-      int status = SFEM_FAILURE;
+%(element_scratch_zero)s      int status = SFEM_FAILURE;
 %(objective_steps_packed_dispatch_body)s
       if (status == SFEM_FAILURE) {
 %(objective_steps_dispatch_body)s
@@ -9626,12 +9625,12 @@ def _element_scratch_include():
     """The headers the target's scratch needs: `blas` (`sfem_blas_factory.hpp`)
     and the device copies (`sfem_BLAS_cuda.hpp`).
 
-    Only a device target does: its per-element scratch is a `SharedBuffer` and
-    its reduction is the library's own, so the header comes in with them rather
-    than unconditionally.
+    The host's reduction is `add_chunked_sums` (`sfem_fixed_chunks.hpp`).  A
+    device's per-element scratch is a `SharedBuffer` and its reduction is the
+    library's own, so the headers come in with them.
     """
     if not _runs_on_device():
-        return ""
+        return '#include "sfem_fixed_chunks.hpp"\n'
     return '#include "sfem_blas_factory.hpp"\n#include "sfem_BLAS_cuda.hpp"\n'
 
 
@@ -9681,15 +9680,10 @@ def _element_scratch_allocation(indent, count):
 
 
 def _element_scratch_zeroing(indent, count):
+    """The device's kernels add to the values; the host's clear those of their batch first."""
     if not _runs_on_device():
-        return "\n".join(
-            (
-                "%sstd::fill(impl_->element_values.get()," % indent,
-                "%s                impl_->element_values.get() + %s," % (indent, count),
-                "%s                real_t(0));" % indent,
-            )
-        )
-    return "%ssfem::blas<real_t>(%s)->zeros(%s, impl_->element_values->data());" % (
+        return ""
+    return "%ssfem::blas<real_t>(%s)->zeros(%s, impl_->element_values->data());\n" % (
         indent,
         current_target().execution_space(),
         count,
@@ -9701,23 +9695,12 @@ def _element_scalar_reduction(indent):
 
     Two spellings for one operation, and this is the case the rule allows: the
     numbers live in different memories, so there is no single loop that reads
-    both.  The host keeps its vectorised loop unchanged -- it is a measured
-    quantity -- and the device reduces where the numbers already are rather
-    than copying `nelements` doubles back to sum them.
+    both.  The host sums fixed chunks, the same for any number of threads, and
+    the device reduces where the numbers already are rather than copying
+    `nelements` doubles back to sum them.
     """
     if not _runs_on_device():
-        return "\n".join(
-            (
-                "%sfor (int step = 0; step < nsteps; ++step) {" % indent,
-                "%s  real_t sum = 0;" % indent,
-                "#pragma omp simd reduction(+ : sum)",
-                "%s  for (ptrdiff_t element = 0; element < nelements; ++element) {" % indent,
-                "%s    sum += impl_->element_values[(ptrdiff_t)step * nelements + element];" % indent,
-                "%s  }" % indent,
-                "%s  out[step] += sum;" % indent,
-                "%s}" % indent,
-            )
-        )
+        return "%sadd_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);" % indent
     space = current_target().execution_space()
     return "\n".join(
         (

@@ -3,6 +3,7 @@
 #include "packed_thread_scratch.hpp"
 #include "smesh_env.hpp"
 
+#include "sfem_fixed_chunks.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
@@ -957,9 +958,6 @@ namespace sfem {
         impl_->element_values.reset(new real_t[nvalues]);
         impl_->element_capacity = nvalues;
       }
-      std::fill(impl_->element_values.get(),
-                      impl_->element_values.get() + nvalues,
-                      real_t(0));
       int status = SFEM_FAILURE;
       if ((impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
         auto packed = impl_->space->packed_mesh();
@@ -1013,14 +1011,7 @@ namespace sfem {
         }
       }
       if (status != SFEM_SUCCESS) return status;
-      for (int step = 0; step < nsteps; ++step) {
-        real_t sum = 0;
-#pragma omp simd reduction(+ : sum)
-        for (ptrdiff_t element = 0; element < nelements; ++element) {
-          sum += impl_->element_values[(ptrdiff_t)step * nelements + element];
-        }
-        out[step] += sum;
-      }
+      add_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);
       return SFEM_SUCCESS;
     });
   }
