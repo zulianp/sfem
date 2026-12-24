@@ -158,6 +158,33 @@ Evidence verified on branch `audit-tests`: outside comments, the name appears on
 - [ ] `operators/tri6/tri6_laplacian.cpp` (1 of 8 functions): `tri6_laplacian_diag_opt`.
 - [ ] The `_team` entry points (9), which only the OpenMP team work would call: `operators/neohookean_ogden.cpp`: `neohookean_ogden_apply_aos_team`, `neohookean_ogden_partial_assembly_apply_team`, `neohookean_ogden_compressed_partial_assembly_apply_team`; `operators/linear_elasticity.cpp`: `linear_elasticity_apply_aos_team`, `linear_elasticity_apply_adjugate_aos_team`, `linear_elasticity_apply_adjugate_soa_team`; `operators/laplacian.cpp`: `laplacian_apply_team`; `operators/mass.cpp`: `apply_mass_team`; `operators/vector_laplacian.cpp`: `vector_laplacian_apply_team`.
 
+### Functions in headers
+
+Found the same way for `static` and `inline` functions, which the list above left out: 57 functions, 7,247 lines.
+
+- [ ] `operators/tet10/tet10_partial_assembly_neohookean_ogden_inline.hpp` (3386 lines): `tet10_ref_inc_grad`, `tet10_Zpkmn`, `tet10_SdotZ`, `tet10_expand_S`, `tet10_SdotZ_expanded`, `tet10_neohookean_ogden_hessian_from_S_ikmn`, `tet10_apply_S_ikmn`.
+- [ ] `operators/hex8/hex8_partial_assembly_neohookean_inline.hpp` (1054 lines): `hex8_ref_inc_grad`, `hex8_Zpkmn`, `hex8_SdotZ`, `hex8_expand_S`, `hex8_SdotZ_expanded`, `hex8_apply_S_ikmn`.
+- [ ] `operators/hex8/hex8_linear_elasticity_inline_cpu.hpp` (818 lines): `hex8_linear_elasticity_matrix_coord_taylor_sym`, `hex8_strain`.
+- [ ] `operators/tet4/tet4_linear_elasticity_inline_cpu.hpp` (445 lines): `tet4_linear_elasticity_apply_add_adj`, `tet4_linear_elasticity_crs_points`, `tet4_linear_elasticity_crs_adj_less_registers`.
+- [ ] `operators/tet10/tet10_neohookean_ogden_local.hpp` (244 lines): `tet10_neohookean_hessian_diag`.
+- [ ] `operators/sshex8/cuda/sshex8_inline_cuda.hpp` (205 lines): `cu_sshex8_txe`, `cu_sshex8_gather_flat`, `cu_sshex8_scatter_flat_add`.
+- [ ] `operators/hex8/hex8_inline_cpu.hpp` (165 lines): `hex8_ref_shape`, `hex8_surface_element_0`, `hex8_surface_element_1`, `hex8_surface_element_2`, `hex8_surface_element_3`, `hex8_surface_element_4`, `hex8_surface_element_5`.
+- [ ] `operators/hex8/cuda/hex8_linear_elasticity_matrix_inline_cuda.hpp` (148 lines): `cu_hex8_ref_shape_fun`, `cu_hex8_ref_shape_grads`, `cu_linear_elasticity_matrix_diag_block`.
+- [ ] `operators/tet4/vectorized/vtet4_laplacian_inline_cpu.hpp` (141 lines): `vtet4_laplacian_diag_fff`, `vtet4_laplacian_diag_add_fff`, `vtet4_laplacian_apply_add_fff`, `vtet4_laplacian_apply_points`, `vtet4_laplacian_value_points`, `vtet4_laplacian_hessian_points`, `vtet4_laplacian_diag_points`.
+- [ ] `operators/hex8/hex8_mass_inline_cpu.hpp` (127 lines): `hex8_mass_sum_factorization`.
+- [ ] `operators/tet4/cuda/tet4_inline_cuda.hpp` (50 lines): `cu_tet4_adjugate_and_det`.
+- [ ] `operators/spectral_hex/cuda/spectral_hex_laplacian_inline_cuda.hpp` (77 lines): `cu_spectral_hex_laplacian_apply`.
+- [ ] `operators/hex8/hex8_laplacian_inline_cpu.hpp` (59 lines): `hex8_laplacian_matrix_fff_taylor`, `hex8_laplacian_apply_fff_taylor`.
+- [ ] `operators/spectral_hex/spectral_hex_laplacian.cpp` (58 lines): `reference_lapl`.
+- [ ] `operators/tet4/vectorized/vtet4_inline_cpu.hpp` (53 lines): `vtet4_det_fff`, `vtet4_adjugate_and_det`.
+- [ ] `operators/hex8/cuda/hex8_laplacian_inline_cuda.hpp` (52 lines): `cu_hex8_laplacian_matrix_fff_taylor`.
+- [ ] `operators/spectral_hex/cuda/lagrange_hex_laplacian_inline_cuda.hpp` (46 lines): `cu_lagrange_hex_laplacian_apply`.
+- [ ] `mesh/sshex_side_code.hpp` (41 lines): `sshex_coords_from_side_code`, `sshex_side_code_from_coords`.
+- [ ] `operators/hex8/hex8_mooney_rivlin_visco_flexible.hpp` (28 lines): `precompute_prony_coeffs`, `history_size_per_qp_flexible`.
+- [ ] `operators/hex8/hex8_mooney_rivlin_visco_unique_Hi_local.hpp` (21 lines): `hex8_mooney_rivlin_update_Hi_single`.
+- [ ] `operators/tri3/tri3_laplacian_inline_cpu.hpp` (15 lines): `tri3_laplacian_energy_add_fff`.
+- [ ] `algebra/cuda/mask_cuda.cuh` (14 lines): `cu_mask_set`, `cu_mask_unset`.
+
 ## Device kernels that give wrong results (audit of 2026-12-24, CU-13)
 
 No default selects them. Each is reached only through its environment variable, and the default kernel of the same operator is right on the same case. Ticking removes the kernel and its variable.
@@ -165,6 +192,8 @@ No default selects them. Each is reached only through its environment variable, 
 - [ ] `SFEM_AFFINE_HEX8_TILED=1`: Laplacian HEX8, tiled (relative error 1.8 on a regular grid).
 - [ ] `SFEM_ENABLE_TAYLOR_EXPANSION=1`: Laplacian HEX8 from a Taylor expansion (0.093 on a sheared mesh).
 - [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=0` and `=1`: elasticity on level 8, segmented (0.040 on a sheared mesh with lambda != mu).
+  - They are the only users of `cu_hex8_linear_elasticity_matrix_block_*` in `operators/hex8/cuda/hex8_linear_elasticity_inline_cuda.hpp` (2,340 lines), which go with them.
+- [ ] `operators/hex8/cuda/hex8_linear_elasticity_integral_inline_cuda.hpp` (3,111 lines) and the `HEX8_SEGMENTED_SYMBOLIC` branches of the kernel 0 above: nothing defines that macro.
 - [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=2`: elasticity on level 8, by warps; its launch fails.
 - [ ] `SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP=1`: em:Laplacian HEX8, by warps; it drops the last `nelements % 8` elements.
 
