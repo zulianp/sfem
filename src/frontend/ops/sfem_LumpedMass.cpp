@@ -146,6 +146,10 @@ namespace sfem {
             const real_t rho = domain.parameters->get_real_value("density", 1);
             // Nothing to add, and no element mass kernel needed.
             if (rho == real_t(0)) return SFEM_SUCCESS;
+            if (!assemble_lumped_mass_supported(domain.element_type)) {
+                fprintf(stderr, "LumpedMass: no kernel for element type %s\n", smesh::type_to_string(domain.element_type));
+                return SFEM_FAILURE;
+            }
             if (rho != density) {
                 scatter();
                 density = rho;

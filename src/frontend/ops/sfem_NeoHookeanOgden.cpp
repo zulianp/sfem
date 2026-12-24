@@ -309,6 +309,12 @@ namespace sfem {
 
     int NeoHookeanOgden::initialize(const std::vector<std::string> &block_names) {
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
+        if (impl_->domains->require_supported_types("NeoHookeanOgden", [](const smesh::ElemType type) {
+                return type == smesh::TET4 || type == smesh::TET10 || type == smesh::HEX8 ||
+                       (is_semistructured_type(type) && smesh::is_hex_ss_family(type));
+            }) != SFEM_SUCCESS) {
+            return SFEM_FAILURE;
+        }
 
         neo_seed_material(*impl_->domains, impl_->mu, impl_->lambda);
 

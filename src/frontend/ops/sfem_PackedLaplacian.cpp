@@ -796,7 +796,9 @@ namespace sfem {
     int PackedLaplacian::initialize(const std::vector<std::string> &block_names) {
         SFEM_TRACE_SCOPE("PackedLaplacian::initialize");
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
-        if (impl_->domains->require_supported_types("PackedLaplacian", laplacian_has_kernel) != SFEM_SUCCESS) {
+        if (impl_->domains->require_supported_types("PackedLaplacian", [](const smesh::ElemType type) {
+                return type == smesh::TET4 || type == smesh::TET10 || type == smesh::HEX8;
+            }) != SFEM_SUCCESS) {
             return SFEM_FAILURE;
         }
 
@@ -866,15 +868,17 @@ namespace sfem {
         return ret;
     }
 
-    std::shared_ptr<Op> PackedLaplacian::lor(const std::shared_ptr<FunctionSpace> &space) {
-        auto ret            = std::make_shared<PackedLaplacian>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        return ret;
+    std::shared_ptr<Op> PackedLaplacian::lor(const std::shared_ptr<FunctionSpace> & /*space*/) {
+        fprintf(stderr, "PackedLaplacian: no kernels for the elements of a low-order refinement\n");
+        return nullptr;
     }
 
     std::shared_ptr<Op> PackedLaplacian::derefine(const std::shared_ptr<FunctionSpace> &space) {
-        auto ret            = std::make_shared<PackedLaplacian>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
+        auto ret = std::make_shared<PackedLaplacian>(space);
+        if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
+        for (const auto &domain : impl_->domains->domains()) {
+            ret->set_value_in_block(domain.first, "k", domain.second.parameters->get_real_value("k", 1));
+        }
         return ret;
     }
 

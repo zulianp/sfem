@@ -82,14 +82,18 @@ namespace sfem {
 
     int Mass::initialize(const std::vector<std::string> &block_names) {
         SFEM_TRACE_SCOPE("Mass::initialize");
+        if (impl_->space->block_size() != 1) {
+            fprintf(stderr,
+                    "Mass: for scalar spaces, not for %d components; use GeneratedVectorMass\n",
+                    impl_->space->block_size());
+            return SFEM_FAILURE;
+        }
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
         return SFEM_SUCCESS;
     }
 
     std::unique_ptr<Op> Mass::create(const std::shared_ptr<FunctionSpace> &space) {
         SFEM_TRACE_SCOPE("Mass::create");
-
-        assert(1 == space->block_size());
 
         auto ret = std::make_unique<Mass>(space);
         return ret;
@@ -104,9 +108,8 @@ namespace sfem {
 
         auto mesh  = impl_->space->mesh();
         auto graph = impl_->space->dof_to_dof_graph();
-        int  err   = SFEM_SUCCESS;
 
-        impl_->iterate([&](const OpDomain &domain) {
+        return impl_->iterate([&](const OpDomain &domain) {
             assemble_mass(domain.element_type,
                           domain.block->n_elements(),
                           mesh->n_nodes(),
@@ -117,8 +120,6 @@ namespace sfem {
                           values);
             return SFEM_SUCCESS;
         });
-
-        return err;
     }
 
     int Mass::gradient(const real_t *const x, real_t *const out) {
