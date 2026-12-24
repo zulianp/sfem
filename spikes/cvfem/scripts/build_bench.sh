@@ -13,7 +13,6 @@ rc=$?
 # the "before" of, it overwrote the before with the after. An A/B between two copies of one
 # binary reports a clean pass, so that failure is invisible in the result.
 #
-# Capturing a reference is now a deliberate, separate act -- scripts/build_ref_subpar.sh
-# builds one into its own tree -- because a reference is the only artifact here that cannot
+# Capturing a reference is now a deliberate, separate act, because a reference is the only artifact here that cannot
 # be regenerated from the current source, and nothing that runs routinely should touch it.
 echo "BUILD_RC=$rc"

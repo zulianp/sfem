@@ -147,62 +147,6 @@ static constexpr int N_FIELDS = 4;
 
 #include "frontend/staging/cvfem_hex8_pack_helpers.hpp"
 
-// The rowwise and facewise CSE arrangements lost the saturated evaluation (see
-// subpar/README.md) and were moved to subpar/. Building with -DCVFEM_ENABLE_SUBPAR puts
-// them back so `--kernel sympy_row|sympy_face` can be measured again.
-//
-// Without the option they are rejected by name during CLI validation, which is what
-// makes the stubs below unreachable. They exist so that the layout dispatch chains --
-// which are long else-if ladders in four headers -- keep compiling untouched, rather
-// than being carved up with preprocessor branches. Reaching one is a bug, and says so.
-#ifdef CVFEM_ENABLE_SUBPAR
-#include "cvfem_hex8_ns_upwind_sympy_subpar.hpp"
-#include "kernels/packed/cvfem_hex8_pack_staging.hpp"
-
-// The standard layout's retired sweeps. They are included from the DRIVER rather than here --
-// they need kernels/standard/, which this header does not pull in -- so this note is a pointer:
-// subpar/cvfem_hex8_atomic_retired.hpp.
-#else
-#define CVFEM_SUBPAR_STUB(name)                                                        \
-    template <typename... Args>                                                        \
-    static SFEM_INLINE void name(Args &&...) {                                         \
-        std::fprintf(stderr,                                                           \
-                     "%s was moved to subpar/: it is not the fastest kernel in any "    \
-                     "measured configuration. Rebuild with -DCVFEM_ENABLE_SUBPAR to "  \
-                     "use it.\n",                                                      \
-                     #name);                                                           \
-        std::abort();                                                                  \
-    }
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_jacobian_add_bsr_slots_rowwise)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_jacobian_add_bsr_slots_facewise)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_jacobian_add_local_slots_rowwise)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_jacobian_add_local_slots_facewise)
-// The generated affine residual, measured on Grace at 8,586,756 dof
-// (perf/campaign_generated_arms.csv): it gives up 21.6% on the packed layout and ties
-// sumfact on the atomic one.
-//
-// The six generated Jacobian-action arrangements -- 0.37x to 0.57x of the hand-written
-// atomic action in the same campaign -- need no stub any more. They had one while the
-// atomic sweep still carried an `if constexpr` arm per arrangement; that selector is gone
-// (DESIGN.md's correction: one micro-kernel per kernel), so nothing names them outside
-// subpar/ and the default build does not have to declare them to compile.
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual)
-// The eight generated deferred-correction kernels, which were the packed default. Grace job
-// 4981920 measured the hand-written lane-blocked kernel faster in all seven pairs (0.775x to
-// 0.976x); see subpar/README.md.
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_lim0_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_lim1_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_lim2_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_lim3_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_rc_lim0_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_rc_lim1_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_rc_lim2_simd)
-CVFEM_SUBPAR_STUB(cvfem_hex8_ns_upwind_sympy_residual_defcor_rc_lim3_simd)
-// The packed higher-order residual's SCALAR sweep, now subpar/cvfem_hex8_packed_defcor_scalar.hpp.
-CVFEM_SUBPAR_STUB(apply_residual_packed_defcor_scalar)
-#undef CVFEM_SUBPAR_STUB
-#endif
-
 // KernelKind, parse_kernel, kernel_is_valid, kernel_uses_sympy_residual and
 // kernel_is_action_only are gone, with kernels/cvfem_kernel_kind.hpp. DESIGN.md's correction:
 // "the micro-kernel selector must be removed. Only the best micro-kernels need to be used

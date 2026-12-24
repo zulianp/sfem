@@ -25,9 +25,6 @@
 
 #include "kernels/microkernels/hex8/affine/generated/cvfem_hex8_ns_upwind_sympy_affine.hpp"
 #include "kernels/microkernels/hex8/isoparametric/generated/cvfem_hex8_ns_upwind_sympy_isoparam.hpp"
-#ifdef CVFEM_ENABLE_SUBPAR
-#include "cvfem_hex8_ns_upwind_sympy_subpar.hpp"
-#endif
 #include "kernels/microkernels/hex8/cvfem_hex8_boundary_scs.hpp"
 
 #include "frontend/cuda/cvfem_hex8_ns_cuda.hpp"
@@ -108,11 +105,6 @@ struct cvfem_cuda_ctx {
     int        n_ecolors{0};
     int32_t   *element_order{nullptr};
     std::vector<ptrdiff_t> h_ecolor_ptr;
-
-    int        n_colors{0};
-    ptrdiff_t *pack_order{nullptr};
-    ptrdiff_t *color_ptr{nullptr};
-    std::vector<ptrdiff_t> h_color_ptr;   // host copy: the launch loop needs the bounds
 
     size_t shmem_bytes{0};
     bool   shmem_optin_done{false};
@@ -265,17 +257,8 @@ int launch_ecolored(cvfem_cuda_ctx *ctx, double rho, double mu, int variant,
         // `+=` has to wait on the load. The trade only pays for the fused kernels, where
         // there is enough arithmetic per write to hide the dependency: sympy_block gains
         // 18% (277.3 against 235.5) and is the fastest GPU assembly measured.
-        //
-        // Kept behind the subpar option because it is the evidence for that sentence.
-#ifdef CVFEM_ENABLE_SUBPAR
-        case CVFEM_CUDA_JAC_HANDWRITTEN: return launch_ecolored_v<CVFEM_CUDA_JAC_HANDWRITTEN>(ctx, rho, mu, block, s);
-#endif
         case CVFEM_CUDA_JAC_SYMPY:       return launch_ecolored_v<CVFEM_CUDA_JAC_SYMPY>(ctx, rho, mu, block, s);
         case CVFEM_CUDA_JAC_SYMPY_BLOCK: return launch_ecolored_v<CVFEM_CUDA_JAC_SYMPY_BLOCK>(ctx, rho, mu, block, s);
-#ifdef CVFEM_ENABLE_SUBPAR
-        case CVFEM_CUDA_JAC_SYMPY_ROW:   return launch_ecolored_v<CVFEM_CUDA_JAC_SYMPY_ROW>(ctx, rho, mu, block, s);
-        case CVFEM_CUDA_JAC_SYMPY_FACE:  return launch_ecolored_v<CVFEM_CUDA_JAC_SYMPY_FACE>(ctx, rho, mu, block, s);
-#endif
         default: return 1;
     }
 }
@@ -376,23 +359,9 @@ int launch_assemble(cvfem_cuda_ctx *ctx, double rho, double mu, int variant,
         case CVFEM_CUDA_JAC_HANDWRITTEN: return launch_assemble_v<CVFEM_CUDA_JAC_HANDWRITTEN>(ctx, rho, mu, block, s);
         case CVFEM_CUDA_JAC_SYMPY:       return launch_assemble_v<CVFEM_CUDA_JAC_SYMPY>(ctx, rho, mu, block, s);
         case CVFEM_CUDA_JAC_SYMPY_BLOCK: return launch_assemble_v<CVFEM_CUDA_JAC_SYMPY_BLOCK>(ctx, rho, mu, block, s);
-#ifdef CVFEM_ENABLE_SUBPAR
-        case CVFEM_CUDA_JAC_SYMPY_ROW:   return launch_assemble_v<CVFEM_CUDA_JAC_SYMPY_ROW>(ctx, rho, mu, block, s);
-        case CVFEM_CUDA_JAC_SYMPY_FACE:  return launch_assemble_v<CVFEM_CUDA_JAC_SYMPY_FACE>(ctx, rho, mu, block, s);
-#endif
         default: return 1;
     }
 }
-
-// Pack-coloured assembly lives in subpar/cuda/cvfem_hex8_ns_cuda_colored.cuh: it is
-// correct only with blockDim.x == 1 and is ~200x slower than the atomic path there.
-// Build with -DCVFEM_ENABLE_SUBPAR to compile it. The ctx fields it uses (n_colors,
-// pack_order, color_ptr, h_color_ptr) stay above -- four pointers, freed nullptr-safely
-// by cvfem_cuda_destroy -- so that the quarantined file needs no change to the struct.
-#ifdef CVFEM_ENABLE_SUBPAR
-#include "cvfem_hex8_ns_cuda_colored.cuh"
-#endif
-
 
 template <int OP>
 int launch_boundary(cvfem_cuda_ctx *ctx, double rho, double mu, int block_size,
@@ -579,7 +548,6 @@ extern "C" int cvfem_cuda_destroy(cvfem_cuda_ctx *ctx) {
     cudaFree(ctx->adj); cudaFree(ctx->det);
     cudaFree(ctx->u); cudaFree(ctx->r); cudaFree(ctx->v); cudaFree(ctx->ghost_buf);
     cudaFree(ctx->elements_global); cudaFree(ctx->element_slots); cudaFree(ctx->values);
-    cudaFree(ctx->pack_order); cudaFree(ctx->color_ptr);
     cudaFree(ctx->rowptr); cudaFree(ctx->colidx); cudaFree(ctx->element_order);
     cudaFree(ctx->values_linear); cudaFree(ctx->nl_blocks); cudaFree(ctx->linear_compact);
     cudaFree(ctx->diag); cudaFree(ctx->diag_static);
@@ -651,10 +619,6 @@ extern "C" const char *cvfem_cuda_jac_variant_name(int v) {
         case CVFEM_CUDA_JAC_HANDWRITTEN: return "handwritten";
         case CVFEM_CUDA_JAC_SYMPY:       return "sympy";
         case CVFEM_CUDA_JAC_SYMPY_BLOCK: return "sympy_block";
-#ifdef CVFEM_ENABLE_SUBPAR
-        case CVFEM_CUDA_JAC_SYMPY_ROW:   return "sympy_row";
-        case CVFEM_CUDA_JAC_SYMPY_FACE:  return "sympy_face";
-#endif
         default: return "?";
     }
 }

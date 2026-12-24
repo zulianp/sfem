@@ -74,7 +74,7 @@ CONFIGS=(
     "residual_packed_sumfact|residual|packed|128|5|12|"
     "residual_packed_sumfact_big|residual|packed|160|5|12|"
     # residual_packed_sympy was here and is RETIRED WITH ITS KERNEL. The affine generated
-    # residual moved to subpar/ on measured grounds -- 2066.9 against sumfact's 2636.8 on the
+    # residual went on measured grounds -- 2066.9 against sumfact's 2636.8 on the
     # packed layout at 8,586,756 dof (perf/campaign_generated_arms.csv) -- so the driver now
     # refuses `--kernel sympy --geom affine` and this row could only ever report a failure to
     # launch. A gate for a kernel that cannot run is not a gate.

@@ -23,9 +23,8 @@ of results.
 | `python/` | the SymPy kernel synthesis, plus the analysis and plotting scripts |
 | `scripts/` | build, run and post-processing helpers |
 | `jobs/` | Slurm batch jobs for Alps |
-| `docs/` | the lab journal (`README_alps.md`) and the written-up results |
+| `docs/` | the lab journal (`README_alps.md`), the written-up results and the variants that were measured and lost (`RETIRED_VARIANTS.md`) |
 | `cuda/` | CUDA kernels, built only with `-DCVFEM_ENABLE_CUDA=ON` |
-| `subpar/` | variants that were measured, lost, and were quarantined rather than deleted |
 | `patches/`, `eval/`, `literature/` | smesh patches, evaluation data, references |
 
 Every cvfem header is included by bare filename; each directory under `src/` is placed flat
@@ -50,7 +49,7 @@ CVFEM_CPUS=72 cvfem_run env OMP_NUM_THREADS=72 OMP_PROC_BIND=close OMP_PLACES=co
     ./build/cvfem_hex8_ns_ssgmg
 ```
 
-Options, all `CVFEM_ENABLE_*`: `TRACE` (on), `SUBPAR`, `BLAS`, `CUDA`. They and the
+Options, all `CVFEM_ENABLE_*`: `TRACE` (on), `CUDA`. They and the
 performance flag set live in `cmake/CVFEMCMakeFunctions.cmake`; the `-fno-finite-math-only`
 comment there is load-bearing and explains why `cvfem_guard_selftest` exists.
 

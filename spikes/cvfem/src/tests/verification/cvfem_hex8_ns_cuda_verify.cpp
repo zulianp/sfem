@@ -459,46 +459,6 @@ int main(int argc, char **argv) {
         csv_rows.push_back(row);
     }
 
-#ifdef CVFEM_ENABLE_SUBPAR
-    // Pack colouring on the device: see subpar/cuda/cvfem_hex8_ns_cuda_colored.cuh.
-    // ---- coloured assembly: does removing atomics help? ----------------------
-    PackColoring colors = cvfem_build_pack_coloring(packed.n_packs, packed.owned_nodes_ptr,
-                                                    packed.ghost_ptr, packed.ghost_idx);
-    std::printf("\ncoloring n_colors=%d  packs/color min=%td max=%td\n",
-                colors.n_colors, colors.min_packs_per_color, colors.max_packs_per_color);
-    if (cvfem_cuda_coloring_attach(ctx, colors.n_colors, colors.pack_order.data(),
-                                   colors.color_ptr.data()) != 0) {
-        std::fprintf(stderr, "coloring_attach failed\n");
-        return 1;
-    }
-    // Pack colouring only removes inter-pack races; with more than one thread per pack
-    // the intra-pack race remains and the result is simply wrong. Run it only in the
-    // configuration where it is defined, rather than reporting a meaningless FAIL.
-    if (block_size != 1) {
-        std::printf("col/*          skipped: pack colouring needs one thread per pack to be\n"
-                    "               race-free on device (see cvfem_hex8_ns_cuda.cu). Re-run\n"
-                    "               with --block-size 1 to check it, but it is ~200x slower.\n");
-    }
-    for (int us = 0; block_size == 1 && us < 2; ++us) {
-        if (cvfem_cuda_assemble_colored(ctx, rho, mu, us, block_size, nullptr) != 0 ||
-            cvfem_cuda_synchronize() != 0) {
-            std::printf("%-13s launch failed\n", us ? "col/sympy" : "col/hand");
-            fail = 1; continue;
-        }
-        if (cvfem_cuda_download_values(ctx, dvals.data()) != 0) return 1;
-        double dmax = 0;
-        for (size_t i = 0; i < href.size(); ++i)
-            dmax = std::fmax(dmax, std::fabs(href[i] - dvals[i]));
-        const double rel = hmax > 0 ? dmax / hmax : dmax;
-        const bool   ok  = rel <= 1e-12;
-        fail |= !ok;
-        const double t = cvfem_cuda_time_assemble_colored(ctx, rho, mu, us, block_size, 10);
-        std::printf("%-13s %12.3e %12.3e %14.3e %12.1f  %s\n",
-                    us ? "col/sympy" : "col/hand", dmax, rel, t,
-                    t > 0 ? (double)(d.nnodes * 4) / t * 1e-6 : 0.0, ok ? "OK" : "FAIL");
-    }
-
-#endif  // CVFEM_ENABLE_SUBPAR
 
     // ---- split assembly: do not rebuild the terms that did not change ---------
     std::printf("\n=== split assembly (linear part reused) ===\n");
@@ -643,10 +603,8 @@ int main(int argc, char **argv) {
             std::printf("%-13s %12s %14s %12s %10s\n", "variant", "rel", "s/assemble",
                         "MDOF/s", "vs atomic");
             for (int v = 0; v < CVFEM_CUDA_JAC_N_VARIANTS; ++v) {
-#ifndef CVFEM_ENABLE_SUBPAR
                 // Colouring is only worth it for the fused kernels; see launch_ecolored.
                 if (v == CVFEM_CUDA_JAC_HANDWRITTEN) continue;
-#endif
                 if (cvfem_cuda_assemble_ecolored(ctx, rho, mu, v, block_size, nullptr) != 0 ||
                     cvfem_cuda_synchronize() != 0) {
                     std::printf("%-13s launch failed\n", cvfem_cuda_jac_variant_name(v));

@@ -97,7 +97,7 @@ nothing, since the f32 comparisons agree to f32's own round-off.
 **"Only the SIMD version is kept, the rest is moved to subpar."** DONE, and this file's survey
 was overruled. It had found that eight of the ten scalar matrix-free sweeps were verification
 oracles running in the default build and concluded that none could move. Serving as an oracle is
-not a reason to keep a second variant in the tree; `subpar/README.md` records what happened to
+not a reason to keep a second variant in the tree; `docs/RETIRED_VARIANTS.md` records what happened to
 each oracle, which was milder than the survey predicted — one had been aborting, one had become
 a duplicate of the row above it, and two were strengthened by the retirement. The one place a
 scalar sweep stays is the CUDA verify driver's host reference, because the device kernels call

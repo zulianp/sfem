@@ -1,12 +1,9 @@
-# subpar — variants that were measured and lost
+# Variants that were measured and lost
 
-Nothing here is broken code kept out of sentiment. Each item was built to answer a real
-question about the CVFEM HEX8 spike, the question got an answer, and the answer was that
-this variant is not the one to use. They are kept, and kept compiling, because the
-removals were made on measured grounds: if the hardware changes, the measurement should
-be repeatable rather than re-derived from scratch.
-
-Build with `cmake -DCVFEM_ENABLE_SUBPAR=ON`. Off by default.
+Each variant answered a question about the CVFEM spike, and the answer was that it is not the
+one to use. The code was kept in `subpar/` until 2026-12-24 and is in git at `d6460d82f`
+(`spikes/cvfem/subpar/`, built there with `-DCVFEM_ENABLE_SUBPAR=ON`). The numbers stay here.
+File names, build options and job scripts below refer to that commit.
 
 ## `cuda/cvfem_hex8_ns_cuda_colored.cuh` — pack-coloured assembly on the device
 

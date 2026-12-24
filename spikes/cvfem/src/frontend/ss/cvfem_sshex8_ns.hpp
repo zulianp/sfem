@@ -1354,8 +1354,8 @@ inline void sscvfem_block_diag(SSMeshData &d, const scalar_t rho, const scalar_t
 // ones -- is the correctness control, and is what the benchmark checks every other variant
 // against.
 // sscvfem_apply_macro_local and _affine are the intermediate steps, which is how the
-// 1.44x and 1.28x above are attributed. The two element-matrix variants lost and moved
-// to subpar/cvfem_sshex8_em.hpp.
+// 1.44x and 1.28x above are attributed. The two element-matrix variants lost and are
+// gone (docs/RETIRED_VARIANTS.md).
 inline void sscvfem_apply(SSMeshData &d, const scalar_t rho, const scalar_t mu,
                           const scalar_t *const SFEM_RESTRICT dir,
                           scalar_t *const SFEM_RESTRICT       jv) {

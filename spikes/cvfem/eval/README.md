@@ -1,6 +1,6 @@
 # eval — the measurements the cleanup decided on
 
-`subpar/README.md` says which variants were removed. These are the rows that say why.
+`docs/RETIRED_VARIANTS.md` says which variants were removed. These are the rows that say why.
 
 | file | what it is |
 |---|---|

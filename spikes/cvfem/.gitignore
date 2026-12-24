@@ -1,5 +1,5 @@
 # Build trees. Several names are in use because the job scripts distinguish the
-# configurations they build (build_alps, build_omp, build_cuda, build_blas, build_subpar);
+# configurations they build (build_alps, build_omp, build_cuda);
 # the rsync to Alps excludes 'build*/' on the same convention.
 build*/
 

@@ -41,7 +41,7 @@ cvfem_uenv() { uenv run --view="$CVFEM_VIEW" "$CVFEM_UENV" -- "$@"; }
 # rsync -a preserves source mtimes, which are often older than the object files already
 # in the remote build tree -- make then decides everything is up to date and silently
 # runs a stale binary. Touch the sources after every sync.
-# Sources live under src/, cuda/ and subpar/, so this has to recurse. A top-level glob would
+# Sources live under src/, so this has to recurse. A top-level glob would
 # silently match nothing and let make run a stale binary, which is exactly the failure this
 # function exists to prevent -- and this function had walked into it: it still named
 # $CVFEM_SRC/drivers and $CVFEM_SRC/tests after both moved under src/, with 2>/dev/null hiding
@@ -50,12 +50,12 @@ cvfem_uenv() { uenv run --view="$CVFEM_VIEW" "$CVFEM_UENV" -- "$@"; }
 cvfem_touch() {
     local roots=() d
     # cuda/ is gone: the device kernels are in src/kernels/<layout>/cuda/ and the launcher
-    # translation unit in src/frontend/cuda/, so src/ covers them. subpar/ keeps its own.
-    for d in src subpar; do
+    # translation unit in src/frontend/cuda/, so src/ covers them.
+    for d in src; do
         if [ -d "$CVFEM_SRC/$d" ]; then roots+=("$CVFEM_SRC/$d"); fi
     done
     if [ ${#roots[@]} -eq 0 ]; then
-        echo "cvfem_touch: neither src/ nor subpar/ exists under $CVFEM_SRC" >&2
+        echo "cvfem_touch: no src/ under $CVFEM_SRC" >&2
         return 1
     fi
     find "${roots[@]}" \

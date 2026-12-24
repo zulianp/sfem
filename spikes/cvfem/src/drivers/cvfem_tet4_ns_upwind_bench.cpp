@@ -48,9 +48,8 @@ static constexpr int ALIGN_BYTES = 64;
 
 // KernelKind, parse_kernel and kernel_is_sympy_residual stood here: thirteen arms selected by
 // --kernel. DESIGN.md's correction leaves one micro-kernel per kernel, the one Grace measured
-// fastest, and subpar/jobs/tet4_arms.sbatch measured all thirteen across all three operations for the
-// first time -- perf/ had no TET4 row at all. The losers are in subpar/cvfem_tet4_retired.hpp
-// with the numbers; perf/tet4_arms_grace.txt is the record.
+// fastest, and Grace job 4982357 measured all thirteen across all three operations for the
+// first time -- perf/ had no TET4 row at all. perf/tet4_arms_grace.txt is the record.
 //
 // What the measurement CHANGED rather than confirmed: the default was sympy_row_simd, and it is
 // the wrong kernel for two of the three operations -- 10% off the residual and 5% off the
@@ -1214,18 +1213,6 @@ static SFEM_NOINLINE void cvfem_tet4_ns_upwind_apply_packed(MeshData &d, PackedD
         }
     }
 }
-// THE RETIRED TET4 SWEEPS. Seventeen of them, quarantined by subpar/jobs/tet4_arms.sbatch (Grace job
-// 4982357) -- the first measurement of this element on this hardware: perf/ held no TET4 row at
-// all, so all thirteen arms of the --kernel flag were unmeasured, the default included. See
-// perf/tet4_arms_grace.txt. They are included back here, where they were defined, because they
-// take this driver's own MeshData, PackedData and BSR4 and TET4 has no staging header to put
-// them behind -- giving it one is a separate piece of DESIGN.md's main body, which asks for
-// every kernel to live under src/kernels/<format>/.
-#ifdef CVFEM_ENABLE_SUBPAR
-#include "cvfem_tet4_retired.hpp"
-#endif
-
-
 static void cvfem_tet4_ns_upwind_prepack_action_base_velocity(MeshData &d, PackedData &p) {
     p.action_base_stride = std::max<ptrdiff_t>(p.max_actual_nodes_per_pack, 1);
     p.action_base_velocity.assign(
@@ -1854,7 +1841,7 @@ int main(int argc, char **argv) {
 
     if (verify_jac) {
         // TWO ASSEMBLIES, NOT THIRTEEN. This block ran every arm of the --kernel flag against
-        // the hand-written atomic one; eleven of them are in subpar/ now, so what is left is
+        // the hand-written atomic one; eleven of them are gone, so what is left is
         // the comparison that matters -- the packed kernel the benchmark runs against the
         // atomic kernel, which is a layout AND arrangement check in one: a generated
         // block-SIMD assembly scattered through a pack-local matrix against a hand-written

@@ -18,13 +18,6 @@
 #include "kernels/packed/affine/cvfem_hex8_best_packed_affine.hpp"
 #include "kernels/packed/isoparametric/cvfem_hex8_best_packed_isoparam.hpp"
 
-// The scalar higher-order sweep this header used to define. It is the slower of the packed
-// layout's two higher-order kernels (Grace job 4981920) and lives in subpar/; the stub in
-// cvfem_hex8_best_common.hpp stands in its place when the flag is off.
-#ifdef CVFEM_ENABLE_SUBPAR
-#include "cvfem_hex8_packed_defcor_scalar.hpp"
-#endif
-
 static void build_pack_local_crs(PackedData               &p,
                                  const ptrdiff_t           nelements,
                                  const count_t     *rowptr_g,

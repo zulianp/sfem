@@ -36,7 +36,7 @@ for rep in 1 2 3 4 5 6 7; do
             new) B=$NEW/build/cvfem_sshex8_bench ;;
         esac
         printf 'REP %s SIDE %s ' "$rep" "$side"
-        cvfem_uenv "$B" 2>/dev/null | awk 'NR>1 {print $1, $2, $3, $4, $5, $6, $9, $10, $11, $12}' | tail -1
+        cvfem_uenv "$B" 2>/dev/null | awk 'NR>1 {print $1, $2, $3, $4, $5, $6, $7, $8, $9, $10}' | tail -1
     done
 done
 echo "### done"
