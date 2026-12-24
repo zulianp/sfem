@@ -130,6 +130,7 @@ list(APPEND SFEM_MODULES
     frontend/nonlinear
     frontend/cases
     frontend/mech
+    frontend/poisson
 )
 
 if(SFEM_ENABLE_SCCD AND SFEM_ENABLE_SSDF)
@@ -417,8 +418,8 @@ if(NOT SFEM_ENABLE_MINIMAL)
     endif()
 
     if(NOT SFEM_ENABLE_RYAML)
-        # The playground reads its case from YAML.
-        list(APPEND SFEM_EXCLUDED_EXEC "playground")
+        # They read their case from YAML.
+        list(APPEND SFEM_EXCLUDED_EXEC "playground" "poisson")
     endif()
 
     if(NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD))
@@ -711,6 +712,10 @@ if(SFEM_ENABLE_TESTING)
                     NAME sfem_NewmarkStartTest_np${np}
                     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_NewmarkStartTest>)
                 set_tests_properties(sfem_NewmarkStartTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+                add_test(
+                    NAME sfem_PoissonCaseTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_PoissonCaseTest>)
+                set_tests_properties(sfem_PoissonCaseTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
             endforeach()
         endif()
 

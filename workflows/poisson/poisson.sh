@@ -1,4 +1,7 @@
 #!/usr/bin/env bash
+# Runs a case of this folder (poisson.yaml by default) and writes its result for ParaView:
+#
+#   ./poisson.sh [case.yaml] [--set key.path=value]...
 
 set -e
 
@@ -10,14 +13,17 @@ fi
 
 export PATH=$SFEM_PATH/bin:$PATH
 
-HERE=$PWD
-export SFEM_OPERATOR="PackedLaplacian"
-# export SFEM_OPERATOR="Laplacian"
+case=poisson.yaml
+if [[ "$1" == *.yaml ]]
+then
+	case=$1
+	shift
+fi
 
-export SFEM_BASE_RESOLUTION=80
-export SFEM_ELEMENTS_PER_PACK=1024
+$LAUNCH poisson "$case" "$@"
 
-rm -rf output_poisson
-
-$LAUNCH poisson
-raw_to_db output_poisson/mesh output_poisson.vtk  -p 'output_poisson/*.*' $EXTRA_OPTIONS
+output=$(dirname "$case")/output_$(basename "$case" .yaml)
+if [[ -d "$output" ]]
+then
+	raw_to_db "$output/mesh" "$output/u.xdmf" -p "$output/out/u.*"
+fi

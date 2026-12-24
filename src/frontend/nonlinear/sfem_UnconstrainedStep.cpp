@@ -11,11 +11,9 @@
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_bcgs.hpp"
 #include "sfem_blas_factory.hpp"
+#include "sfem_cg.hpp"
 #include "sfem_log.hpp"
-#include "sfem_cg.hpp"
-#include "sfem_ShiftableJacobi.hpp"
-#include "sfem_bcgs.hpp"
-#include "sfem_cg.hpp"
+#include "sfem_ssgmg.hpp"
 
 #ifdef SFEM_ENABLE_CHOLMOD
 #include "sfem_CholmodSolver.hpp"
@@ -133,6 +131,8 @@ namespace sfem {
         std::shared_ptr<ShiftableJacobi<real_t>>          jacobi;
         std::shared_ptr<ShiftableBlockSymJacobi<real_t>>  block_jacobi;  // on owned_diag, 6 entries per node
         SharedBuffer<mask_t>                              constrained_mask;
+        std::shared_ptr<Multigrid<real_t>>                multigrid;
+        SharedBuffer<mask_t>                              multigrid_mask;  // host: the constrained dofs it was built for
         SharedBuffer<real_t>                              rhs;
         std::shared_ptr<ErrorProbe>                       probe;  // solver.linear.error_probe
         SharedBuffer<real_t>                              probe_w, probe_e;
@@ -248,13 +248,55 @@ namespace sfem {
                 // Distributed, the ghost nodes' blocks are not complete: the owned ones are inverted.
                 owned_diag       = view(diag, 0, reductions->n_owned() / 3 * 6);
                 constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
+            } else if (name == "multigrid") {
+                if (!f->space()->has_semi_structured_mesh() || !f->is_linear()) {
+                    fprintf(stderr,
+                            "UnconstrainedStep: preconditioner multigrid needs a semi-structured mesh and a linear problem\n");
+                    return SFEM_FAILURE;
+                }
+                constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
             } else if (name != "none") {
                 fprintf(stderr,
-                        "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi or none)\n",
+                        "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi, multigrid or none)\n",
                         name.c_str());
                 return SFEM_FAILURE;
             }
             options.preconditioner = name;
+            return SFEM_SUCCESS;
+        }
+
+        /// The constrained dofs, as they now stand, into constrained_mask.
+        void update_constrained_mask() {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                d_memset(constrained_mask->data(), 0, constrained_mask->size() * sizeof(mask_t));
+            } else
+#endif
+            {
+                std::fill(constrained_mask->data(), constrained_mask->data() + constrained_mask->size(), mask_t(0));
+            }
+            f->constraints_mask(constrained_mask->data());
+        }
+
+        int update_multigrid() {
+            update_constrained_mask();
+            auto now = constrained_mask;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) now = smesh::to_host(constrained_mask);
+#endif
+            // Every rank builds or none: the set-up communicates.
+            const bool same = multigrid && std::equal(now->data(), now->data() + now->size(), multigrid_mask->data());
+            if (reductions->all(same)) return SFEM_SUCCESS;
+            if (!multigrid_mask) multigrid_mask = create_host_buffer<mask_t>(now->size());
+            std::copy(now->data(), now->data() + now->size(), multigrid_mask->data());
+
+            multigrid = create_ssgmg(f, es);
+            if (!multigrid) return SFEM_FAILURE;
+            // One cycle per application, whatever the residual.
+            multigrid->verbose = false;
+            multigrid->set_max_it(1);
+            multigrid->set_atol(0);
+            if (solver) solver->set_preconditioner_op(multigrid);
             return SFEM_SUCCESS;
         }
 
@@ -286,6 +328,8 @@ namespace sfem {
                 solver->set_preconditioner_op(jacobi);
             } else if (block_jacobi) {
                 solver->set_preconditioner_op(block_jacobi);
+            } else if (multigrid) {
+                solver->set_preconditioner_op(multigrid);
             }
             return SFEM_SUCCESS;
         }
@@ -488,6 +532,8 @@ namespace sfem {
             // The constrained rows of the operator are the identity (compose_constraints_op).
             impl.f->set_value_to_constrained_dofs(1, impl.diag->data());
             impl.jacobi->set_diag(impl.diag);
+        } else if (impl.options.preconditioner == "multigrid") {
+            if (impl.update_multigrid() != SFEM_SUCCESS) return SFEM_FAILURE;
         } else if (impl.constrained_mask) {
             if (impl.tangent) {
                 if (impl.tangent->block_diagonal_sym(impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -496,15 +542,7 @@ namespace sfem {
                 if (impl.f->hessian_block_diag_sym(x, impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
             }
             // The constraints as they now stand: a release frees some.
-#ifdef SFEM_ENABLE_CUDA
-            if (impl.es == EXECUTION_SPACE_DEVICE) {
-                d_memset(impl.constrained_mask->data(), 0, impl.constrained_mask->size() * sizeof(mask_t));
-            } else
-#endif
-            {
-                std::fill(impl.constrained_mask->data(), impl.constrained_mask->data() + impl.constrained_mask->size(), mask_t(0));
-            }
-            impl.f->constraints_mask(impl.constrained_mask->data());
+            impl.update_constrained_mask();
             if (!impl.block_jacobi) {
                 impl.block_jacobi =
                         create_shiftable_block_sym_jacobi(3, impl.owned_diag, impl.constrained_mask, ExecutionContext(impl.es));

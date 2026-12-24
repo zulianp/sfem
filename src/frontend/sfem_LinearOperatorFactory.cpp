@@ -456,6 +456,36 @@ namespace sfem {
                     es);
         }
 
+        // The other formats assemble the matrix of this rank's elements and exchange nothing: over several
+        // ranks each would solve a problem of its own. The BSR and SELL tangents of a vector problem
+        // (BSRTangent, SELLTangent) answer for themselves.
+        const bool own_tangent = f->space()->block_size() > 1 && (format == op_type::BSR || format == op_type::SELL);
+        if (!own_tangent && f->space()->mesh()->comm()->size() > 1) {
+            if (f->space()->mesh()->comm()->rank() == 0) {
+                fprintf(stderr,
+                        "create_linear_operator: format \"%s\" is assembled on one rank only%s; use MF\n",
+                        format.c_str(),
+                        f->space()->block_size() == 1 ? " for a scalar problem" : "");
+            }
+            return nullptr;
+        }
+
+        // These convert and apply their matrix in host loops.
+        const bool host_only =
+                !own_tangent && (format == op_type::SELL || format == op_type::SPLITCRS || format == op_type::ALIGNEDCRS ||
+                                 format == op_type::SPLITDACRS || format == op_type::DIA || format == op_type::CRS_SYM);
+        if (es == EXECUTION_SPACE_DEVICE && host_only) {
+            fprintf(stderr, "create_linear_operator: format \"%s\" runs on the host only; use MF or CRS\n", format.c_str());
+            return nullptr;
+        }
+#ifndef SFEM_ENABLE_CUSPARSE
+        if (es == EXECUTION_SPACE_DEVICE && format == op_type::CRS) {
+            fprintf(stderr,
+                    "create_linear_operator: format \"CRS\" on the device needs a build with SFEM_ENABLE_CUSPARSE=ON; use MF\n");
+            return nullptr;
+        }
+#endif
+
         if (f->space()->block_size() == 1) {
             if (format == op_type::CRS_SYM)
                 return sfem::hessian_crs_sym(f, u, es);

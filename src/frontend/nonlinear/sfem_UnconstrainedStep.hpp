@@ -22,13 +22,15 @@ namespace sfem {
         /// "INEXACT" applies the stored tangent `Function::inexact_update` builds, and the other
         /// assembled formats go through `create_linear_operator` at each linearisation.
         std::string format{op_type::BSR};
-        /// "auto", "jacobi", "block_jacobi" or "none". Auto follows the problem: block Jacobi for 3
+        /// "auto", "jacobi", "block_jacobi", "multigrid" or "none". Auto follows the problem: block Jacobi for 3
         /// dofs per node, Jacobi otherwise, and where a format other than BSR has an operator without
         /// blocks (`Function::hessian_block_diag_sym_supported`). Jacobi reads the BSR diagonal, or
         /// `Function::hessian_diag` for the other formats. Block Jacobi inverts the 3 x 3 diagonal
         /// blocks, which hold the couplings of a node's displacements: those of the BSR tangent, or
         /// `Function::hessian_block_diag_sym` for the other formats (the materials that generate
-        /// it). It needs 3 dofs per node.
+        /// it). It needs 3 dofs per node. Multigrid is one V-cycle over the levels of a semi-structured
+        /// mesh (create_ssgmg, matrix-free), for a linear problem: it is built at the first
+        /// linearisation, and again where the constrained dofs have changed.
         std::string preconditioner{"auto"};
         /// Inexact Newton: the step needs no more accuracy than the Newton direction has.
         real_t rtol{real_t(1e-3)};

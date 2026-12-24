@@ -1,0 +1,259 @@
+#include "sfem_Poisson.hpp"
+
+#ifdef SFEM_ENABLE_RYAML
+
+#include <algorithm>
+#include <cstdio>
+#include <map>
+#include <string>
+
+#include "sfem_CaseMesh.hpp"
+#include "sfem_CaseOptions.hpp"
+#include "sfem_CaseRead.hpp"
+#include "sfem_DirichletConditions.hpp"
+#include "sfem_Function.hpp"
+#include "sfem_NeumannConditions.hpp"
+#include "sfem_Observers.hpp"
+#include "sfem_OpFactory.hpp"
+#include "sfem_SourceTerm.hpp"
+#include "sfem_UnconstrainedStep.hpp"
+#include "sfem_blas_factory.hpp"
+#include "sfem_log.hpp"
+#include "smesh_common.hpp"
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_Function_incore_cuda.hpp"
+#endif
+
+namespace sfem {
+
+    using namespace case_read;
+
+    class Poisson::Impl : public CaseMesh {
+    public:
+        ExecutionSpace                     es{EXECUTION_SPACE_HOST};
+        std::shared_ptr<FunctionSpace>     fs;
+        std::shared_ptr<Function>          f;
+        std::shared_ptr<UnconstrainedStep> step;
+        std::shared_ptr<FieldExport>       output;
+        SharedBuffer<real_t>               u;
+        real_t                             relative_residual{0};
+
+        /// The conditions of a problem without time: one that follows a load profile is refused.
+        bool steady(const ryml::ConstNodeRef &conditions, const char *const what) const {
+            for (auto c : conditions.children()) {
+                if (!c.is_map() || !has(c, "profile")) continue;
+                fprintf(stderr, "Poisson: %s: a condition with a load profile needs a time, which this problem has not\n", what);
+                return false;
+            }
+            return true;
+        }
+
+        /// An operator with `blocks` acts on those alone: one left out would have no equation.
+        bool covers_every_block(const ryml::ConstNodeRef &material) const {
+            if (!has(material, "blocks")) return true;
+            for (const auto &block : mesh->blocks()) {
+                bool listed = false;
+                for (auto entry : material["blocks"].children())
+                    listed = listed || read_string(entry, "name", "") == block->name();
+                if (listed) continue;
+                fprintf(stderr,
+                        "Poisson: material.blocks lists the blocks the operator acts on, and misses \"%s\"\n",
+                        block->name().c_str());
+                return false;
+            }
+            return true;
+        }
+
+        int build_function(const PoissonCase &config) {
+            auto root = config.root();
+
+            fs = create_space(1);
+            if (!fs) return SFEM_FAILURE;
+            f = Function::create(fs);
+
+            std::shared_ptr<Op> op;
+            if (has(root, "material")) {
+                if (!covers_every_block(root["material"])) return SFEM_FAILURE;
+                op = create_op_from_yaml(fs, root["material"], es);
+            } else {
+                op = create_op(fs, "GeneratedLaplace", es);
+                if (op && op->initialize() != SFEM_SUCCESS) op = nullptr;
+            }
+            if (!op) {
+                fprintf(stderr, "Poisson: unable to create the material\n");
+                return SFEM_FAILURE;
+            }
+            f->add_operator(op);
+
+            auto loads = child(root, "loads");
+            if (has(loads, "source")) {
+                std::map<std::string, real_t> own;
+                if (read_block_values(loads["source"], "loads.source", "value", own) != SFEM_SUCCESS) return SFEM_FAILURE;
+                auto source = SourceTerm::create(fs, read<real_t>(loads["source"], "value", 0), own, es);
+                if (!source) return SFEM_FAILURE;
+                f->add_operator(source);
+            }
+
+            if (has(loads, "neumann")) {
+                auto list = config.conditions(loads["neumann"], "neumann_conditions");
+                if (!list.readable() || !steady(list, "loads.neumann")) return SFEM_FAILURE;
+                auto neumann = NeumannConditions::create_from_yaml(fs, list, lookup);
+                if (!neumann) return SFEM_FAILURE;
+                std::shared_ptr<Op> flux = neumann;
+#ifdef SFEM_ENABLE_CUDA
+                if (es == EXECUTION_SPACE_DEVICE) flux = to_device(neumann);
+#endif
+                if (!flux) return SFEM_FAILURE;
+                f->add_operator(flux);
+            }
+
+            if (!has(root, "dirichlet_conditions")) {
+                fprintf(stderr, "Poisson: dirichlet_conditions have to fix the solution's constant\n");
+                return SFEM_FAILURE;
+            }
+            auto list = config.conditions(root["dirichlet_conditions"], "dirichlet_conditions");
+            if (!list.readable() || !steady(list, "dirichlet_conditions") || !keeps_node_lists(list)) return SFEM_FAILURE;
+            auto dirichlet = DirichletConditions::create_from_yaml(fs, list, lookup);
+            if (!dirichlet) return SFEM_FAILURE;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                f->add_constraint(to_device(dirichlet));
+                return SFEM_SUCCESS;
+            }
+#endif
+            f->add_constraint(dirichlet);
+            return SFEM_SUCCESS;
+        }
+
+        int build_solver(const PoissonCase &config) {
+            auto                ln = child(child(config.root(), "solver"), "linear");
+            LinearSolverOptions options;
+            options.format                     = op_type::MATRIX_FREE;
+            options.max_it                     = 10000;
+            options.stop_on_negative_curvature = false;
+            options.rtol                       = read<real_t>(ln, "rtol", 1e-8);
+            read_linear_solver_options(ln, options);
+            step = UnconstrainedStep::create(f, es, options);
+            return step ? SFEM_SUCCESS : SFEM_FAILURE;
+        }
+
+        int build_output(const PoissonCase &config) {
+            auto       node = child(config.root(), "output");
+            const auto path = read_string(node, "path", "");
+            if (path.empty()) return SFEM_SUCCESS;
+            output = std::make_shared<FieldExport>(f, smesh::Path(config.resolve(path)), 1);
+            output->set_solution_name("u");
+            if (mesh->comm()->size() == 1) return SFEM_SUCCESS;
+            std::shared_ptr<Mesh> serial;
+            if (read_serial_mesh(config, serial) != SFEM_SUCCESS) return SFEM_FAILURE;
+            return output->gather_to(serial);
+        }
+    };
+
+    Poisson::Poisson() : impl_(std::make_unique<Impl>()) {}
+    Poisson::~Poisson() = default;
+
+    std::unique_ptr<Poisson> Poisson::create(const std::shared_ptr<Communicator> &comm, const PoissonCase &config) {
+        SFEM_TRACE_SCOPE("Poisson::create");
+        bool past_settings = false;
+        auto built         = build(comm, config, past_settings);
+        // Its peers are in the set-up's collectives past where this rank stopped.
+        if (!built && past_settings && comm->size() > 1) SFEM_ERROR("Poisson: rank %d could not set up the case\n", comm->rank());
+        return built;
+    }
+
+    std::unique_ptr<Poisson> Poisson::build(const std::shared_ptr<Communicator> &comm,
+                                            const PoissonCase                   &config,
+                                            bool                                &past_settings) {
+        std::unique_ptr<Poisson> ret(new Poisson());
+        auto                    &impl = *ret->impl_;
+        if (read_log_levels(config.root()) != SFEM_SUCCESS) return nullptr;
+        if (read_execution_space(config.root(), comm, impl.es) != SFEM_SUCCESS) return nullptr;
+
+        past_settings = true;
+        if (impl.read_mesh(comm, config) != SFEM_SUCCESS) return nullptr;
+        if (impl.build_function(config) != SFEM_SUCCESS) return nullptr;
+        if (impl.build_solver(config) != SFEM_SUCCESS) return nullptr;
+        if (impl.build_output(config) != SFEM_SUCCESS) return nullptr;
+        impl.u = create_buffer<real_t>(impl.fs->n_dofs(), impl.es);
+        return ret;
+    }
+
+    int Poisson::run() {
+        SFEM_TRACE_SCOPE("Poisson::run");
+        auto           &impl     = *impl_;
+        const ptrdiff_t n        = impl.fs->n_dofs();
+        auto            blas     = sfem::blas<real_t>(impl.es);
+        auto            r        = create_buffer<real_t>(n, impl.es);
+        auto            du       = create_buffer<real_t>(n, impl.es);
+        real_t *const   u        = impl.u->data();
+        auto            comm     = impl.mesh->comm();
+        const auto      residual = [&]() {
+            blas->zeros(n, r->data());
+            if (impl.f->gradient(u, r->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            impl.f->set_value_to_constrained_dofs(0, r->data());
+            return SFEM_SUCCESS;
+        };
+
+        const double start = smesh::time_seconds();
+        // u_0: the prescribed values. Then K du = -r(u_0), with du zero where u is prescribed.
+        blas->zeros(n, u);
+        impl.f->apply_constraints(u);
+        if (impl.f->update(u) != SFEM_SUCCESS || residual() != SFEM_SUCCESS) return SFEM_FAILURE;
+        const real_t r0 = impl.step->measure(u, r->data()).value;
+        if (impl.step->linearize(u, r->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+        const double set_up = smesh::time_seconds();
+        blas->zeros(n, du->data());
+        int status = impl.step->solve(u, r->data(), du->data());
+        if (impl.fs->synchronize(du->data(), impl.f->execution_space()) != SFEM_SUCCESS) return SFEM_FAILURE;
+        blas->axpy(n, 1, du->data(), u);
+        const double solved = smesh::time_seconds();
+
+        if (residual() != SFEM_SUCCESS) return SFEM_FAILURE;
+        const real_t r1        = impl.step->measure(u, r->data()).value;
+        impl.relative_residual = r0 > 0 ? r1 / r0 : r1;
+        // The equation's own residual, not the one the solver carried. An assembled matrix and the
+        // gradient read the geometry (geom_t) in different ways: they agree to its precision.
+        if (impl.relative_residual > std::max(10 * impl.step->options().rtol, real_t(1e-6))) status = SFEM_FAILURE;
+
+        // Over the ranks, the owned elements and dofs.
+        const bool      distributed = comm->size() > 1;
+        const ptrdiff_t n_elements =
+                distributed ? comm->sum(impl.mesh->distributed()->n_elements_owned()) : impl.mesh->n_elements();
+        const ptrdiff_t n_dofs = distributed ? comm->sum(impl.fs->n_dofs_owned()) : n;
+        if (comm->rank() == 0 && log_enabled(LOG_SOLID, LOG_NORMAL)) {
+            const auto &options = impl.step->options();
+            log_printf(LOG_SOLID,
+                       LOG_NORMAL,
+                       LOG_SUMMARY,
+                       "Poisson: %td elements, %td dofs, %s %s with %s: %d iterations, relative residual %.2e, set-up %.3g s, "
+                       "solve %.3g s%s",
+                       n_elements,
+                       n_dofs,
+                       options.format.c_str(),
+                       options.type.c_str(),
+                       options.preconditioner.c_str(),
+                       impl.step->iterations(),
+                       (double)impl.relative_residual,
+                       set_up - start,
+                       solved - set_up,
+                       status == SFEM_SUCCESS ? "" : " (NOT CONVERGED)");
+        }
+
+        if (impl.output) {
+            StepRecord record;
+            record.x    = u;
+            record.last = true;
+            if (impl.output->initial(record) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
+        return status;
+    }
+
+    std::shared_ptr<Function> Poisson::function() const { return impl_->f; }
+    SharedBuffer<real_t>      Poisson::solution() const { return impl_->u; }
+    int                       Poisson::iterations() const { return impl_->step->iterations(); }
+    real_t                    Poisson::relative_residual() const { return impl_->relative_residual; }
+
+}  // namespace sfem
+
+#endif  // SFEM_ENABLE_RYAML
