@@ -91,6 +91,29 @@ namespace sfem {
             }
         }  // namespace detail
 
+        /// A store as its set-up fills it, `VS` elements' tensors at a time.
+        template <class Layout, int VS>
+        class TangentSink {
+        public:
+            virtual void encode_block(const ptrdiff_t evb,
+                                      const int       ne,
+                                      const real_t    bT[Layout::element::NV][Layout::NC][VS]) = 0;
+
+        protected:
+            ~TangentSink() = default;
+        };
+
+        /// Point `q`'s weighted tangent for one lane, into the block's tensors: the point's own
+        /// tensor, or every moment it contributes to.
+        template <class Element, int NC, int VS, typename s_t>
+        static SFEM_INLINE void accumulate(const int q, s_t bT[Element::NV][NC][VS], const int c, const int lane, const s_t v) {
+            if constexpr (Element::moments) {
+                for (int j = 0; j < Element::NV; ++j) bT[j][c][lane] += s_t(Element::FACTOR[q][j]) * v;
+            } else {
+                bT[q][c][lane] = v;
+            }
+        }
+
         /// The set-up: every point's weighted tangent, block by block, handed to the store.
         ///
         /// For a block of `VS` elements: gather the state in the element's staging order, form
@@ -99,11 +122,9 @@ namespace sfem {
         /// weight it, and accumulate it into the block's stored tensors; then the store encodes
         /// the block.  Scratch comes from the thread's arena: a HEX27 block of tensors is 0.4 MB.
         /// PROJECT: each point's tangent projected first (detail::project_point_tangent).
-        template <class Store, bool PROJECT>
-        void setup_points(Store &store, const SetupInput &in) {
-            using M                = typename Store::Unit;
+        template <class M, int VS, bool PROJECT>
+        void setup_points(TangentSink<LayoutOf<M>, VS> &store, const SetupInput &in) {
             using El               = typename M::element;
-            static constexpr int VS = Store::VS;
             static constexpr int N  = El::N;
             static constexpr int NQ = El::NQ;
             static constexpr int NV = El::NV;
@@ -204,7 +225,7 @@ namespace sfem {
                             real_t T[NC];
                             M::template point<real_t>(in.parameters, gu, gz, adj, det, qp, T);
                             if constexpr (PROJECT) detail::project_point_tangent(T, adj, det);
-                            for (int c = 0; c < NC; ++c) Store::accumulate(q, bT, c, lane, w * T[c]);
+                            for (int c = 0; c < NC; ++c) accumulate<El, NC, VS>(q, bT, c, lane, w * T[c]);
                         }
                     }
 
@@ -213,11 +234,11 @@ namespace sfem {
             }
         }
 
-        template <class Store>
-        void setup(Store &store, const SetupInput &in) {
-            if (!in.project) return setup_points<Store, false>(store, in);
-            if constexpr (Store::Unit::symmetric && Store::Unit::NC == 45) {
-                setup_points<Store, true>(store, in);
+        template <class M, int VS>
+        void setup(TangentSink<LayoutOf<M>, VS> &store, const SetupInput &in) {
+            if (!in.project) return setup_points<M, VS, false>(store, in);
+            if constexpr (M::symmetric && M::NC == 45) {
+                setup_points<M, VS, true>(store, in);
             } else {
                 SFEM_ERROR("inexact::setup: only a symmetric tangent is projected\n");
             }

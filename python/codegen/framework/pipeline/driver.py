@@ -2113,7 +2113,7 @@ def _in_target_subdirectory(directory, subdirectory):
 def _layout_codegen_path(unit, context, filename, subdirectory=""):
     if _is_target_independent_codegen_file(filename):
         subdirectory = ""
-    if _is_shared_reference_header(filename):
+    if _is_shared_reference_file(filename):
         # The name already carries `reference/`, so the target's folder goes
         # inside it -- beside the host tables, not above them.
         reference_directory, name = os.path.split(filename)
@@ -2137,8 +2137,9 @@ def _is_shared_primitive_header(filename):
     return normalized.rsplit("/", 1)[-1] in _CODEGEN_SHARED_PRIMITIVE_HEADERS
 
 
-def _is_shared_reference_header(filename):
-    """`reference/<key>.hpp` -- one basis's or one rule's tables.
+def _is_shared_reference_file(filename):
+    """`reference/<key>.hpp` -- one basis's or one rule's tables -- and the sources
+    that compile the library's stores over them.
 
     Matched by shape rather than by membership in a frozenset, because unlike
     `kernel_math.hpp` this is a *family*: a new element or a new quadrature order
@@ -2147,7 +2148,7 @@ def _is_shared_reference_header(filename):
     normalized = str(filename).replace(os.sep, "/")
     return normalized.startswith(
         "%s/" % REFERENCE_DIRECTORY
-    ) and normalized.endswith((".hpp", ".cuh"))
+    ) and normalized.endswith((".hpp", ".cuh", "_store.cpp"))
 
 
 #: Files a device generation emits unchanged, so there is one copy of each.
@@ -2166,7 +2167,7 @@ def _is_target_independent_codegen_file(filename):
 def _codegen_file_directory(unit, context, filename, subdirectory=""):
     if _is_target_independent_codegen_file(filename):
         subdirectory = ""
-    if _is_shared_reference_header(filename):
+    if _is_shared_reference_file(filename):
         # The path already carries its directory, and the file is shared by every
         # material, so it must not be pushed down into d3/tet4/.
         return ""
@@ -2248,7 +2249,7 @@ def _relocate_generated_primitive_headers(files, out_dir, material_name):
 
     relocated = {}
     for filename, source in files.items():
-        if _is_shared_primitive_header(filename) or _is_shared_reference_header(filename):
+        if _is_shared_primitive_header(filename) or _is_shared_reference_file(filename):
             target = os.path.join("..", filename)
         else:
             target = filename

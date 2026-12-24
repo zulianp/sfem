@@ -7,12 +7,9 @@
 #include <string>
 #include <type_traits>
 
-#include "sfem_ElementMatrixStore.hpp"
 #include "sfem_InexactInterface.hpp"
 #include "sfem_InexactOptions.hpp"
 #include "sfem_InexactSetup.hpp"
-#include "sfem_InexactTraversal.hpp"
-#include "sfem_PointStore.hpp"
 #include "sfem_QuantBSRStore.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_blas_factory.hpp"
@@ -29,152 +26,22 @@ namespace sfem {
         /// 8 cripples it, RESULTS_QP.md).
         static constexpr int HOST_VS = 16;
 
-        template <class Store, typename tau>
-        class StoreImpl final : public InexactStore {
-        public:
-            StoreImpl(const ptrdiff_t nelements, const InexactOptions &options, std::string name)
-                : store_(nelements), options_(options), name_(std::move(name)) {}
+        /// Evaluates a material's tangent from the state into a store of its layout.
+        template <class Layout>
+        using TangentSetup = void (*)(TangentSink<Layout, HOST_VS> &store, const SetupInput &input);
 
-            void update(const SetupInput &input) override {
-                if (input.nelements != store_.nelements()) {
-                    SFEM_ERROR("inexact: the store holds %ld elements, the set-up has %ld\n",
-                               (long)store_.nelements(),
-                               (long)input.nelements);
-                }
-                setup(store_, input);
-            }
+        /// The host store the options ask for, on `nelements` elements.  Defined in
+        /// sfem_InexactTangentStore.hpp and compiled once per layout, for all the materials, by the
+        /// generated reference/inexact_<element>_<packing>_store.cpp.
+        template <class Layout>
+        std::unique_ptr<InexactStore> create_tangent_store(const ptrdiff_t            nelements,
+                                                           const InexactOptions      &options,
+                                                           const TangentSetup<Layout> setup);
 
-            void apply(const ptrdiff_t           nelements,
-                       const idx_t *const *const elements,
-                       const PackedView *const   packed,
-                       const ptrdiff_t           stride,
-                       const real_t *const       h,
-                       real_t *const             out) const override {
-                if (!packed && options_.traversal == InexactOptions::Traversal::PACKED) {
-                    SFEM_ERROR("inexact: traversal packed asked for, but the space has no packed mesh\n");
-                }
-                const ptrdiff_t rows = packed ? packed->n_nodes * stride : 0;
-#pragma omp parallel
-                team_apply(Team::current(rows), nelements, 0, nelements, elements, packed, stride, h, out);
-            }
-
-            void team_apply(const Team               &team,
-                            const ptrdiff_t           nelements,
-                            const ptrdiff_t           element_begin,
-                            const ptrdiff_t           element_end,
-                            const idx_t *const *const elements,
-                            const PackedView *const   packed,
-                            const ptrdiff_t           stride,
-                            const real_t *const       h,
-                            real_t *const             out) const override {
-                const bool whole = element_begin == 0 && element_end == nelements;
-                if (whole && packed && options_.traversal != InexactOptions::Traversal::ATOMIC) {
-                    team_apply_packed<Store, tau>(team, store_, *packed, nelements, stride, h, out);
-                } else {
-                    team_apply_atomic<Store, tau>(team, store_, element_begin, element_end, elements, stride, h, out);
-                }
-            }
-
-            void diagonal(const ptrdiff_t           nelements,
-                          const idx_t *const *const elements,
-                          const ptrdiff_t           stride,
-                          real_t *const             diag) const override {
-                using El                = typename Store::Element;
-                static constexpr int VS = Store::VS;
-                static constexpr int N  = El::N;
-                static constexpr int D  = El::DIM;
-#pragma omp parallel for schedule(static)
-                for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-                    const int ne = (int)std::min<ptrdiff_t>(VS, nelements - evb);
-                    real_t    d[D][N][VS];
-                    store_.diagonal_block(evb, ne, d);
-                    for (int s = 0; s < N; ++s) {
-                        const idx_t *const RSTR nodes = elements[ElementTables<El>::shape_node(s)];
-                        for (int lane = 0; lane < ne; ++lane)
-                            for (int c = 0; c < D; ++c) {
-#pragma omp atomic update
-                                diag[(ptrdiff_t)nodes[evb + lane] * stride + c] += d[c][s][lane];
-                            }
-                    }
-                }
-            }
-
-            std::size_t bytes() const override { return store_.bytes(); }
-            std::string describe() const override { return name_; }
-
-        private:
-            Store          store_;
-            InexactOptions options_;
-            std::string    name_;
-        };
-
-        template <class Store, typename tau>
-        std::unique_ptr<InexactStore> make(const ptrdiff_t nelements, const InexactOptions &options, const char *const what) {
-            return std::make_unique<StoreImpl<Store, tau>>(
-                    nelements, options, std::string(what) + " " + Store::Unit::element::name);
-        }
-
-        template <class M, bool FOLD>
-        std::unique_ptr<InexactStore> make_points(const ptrdiff_t nelements, const InexactOptions &options) {
-            using E = InexactOptions::Encoding;
-            switch (options.encoding) {
-                case E::F64:
-                    return make<PointStore<M, double, Scheme::Plain, HOST_VS, FOLD>, double>(nelements, options, "points f64");
-                case E::F32:
-                    return make<PointStore<M, float, Scheme::Plain, HOST_VS, FOLD>, float>(nelements, options, "points f32");
-                case E::F16:
-                    return make<PointStore<M, half_t, Scheme::Plain, HOST_VS, FOLD>, float>(nelements, options, "points f16");
-                case E::I8_MEAN_DEVIATION:
-                    return make<PointStore<M, int8_t, Scheme::MeanDeviation, HOST_VS, FOLD>, float>(
-                            nelements, options, "points i8md");
-                default:
-                    break;
-            }
-            SFEM_ERROR("inexact: the point store has no encoding %s\n", options.describe().c_str());
-            return nullptr;
-        }
-
-        template <class M>
-        std::unique_ptr<InexactStore> make_element_matrices(const ptrdiff_t nelements, const InexactOptions &options) {
-            using E = InexactOptions::Encoding;
-            switch (options.encoding) {
-                case E::F64:
-                    return make<ElementMatrixStore<M, double, false, HOST_VS>, double>(nelements, options, "element matrices f64");
-                case E::F32:
-                    return make<ElementMatrixStore<M, float, false, HOST_VS>, float>(nelements, options, "element matrices f32");
-                case E::F16:
-                    return make<ElementMatrixStore<M, half_t, false, HOST_VS>, float>(nelements, options, "element matrices f16");
-                case E::I8_PAIR_SCALE:
-                    return make<ElementMatrixStore<M, int8_t, true, HOST_VS>, float>(
-                            nelements, options, "element matrices i8pair");
-                default:
-                    break;
-            }
-            SFEM_ERROR("inexact: the element-matrix store has no encoding %s\n", options.describe().c_str());
-            return nullptr;
-        }
-
-        /// The host store the options ask for, for a generated unit `M` on `nelements` elements.
+        /// The same for a generated unit `M`.
         template <class M>
         std::unique_ptr<InexactStore> create_store(const ptrdiff_t nelements, const InexactOptions &options) {
-            options.validate();
-            if (options.store == InexactOptions::Store::BSR) {
-                SFEM_ERROR("inexact: the bsr store is the operator's, not a domain's (OpState::update_bsr)\n");
-                return nullptr;
-            }
-            if (options.store == InexactOptions::Store::ELEMENT_MATRIX) {
-                return make_element_matrices<M>(nelements, options);
-            }
-            if constexpr (M::element::foldable) {
-                // The fold is exact and measured faster for every encoding on Grace, so `auto` folds.
-                if (options.fold != InexactOptions::Switch::OFF) return make_points<M, true>(nelements, options);
-            } else {
-                if (options.fold == InexactOptions::Switch::ON) {
-                    SFEM_ERROR("inexact: fold asked for on %s, which is not a tensor-product element\n",
-                               M::element::name);
-                }
-            }
-            return make_points<M, false>(nelements, options);
+            return create_tangent_store<LayoutOf<M>>(nelements, options, &setup<M, HOST_VS>);
         }
 
         /// What a generated operator holds for its stored tangent: the options, one store per

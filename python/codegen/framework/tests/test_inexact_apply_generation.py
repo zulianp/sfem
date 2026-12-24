@@ -51,6 +51,7 @@ class InexactApplyGenerationTest(unittest.TestCase):
                 "d3/tet4/linear_elasticity_tet4_inexact.hpp",
                 "reference/inexact_contract_d3.hpp",
                 "reference/inexact_tet4_q1.hpp",
+                "reference/inexact_tet4_q1_symmetric_store.cpp",
             ],
         )
 
@@ -73,11 +74,15 @@ class InexactApplyGenerationTest(unittest.TestCase):
         self.assertIn("using element = inexact_hex8_q8;", source)
         self.assertIn("static constexpr int NC = 45;", source)
 
-    def test_the_element_header_is_material_independent(self):
-        """Two materials on one element emit the same element tables, byte for byte."""
+    def test_the_element_files_are_material_independent(self):
+        """Two materials on one element emit the same element tables and stores, byte for byte."""
         first = self._generate("linear_elasticity", "TET10", opt_in=True)
         second = self._generate("neohookean_ogden", "TET10", opt_in=True)
-        for name in ("reference/inexact_tet10_q11.hpp", "reference/inexact_contract_d3.hpp"):
+        for name in (
+            "reference/inexact_tet10_q11.hpp",
+            "reference/inexact_contract_d3.hpp",
+            "reference/inexact_tet10_q11_symmetric_store.cpp",
+        ):
             with self.subTest(header=name):
                 self.assertEqual(first[name], second[name])
 

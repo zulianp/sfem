@@ -1,12 +1,14 @@
 """The inexact apply's generated half: what the library's stored-tangent operator calls.
 
 The plans are `plans/point_tangent.py` (the material) and
-`plans/inexact_element.py` (the element and its rule); this prints them.  Three
+`plans/inexact_element.py` (the element and its rule); this prints them.  Four
 kinds of file, each with one owner:
 
     <unit>_<element>_inexact.hpp           the material at one point, bound to its element
     reference/inexact_<element>_q<n>.hpp   the element's stages and tables, any material
     reference/inexact_contract_d3.hpp      the contraction of one stored tangent, any element
+    reference/inexact_<element>_q<n>_<packing>_store.cpp   the library's host stores, compiled once
+                                           for every material on the element
 
 The library (`src/frontend/ops/inexact/`) owns everything else -- gathers,
 geometry, the encodings, the traversals -- and is the same for every material,
@@ -1068,13 +1070,53 @@ def _device_store_source(struct):
     )
 
 
-#: A device unit's stores are compiled in a source of their own; the host's are
-#: instantiated by the operator.
+#: The two packings of a stored tangent (`inexact_contract_d3<SYM>`), as file names.
+_PACKING = {True: "symmetric", False: "full"}
+
+
+def _host_store_file(element_plan, plan):
+    """The library's host stores for one element and packing: nothing in them is the material's."""
+    layout = "inexact::TangentLayout<codegen::%s, codegen::inexact_contract_d%d<%s>, %s>" % (
+        element_plan.struct_name,
+        plan.dim,
+        _CPP_BOOL[plan.symmetric],
+        _CPP_BOOL[plan.symmetric],
+    )
+    source = "\n".join(
+        [
+            '#include "sfem_base.hpp"',
+            "",
+            '#include "%s"' % element_header_path(element_plan).rsplit("/", 1)[-1],
+            '#include "%s"' % contract_header_path(plan.dim).rsplit("/", 1)[-1],
+            '#include "sfem_InexactTangentStore.hpp"',
+            "",
+            "// The stored tangents of every material on this element and packing.",
+            "namespace sfem {",
+            "",
+            "using layout = %s;" % layout,
+            "",
+            "template std::unique_ptr<InexactStore> inexact::create_tangent_store<layout>(",
+            "    const ptrdiff_t, const InexactOptions &, const inexact::TangentSetup<layout>);",
+            "",
+            "}  // namespace sfem",
+            "",
+        ]
+    )
+    header = element_header_path(element_plan)
+    return (
+        "%s_%s_store.%s"
+        % (header.rsplit(".", 1)[0], _PACKING[plan.symmetric], current_target().mesh_source_extension()),
+        source,
+    )
+
+
+#: The device's stores are compiled per unit, whose kernels evaluate its tangent; the host's per
+#: element and packing.
 _STORE_SOURCES = {
-    True: lambda struct: (
+    True: lambda struct, element_plan, plan: (
         ("%s_store.%s" % (struct, current_target().mesh_source_extension()), _device_store_source(struct)),
     ),
-    False: lambda struct: (),
+    False: lambda struct, element_plan, plan: (_host_store_file(element_plan, plan),),
 }
 
 
@@ -1085,7 +1127,7 @@ def _unit_files(unit_name, plans, units, parameters):
         (current_target().header_name(struct), unit_source),
         (element_header_path(element_plan), element_header_source(element_plan)),
         (contract_header_path(plan.dim), contract_header_source(plan.dim)),
-    ) + _STORE_SOURCES[current_target().kernel_vector_width() is None](struct)
+    ) + _STORE_SOURCES[current_target().kernel_vector_width() is None](struct, element_plan, plan)
 
 
 #: Whether the plans cover this unit on this element decides whether there are files.

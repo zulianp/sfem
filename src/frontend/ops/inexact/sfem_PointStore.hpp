@@ -15,7 +15,7 @@ namespace sfem {
         /// The point store: the weighted, pulled-back tangent at every point of the rule (its P2
         /// moments on TET10), encoded (xsesfsi_papers/quantized_ops, "Compression").
         ///
-        /// `M` is a generated unit (`<unit>_<element>_inexact`): its `element` gives the stages
+        /// `M` is a `TangentLayout`: its `element` gives the stages
         /// and tables, its `contraction` the packing of one tangent (45 numbers, or 81 without the
         /// major symmetry).  The layout is blocked, `[block][tensor][component][lane]`, so a block
         /// of `VS` elements reads one contiguous run.  With `FOLD` a point of a tensor-product
@@ -33,7 +33,7 @@ namespace sfem {
         template <class M, typename code_t, Scheme SCH, int VS_, bool FOLD>
         class PointStore {
         public:
-            using Unit        = M;
+            using Layout      = M;
             using Element     = typename M::element;
             using Contraction = typename M::contraction;
             using Fold        = typename FoldOf<M>::type;
@@ -75,17 +75,6 @@ namespace sfem {
             }
 
             // ---------------------------------------------------------------- set-up side
-
-            /// Point `q`'s weighted tangent for one lane, into the block's tensors: the point's own
-            /// tensor, or every moment it contributes to.
-            template <typename s_t>
-            static SFEM_INLINE void accumulate(const int q, s_t bT[NV][NC][VS], const int c, const int lane, const s_t v) {
-                if constexpr (Element::moments) {
-                    for (int j = 0; j < NV; ++j) bT[j][c][lane] += s_t(Element::FACTOR[q][j]) * v;
-                } else {
-                    bT[q][c][lane] = v;
-                }
-            }
 
             template <typename s_t>
             void encode_block(const ptrdiff_t evb, const int ne, const s_t bT[NV][NC][VS]) {
