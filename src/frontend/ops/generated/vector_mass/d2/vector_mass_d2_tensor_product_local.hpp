@@ -229,8 +229,8 @@ static SFEM_INLINE void vector_mass_d2_tensor_product_hessian_block(
     s_t *const RSTR tangent_value_d1_value1_q = &tangent[(3 * NQ + q)];
     {
       tangent_value_d0_value0_q[0] = density;
-      tangent_value_d0_value1_q[0] = 0;
-      tangent_value_d1_value0_q[0] = 0;
+      tangent_value_d0_value1_q[0] = s_t(0);
+      tangent_value_d1_value0_q[0] = s_t(0);
       tangent_value_d1_value1_q[0] = density;
     }
   }

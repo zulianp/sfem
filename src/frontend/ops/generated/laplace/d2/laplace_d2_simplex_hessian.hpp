@@ -62,7 +62,7 @@ static SFEM_INLINE void laplace_d2_simplex_direct_hessian_reference_element_matr
     const s_t idet = s_t(1) / det_lane0;
     s_t D[4];
     D[0] = kappa;
-    D[1] = 0;
+    D[1] = s_t(0);
     D[3] = kappa;
     D[2] = D[1];
     s_t g_ref[ND * NS];

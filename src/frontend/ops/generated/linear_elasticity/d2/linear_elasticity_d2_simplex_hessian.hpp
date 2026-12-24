@@ -64,14 +64,14 @@ static SFEM_INLINE void linear_elasticity_d2_simplex_direct_hessian_reference_el
     s_t D[16];
     const s_t weak_hess_tmp0 = lmbda + s_t(2)*mu;
     D[0] = weak_hess_tmp0;
-    D[1] = 0;
-    D[2] = 0;
+    D[1] = s_t(0);
+    D[2] = s_t(0);
     D[3] = lmbda;
     D[5] = mu;
     D[6] = mu;
-    D[7] = 0;
+    D[7] = s_t(0);
     D[10] = mu;
-    D[11] = 0;
+    D[11] = s_t(0);
     D[15] = weak_hess_tmp0;
     D[4] = D[1];
     D[8] = D[2];

@@ -450,20 +450,20 @@ static SFEM_INLINE void linear_kelvin_voigt_total_d2_tensor_product_hessian_bloc
       const s_t tangent_tmp3 = -tangent_tmp0 + tangent_tmp1;
       const s_t tangent_tmp4 = mu + tangent_tmp0;
       tangent_grad_d0_0_grad0_0_q[0] = tangent_tmp2;
-      tangent_grad_d0_0_grad0_1_q[0] = 0;
-      tangent_grad_d0_0_grad1_0_q[0] = 0;
+      tangent_grad_d0_0_grad0_1_q[0] = s_t(0);
+      tangent_grad_d0_0_grad1_0_q[0] = s_t(0);
       tangent_grad_d0_0_grad1_1_q[0] = tangent_tmp3;
-      tangent_grad_d0_1_grad0_0_q[0] = 0;
+      tangent_grad_d0_1_grad0_0_q[0] = s_t(0);
       tangent_grad_d0_1_grad0_1_q[0] = tangent_tmp4;
       tangent_grad_d0_1_grad1_0_q[0] = tangent_tmp4;
-      tangent_grad_d0_1_grad1_1_q[0] = 0;
-      tangent_grad_d1_0_grad0_0_q[0] = 0;
+      tangent_grad_d0_1_grad1_1_q[0] = s_t(0);
+      tangent_grad_d1_0_grad0_0_q[0] = s_t(0);
       tangent_grad_d1_0_grad0_1_q[0] = tangent_tmp4;
       tangent_grad_d1_0_grad1_0_q[0] = tangent_tmp4;
-      tangent_grad_d1_0_grad1_1_q[0] = 0;
+      tangent_grad_d1_0_grad1_1_q[0] = s_t(0);
       tangent_grad_d1_1_grad0_0_q[0] = tangent_tmp3;
-      tangent_grad_d1_1_grad0_1_q[0] = 0;
-      tangent_grad_d1_1_grad1_0_q[0] = 0;
+      tangent_grad_d1_1_grad0_1_q[0] = s_t(0);
+      tangent_grad_d1_1_grad1_0_q[0] = s_t(0);
       tangent_grad_d1_1_grad1_1_q[0] = tangent_tmp2;
     }
   }

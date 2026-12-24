@@ -78,10 +78,10 @@ static SFEM_INLINE void laplace_d3_tensor_product_direct_hessian_tensor_product_
     const s_t det_lane0 = bdet0[goff];
     const s_t idet = s_t(1) / det_lane0;
     D[0] = kappa;
-    D[1] = 0;
-    D[2] = 0;
+    D[1] = s_t(0);
+    D[2] = s_t(0);
     D[4] = kappa;
-    D[5] = 0;
+    D[5] = s_t(0);
     D[8] = kappa;
     D[3] = D[1];
     D[6] = D[2];

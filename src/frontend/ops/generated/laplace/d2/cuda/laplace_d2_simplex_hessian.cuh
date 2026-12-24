@@ -60,7 +60,7 @@ static __host__ __device__ __forceinline__ void laplace_d2_simplex_direct_hessia
     const s_t idet = s_t(1) / det_value0;
     s_t D[4];
     D[0] = kappa;
-    D[1] = 0;
+    D[1] = s_t(0);
     D[3] = kappa;
     D[2] = D[1];
     s_t g_ref[ND * NS];
@@ -98,7 +98,7 @@ static __host__ __device__ __forceinline__ void laplace_d2_simplex_direct_hessia
   const s_t idet = s_t(1) / det_value0;
   s_t D[4];
   D[0] = kappa;
-  D[1] = 0;
+  D[1] = s_t(0);
   D[3] = kappa;
   D[2] = D[1];
   const s_t adj_q[ND * ND] = {adj_value0, adj_value1, adj_value2, adj_value3};
