@@ -181,9 +181,7 @@ namespace sfem {
          * @brief Apply the stored tangent, exactly where an operator has none
          *
          * Takes no state. An operator without a stored tangent is applied
-         * exactly, at the state its own `update` last saw -- which is why this
-         * is only correct when `inexact_update` and `update` are driven from
-         * the same `x`, as a Newton step does.
+         * exactly, at the state the last `inexact_update` took a copy of.
          */
         int inexact_apply(const real_t *const h, real_t *const out);
         int gradient(const real_t *const x, real_t *const out, const ElementScope scope = ElementScope::ALL);

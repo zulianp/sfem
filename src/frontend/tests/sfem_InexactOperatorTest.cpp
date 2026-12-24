@@ -320,6 +320,58 @@ int test_auto() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A follower pressure stores no tangent: the product with the others' stored ones takes its exact
+// tangent, at the state of the last inexact_update, and leaves the constrained rows the identity.
+int test_follower_pressure() {
+    auto mesh  = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
+    auto fs    = space(mesh);
+    auto plane = [&](const geom_t at) {
+        return sfem::Sideset::create_from_selector(
+                mesh, [=](const geom_t x, const geom_t, const geom_t) { return std::fabs(x - at) < 1e-5; });
+    };
+
+    for (const char *format : {"INEXACT", "SELL"}) {
+        auto f  = sfem::Function::create(fs);
+        auto op = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+        f->add_operator(op);
+
+        sfem::NeumannConditions::Condition pressure;
+        pressure.sidesets          = plane(1);
+        pressure.value             = 0.1;
+        pressure.follower_pressure = true;
+        f->add_operator(sfem::NeumannConditions::create(fs, {pressure}));
+
+        sfem::DirichletConditions::Condition fixed;
+        fixed.sidesets  = plane(0);
+        fixed.component = 1;
+        fixed.value     = 0;
+        f->add_constraint(sfem::DirichletConditions::create(fs, {fixed}));
+
+        const ptrdiff_t           ndofs = fs->n_dofs();
+        const std::vector<real_t> h     = pseudo_random(ndofs, 1, 11);
+        auto                      state = sfem::create_host_buffer<real_t>(ndofs);
+        // The product goes on from the state it was updated at, whatever becomes of the caller's.
+        for (const unsigned seed : {3u, 7u}) {
+            const std::vector<real_t> u = pseudo_random(ndofs, 0.05, seed);
+            std::copy(u.begin(), u.end(), state->data());
+            f->update(state->data());
+            auto A = sfem::create_linear_operator(format, f, state, sfem::EXECUTION_SPACE_HOST);
+            SFEM_TEST_ASSERT(A != nullptr);
+            SFEM_TEST_ASSERT(f->inexact_update(state->data()) == SFEM_SUCCESS);
+            std::fill(state->data(), state->data() + ndofs, real_t(0));
+
+            std::vector<real_t> exact(ndofs, 0), stored(ndofs, 0);
+            SFEM_TEST_ASSERT(f->apply(u.data(), h.data(), exact.data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(A->apply(h.data(), stored.data()) == SFEM_SUCCESS);
+            const real_t error = relative_difference(stored, exact);
+            printf("%s with a follower pressure: rel diff %.3e\n", format, (double)error);
+            SFEM_TEST_ASSERT(error < 1e-5);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_hex8);
@@ -332,6 +384,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_tet10_prony);
     SFEM_RUN_TEST(test_projected_prony);
     SFEM_RUN_TEST(test_auto);
+    SFEM_RUN_TEST(test_follower_pressure);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

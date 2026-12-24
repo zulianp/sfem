@@ -248,6 +248,9 @@ namespace sfem {
         //! Reused across `residual_merit` calls so a line search allocates
         //! nothing; a caller may supply its own through the overload.
         SharedBuffer<real_t>                     merit_accumulator;
+        //! The state of the last `inexact_update`, for the operators that store no tangent;
+        //! null when every operator stores its own.
+        SharedBuffer<real_t> linearization_state;
 
         std::shared_ptr<Output> output;
         bool                    handle_constraints{true};
@@ -690,6 +693,22 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
         }
+
+        bool exact_apply = false;
+        for (auto &op : impl_->ops) {
+            if (op->residual_depends_on_state() && !op->inexact_supported()) exact_apply = true;
+        }
+        if (!exact_apply || !x) {
+            impl_->linearization_state = nullptr;
+            return SFEM_SUCCESS;
+        }
+
+        const ptrdiff_t n  = impl_->space->n_dofs();
+        const auto      es = execution_space();
+        if (!impl_->linearization_state || (ptrdiff_t)impl_->linearization_state->size() != n) {
+            impl_->linearization_state = sfem::create_buffer<real_t>(n, es);
+        }
+        sfem::blas<real_t>(es)->copy(n, x, impl_->linearization_state->data());
         return SFEM_SUCCESS;
     }
 
@@ -713,15 +732,13 @@ namespace sfem {
     int Function::inexact_apply(const real_t *const h, real_t *const out) {
         SFEM_TRACE_SCOPE("Function::inexact_apply");
 
+        const real_t *const state = impl_->linearization_state ? impl_->linearization_state->data() : nullptr;
         for (auto &op : impl_->ops) {
             // A residual that does not read the state (a load) has no tangent.
             if (!op->residual_depends_on_state() && !op->inexact_supported()) continue;
-            // An operator with no stored tangent is applied exactly.  Its state
-            // is whatever its own `update` last saw, which is the state this
-            // function's tangent was assembled at -- a Newton step drives both
-            // from the same iterate.
-            const int status = op->inexact_supported() ? op->inexact_apply(h, out)
-                                                       : op->apply(nullptr, h, out, ElementScope::ALL);
+            // An operator with no stored tangent is applied exactly, at the state
+            // this function's tangent was assembled at.
+            const int status = op->inexact_supported() ? op->inexact_apply(h, out) : op->apply(state, h, out, ElementScope::ALL);
             if (status != SFEM_SUCCESS) {
                 std::cerr << "Failed inexact_apply in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -815,12 +832,14 @@ namespace sfem {
                                      const real_t *const h,
                                      real_t *const       out,
                                      const ElementScope  scope) {
+        const real_t *const state = impl_->linearization_state ? impl_->linearization_state->data() : nullptr;
+
         int applied = 0;
         for (auto &op : impl_->ops) {
             if (!op->residual_depends_on_state() && !op->inexact_supported()) continue;
             if (applied++ > 0) team.barrier();
             const int status = op->inexact_supported() ? op->team_inexact_apply(team, h, out, scope)
-                                                       : op->team_apply(team, nullptr, h, out, scope);
+                                                       : op->team_apply(team, state, h, out, scope);
             if (status != SFEM_SUCCESS) return SFEM_FAILURE;
         }
         if (scope == ElementScope::ALL) team_copy_constrained_dofs(team, h, out);

@@ -479,6 +479,11 @@ namespace sfem {
         return tangent->op();
     }
 
+    // A product that failed leaves a partial sum no solver can tell from a product.
+    static void require_product(const int status) {
+        if (status != SFEM_SUCCESS) SFEM_ERROR("The product with the stored tangent failed\n");
+    }
+
     std::shared_ptr<sfem::Operator<real_t>> create_linear_operator(const std::string                           &format,
                                                                    const std::shared_ptr<sfem::Function>       &f,
                                                                    const std::shared_ptr<sfem::Buffer<real_t>> &u,
@@ -505,7 +510,7 @@ namespace sfem {
                 return sfem::create_distributed_team_operator(
                         f,
                         [f](const sfem::Team &team, const real_t *const h, real_t *const out, const sfem::ElementScope scope) {
-                            f->team_inexact_apply(team, h, out, scope);
+                            require_product(f->team_inexact_apply(team, h, out, scope));
                         },
                         [f] { return f->team_prepare(); });
             }
@@ -517,11 +522,16 @@ namespace sfem {
                         ndofs,
                         ndofs,
                         false,
-                        [f](const sfem::Team &team, const real_t *const h, real_t *const out) { f->team_inexact_apply(team, h, out); },
+                        [f](const sfem::Team &team, const real_t *const h, real_t *const out) {
+                            require_product(f->team_inexact_apply(team, h, out));
+                        },
                         [f] { return f->team_prepare(); });
             }
             return sfem::make_op<real_t>(
-                    ndofs, ndofs, [f](const real_t *const h, real_t *const out) { f->inexact_apply(h, out); }, es);
+                    ndofs,
+                    ndofs,
+                    [f](const real_t *const h, real_t *const out) { require_product(f->inexact_apply(h, out)); },
+                    es);
         }
 
         if (f->space()->block_size() == 1) {
