@@ -287,12 +287,23 @@ int test_refused() {
     return SFEM_TEST_SUCCESS;
 }
 
+int test_not_distributed() {
+    SFEM_TEST_ASSERT(assemble(SQUARE, {}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     std::vector<std::string> spaces{"host"};
 #ifdef SFEM_ENABLE_CUDA
     spaces.push_back("device");
 #endif
+    if (distributed()) {
+        // The device product has no exchange between ranks.
+        space = "device";
+        SFEM_RUN_TEST(test_not_distributed);
+        spaces.resize(1);
+    }
     for (const auto &s : spaces) {
         space = s;
         SFEM_RUN_TEST(test_order);

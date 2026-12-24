@@ -13,7 +13,7 @@ conductivities, a source in one of the blocks, multigrid). `workflows/poisson/po
 and writes `u.xdmf` for ParaView; `bench.sh` times the operator's application.
 
 ```yaml
-execution_space: host                    # or device
+execution_space: host                    # or device, on one rank
 mesh:
   box: {type: HEX8, n: [40, 40, 40]}
   sidesets:

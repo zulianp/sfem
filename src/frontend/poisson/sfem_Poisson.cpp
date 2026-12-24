@@ -169,6 +169,10 @@ namespace sfem {
         auto                    &impl = *ret->impl_;
         if (read_log_levels(config.root()) != SFEM_SUCCESS) return nullptr;
         if (read_execution_space(config.root(), comm, impl.es) != SFEM_SUCCESS) return nullptr;
+        if (impl.es == EXECUTION_SPACE_DEVICE && comm->size() > 1) {
+            if (!comm->rank()) fprintf(stderr, "Poisson: execution_space: device runs on one rank only\n");
+            return nullptr;
+        }
 
         past_settings = true;
         if (impl.read_mesh(comm, config) != SFEM_SUCCESS) return nullptr;

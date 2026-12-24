@@ -349,7 +349,6 @@ public:
         int       kernel_block_size = 128;
         ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
-        assert(x != y);
         assert(x != z);
         assert(z != y);
 
