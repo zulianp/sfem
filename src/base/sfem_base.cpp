@@ -3,10 +3,20 @@
 #include <mpi.h>
 
 #include <cassert>
+#include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <thread>
 
 void sfem_abort(){
+	// One thread ends the job. A second MPI_Abort at the same time may never return (Open MPI spins
+	// while it prints its message); an error raised again on the way out of this one leaves at once.
+	static std::atomic_flag  aborting = ATOMIC_FLAG_INIT;
+	static thread_local bool aborting_here = false;
+	if (aborting_here) _Exit(SFEM_FAILURE);
+	aborting_here = true;
+	while (aborting.test_and_set()) std::this_thread::sleep_for(std::chrono::seconds(1));
 	// Every open output stream first (the message, a history's CSV): neither MPI_Abort nor _Exit
 	// flushes them.
 	fflush(nullptr);
