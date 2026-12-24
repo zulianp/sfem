@@ -198,15 +198,13 @@ namespace sfem {
         /// constrained entries from their values.
         int value(const real_t *const x, real_t *const out) override {
             const real_t zero = 0;
-            real_t       acc  = 0;
             for (auto &c : conditions) {
                 if (d_constraint_objective_vec_steps(c.nodeset->size(), c.nodeset->data(), space->block_size(), c.component,
                                                      c.value, c.values ? c.values->data() : nullptr, x, nullptr, 1, &zero,
-                                                     &acc, &objective_scratch, stream) != SFEM_SUCCESS) {
+                                                     out, &objective_scratch, stream) != SFEM_SUCCESS) {
                     return SFEM_FAILURE;
                 }
             }
-            *out += acc / 2;
             return SFEM_SUCCESS;
         }
 

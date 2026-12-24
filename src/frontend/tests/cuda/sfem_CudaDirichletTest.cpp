@@ -3,6 +3,7 @@
 // node, and more conditions than one launch takes. And that a graph records their gradient.
 
 #include <algorithm>
+#include <cmath>
 
 #include <cuda_runtime.h>
 
@@ -79,6 +80,17 @@ namespace {
             device->apply_value(7, dx->data());
             SFEM_TEST_ASSERT(same(hx, dx));
         }
+
+        // The energy at x and along x + s g.
+        const real_t steps[3] = {0, 0.4, 1};
+        real_t       at[2] = {0, 0}, along[2][3] = {{0, 0, 0}, {0, 0, 0}};
+        auto         dx = smesh::to_device(x), dg = smesh::to_device(g);
+        SFEM_TEST_ASSERT(host->value(x->data(), &at[0]) == SFEM_SUCCESS && device->value(dx->data(), &at[1]) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(host->value_steps(x->data(), g->data(), 3, steps, along[0]) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(device->value_steps(dx->data(), dg->data(), 3, steps, along[1]) == SFEM_SUCCESS);
+        printf("%d conditions: energy %g, %g on the device; along a line %g, %g\n", count, at[0], at[1], along[0][2], along[1][2]);
+        SFEM_TEST_ASSERT(at[0] > 0 && std::abs(at[1] - at[0]) < 1e-12 * at[0] && std::abs(along[1][0] - at[0]) < 1e-12 * at[0]);
+        for (int s = 0; s < 3; ++s) SFEM_TEST_ASSERT(std::abs(along[1][s] - along[0][s]) < 1e-12 * along[0][s]);
         return SFEM_TEST_SUCCESS;
     }
 }  // namespace

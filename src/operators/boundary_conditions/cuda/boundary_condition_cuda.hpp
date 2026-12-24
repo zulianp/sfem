@@ -39,7 +39,7 @@ namespace sfem {
     };
     void d_constraint_objective_scratch_destroy(ConstraintObjectiveScratch *scratch);
 
-    /// out[s] += sum over the nodes of (x_i + steps[s] h_i - v_i)^2, v_i the node's entry of
+    /// out[s] += 1/2 sum over the nodes of (x_i + steps[s] h_i - v_i)^2, v_i the node's entry of
     /// `values` or, when that is null, `value`; h null: x alone.  x, h, values and the nodes on the
     /// device, steps and out on the host (the host constraint_objective_nodes_to_value(s)_vec_steps).
     int d_constraint_objective_vec_steps(const ptrdiff_t                   n_dirichlet_nodes,

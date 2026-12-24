@@ -485,7 +485,7 @@ namespace sfem {
         for (int k = 0; k < nsteps; ++k) {
             real_t acc = 0;
             for (ptrdiff_t b = 0; b < n_blocks; ++b) acc += scratch->h_partial[b * nsteps + k];
-            out[k] += acc;
+            out[k] += acc / 2;
         }
         return SFEM_SUCCESS;
     }
