@@ -4,6 +4,9 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
+#include <fstream>
+#include <string>
 #include <vector>
 
 #include "sfem_API.hpp"
@@ -93,10 +96,64 @@ int test_bound_constrained_solver() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The statistics file has a row per outer iteration of every solve, and is written only where asked for.
+int test_statistics_file() {
+    const char *const path = "ssmg_test_stats.csv";
+    const auto        rows = [&]() {
+        std::ifstream is(path);
+        std::string   line;
+        int           n = 0;
+        while (std::getline(is, line)) n += !line.empty() && (line[0] >= '0' && line[0] <= '9');
+        return is.eof() ? n : -1;
+    };
+    const auto solve = [](const int n_solves) -> int {
+        const int n  = 100;
+        auto      op = sfem::make_op<real_t>(
+                n,
+                n,
+                [=](const real_t *const x, real_t *const y) {
+                    for (int i = 0; i < n; ++i) y[i] += (2 + i % 3) * x[i];
+                },
+                sfem::EXECUTION_SPACE_HOST);
+        auto cg     = sfem::create_cg<real_t>(op, sfem::EXECUTION_SPACE_HOST);
+        cg->verbose = false;
+        auto mg     = sfem::h_spmg<real_t>();
+        mg->add_level(op, cg, nullptr, nullptr);
+        mg->set_max_it(3);
+        mg->set_atol(0);
+        mg->set_rtol(0);
+        auto b = sfem::create_host_buffer<real_t>(n), x = sfem::create_host_buffer<real_t>(n),
+             u = sfem::create_host_buffer<real_t>(n);
+        for (int i = 0; i < n; ++i) b->data()[i] = 1 + i, u->data()[i] = 1e4;
+        mg->set_upper_bound(u);
+        for (int k = 0; k < n_solves; ++k) mg->apply(b->data(), x->data());
+        return SFEM_SUCCESS;
+    };
+
+    std::remove(path);
+    std::remove("spmg_stats.csv");
+    unsetenv("SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH");
+    solve(1);
+    SFEM_TEST_ASSERT(!std::ifstream("spmg_stats.csv").good());
+
+    setenv("SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH", path, 1);
+    solve(1);
+    const int one = rows();
+    solve(4);
+    const int four = rows();
+    unsetenv("SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH");
+    printf("  rows after one solve %d, after four %d\n", one, four);
+    SFEM_TEST_ASSERT(one > 0);
+    SFEM_TEST_ASSERT(four == 4 * one);
+    std::remove(path);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_solver);
     SFEM_RUN_TEST(test_bound_constrained_solver);
+    SFEM_RUN_TEST(test_statistics_file);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

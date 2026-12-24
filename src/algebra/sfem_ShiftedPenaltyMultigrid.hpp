@@ -1507,21 +1507,25 @@ namespace sfem {
 
         void collect_stats(struct Stats s) { stats.push_back(s); }
 
+        // Adds the rows of the present apply to the file of SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, if set; the
+        // solver's first apply starts the file.
         void write_stats() {
-            if (!is_root_rank()) {
+            const char* SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH = nullptr;
+            SFEM_READ_ENV(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, );
+            if (!is_root_rank() || !SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH || stats.empty()) {
+                stats.clear();
                 return;
             }
-            const char* SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH = "./spmg_stats.csv";
-            SFEM_READ_ENV(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, );
 
-            std::ofstream os(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH);
+            std::ofstream os(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, stats_started ? std::ios::app : std::ios::trunc);
             if (!os.good()) {
                 fprintf(stderr,
                         "Unable to open file SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH=%s\n",
                         SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH);
             }
 
-            Stats::header(os);
+            if (!stats_started) Stats::header(os);
+            stats_started = true;
 
             real_t prev_norm = stats[0].energy_norm_correction;
             for (auto& s : stats) {
@@ -1531,6 +1535,7 @@ namespace sfem {
             }
 
             os.close();
+            stats.clear();
         }
 
         void monitor(const int iter,
@@ -1629,7 +1634,8 @@ namespace sfem {
         bool enable_shift{true};
 
         int                       debug{0};
-        std::vector<struct Stats> stats;
+        std::vector<struct Stats> stats;                 ///< Of the present apply
+        bool                      stats_started{false};  ///< Whether the file of the statistics has its header
 
         std::shared_ptr<BLAS<T>> blas_;
         ShiftedPenaltyKernels<T>    impl_;
