@@ -70,6 +70,7 @@ namespace sfem {
         /// at each linearisation.
         int         write_state(Checkpoint &) const override { return SFEM_SUCCESS; }
         int         read_state(const Checkpoint &) override { return SFEM_SUCCESS; }
+        int         begin_step(const StepContext &context) override;
         StepMeasure measure(const real_t *const x, const real_t *const r) override;
         int         linearize(const real_t *const x, const real_t *const r) override;
         int         solve(const real_t *const x, const real_t *const r, real_t *const dx) override;

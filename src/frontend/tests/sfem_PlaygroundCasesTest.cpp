@@ -697,6 +697,40 @@ solver: {newton: {verbose: false}}
     return SFEM_TEST_SUCCESS;
 }
 
+// The multigrid's levels hold the inertia of the time step they were built for. BDF2's second step has another
+// coefficient than its first: with the old levels CG stopped at its cap from there on.
+int test_multigrid_follows_the_time_step() {
+    const std::string csv = "test_multigrid_follows_the_time_step.csv";
+    auto              pg  = assemble(R"(
+mesh:
+  box: {n: [4, 4, 4]}
+  refine: 4
+  packed: false
+  sidesets: [{name: left, plane: {axis: x, at: min}}]
+material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 1}
+loads: {body_force: {density: 1, g: [0, 0, -1]}}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+time: {dt: 0.01, steps: 4}
+dynamics: {scheme: bdf2, density: 1}
+solver:
+  newton: {verbose: false}
+  linear: {type: cg, format: MF, preconditioner: multigrid, rtol: 1e-8, max_it: 200}
+)",
+                                     {"output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    auto rows = sfem::test::read_history(csv);
+    SFEM_TEST_ASSERT(rows.size() == 5);
+    for (auto &row : rows) {
+        printf("  step %g: %g linear iterations\n", row["step"], row["linear"]);
+        SFEM_TEST_ASSERT(row["capped"] == 0 && row["linear"] <= 10);
+    }
+    std::remove(csv.c_str());
+    return SFEM_TEST_SUCCESS;
+}
+
 // What is written is the case's to say: the displacement always, the velocity and the
 // acceleration only when output.fields names them, and only in a dynamic regime.
 int test_output_fields() {
@@ -1558,6 +1592,7 @@ int main(int argc, char *argv[]) {
 #endif
     SFEM_RUN_TEST(test_dynamic_cantilever);
     SFEM_RUN_TEST(test_bdf2_max_order);
+    SFEM_RUN_TEST(test_multigrid_follows_the_time_step);
     SFEM_RUN_TEST(test_output_fields);
     SFEM_RUN_TEST(test_export_dt);
     SFEM_RUN_TEST(test_rotation_constraint);

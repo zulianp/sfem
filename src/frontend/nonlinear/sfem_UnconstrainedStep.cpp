@@ -9,6 +9,7 @@
 #include "sfem_ParallelOperator.hpp"
 #include "sfem_SELLTangent.hpp"
 #include "sfem_ShiftableJacobi.hpp"
+#include "sfem_TimeScheme.hpp"
 #include "sfem_bcgs.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
@@ -133,6 +134,7 @@ namespace sfem {
         SharedBuffer<mask_t>                              constrained_mask;
         std::shared_ptr<Multigrid<real_t>>                multigrid;
         SharedBuffer<mask_t>                              multigrid_mask;  // host: the constrained dofs it was built for
+        real_t                                            multigrid_shift{0}, multigrid_alpha{0};  // the time scheme's
         SharedBuffer<real_t>                              rhs;
         std::shared_ptr<ErrorProbe>                       probe;  // solver.linear.error_probe
         SharedBuffer<real_t>                              probe_w, probe_e;
@@ -426,6 +428,20 @@ namespace sfem {
     }
 
     void UnconstrainedStep::set_tangent_projection(const bool on) { impl_->f->set_tangent_projection(on); }
+
+    int UnconstrainedStep::begin_step(const StepContext &context) {
+        // The levels keep the time scheme's weights they were built with: a tangent with others (BDF2 after
+        // its first step, another step length) is a new hierarchy.
+        if (context.scheme) {
+            auto        &impl  = *impl_;
+            const real_t shift = context.scheme->shift();
+            const real_t alpha = context.scheme->has_acceleration() ? context.scheme->weight("alpha_a") : real_t(0);
+            if (shift != impl.multigrid_shift || alpha != impl.multigrid_alpha) impl.multigrid = nullptr;
+            impl.multigrid_shift = shift;
+            impl.multigrid_alpha = alpha;
+        }
+        return SFEM_SUCCESS;
+    }
 
     StepMeasure UnconstrainedStep::measure(const real_t *const, const real_t *const r) {
         StepMeasure m;
