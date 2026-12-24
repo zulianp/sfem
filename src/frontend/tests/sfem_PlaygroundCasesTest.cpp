@@ -905,7 +905,7 @@ int test_torque_control() {
     for (int k = 1; k <= 8; ++k) {
         const double target = T * std::min(1.0, rows[k]["t"]);
         printf("  t = %g: angle %g, torque %g (target %g), %g Newton\n", rows[k]["t"], rows[k]["angle"], rows[k]["torque"], target, rows[k]["newton"]);
-        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - target) <= 1e-8 * target);
+        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - target) <= 1e-8 * T);
     }
     // Creep: the angle grows at constant torque.
     for (int k = 3; k <= 8; ++k) SFEM_TEST_ASSERT(rows[k]["angle"] > rows[k - 1]["angle"]);
@@ -1324,6 +1324,92 @@ solver: {newton: {verbose: false, rtol: 1e-12}, linear: {rtol: 1e-10}}
     return SFEM_TEST_SUCCESS;
 }
 
+// A target of zero, at the end of a step or for the first ones, is met to the tolerance of the
+// torque's amplitude: no failed attempt, no shortened step.
+int test_torque_control_through_zero() {
+    const std::string csv = "test_torque_control_through_zero.csv";
+    for (const char *profile : {"{type: linear_ramp, start_time: 0.5, end_time: 1.5}", "{type: sine, period: 2}"}) {
+        auto pg = assemble(PRONY_TORSION,
+                           {"output.history_csv=" + csv,
+                            "time.dt=0.5",
+                            "time.t_end=2",
+                            std::string("constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], "
+                                        "control: {torque: 2e-3}, profile: ") +
+                                    profile + "}]"});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto rows = sfem::test::read_history(csv);
+        printf("  %s: %zu steps, the last torque %g\n", profile, rows.size() - 1, rows.back()["torque"]);
+        SFEM_TEST_ASSERT(rows.size() == 5);
+        for (auto &row : rows) SFEM_TEST_ASSERT(row["step"] == 0 || row["attempts"] == 1);
+    }
+    std::remove(csv.c_str());
+    return SFEM_TEST_SUCCESS;
+}
+
+// Newton solves of a fixed number of iterations are accepted, and the torque control goes on from
+// them to its target.
+int test_torque_control_fixed_iterations() {
+    const std::string csv = "test_torque_control_fixed_iterations.csv";
+    auto              pg  = assemble(PRONY_TORSION,
+                                     {"output.history_csv=" + csv,
+                                      "time.dt=0.25",
+                                      "time.t_end=1",
+                                      "solver.newton={verbose: false, max_it: 3, atol: 1e-11, rtol: 0, fixed_iterations: true}",
+                                      "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], "
+                                      "control: {torque: 5e-2}, profile: {type: linear_ramp, start_time: 0, end_time: 1}}]"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    for (auto &row : sfem::test::read_history(csv)) {
+        if (row["step"] == 0) continue;
+        const double target = 5e-2 * row["t"];
+        printf("  t = %g: torque %g (target %g), %g Newton\n", row["t"], row["torque"], target, row["newton"]);
+        SFEM_TEST_ASSERT(std::abs(row["torque"] - target) <= 1e-6 * 5e-2);
+    }
+    std::remove(csv.c_str());
+    return SFEM_TEST_SUCCESS;
+}
+
+// The frame before the first step holds no inertia: a body shifted rigidly has no reaction there.
+int test_first_material_reaction() {
+    namespace fs             = std::filesystem;
+    const std::string folder = "test_first_material_reaction";
+    fs::create_directories(folder);
+    {
+        std::ofstream f(folder + "/u.raw", std::ios::binary);
+        const real_t  u[3] = {0, 0, real_t(0.5)};
+        for (int i = 0; i < 27; ++i) f.write(reinterpret_cast<const char *>(u), sizeof(u));
+    }
+    for (const char *scheme : {"newmark", "bdf2"}) {
+        const std::string out = folder + "/" + scheme;
+        auto              pg  = assemble(
+                "mesh: {box: {n: [2, 2, 2]}, packed: false}\n"
+                "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\n"
+                "regime: dynamic\ntime: {dt: 0.1, steps: 1}\ndynamics: {density: 3}\n"
+                "solver: {newton: {verbose: false}}\n",
+                {std::string("dynamics.scheme=") + scheme,
+                 "initial_conditions={displacement: {file: " + folder + "/u.raw}}",
+                 "output={path: " + out + ", export_freq: 1, fields: [material_reaction]}"});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        pg.reset();
+        int frames = 0;
+        for (auto &e : fs::recursive_directory_iterator(out)) {
+            const auto name = e.path().filename().string();
+            if (name.find("material_reaction.2.000000000") != 0) continue;
+            std::ifstream f(e.path(), std::ios::binary);
+            double        largest = 0;
+            for (real_t v; f.read(reinterpret_cast<char *>(&v), sizeof(v));) largest = std::max(largest, (double)std::abs(v));
+            printf("  %s: the first frame's largest reaction %g\n", scheme, largest);
+            SFEM_TEST_ASSERT(largest < 1e-12);
+            ++frames;
+        }
+        SFEM_TEST_ASSERT(frames == 1);
+    }
+    fs::remove_all(folder);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
@@ -1346,6 +1432,9 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_sine_rotation);
     SFEM_RUN_TEST(test_prony_torsion_release);
     SFEM_RUN_TEST(test_torque_control);
+    SFEM_RUN_TEST(test_torque_control_through_zero);
+    SFEM_RUN_TEST(test_torque_control_fixed_iterations);
+    SFEM_RUN_TEST(test_first_material_reaction);
     SFEM_RUN_TEST(test_prony_starts_relaxed);
     SFEM_RUN_TEST(test_restart_matches_straight_run);
     SFEM_RUN_TEST(test_checkpoint_stops_and_restarts);

@@ -47,6 +47,8 @@ namespace sfem {
     BDF2Scheme::BDF2Scheme(const std::shared_ptr<FunctionSpace> &space, const ExecutionSpace es)
         : impl_(std::make_unique<Impl>(space, es)) {
         impl_->inertia = std::make_shared<InertiaPotential>(space, es);
+        // No step, no inertia: begin_step gives the step's coefficient.
+        impl_->inertia->set_alpha(0);
     }
 
     BDF2Scheme::~BDF2Scheme() = default;

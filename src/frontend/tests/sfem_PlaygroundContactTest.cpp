@@ -5,6 +5,7 @@
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <vector>
 
@@ -712,6 +713,75 @@ int test_obstacle_needs_newmark() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A hemisphere much wider than the body has its top where a small one has it: the block, which
+// falls 0.05, touches at the same time.
+int test_wide_hemisphere() {
+    const std::string csv = "test_wide_hemisphere.csv";
+    for (const char *radius : {"0.5", "3", "10"}) {
+        auto pg = assemble(
+                DROP, {std::string("contact.obstacle.shape.radius=") + radius, "time.t_end=0.13", "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        double first = -1;
+        for (auto &row : sfem::test::read_history(csv)) {
+            if (row["status"] >= 0 && row["touched"] > 0 && first < 0) first = row["t"];
+        }
+        printf("  radius %s: first contact at t = %g\n", radius, first);
+        SFEM_TEST_ASSERT(first > 0.09 && first < 0.13);
+    }
+    std::remove(csv.c_str());
+    return SFEM_TEST_SUCCESS;
+}
+
+// The exported contact force is the reaction the contact probe reports, whichever fields are
+// written with it: a block sliding onto a hemisphere off its centre, whose normals turn.
+int test_contact_force_field_is_the_reaction() {
+    namespace fs          = std::filesystem;
+    const std::string out = "test_contact_force_field", csv = out + ".csv";
+    for (const char *fields : {"[contact_force]", "[gap, contact_force]"}) {
+        auto pg = assemble(DROP,
+                           {"mesh={box: {n: [4, 4, 4], min: [0, 0, 0.005], max: [2, 1, 1]}, refine: 2, packed: false}",
+                            "material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
+                            "loads.body_force.g=[6, 0, -9.81]",
+                            "contact.backend=ssmgc",
+                            "time.t_end=0.1",
+                            "contact.obstacle.shape={type: hemisphere, plane: 0, center: [0.7, 0.4, -0.25], radius: 0.25}",
+                            std::string("output.fields=") + fields,
+                            "output.path=" + out,
+                            "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        pg.reset();
+
+        double worst    = 0;
+        int    compared = 0;
+        for (auto &row : sfem::test::read_history(csv)) {
+            const double probe[3] = {row["reaction_x"], row["reaction_y"], row["reaction_z"]};
+            const double norm     = std::sqrt(probe[0] * probe[0] + probe[1] * probe[1] + probe[2] * probe[2]);
+            if (row["status"] < 0 || norm < 1) continue;
+            double difference = 0;
+            for (int d = 0; d < 3; ++d) {
+                char prefix[64];
+                snprintf(prefix, sizeof(prefix), "contact_force.%d.%09d.", d, (int)row["step"]);
+                double sum = 0;
+                for (auto &e : fs::recursive_directory_iterator(out)) {
+                    if (e.path().filename().string().find(prefix) != 0) continue;
+                    std::ifstream f(e.path(), std::ios::binary);
+                    for (real_t v; f.read(reinterpret_cast<char *>(&v), sizeof(v));) sum += v;
+                }
+                difference += (sum - probe[d]) * (sum - probe[d]);
+            }
+            worst = std::max(worst, std::sqrt(difference) / norm);
+            ++compared;
+        }
+        printf("  ssmgc %s: %d steps in contact, largest relative difference %g\n", fields, compared, worst);
+        SFEM_TEST_ASSERT(compared > 3 && worst < 1e-10);
+        fs::remove_all(out);
+        std::remove(csv.c_str());
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_block_lands_on_the_hemisphere);
@@ -729,6 +799,8 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_capped_qp_projects);
     SFEM_RUN_TEST(test_ssmgc_free_flight_matches_node_sdf);
     SFEM_RUN_TEST(test_ssmgc_refusals);
+    SFEM_RUN_TEST(test_wide_hemisphere);
+    SFEM_RUN_TEST(test_contact_force_field_is_the_reaction);
     SFEM_RUN_TEST(test_memory_probe);
 #ifdef SFEM_ENABLE_CUDA
     SFEM_RUN_TEST(test_device_matches_host);

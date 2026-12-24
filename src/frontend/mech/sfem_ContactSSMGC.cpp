@@ -137,10 +137,10 @@ namespace sfem {
         const ptrdiff_t n     = fs->n_dofs();
         auto            blas  = sfem::blas<real_t>(build.es);
         setup->fields.push_back({"gap", [step](const StepRecord &record, real_t *const out) { return step->gap_field(record.x, out); }});
-        setup->fields.push_back({"contact_force", [contact, blas, n, scale](const StepRecord &record, real_t *const out) {
+        setup->fields.push_back({"contact_force", [step, blas, n, scale](const StepRecord &record, real_t *const out) {
                                      blas->zeros(n, out);
                                      if (record.step == 0) return SFEM_SUCCESS;
-                                     contact->reaction(out);
+                                     if (step->reaction_field(record.x, out) != SFEM_SUCCESS) return SFEM_FAILURE;
                                      blas->scal(n, scale, out);
                                      return SFEM_SUCCESS;
                                  }});

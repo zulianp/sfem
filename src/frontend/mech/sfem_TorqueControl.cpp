@@ -84,13 +84,15 @@ namespace sfem {
             total.linearized_references += report.linearized_references;
             total.final_measure = report.final_measure;
             total.min_alpha     = std::min(total.min_alpha, report.min_alpha);
-            if (!report.converged()) return total;
+            if (!report.accepted()) return total;
 
             if (material_torque(*impl.material, *impl.rotation, x, impl.scratch, torque) != SFEM_SUCCESS) {
                 total.status = NonlinearReport::Status::STEP_FAILED;
                 return total;
             }
-            if (std::abs(torque - target) <= impl.options.tol * std::abs(target)) return total;
+            // Relative to the amplitude too: the profile may pass through zero.
+            const real_t scale = std::max(std::abs(target), std::abs(impl.options.torque));
+            if (std::abs(torque - target) <= impl.options.tol * scale) return total;
 
             // Secant on the angle through this step's previous solve; the first solve of a step
             // uses the carried slope, and the first of the run the secant through the origin,
@@ -112,10 +114,11 @@ namespace sfem {
         }
 
         fprintf(stderr,
-                "TorqueControl: the torque %g missed the target %g by more than %g of it in %d solves\n",
+                "TorqueControl: the torque %g missed the target %g by more than %g of %g in %d solves\n",
                 (double)torque,
                 (double)target,
                 (double)impl.options.tol,
+                (double)std::max(std::abs(target), std::abs(impl.options.torque)),
                 impl.options.max_it);
         total.status = NonlinearReport::Status::MAX_IT;
         return total;

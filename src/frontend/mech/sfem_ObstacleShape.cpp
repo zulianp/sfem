@@ -142,14 +142,29 @@ namespace sfem {
                 }
             }
 
-            // Where the box cuts the obstacle a body slides over the edge with its face, and node-to-
-            // obstacle contact cannot keep a sharp edge from entering a face between nodes: the edge is
-            // rounded on the scale of the body, at least an eighth of its footprint.
-            const real_t edge = std::max(fillet, std::min(max_c[h1] - min_c[h1], max_c[h2] - min_c[h2]) / 8);
-
             real_t extent = 0;
             for (int d = 0; d < 3; ++d) {
                 extent = std::max(extent, max_c[d] - min_c[d]);
+            }
+
+            // Where the box cuts the obstacle a body slides over the edge with its face, and node-to-
+            // obstacle contact cannot keep a sharp edge from entering a face between nodes: the edge is
+            // rounded on the scale of the body, at least an eighth of its footprint. And at most an
+            // eighth of its extent: the rounding lowers the surface within `edge` of the cut, which is
+            // half the extent away from the body.
+            const real_t edge =
+                    std::min(std::max(fillet, std::min(max_c[h1] - min_c[h1], max_c[h2] - min_c[h2]) / 8), extent / 8);
+
+            if (shape.type == Type::HEMISPHERE) {
+                // The floor of a hemisphere wider than the box is out of reach: the box ends below the
+                // lowest point of the sphere in it, so the grid's cells are spent on the surface.
+                real_t reach2 = 0;
+                for (const int d : {h1, h2}) {
+                    const real_t reach =
+                            std::max(std::abs(min_c[d] - center[d]), std::abs(max_c[d] - center[d])) + extent / 2 + 2 * edge;
+                    reach2 += reach * reach;
+                }
+                if (reach2 < radius * radius) lowest = center[dir] + std::sqrt(radius * radius - reach2);
             }
             real_t lo[3], hi[3];
             for (int d = 0; d < 3; ++d) {

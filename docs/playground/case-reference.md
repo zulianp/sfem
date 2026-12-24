@@ -176,7 +176,7 @@ Rigid rotations of a sideset (host only).
 | `center` | `[x, y, z]` | `[0, 0, 0]` | A point on the axis. |
 | `angle` | real | | The angle, times `profile(t)`. Exactly one of `angle` or `control`. |
 | `control.torque` | real, not 0 | **required** with `control` | The angle is found at which the reaction torque is `torque * profile(t)`. At most one rotation may be torque-controlled. |
-| `control.tol`, `control.max_it` | real, int | `1e-6` (relative), `20` | |
+| `control.tol`, `control.max_it` | real, int | `1e-6` (relative to the larger of the target and `torque`), `20` | |
 | `profile` | [profile](#profiles) | constant 1 | |
 | `release` | time | | The constraint is removed from the first step that ends at or after this time. |
 | `hold_axial` | bool | `false` | The face also keeps its position along the axis (otherwise free); a release frees it too. |

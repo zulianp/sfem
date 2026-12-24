@@ -315,6 +315,13 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    int SSMGCStep::reaction_field(const real_t *const x, real_t *const out) {
+        // The scheme's advance left the contact at its predicted configuration (project_velocity).
+        if (impl_->contact->update(x) != SFEM_SUCCESS) return SFEM_FAILURE;
+        impl_->obstacle->reaction(out);
+        return SFEM_SUCCESS;
+    }
+
     std::shared_ptr<ContactStabilisedNewmarkScheme::Contact> SSMGCStep::contact() const { return impl_->obstacle; }
 
     real_t SSMGCStep::min_gap() const {
