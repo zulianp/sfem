@@ -25,7 +25,8 @@ int tet4_laplacian_assemble_value(const ptrdiff_t nelements,
     const geom_t *const y = points[1];
     const geom_t *const z = points[2];
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[4];
         scalar_t element_u[4];
@@ -60,9 +61,9 @@ int tet4_laplacian_assemble_value(const ptrdiff_t nelements,
                 element_u,
                 &element_scalar);
 
-#pragma omp atomic update
-        *value += element_scalar;
+        sum += element_scalar;
     }
+    *value += sum;
 
     return 0;
 }

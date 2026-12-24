@@ -73,7 +73,8 @@ int tet10_neohookean_ogden_objective(const ptrdiff_t                   nelements
     static const scalar_t *qz   = tet_qz;
     static const scalar_t *qw   = tet_qw;
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[10];
 
@@ -109,10 +110,10 @@ int tet10_neohookean_ogden_objective(const ptrdiff_t                   nelements
         if (is_element_wise) {
             out[i] = v;
         } else {
-#pragma omp atomic update
-            *out += v;
+            sum += v;
         }
     }
+    if (!is_element_wise) *out += sum;
 
     if (*out != *out) {
         *out = 1e10;

@@ -80,7 +80,8 @@ int hex8_neohookean_ogden_active_strain_objective(const ptrdiff_t               
     static const scalar_t *qx   = line_q2_x;
     static const scalar_t *qw   = line_q2_w;
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[8];
 
@@ -139,10 +140,10 @@ int hex8_neohookean_ogden_active_strain_objective(const ptrdiff_t               
         if (is_element_wise) {
             out[i] = v;
         } else {
-#pragma omp atomic update
-            *out += v;
+            sum += v;
         }
     }
+    if (!is_element_wise) *out += sum;
 
     if (*out != *out) {
         *out = 1e10;

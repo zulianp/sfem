@@ -31,7 +31,8 @@ int tet4_neohookean_ogden_objective(const ptrdiff_t                   nelements,
     const geom_t *const y = points[1];
     const geom_t *const z = points[2];
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[4];
 
@@ -78,10 +79,10 @@ int tet4_neohookean_ogden_objective(const ptrdiff_t                   nelements,
         if (is_element_wise) {
             out[i] = v;
         } else {
-#pragma omp atomic update
-            *out += v;
+            sum += v;
         }
     }
+    if (!is_element_wise) *out += sum;
 
     if (*out != *out) {
         *out = 1e10;

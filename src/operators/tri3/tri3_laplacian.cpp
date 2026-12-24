@@ -20,7 +20,8 @@ int tri3_laplacian_assemble_value(const ptrdiff_t nelements,
     const geom_t *const x = points[0];
     const geom_t *const y = points[1];
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[3];
         scalar_t fff[3];
@@ -45,9 +46,9 @@ int tri3_laplacian_assemble_value(const ptrdiff_t nelements,
         accumulator_t element_scalar = 0;
         tri3_laplacian_energy_fff(fff, u[ev[0]], u[ev[1]], u[ev[2]], &element_scalar);
 
-#pragma omp atomic update
-        *value += element_scalar;
+        sum += element_scalar;
     }
+    *value += sum;
 
     return 0;
 }
