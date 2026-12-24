@@ -33,7 +33,7 @@ namespace sfem {
         std::shared_ptr<FunctionSpace>                              space;
         std::shared_ptr<MultiDomainOp>                              domains;
         std::shared_ptr<FunctionSpace::PackedMesh> packed;
-        real_t                                                      mu{1}, lambda{1}, lmda{1};
+        real_t                                                      mu{1}, lambda{1};
         std::vector<std::shared_ptr<struct ElasticityAssemblyData>> assembly_data;
 
         // Active strain data per block (AoS buffer and stride)
@@ -181,7 +181,6 @@ namespace sfem {
                                                                        mesh->points()->data(),
                                                                        domain.parameters->get_real_value("mu", impl_->mu),
                                                                        domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                       domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                        Fa_stride,
                                                                        Fa_soa,
                                                                        3,
@@ -222,7 +221,6 @@ namespace sfem {
                     mesh->points()->data(),
                     domain.parameters->get_real_value("mu", impl_->mu),
                     domain.parameters->get_real_value("lambda", impl_->lambda),
-                    domain.parameters->get_real_value("lmda", impl_->lmda),
                     Fa_stride,
                     Fa_soa,
                     3,
@@ -260,7 +258,6 @@ namespace sfem {
                                                                 mesh->points()->data(),
                                                                 domain.parameters->get_real_value("mu", impl_->mu),
                                                                 domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                 Fa_stride,
                                                                 Fa_soa,
                                                                 3,
@@ -353,7 +350,6 @@ namespace sfem {
                                                                  mesh->points()->data(),
                                                                  domain.parameters->get_real_value("mu", impl_->mu),
                                                                  domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                 domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                  Fa_stride,
                                                                  Fa_soa,
                                                                  3,
@@ -396,7 +392,6 @@ namespace sfem {
                                                                        mesh->points()->data(),
                                                                        domain.parameters->get_real_value("mu", impl_->mu),
                                                                        domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                       domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                        Fa_stride,
                                                                        Fa_soa,
                                                                        3,
@@ -432,7 +427,6 @@ namespace sfem {
 
     void MooneyRivlinActiveStrainPacked::set_mu(const real_t mu) { impl_->mu = mu; }
     void MooneyRivlinActiveStrainPacked::set_lambda(const real_t lambda) { impl_->lambda = lambda; }
-    void MooneyRivlinActiveStrainPacked::set_lmda(const real_t lmda) { impl_->lmda = lmda; }
 
     void MooneyRivlinActiveStrainPacked::set_field(const char * /*name*/,
                                                       const SharedBuffer<real_t> &v,
@@ -474,7 +468,6 @@ namespace sfem {
                                                            mesh->points()->data(),
                                                            domain.parameters->get_real_value("mu", impl_->mu),
                                                            domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                           domain.parameters->get_real_value("lmda", impl_->lmda),
                                                            Fa_stride,
                                                            Fa_soa,
                                                            3,
@@ -517,7 +510,6 @@ namespace sfem {
                                                                 mesh->points()->data(),
                                                                 domain.parameters->get_real_value("mu", impl_->mu),
                                                                 domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                 Fa_stride,
                                                                 Fa_soa,
                                                                 3,
@@ -548,17 +540,11 @@ namespace sfem {
             op->set_lambda(value);
         }
         if (node.has_child("lmda")) {
-            real_t value = 0;
-            node["lmda"].load(&value);
-            op->set_lmda(value);
+            SFEM_ERROR("MooneyRivlinActiveStrainPacked: lmda is lambda, give lambda\n");
+            return nullptr;
         }
         return op;
     }
 #endif
 
 }  // namespace sfem
-
-
-
-
-

@@ -16,7 +16,7 @@ namespace sfem {
         static std::unique_ptr<Op> create(const std::shared_ptr<FunctionSpace> &space);
 
 #ifdef SFEM_ENABLE_RYAML
-        /// `type: MooneyRivlinActiveStrainPacked` with mu, lambda, lmda; the ones not given keep their defaults.
+        /// `type: MooneyRivlinActiveStrainPacked` with mu, lambda; the ones not given keep their defaults.
         std::shared_ptr<Op> create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                              const ryml::ConstNodeRef             &node) override;
 #endif
@@ -72,7 +72,6 @@ namespace sfem {
 
         void set_mu(const real_t mu);
         void set_lambda(const real_t lambda);
-        void set_lmda(const real_t lmda);
 
         int hessian_bsr(const real_t *const  x,
                         const count_t *const rowptr,
