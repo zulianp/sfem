@@ -56,9 +56,6 @@ namespace sfem {
         // ExecutionSpace execution_space() const override { return data_->mem_space(); }
     };
 
-    /// The blocks `data` at the nodes `idx`, both in one memory space: a kernel reads the two
-    /// together, and a vector whose indices stay on the host while its blocks are on the device is
-    /// one that a device kernel reads host memory through (mem_space() names the blocks').
     /// The diagonal blocks of a shiftable preconditioner that carry a shift: none, all, or those of
     /// an index set. A sparse update writes an index set's blocks only, and is a whole shift where
     /// the others carry none.
@@ -86,6 +83,9 @@ namespace sfem {
         SharedBuffer<idx_t> idx_;
     };
 
+    /// The blocks `data` at the nodes `idx`, both in one memory space: a kernel reads the two
+    /// together, and a vector whose indices stay on the host while its blocks are on the device is
+    /// one that a device kernel reads host memory through (mem_space() names the blocks').
     template <typename T>
     std::shared_ptr<SparseBlockVector<T>> create_sparse_block_vector(const SharedBuffer<idx_t>& idx,
                                                                      const SharedBuffer<T>&     data) {
