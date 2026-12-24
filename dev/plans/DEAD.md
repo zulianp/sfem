@@ -7,22 +7,22 @@ Evidence verified with grep/find on commit `717c5cfbf` (branch tight-api; build*
 
 ## Empty or fully commented-out files
 
-- [ ] `frontend/ops/sfem_PackedLaplacian_trials.cpp`: old packed-Laplacian trials. 645 lines, 0 code, still compiled (frontend/ops module); the name is referenced nowhere.
-- [ ] `operators/tet4/tet4_viscous_power_density_curnier.{cpp,hpp}`: viscous power density (Curnier). The cpp has 1377 lines, 0 code. Nothing includes the hpp, and its symbol `tet4_viscous_power_density_curiner_assemble_hessian` appears nowhere else.
-- [ ] `operators/sshex8/sshex8_neohookean_ogden_active_strain.{cpp,hpp}`: 753 + 111 lines, 0 code. Nothing includes the header.
-- [ ] `operators/macro_tet4/macro_tet4_laplacian_simd.cpp`: 606 lines, 0 code. The name is referenced nowhere.
-- [ ] `operators/sstet4/sstet4_sampling.{cpp,hpp}`: 442 + 22 lines, 0 code. Only its own cpp includes the header.
-- [ ] `operators/boundary_conditions/neumann.{cpp,hpp}`: 455 + 34 lines, 0 code. `#include "neumann.hpp"` still appears in 13 files: drivers stokes, stokes_check, taylor_hood_navier_stokes, cvfem_assemble; frontend sfem_ContactConditions, sfem_Function, sfem_NeumannConditions; boundary_condition{,_io}.cpp; examples/*. Those lines go too, and they bring in nothing.
-- [ ] `mesh/sfem_hex8_mesh_graph.cpp`: 1637 lines, 0 code. The name is referenced nowhere.
-- [ ] `mesh/sfem_clustering.{cpp,hpp}`: 370 + 74 lines, 0 code. Only its own cpp includes the header.
-- [ ] `mesh/sfem_sshex8_skin.{cpp,hpp}`: 231 + 31 lines, 0 code. The only other reference is a commented-out include at `frontend/sfem_ContactSurface.cpp:6`.
-- [ ] `algebra/multiblock_crs_graph.{cpp,hpp}`: 289 + 50 lines, 0 code. The live version is `smesh::create_multiblock_crs_graph` (`frontend/sfem_FunctionSpace.cpp:208`).
+- [x] `frontend/ops/sfem_PackedLaplacian_trials.cpp`: old packed-Laplacian trials. 645 lines, 0 code, still compiled (frontend/ops module); the name is referenced nowhere.
+- [x] `operators/tet4/tet4_viscous_power_density_curnier.{cpp,hpp}`: viscous power density (Curnier). The cpp has 1377 lines, 0 code. Nothing includes the hpp, and its symbol `tet4_viscous_power_density_curiner_assemble_hessian` appears nowhere else.
+- [x] `operators/sshex8/sshex8_neohookean_ogden_active_strain.{cpp,hpp}`: 753 + 111 lines, 0 code. Nothing includes the header.
+- [x] `operators/macro_tet4/macro_tet4_laplacian_simd.cpp`: 606 lines, 0 code. The name is referenced nowhere.
+- [x] `operators/sstet4/sstet4_sampling.{cpp,hpp}`: 442 + 22 lines, 0 code. Only its own cpp includes the header.
+- [x] `operators/boundary_conditions/neumann.{cpp,hpp}`: 455 + 34 lines, 0 code. `#include "neumann.hpp"` still appears in 13 files: drivers stokes, stokes_check, taylor_hood_navier_stokes, cvfem_assemble; frontend sfem_ContactConditions, sfem_Function, sfem_NeumannConditions; boundary_condition{,_io}.cpp; examples/*. Those lines go too, and they bring in nothing.
+- [x] `mesh/sfem_hex8_mesh_graph.cpp`: 1637 lines, 0 code. The name is referenced nowhere.
+- [x] `mesh/sfem_clustering.{cpp,hpp}`: 370 + 74 lines, 0 code. Only its own cpp includes the header.
+- [x] `mesh/sfem_sshex8_skin.{cpp,hpp}`: 231 + 31 lines, 0 code. The only other reference is a commented-out include at `frontend/sfem_ContactSurface.cpp:6`.
+- [x] `algebra/multiblock_crs_graph.{cpp,hpp}`: 289 + 50 lines, 0 code. The live version is `smesh::create_multiblock_crs_graph` (`frontend/sfem_FunctionSpace.cpp:208`).
 - [x] `algebra/sfem_mask.cpp`: 22 lines, 0 code. `sfem_mask.hpp` stays (15 includers).
 - [x] `drivers/contact/self_contact.exe.cpp`: 521 lines. The only live line is `int main() { return 0; }`, so it builds a no-op exe. No script uses it.
 - [x] `drivers/mesh_self_intersect.exe.cpp`: a 1-line stub `int main() { return 0; }` that builds a no-op exe. No script uses it.
 - [x] Zero-byte C++: `algebra/openmp/sfem_BLAS_openmp.cpp` (the hpp stays), `frontend/sfem_SelfContact.cpp`, `operators/tet4/tet4_neohookean_active_strain.{cpp,hpp}` (that name is referenced nowhere).
 - [x] `python/sfem/__main__.py`: zero bytes, so `python -m sfem` does nothing.
-- [ ] `frontend/sfem_SelfContact.hpp`: a 6-line forwarder to `contact/sfem_SelfContact.hpp`. Both includers still work without it: `frontend/contact/sfem_MaMAL.cpp:11` finds the header in its own folder, and `frontend/distances/tests/sfem_TwoBodyContactTest.exe.cpp:17` is built only with SSDF, which puts frontend/contact on the include path.
+- [x] `frontend/sfem_SelfContact.hpp`: a 6-line forwarder to `contact/sfem_SelfContact.hpp`. Both includers still work without it: `frontend/contact/sfem_MaMAL.cpp:11` finds the header in its own folder, and `frontend/distances/tests/sfem_TwoBodyContactTest.exe.cpp:17` is built only with SSDF, which puts frontend/contact on the include path.
 - [x] `frontend/distances/sfem_MeshDistances.{cpp,hpp}`: declares an empty `class MeshDistances {}`. The cpp holds only two includes, and `MeshDistances` appears nowhere else.
 - [x] `resampling/data_structures/sfem_queue.hpp`: an include guard and nothing else. No includer.
 
@@ -34,7 +34,7 @@ Evidence verified with grep/find on commit `717c5cfbf` (branch tight-api; build*
 - [x] `drivers/metis/partition_mesh_based_on_operator.exe.cpp`: `metis` is missing from SFEM_DRIVER_MODULES (`CMakeLists.txt:350`). Its only caller, `workflows/decomposition/partition_mesh_based_on_operator.sh:33`, is therefore already broken (the call in `test/test.sh:46` is commented out).
 - [x] `examples/` (run_poisson.cpp, run_poisson_cuda.cpp, run_convection_diffusion.cpp and 3 .sh): the driver glob covers `drivers/examples`, which does not exist, and nothing globs top-level `examples/`. Only its own .sh files use these.
 - [x] `viz/` (`quad4_viz.exe.cpp`, `run.sh`): in no CMake list. Only its own run.sh uses it.
-- [x] `cuda/shuffles/width.cu`, `cuda/tensorcore/{mma_fp64_test.cu,mma_fp64_test.py,wmma_example.cu}`: standalone micro-tests. No CMake or script references them.
+- [ ] `cuda/shuffles/width.cu`, `cuda/tensorcore/{mma_fp64_test.cu,mma_fp64_test.py,wmma_example.cu}`: standalone micro-tests. No CMake or script references them.
 - [x] `resampling/test_grid/`: a standalone experiment built by its own Makefile (`CC = g++-13`), outside CMake. It also commits `perf.data` and `perf.data.old`.
 - [x] `notebook/symbtrafo/main.cpp`, `matlab/projectedSSOR.cpp`: loose sources that no build or script references.
 - [x] CMake entries for directories that do not exist: SFEM_MODULES `operators/hierarchical` (`:69`) and `graphs` (`:142`, METIS); SFEM_UNIT_TESTS `operators/ssquad4/tests`, `operators/sshex8/tests`, `mesh/tests` (`:450-453`); SFEM_DRIVER_MODULES `mesh examples mesh_functions sdf` (`:351`).
@@ -102,7 +102,7 @@ Each name appears only at its own declaration and definition, checked across C/C
 
 ## Legacy implementations and drivers
 
-- [ ] Legacy tet4 NeoHookean assembly: `neohookean_assemble_{hessian,gradient,value,hessian_soa}` in `operators/tet4/tet4_neohookean.cpp`, declared in `.hpp`. None has a caller; the only call is commented out at `drivers/assemble3.exe.cpp:102`. `neohookean_assemble_hessian` is defined twice (`tet4_neohookean.cpp:921` and `vectorized/tet4_simd_neohookean.cpp:901`), and both compile under the default `SFEM_ENABLE_EXPLICIT_VECTORIZATION=ON`. Remove the 4 functions and the whole `tet4_simd_neohookean.cpp`, whose name is referenced nowhere. The stress and von Mises functions stay: drivers cauchy_stress, vonmises and cprincipal_stresses use them.
+- x ] Legacy tet4 NeoHookean assembly: `neohookean_assemble_{hessian,gradient,value,hessian_soa}` in `operators/tet4/tet4_neohookean.cpp`, declared in `.hpp`. None has a caller; the only call is commented out at `drivers/assemble3.exe.cpp:102`. `neohookean_assemble_hessian` is defined twice (`tet4_neohookean.cpp:921` and `vectorized/tet4_simd_neohookean.cpp:901`), and both compile under the default `SFEM_ENABLE_EXPLICIT_VECTORIZATION=ON`. Remove the 4 functions and the whole `tet4_simd_neohookean.cpp`, whose name is referenced nowhere. The stress and von Mises functions stay: drivers cauchy_stress, vonmises and cprincipal_stresses use them.
 - [x] `drivers/assemble4.exe.cpp` together with `operators/tet4/tet4_isotropic_phasefield_for_fracture.cpp` and `operators/isotropic_phasefield_for_fracture.hpp`: no script or doc names assemble4, and only assemble4 uses the phase-field code. Also drop `assemble4` from `CMakeLists.txt:363`.
 - [x] `drivers/bgs.exe.cpp`: no script or doc reference.
 - [x] `drivers/crs_apply_dirichlet.exe.cpp`: no script or doc reference.
@@ -129,95 +129,95 @@ The framework imports none of these. Its `fields`, `linear_elasticity`, `navier_
 
 Evidence verified on branch `audit-tests`: outside comments, the name appears only in its definition and its header, across src, drivers, python, spikes, benchmark, tests, workflows. 68 functions; paths are below `src/`.
 
-- [ ] `operators/neohookean_ogden.cpp` (3 of 20 functions): `neohookean_ogden_value_soa`, `neohookean_ogden_hessian_soa`, `neohookean_ogden_value_aos`.
-- [ ] `operators/sshex8/sshex8_interpolate.cpp` (6 of 6 functions): `sshex8_hierarchical_restriction`, `sshex8_hierarchical_prolongation`, `sshex8_element_node_incidence_count`, `sshex8_prolongate`, `print_stuff`, `sshex8_restrict`. The whole file goes with its header.
-- [ ] `operators/boundary_conditions/boundary_condition.cpp` (5 of 7 functions): `boundary_condition_init`, `apply_dirichlet_condition_vec`, `apply_zero_dirichlet_condition_vec`, `copy_at_dirichlet_nodes_vec`, `apply_dirichlet_condition_to_hessian_crs_vec`.
-- [ ] `operators/linear_elasticity.cpp` (2 of 21 functions): `linear_elasticity_is_opt`, `linear_elasticity_assemble_gradient_aos`.
-- [ ] `operators/stencil/sshex8_stencil_element_matrix_apply.cpp` (5 of 14 functions): `sshex8_linear_elasticity_category_stencils_to_tensor_coeffs`, `sshex8_linear_elasticity_element_matrix_to_tensor_coeffs`, `sshex8_stencil_element_matrix_apply3_hyteg`, `sshex8_stencil_element_matrix_apply3_hyteg_tensor`, `sshex8_stencil_eleme`.
-- [ ] `pizzastack/grid.cpp` (5 of 8 functions): `gridz_create`, `gridz_synchronize_field`, `gridz_read_field`, `gridz_write_field`, `gridz_z_ownership_ranges`.
-- [ ] `operators/navier_stokes/navier_stokes.cpp` (4 of 8 functions): `navier_stokes_assemble_value_aos`, `navier_stokes_assemble_gradient_aos`, `navier_stokes_assemble_hessian_aos`, `navier_stokes_apply_aos`.
-- [ ] `operators/sshex8/sshex8_laplacian.cpp` (3 of 12 functions): `print_matrix`, `affine_sshex8_laplacian_stencil_apply`, `affine_sshex8_laplacian_substructuring_inner_fff`.
-- [ ] `operators/hex8/hex8_neohookean_ogden_active_strain.cpp` (2 of 13 functions): `hex8_neohookean_ogden_active_strain_compressed_partial_assembly_apply`, `hex8_neohookean_ogden_active_strain_partial_assembly_diag`.
-- [ ] `operators/laplacian.cpp` (1 of 11 functions): `laplacian_assemble_gradient`.
-- [ ] `operators/macro_tet4/macro_tet4_laplacian.cpp` (2 of 8 functions): `macro_tet4_laplacian_crs_opt`, `macro_tet4_laplacian_diag_opt`.
-- [ ] `operators/macro_tet4/macro_tet4_linear_elasticity.cpp` (2 of 6 functions): `macro_tet4_linear_elasticity_apply_opt`, `macro_tet4_linear_elasticity_diag_opt`.
-- [ ] `operators/macro_tri3/macro_tri3_laplacian.cpp` (2 of 8 functions): `macro_tri3_laplacian_crs_opt`, `macro_tri3_laplacian_diag_opt`.
-- [ ] `operators/sstet4/sstet4_laplacian.cpp` (2 of 21 functions): `sstet4_txe`, `sstet4_laplacian_apply_elementwise`.
-- [ ] `operators/stokes_mini.cpp` (2 of 6 functions): `stokes_mini_assemble_gradient_aos`, `stokes_mini_apply_aos`.
-- [ ] `operators/tet10/tet10_linear_elasticity.cpp` (2 of 6 functions): `tet10_linear_elasticity_apply_opt`, `tet10_linear_elasticity_diag_opt`.
-- [ ] `amg/smoother.cpp` (1 of 2 functions): `l1_smoother`.
-- [ ] `operators/beam2/beam2_mass.cpp` (1 of 5 functions): `beam2_assemble_mass`.
-- [ ] `operators/boundary_conditions/dirichlet.cpp` (1 of 14 functions): `constraint_nodes_copy`.
-- [ ] `operators/hex8/hex8_linear_elasticity.cpp` (1 of 13 functions): `affine_hex8_linear_elasticity_apply`.
-- [ ] `operators/spectral_hex/spectral_hex_laplacian.cpp` (1 of 1 functions): `classical_lapl`. The whole file goes with its header.
-- [ ] `operators/tet10/tet10_laplacian.cpp` (1 of 8 functions): `tet10_laplacian_diag_opt`.
-- [ ] `operators/tet4/tet4_laplacian.cpp` (1 of 8 functions): `tet4_laplacian_diag_opt`.
-- [ ] `operators/tet4/tet4_neohookean_ogden.cpp` (1 of 12 functions): `tet4_neohookean_ogden_hessian`.
-- [ ] `operators/tri3/tri3_laplacian.cpp` (1 of 8 functions): `tri3_laplacian_diag_opt`.
-- [ ] `operators/tri6/tri6_laplacian.cpp` (1 of 8 functions): `tri6_laplacian_diag_opt`.
-- [ ] The `_team` entry points (9), which only the OpenMP team work would call: `operators/neohookean_ogden.cpp`: `neohookean_ogden_apply_aos_team`, `neohookean_ogden_partial_assembly_apply_team`, `neohookean_ogden_compressed_partial_assembly_apply_team`; `operators/linear_elasticity.cpp`: `linear_elasticity_apply_aos_team`, `linear_elasticity_apply_adjugate_aos_team`, `linear_elasticity_apply_adjugate_soa_team`; `operators/laplacian.cpp`: `laplacian_apply_team`; `operators/mass.cpp`: `apply_mass_team`; `operators/vector_laplacian.cpp`: `vector_laplacian_apply_team`.
+- [x] `operators/neohookean_ogden.cpp` (3 of 20 functions): `neohookean_ogden_value_soa`, `neohookean_ogden_hessian_soa`, `neohookean_ogden_value_aos`.
+- [x] `operators/sshex8/sshex8_interpolate.cpp` (6 of 6 functions): `sshex8_hierarchical_restriction`, `sshex8_hierarchical_prolongation`, `sshex8_element_node_incidence_count`, `sshex8_prolongate`, `print_stuff`, `sshex8_restrict`. The whole file goes with its header.
+- [x] `operators/boundary_conditions/boundary_condition.cpp` (5 of 7 functions): `boundary_condition_init`, `apply_dirichlet_condition_vec`, `apply_zero_dirichlet_condition_vec`, `copy_at_dirichlet_nodes_vec`, `apply_dirichlet_condition_to_hessian_crs_vec`.
+- [x] `operators/linear_elasticity.cpp` (2 of 21 functions): `linear_elasticity_is_opt`, `linear_elasticity_assemble_gradient_aos`.
+- [x] `operators/stencil/sshex8_stencil_element_matrix_apply.cpp` (5 of 14 functions): `sshex8_linear_elasticity_category_stencils_to_tensor_coeffs`, `sshex8_linear_elasticity_element_matrix_to_tensor_coeffs`, `sshex8_stencil_element_matrix_apply3_hyteg`, `sshex8_stencil_element_matrix_apply3_hyteg_tensor`, `sshex8_stencil_eleme`.
+- [x] `pizzastack/grid.cpp` (5 of 8 functions): `gridz_create`, `gridz_synchronize_field`, `gridz_read_field`, `gridz_write_field`, `gridz_z_ownership_ranges`.
+- [x] `operators/navier_stokes/navier_stokes.cpp` (4 of 8 functions): `navier_stokes_assemble_value_aos`, `navier_stokes_assemble_gradient_aos`, `navier_stokes_assemble_hessian_aos`, `navier_stokes_apply_aos`.
+- [x] `operators/sshex8/sshex8_laplacian.cpp` (3 of 12 functions): `print_matrix`, `affine_sshex8_laplacian_stencil_apply`, `affine_sshex8_laplacian_substructuring_inner_fff`.
+- [x] `operators/hex8/hex8_neohookean_ogden_active_strain.cpp` (2 of 13 functions): `hex8_neohookean_ogden_active_strain_compressed_partial_assembly_apply`, `hex8_neohookean_ogden_active_strain_partial_assembly_diag`.
+- [x] `operators/laplacian.cpp` (1 of 11 functions): `laplacian_assemble_gradient`.
+- [x] `operators/macro_tet4/macro_tet4_laplacian.cpp` (2 of 8 functions): `macro_tet4_laplacian_crs_opt`, `macro_tet4_laplacian_diag_opt`.
+- [x] `operators/macro_tet4/macro_tet4_linear_elasticity.cpp` (2 of 6 functions): `macro_tet4_linear_elasticity_apply_opt`, `macro_tet4_linear_elasticity_diag_opt`.
+- [x] `operators/macro_tri3/macro_tri3_laplacian.cpp` (2 of 8 functions): `macro_tri3_laplacian_crs_opt`, `macro_tri3_laplacian_diag_opt`.
+- [x] `operators/sstet4/sstet4_laplacian.cpp` (2 of 21 functions): `sstet4_txe`, `sstet4_laplacian_apply_elementwise`.
+- [x] `operators/stokes_mini.cpp` (2 of 6 functions): `stokes_mini_assemble_gradient_aos`, `stokes_mini_apply_aos`.
+- [x] `operators/tet10/tet10_linear_elasticity.cpp` (2 of 6 functions): `tet10_linear_elasticity_apply_opt`, `tet10_linear_elasticity_diag_opt`.
+- [x] `amg/smoother.cpp` (1 of 2 functions): `l1_smoother`.
+- [x] `operators/beam2/beam2_mass.cpp` (1 of 5 functions): `beam2_assemble_mass`.
+- [x] `operators/boundary_conditions/dirichlet.cpp` (1 of 14 functions): `constraint_nodes_copy`.
+- [x] `operators/hex8/hex8_linear_elasticity.cpp` (1 of 13 functions): `affine_hex8_linear_elasticity_apply`.
+- [x] `operators/spectral_hex/spectral_hex_laplacian.cpp` (1 of 1 functions): `classical_lapl`. The whole file goes with its header.
+- [x] `operators/tet10/tet10_laplacian.cpp` (1 of 8 functions): `tet10_laplacian_diag_opt`.
+- [x] `operators/tet4/tet4_laplacian.cpp` (1 of 8 functions): `tet4_laplacian_diag_opt`.
+- [x] `operators/tet4/tet4_neohookean_ogden.cpp` (1 of 12 functions): `tet4_neohookean_ogden_hessian`.
+- [x] `operators/tri3/tri3_laplacian.cpp` (1 of 8 functions): `tri3_laplacian_diag_opt`.
+- [x] `operators/tri6/tri6_laplacian.cpp` (1 of 8 functions): `tri6_laplacian_diag_opt`.
+- [x] The `_team` entry points (9), which only the OpenMP team work would call: `operators/neohookean_ogden.cpp`: `neohookean_ogden_apply_aos_team`, `neohookean_ogden_partial_assembly_apply_team`, `neohookean_ogden_compressed_partial_assembly_apply_team`; `operators/linear_elasticity.cpp`: `linear_elasticity_apply_aos_team`, `linear_elasticity_apply_adjugate_aos_team`, `linear_elasticity_apply_adjugate_soa_team`; `operators/laplacian.cpp`: `laplacian_apply_team`; `operators/mass.cpp`: `apply_mass_team`; `operators/vector_laplacian.cpp`: `vector_laplacian_apply_team`.
 
-- [ ] `Function::linear_op_variant` (`frontend/sfem_Function.cpp`), and with it `Op::clone()` and its 18 host and 4 device implementations: nothing else calls them but `sfem_InertiaPotentialTest`.
+- [x] `Function::linear_op_variant` (`frontend/sfem_Function.cpp`), and with it `Op::clone()` and its 18 host and 4 device implementations: nothing else calls them but `sfem_InertiaPotentialTest`.
 
 ### Functions in headers
 
 Found the same way for `static` and `inline` functions, which the list above left out: 57 functions, 7,247 lines.
 
-- [ ] `operators/tet10/tet10_partial_assembly_neohookean_ogden_inline.hpp` (3386 lines): `tet10_ref_inc_grad`, `tet10_Zpkmn`, `tet10_SdotZ`, `tet10_expand_S`, `tet10_SdotZ_expanded`, `tet10_neohookean_ogden_hessian_from_S_ikmn`, `tet10_apply_S_ikmn`.
-- [ ] `operators/hex8/hex8_partial_assembly_neohookean_inline.hpp` (1054 lines): `hex8_ref_inc_grad`, `hex8_Zpkmn`, `hex8_SdotZ`, `hex8_expand_S`, `hex8_SdotZ_expanded`, `hex8_apply_S_ikmn`.
-- [ ] `operators/hex8/hex8_linear_elasticity_inline_cpu.hpp` (818 lines): `hex8_linear_elasticity_matrix_coord_taylor_sym`, `hex8_strain`.
-- [ ] `operators/tet4/tet4_linear_elasticity_inline_cpu.hpp` (445 lines): `tet4_linear_elasticity_apply_add_adj`, `tet4_linear_elasticity_crs_points`, `tet4_linear_elasticity_crs_adj_less_registers`.
-- [ ] `operators/tet10/tet10_neohookean_ogden_local.hpp` (244 lines): `tet10_neohookean_hessian_diag`.
-- [ ] `operators/sshex8/cuda/sshex8_inline_cuda.hpp` (205 lines): `cu_sshex8_txe`, `cu_sshex8_gather_flat`, `cu_sshex8_scatter_flat_add`.
-- [ ] `operators/hex8/hex8_inline_cpu.hpp` (165 lines): `hex8_ref_shape`, `hex8_surface_element_0`, `hex8_surface_element_1`, `hex8_surface_element_2`, `hex8_surface_element_3`, `hex8_surface_element_4`, `hex8_surface_element_5`.
-- [ ] `operators/hex8/cuda/hex8_linear_elasticity_matrix_inline_cuda.hpp` (148 lines): `cu_hex8_ref_shape_fun`, `cu_hex8_ref_shape_grads`, `cu_linear_elasticity_matrix_diag_block`.
-- [ ] `operators/tet4/vectorized/vtet4_laplacian_inline_cpu.hpp` (141 lines): `vtet4_laplacian_diag_fff`, `vtet4_laplacian_diag_add_fff`, `vtet4_laplacian_apply_add_fff`, `vtet4_laplacian_apply_points`, `vtet4_laplacian_value_points`, `vtet4_laplacian_hessian_points`, `vtet4_laplacian_diag_points`.
-- [ ] `operators/hex8/hex8_mass_inline_cpu.hpp` (127 lines): `hex8_mass_sum_factorization`.
-- [ ] `operators/tet4/cuda/tet4_inline_cuda.hpp` (50 lines): `cu_tet4_adjugate_and_det`.
-- [ ] `operators/spectral_hex/cuda/spectral_hex_laplacian_inline_cuda.hpp` (77 lines): `cu_spectral_hex_laplacian_apply`.
-- [ ] `operators/hex8/hex8_laplacian_inline_cpu.hpp` (59 lines): `hex8_laplacian_matrix_fff_taylor`, `hex8_laplacian_apply_fff_taylor`.
-- [ ] `operators/spectral_hex/spectral_hex_laplacian.cpp` (58 lines): `reference_lapl`.
-- [ ] `operators/tet4/vectorized/vtet4_inline_cpu.hpp` (53 lines): `vtet4_det_fff`, `vtet4_adjugate_and_det`.
-- [ ] `operators/hex8/cuda/hex8_laplacian_inline_cuda.hpp` (52 lines): `cu_hex8_laplacian_matrix_fff_taylor`.
-- [ ] `operators/spectral_hex/cuda/lagrange_hex_laplacian_inline_cuda.hpp` (46 lines): `cu_lagrange_hex_laplacian_apply`.
-- [ ] `mesh/sshex_side_code.hpp` (41 lines): `sshex_coords_from_side_code`, `sshex_side_code_from_coords`.
-- [ ] `operators/hex8/hex8_mooney_rivlin_visco_flexible.hpp` (28 lines): `precompute_prony_coeffs`, `history_size_per_qp_flexible`.
-- [ ] `operators/hex8/hex8_mooney_rivlin_visco_unique_Hi_local.hpp` (21 lines): `hex8_mooney_rivlin_update_Hi_single`.
-- [ ] `operators/tri3/tri3_laplacian_inline_cpu.hpp` (15 lines): `tri3_laplacian_energy_add_fff`.
-- [ ] `algebra/cuda/mask_cuda.cuh` (14 lines): `cu_mask_set`, `cu_mask_unset`.
+- [x] `operators/tet10/tet10_partial_assembly_neohookean_ogden_inline.hpp` (3386 lines): `tet10_ref_inc_grad`, `tet10_Zpkmn`, `tet10_SdotZ`, `tet10_expand_S`, `tet10_SdotZ_expanded`, `tet10_neohookean_ogden_hessian_from_S_ikmn`, `tet10_apply_S_ikmn`.
+- [x] `operators/hex8/hex8_partial_assembly_neohookean_inline.hpp` (1054 lines): `hex8_ref_inc_grad`, `hex8_Zpkmn`, `hex8_SdotZ`, `hex8_expand_S`, `hex8_SdotZ_expanded`, `hex8_apply_S_ikmn`.
+- [x] `operators/hex8/hex8_linear_elasticity_inline_cpu.hpp` (818 lines): `hex8_linear_elasticity_matrix_coord_taylor_sym`, `hex8_strain`.
+- [x] `operators/tet4/tet4_linear_elasticity_inline_cpu.hpp` (445 lines): `tet4_linear_elasticity_apply_add_adj`, `tet4_linear_elasticity_crs_points`, `tet4_linear_elasticity_crs_adj_less_registers`.
+- [x] `operators/tet10/tet10_neohookean_ogden_local.hpp` (244 lines): `tet10_neohookean_hessian_diag`.
+- [x] `operators/sshex8/cuda/sshex8_inline_cuda.hpp` (205 lines): `cu_sshex8_txe`, `cu_sshex8_gather_flat`, `cu_sshex8_scatter_flat_add`.
+- [x] `operators/hex8/hex8_inline_cpu.hpp` (165 lines): `hex8_ref_shape`, `hex8_surface_element_0`, `hex8_surface_element_1`, `hex8_surface_element_2`, `hex8_surface_element_3`, `hex8_surface_element_4`, `hex8_surface_element_5`.
+- [x] `operators/hex8/cuda/hex8_linear_elasticity_matrix_inline_cuda.hpp` (148 lines): `cu_hex8_ref_shape_fun`, `cu_hex8_ref_shape_grads`, `cu_linear_elasticity_matrix_diag_block`.
+- [x] `operators/tet4/vectorized/vtet4_laplacian_inline_cpu.hpp` (141 lines): `vtet4_laplacian_diag_fff`, `vtet4_laplacian_diag_add_fff`, `vtet4_laplacian_apply_add_fff`, `vtet4_laplacian_apply_points`, `vtet4_laplacian_value_points`, `vtet4_laplacian_hessian_points`, `vtet4_laplacian_diag_points`.
+- [x] `operators/hex8/hex8_mass_inline_cpu.hpp` (127 lines): `hex8_mass_sum_factorization`.
+- [x] `operators/tet4/cuda/tet4_inline_cuda.hpp` (50 lines): `cu_tet4_adjugate_and_det`.
+- [x] `operators/spectral_hex/cuda/spectral_hex_laplacian_inline_cuda.hpp` (77 lines): `cu_spectral_hex_laplacian_apply`.
+- [x] `operators/hex8/hex8_laplacian_inline_cpu.hpp` (59 lines): `hex8_laplacian_matrix_fff_taylor`, `hex8_laplacian_apply_fff_taylor`.
+- [x] `operators/spectral_hex/spectral_hex_laplacian.cpp` (58 lines): `reference_lapl`.
+- [x] `operators/tet4/vectorized/vtet4_inline_cpu.hpp` (53 lines): `vtet4_det_fff`, `vtet4_adjugate_and_det`.
+- [x] `operators/hex8/cuda/hex8_laplacian_inline_cuda.hpp` (52 lines): `cu_hex8_laplacian_matrix_fff_taylor`.
+- [x] `operators/spectral_hex/cuda/lagrange_hex_laplacian_inline_cuda.hpp` (46 lines): `cu_lagrange_hex_laplacian_apply`.
+- [x] `mesh/sshex_side_code.hpp` (41 lines): `sshex_coords_from_side_code`, `sshex_side_code_from_coords`.
+- [x] `operators/hex8/hex8_mooney_rivlin_visco_flexible.hpp` (28 lines): `precompute_prony_coeffs`, `history_size_per_qp_flexible`.
+- [x] `operators/hex8/hex8_mooney_rivlin_visco_unique_Hi_local.hpp` (21 lines): `hex8_mooney_rivlin_update_Hi_single`.
+- [x] `operators/tri3/tri3_laplacian_inline_cpu.hpp` (15 lines): `tri3_laplacian_energy_add_fff`.
+- [x] `algebra/cuda/mask_cuda.cuh` (14 lines): `cu_mask_set`, `cu_mask_unset`.
 
 ## Device kernels that give wrong results (audit of 2026-12-24, CU-13)
 
 No default selects them. Each is reached only through its environment variable, and the default kernel of the same operator is right on the same case. Ticking removes the kernel and its variable.
 
-- [ ] `SFEM_AFFINE_HEX8_TILED=1`: Laplacian HEX8, tiled (relative error 1.8 on a regular grid).
-- [ ] `SFEM_ENABLE_TAYLOR_EXPANSION=1`: Laplacian HEX8 from a Taylor expansion (0.093 on a sheared mesh).
-- [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=0` and `=1`: elasticity on level 8, segmented (0.040 on a sheared mesh with lambda != mu).
+- [x] `SFEM_AFFINE_HEX8_TILED=1`: Laplacian HEX8, tiled (relative error 1.8 on a regular grid).
+- [x] `SFEM_ENABLE_TAYLOR_EXPANSION=1`: Laplacian HEX8 from a Taylor expansion (0.093 on a sheared mesh).
+- [x] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=0` and `=1`: elasticity on level 8, segmented (0.040 on a sheared mesh with lambda != mu).
   - They are the only users of `cu_hex8_linear_elasticity_matrix_block_*` in `operators/hex8/cuda/hex8_linear_elasticity_inline_cuda.hpp` (2,340 lines), which go with them.
-- [ ] `operators/hex8/cuda/hex8_linear_elasticity_integral_inline_cuda.hpp` (3,111 lines) and the `HEX8_SEGMENTED_SYMBOLIC` branches of the kernel 0 above: nothing defines that macro.
-- [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=2`: elasticity on level 8, by warps; its launch fails.
-- [ ] `SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP=1`: em:Laplacian HEX8, by warps; it drops the last `nelements % 8` elements.
+- [x] `operators/hex8/cuda/hex8_linear_elasticity_integral_inline_cuda.hpp` (3,111 lines) and the `HEX8_SEGMENTED_SYMBOLIC` branches of the kernel 0 above: nothing defines that macro.
+- [x] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=2`: elasticity on level 8, by warps; its launch fails.
+- [Fix it] `SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP=1`: em:Laplacian HEX8, by warps; it drops the last `nelements % 8` elements.
 
 ## The old resampling module (audit of 2026-12-24, M9 and M10)
 
-- [ ] `src/resampling/`, `drivers/resampling/grid_to_mesh.exe.cpp`, `workflows/resample/` and `SFEM_ENABLE_RESAMPLING` (OFF by default), 28,600 lines. Every mesh-level transfer ends the job on TET4 and TET10, the only elements the driver takes, and behind that the default TET10 kernel samples up to a cell off. The code is kept in `external/sresample/legacy/`, whose `src/` has the exact TET4 and HEX8 transfers; TET10 is not ported.
+- [x] `src/resampling/`, `drivers/resampling/grid_to_mesh.exe.cpp`, `workflows/resample/` and `SFEM_ENABLE_RESAMPLING` (OFF by default), 28,600 lines. Every mesh-level transfer ends the job on TET4 and TET10, the only elements the driver takes, and behind that the default TET10 kernel samples up to a cell off. The code is kept in `external/sresample/legacy/`, whose `src/` has the exact TET4 and HEX8 transfers; TET10 is not ported.
 
-## Checked, still used (not for removal)
+## Checked, still used (You can remove them and their use)
 
-- `drivers/assemble.exe.cpp` is run by `benchmark/initialize.sh:83,150` and `gpu_test/test_assemble.sh:36`.
-- `drivers/assemble3.exe.cpp` is run by `benchmark/initialize.sh:84,151` and `tests/macro_fem/macro_fem_elast.sh:56-57`.
-- `drivers/cvfem_assemble.exe.cpp` is run by `tests/cvfem3/cvfem3.sh:33` and `data/benchmarks/4_rectangle/run_cvfem_rectangle.sh:28`.
-- `drivers/lapl.exe.cpp` is run by `gpu_test/test_apply.sh:39` and `data/benchmarks/1_darcy_cube/post_process.sh:29`. `laplacian_apply.exe` is run by `tests/hex8_laplacian/hex8_laplacian.sh`, so both stay until those scripts are migrated.
-- `operators/tet4/vectorized/vtet4_laplacian.*` is used by `tet4_laplacian.cpp`; only `tet4_simd_neohookean.cpp` is listed above.
-- `operators/generic/generic_hyperelasticity.cpp` is a 1-line include of a header-only file, which `frontend/ops/sfem_Hyperelasticity.cpp` uses.
-- Codegen keep set:
-  - `sr_visco_hyper_unique_Hi.py` generates the live `hex8_mooney_rivlin_visco_unique_Hi_local.hpp` and is cited in `workflows/prony_torsion/SPIKE.md:418`.
-  - `laplace_op.py` is named as the generator in the headers of the live tri3, tri6 and tet10 laplacians.
-  - Their import closure stays with them: aahex8 canon edge2 fe hex27 hex8 lagrange quad4 sfem_codegen stensor tet10 tet20 tet4 tri3 tri6 weighted_fe.
-- `benchmark/baseline.cu` is built by `benchmark/measure_perf.sh`.
-- `workflows/ldp_containment/omp/*.c` are standalone libgomp measurements driven by their own sbatch files.
-- `spikes/cvfem/docs/*.pdf` are built from tracked .tex beside them and are kept as reports.
-- `spikes/cvfem/subpar/` is the intentional quarantine (gated by the `cvfem_subpar_compiles` ctest). Keep it.
+- [x] `drivers/assemble.exe.cpp` is run by `benchmark/initialize.sh:83,150` and `gpu_test/test_assemble.sh:36`.
+- [x] `drivers/assemble3.exe.cpp` is run by `benchmark/initialize.sh:84,151` and `tests/macro_fem/macro_fem_elast.sh:56-57`.
+- [x] `drivers/cvfem_assemble.exe.cpp` is run by `tests/cvfem3/cvfem3.sh:33` and `data/benchmarks/4_rectangle/run_cvfem_rectangle.sh:28`.
+- [x] `drivers/lapl.exe.cpp` is run by `gpu_test/test_apply.sh:39` and `data/benchmarks/1_darcy_cube/post_process.sh:29`. `laplacian_apply.exe` is run by `tests/hex8_laplacian/hex8_laplacian.sh`, so both stay until those scripts are migrated.
+- [x] `operators/tet4/vectorized/vtet4_laplacian.*` is used by `tet4_laplacian.cpp`; only `tet4_simd_neohookean.cpp` is listed above.
+- [x] `operators/generic/generic_hyperelasticity.cpp` is a 1-line include of a header-only file, which `frontend/ops/sfem_Hyperelasticity.cpp` uses.
+- [x] Codegen keep set:
+  - [x] `sr_visco_hyper_unique_Hi.py` generates the live `hex8_mooney_rivlin_visco_unique_Hi_local.hpp` and is cited in `workflows/prony_torsion/SPIKE.md:418`.
+  - [x] `laplace_op.py` is named as the generator in the headers of the live tri3, tri6 and tet10 laplacians.
+  - [x] Their import closure stays with them: aahex8 canon edge2 fe hex27 hex8 lagrange quad4 sfem_codegen stensor tet10 tet20 tet4 tri3 tri6 weighted_fe.
+- [x] `benchmark/baseline.cu` is built by `benchmark/measure_perf.sh`.
+- [x] `workflows/ldp_containment/omp/*.c` are standalone libgomp measurements driven by their own sbatch files.
+- [x] `spikes/cvfem/docs/*.pdf` are built from tracked .tex beside them and are kept as reports.
+- [x] `spikes/cvfem/subpar/` is the intentional quarantine (gated by the `cvfem_subpar_compiles` ctest). Keep it.
 - These exist only in the main checkout (`../sfem`, untracked) and are absent from this worktree: `algebra/accelerate/`, `frontend/contact/*.bak_20260831_200801` (3 files), the root files `-h` and `arning:p`, `python/sfem/CMakeCache.txt`, `data/vtk/sfem.trace.csv`. Delete them there by hand if wanted.
 
 ## Applied (2026-10-26)
@@ -231,3 +231,22 @@ The ticked items are removed on branch `dead-code`, one commit per heading. Wher
 - The 75-script line names 70 scripts; with the five prose-only ones, 75 go.
 - A removed `#else` line's trailing comment stays as a comment line (`// 20-27% faster on M1`, `// New partial assembly implementation`).
 - Left as they are: the commented-out includes of removed headers (`hex8_mooney_rivlin_visco_flexible.cpp:19`, `sshex8_laplacian.cpp:8`), the docstring of `tests/test_plans_are_consumed.py` and the history in `ARCHITECTURE.html` that name `retired/` files, `.vscode/launch.json`'s test_grid path, and `workflows/decomposition/partition_mesh_based_on_operator.sh`, which calls the removed metis driver (it was already not built).
+
+## Applied (2026-12-24)
+
+The items ticked after the audit are removed on branch `audit-tests`, one commit per heading. Where the result differs from the lines above:
+
+- The nine `_team` entry points stay: the line is wrong. `SFEM_TEAM_KERNEL(TEAM, name)` (`base/sfem_team.h`) builds `name##_team`, so `Laplacian`, `LinearElasticity`, `Mass`, `NeoHookeanOgden` and `VectorLaplacian` call them although no text search finds the names.
+- `operators/spectral_hex/spectral_hex_laplacian.cpp` stays without `classical_lapl` and `reference_lapl`: `spectral_hex_laplacian_apply` in it is used.
+- `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL` accepts 3 to 7; the removed 0, 1 and 2 are refused.
+- `SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP=1` is fixed: the element count is rounded up to whole warps. `sfem_CudaEMVectorWarpOpTest` compares it with the default kernel for 5, 45, 320 and 605 elements.
+- `gap_from_sdf` and `geometry_aware_gap_from_sdf` were built with the old resampling module but use `sresample`. They are now built with it, so by default.
+- `operators/tet4/vectorized` was wrong, not only unused: with `SFEM_ENABLE_V=1` the Laplacian on TET4 has a relative error of 1.0. `SFEM_ENABLE_EXPLICIT_VECTORIZATION` switched nothing else and goes with it.
+- Scripts that only ran a removed driver are gone (`dev/gpu_test/`, `dev/perf/compare_perf.sh`, `dev/matlab/square/create_problem.sh`, six under `dev/tests/`, seven under `data/benchmarks/`). `dev/benchmark/initialize.sh`, `data/benchmarks/1_darcy_cube/post_process.sh`, `dev/tests/hex8_laplacian/hex8_solve.sh` and `dev/tests/compare/verify.sh` lose that one step.
+- Headers and documents that name a removed generator script give the commit that has it (`d6460d82f`).
+- `spikes/cvfem/subpar/README.md` is now `spikes/cvfem/docs/RETIRED_VARIANTS.md`: the measurements that decided against each variant stay. The options `CVFEM_ENABLE_SUBPAR`, `CVFEM_ENABLE_SUBPAR_EM` and `CVFEM_ENABLE_BLAS` are gone, and the generator no longer writes the third header. `--partial-assembly`, whose kernels are not in `subpar/`, runs again instead of being refused.
+
+Left over by these removals:
+
+- [ ] Functions whose last caller was a removed driver: `cvfem_tri3_diffusion_assemble_hessian` (`operators/cvfem/cvfem_tri3_diffusion.*`), `laplacian_is_opt` (`operators/laplacian.*`), `tet4_fff_create` and `tet4_fff_destroy`.
+- [ ] `dev/tests/ref/oracle.py`, `dev/tests/skewed/oracle.py`, `dev/perf/usolve.sh` and `dev/tests/macro_fem/macro_fem.sh`: the scripts beside them are gone.
