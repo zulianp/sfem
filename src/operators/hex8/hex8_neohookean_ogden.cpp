@@ -349,16 +349,13 @@ int hex8_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t              
                            element_uz,
                            F);
 
-                    hex8_S_ikmn_neohookean_add(jacobian_adjugate,
-                                               jacobian_determinant,
-                                               qx[kx],
-                                               qx[ky],
-                                               qx[qz],
-                                               qw[kx] * qw[ky] * qw[qz],
-                                               F,
-                                               mu,
-                                               lambda,
-                                               S_ikmn);
+                    neohookean_ogden_S_ikmn_add(jacobian_adjugate,
+                                                jacobian_determinant,
+                                                qw[kx] * qw[ky] * qw[qz],
+                                                F,
+                                                mu,
+                                                lambda,
+                                                S_ikmn);
                 }
             }
         }

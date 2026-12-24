@@ -393,9 +393,8 @@ int tet10_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t             
             scalar_t F[9] = {0};
             tet10_F(jacobian_adjugate, jacobian_determinant, qx[k], qy[k], qz[k], element_ux, element_uy, element_uz, F);
 
-            tet10_S_ikmn_neohookean_ogden_add(
-                jacobian_adjugate, jacobian_determinant, 
-                qx[k], qy[k], qz[k], qw[k], F, mu, lambda, S_ikmn);
+            neohookean_ogden_S_ikmn_add(
+                jacobian_adjugate, jacobian_determinant, (1.0 / 6.0) * qw[k], F, mu, lambda, S_ikmn);
         }
 
         metric_tensor_t *const pai = &partial_assembly[i * TET10_S_IKMN_SIZE];

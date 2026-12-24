@@ -423,7 +423,7 @@ int tet4_neohookean_ogden_apply_team(const ptrdiff_t              nelements,
         scalar_t F[9] = {0};
         tet4_F(jacobian_adjugate, jacobian_determinant, element_ux, element_uy, element_uz, F);
         scalar_t S_ikmn[TET4_S_IKMN_SIZE] = {0};
-        tet4_S_ikmn_neohookean(jacobian_adjugate, jacobian_determinant, F, mu, lambda, 1, S_ikmn);
+        neohookean_ogden_S_ikmn_add(jacobian_adjugate, jacobian_determinant, 1.0 / 6.0, F, mu, lambda, S_ikmn);
 
         // FUTURE: Processing (each apply)
         scalar_t *inc_grad = F;
@@ -852,7 +852,7 @@ int tet4_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t              
         scalar_t F[9] = {0};
         tet4_F(jacobian_adjugate, jacobian_determinant, element_ux, element_uy, element_uz, F);
         scalar_t S_ikmn[TET4_S_IKMN_SIZE] = {0};
-        tet4_S_ikmn_neohookean(jacobian_adjugate, jacobian_determinant, F, mu, lambda, 1, S_ikmn);
+        neohookean_ogden_S_ikmn_add(jacobian_adjugate, jacobian_determinant, 1.0 / 6.0, F, mu, lambda, S_ikmn);
 
         metric_tensor_t *const pai = &partial_assembly[i * TET4_S_IKMN_SIZE];
         for (int k = 0; k < TET4_S_IKMN_SIZE; k++) {

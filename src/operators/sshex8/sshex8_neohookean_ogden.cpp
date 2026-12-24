@@ -738,16 +738,13 @@ int sshex8_neohookean_ogden_hessian_partial_assembly(int                        
                                            F);
 
                                     scalar_t partial_assembly_local[HEX8_S_IKMN_SIZE] = {0};
-                                    hex8_S_ikmn_neohookean(sub_adjugate,
-                                                           sub_determinant,
-                                                           qx[kx],
-                                                           qx[ky],
-                                                           qx[kz],
-                                                           qw[kx] * qw[ky] * qw[kz],
-                                                           F,
-                                                           mu,
-                                                           lambda,
-                                                           partial_assembly_local);
+                                    neohookean_ogden_S_ikmn_add(sub_adjugate,
+                                                                sub_determinant,
+                                                                qw[kx] * qw[ky] * qw[kz],
+                                                                F,
+                                                                mu,
+                                                                lambda,
+                                                                partial_assembly_local);
 
                                     for (int d = 0; d < HEX8_S_IKMN_SIZE; d++) {
                                         pai[d] += partial_assembly_local[d] * h3;
