@@ -288,14 +288,13 @@ namespace sfem {
 
         /// Per term (blockIdx.y), the weighted sum of squares of H_i, prony::squared_norms.
         template <class Codec, typename S_t>
-        __global__ void squared_norms_kernel(const ptrdiff_t                                       rows,
-                                             const ptrdiff_t                                       n,
-                                             const int                                             n_qp,
-                                             const int                                             n_diagonal,
-                                             const Weights                                         w,
+        __global__ void squared_norms_kernel(const ptrdiff_t                                      rows,
+                                             const ptrdiff_t                                      n,
+                                             const prony::TensorRows                              tensor,
+                                             const Weights                                        w,
                                              const typename Codec::storage_t *const SFEM_RESTRICT H,
                                              const scaling_t *const SFEM_RESTRICT                 H_scales,
-                                             const prony::Means                                    m,
+                                             const prony::Means                                   m,
                                              const S_t *const SFEM_RESTRICT                       S_n,
                                              const S_t *const SFEM_RESTRICT                       ref,
                                              real_t *const SFEM_RESTRICT                          out) {
@@ -310,7 +309,7 @@ namespace sfem {
                     v += static_cast<real_t>(m.data[(i * (rows / m.n_qp) + r / m.n_qp) * m.n_groups + e / m.elements]);
                 }
                 if (w.beta[i] != 0) v += w.beta[i] * (static_cast<real_t>(S_n[k]) - static_cast<real_t>(ref[k]));
-                s += (r / n_qp < n_diagonal ? real_t(1) : real_t(2)) * v * v;
+                s += tensor.weight(r) * v * v;
             }
             add_block_sum(s, &out[i]);
         }
@@ -319,8 +318,7 @@ namespace sfem {
         template <typename S_t>
         __global__ void squared_increment_kernel(const ptrdiff_t                rows,
                                                  const ptrdiff_t                n,
-                                                 const int                      n_qp,
-                                                 const int                      n_diagonal,
+                                                 const prony::TensorRows        tensor,
                                                  const S_t *const SFEM_RESTRICT S_new,
                                                  const S_t *const SFEM_RESTRICT S_old,
                                                  real_t *const SFEM_RESTRICT    out) {
@@ -329,11 +327,10 @@ namespace sfem {
             for (ptrdiff_t k = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; k < total; k += (ptrdiff_t)blockDim.x * gridDim.x) {
                 const ptrdiff_t r = k / n;
                 const real_t    d = static_cast<real_t>(S_new[k]) - static_cast<real_t>(S_old[k]);
-                s += (r / n_qp < n_diagonal ? real_t(1) : real_t(2)) * d * d;
+                s += tensor.weight(r) * d * d;
             }
             add_block_sum(s, out);
         }
-
 
         // The packed store (sfem_PackedHistory.hpp).
 
@@ -546,8 +543,7 @@ namespace sfem {
         /// The weighted sum of squares of H + beta (S_n - R) into *out.
         template <typename S_t>
         __global__ void packed_squared_norm_kernel(const prony::PackedTensor H,
-                                                   const int                 n_qp,
-                                                   const int                 n_diagonal,
+                                                   const prony::TensorRows   tensor,
                                                    const real_t              beta,
                                                    const S_t *const          S_n,
                                                    const S_t *const          ref,
@@ -558,7 +554,7 @@ namespace sfem {
                 const ptrdiff_t r = k / H.n;
                 real_t          v = H.value(r, k - r * H.n);
                 if (beta != 0) v += beta * (static_cast<real_t>(S_n[k]) - static_cast<real_t>(ref[k]));
-                s += (r / n_qp < n_diagonal ? real_t(1) : real_t(2)) * v * v;
+                s += tensor.weight(r) * v * v;
             }
             add_block_sum(s, out);
         }
@@ -621,7 +617,7 @@ namespace sfem {
                 return launched();
             });
         });
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return ret;
     }
 
@@ -662,26 +658,25 @@ namespace sfem {
                 return launched();
             });
         });
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return ret;
     }
 
-    int cu_prony_squared_norms(const HistoryStorage   storage,
-                               const int              n_terms,
-                               const ptrdiff_t        rows,
-                               const ptrdiff_t        n,
-                               const int              n_qp,
-                               const int              n_diagonal,
-                               const void *const      H,
-                               const scaling_t *const H_scales,
-                               const prony::Means    &means,
-                               const real_t *const    beta,
-                               const int              stress_bytes,
-                               const void *const      S_n,
-                               const void *const      ref,
-                               real_t *const          scratch,
-                               real_t *const          out,
-                               void *const            stream) {
+    int cu_prony_squared_norms(const HistoryStorage    storage,
+                               const int               n_terms,
+                               const ptrdiff_t         rows,
+                               const ptrdiff_t         n,
+                               const prony::TensorRows tensor,
+                               const void *const       H,
+                               const scaling_t *const  H_scales,
+                               const prony::Means     &means,
+                               const real_t *const     beta,
+                               const int               stress_bytes,
+                               const void *const       S_n,
+                               const void *const       ref,
+                               real_t *const           scratch,
+                               real_t *const           out,
+                               void *const             stream) {
         if (n_terms > MAX_TERMS) return SFEM_FAILURE;
         if (n_terms == 0) return SFEM_SUCCESS;
         const cudaStream_t s = (cudaStream_t)stream;
@@ -695,8 +690,7 @@ namespace sfem {
                 const dim3 grid(std::min<unsigned>(grid_for(rows * n, NORM_BLOCK), 1024u), (unsigned)n_terms);
                 squared_norms_kernel<Codec, S_t><<<grid, NORM_BLOCK, 0, s>>>(rows,
                                                                              n,
-                                                                             n_qp,
-                                                                             n_diagonal,
+                                                                             tensor,
                                                                              w,
                                                                              static_cast<const typename Codec::storage_t *>(H),
                                                                              H_scales,
@@ -712,22 +706,21 @@ namespace sfem {
         return cudaStreamSynchronize(s) == cudaSuccess ? SFEM_SUCCESS : SFEM_FAILURE;
     }
 
-    int cu_prony_squared_increment(const ptrdiff_t   rows,
-                                   const ptrdiff_t   n,
-                                   const int         n_qp,
-                                   const int         n_diagonal,
-                                   const int         stress_bytes,
-                                   const void *const S_new,
-                                   const void *const S_old,
-                                   real_t *const     scratch,
-                                   real_t *const     out,
-                                   void *const       stream) {
+    int cu_prony_squared_increment(const ptrdiff_t         rows,
+                                   const ptrdiff_t         n,
+                                   const prony::TensorRows tensor,
+                                   const int               stress_bytes,
+                                   const void *const       S_new,
+                                   const void *const       S_old,
+                                   real_t *const           scratch,
+                                   real_t *const           out,
+                                   void *const             stream) {
         const cudaStream_t s = (cudaStream_t)stream;
         if (cudaMemsetAsync(scratch, 0, sizeof(real_t), s) != cudaSuccess) return SFEM_FAILURE;
         const int ret = dispatch_stress(stress_bytes, [&](auto stress) {
             using S_t = std::remove_const_t<std::remove_pointer_t<decltype(stress)>>;
             squared_increment_kernel<S_t><<<std::min<unsigned>(grid_for(rows * n, NORM_BLOCK), 1024u), NORM_BLOCK, 0, s>>>(
-                    rows, n, n_qp, n_diagonal, (const S_t *)S_new, (const S_t *)S_old, scratch);
+                    rows, n, tensor, (const S_t *)S_new, (const S_t *)S_old, scratch);
             return launched();
         });
         if (ret != SFEM_SUCCESS) return ret;
@@ -740,7 +733,7 @@ namespace sfem {
         const int block = 128;
         narrow_kernel<<<grid_for(n, block), block, 0, (cudaStream_t)stream>>>(n, in, out);
         const int ret = launched();
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return ret;
     }
 
@@ -759,8 +752,7 @@ namespace sfem {
                     cudaSuccess) {
             return SFEM_FAILURE;
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     int cu_prony_zero(const ptrdiff_t  bytes,
@@ -775,7 +767,7 @@ namespace sfem {
             fill_scales_kernel<<<grid_for(n_scales, block), block, 0, (cudaStream_t)stream>>>(n_scales, scales);
             ret = launched();
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return ret;
     }
 
@@ -927,8 +919,7 @@ namespace sfem {
         plan->out_of_range = bad;
         const double n     = static_cast<double>(old.rows) * static_cast<double>(old.n);
         plan->variance = n > 0 ? static_cast<real_t>(static_cast<double>(host.step) * host.step * host.variance_sum / n) : real_t(0);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     int cu_prony_packed_pack(const prony::PackedTensor &old,
@@ -947,7 +938,7 @@ namespace sfem {
                              uint8_t *const             codes,
                              unsigned int *const        out_of_range,
                              void *const                stream) {
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         const ptrdiff_t headers = old.rows * old.n_blocks();
         const int       ret     = dispatch_stress(stress_bytes, [&](auto stress) {
             using S_t = std::remove_const_t<std::remove_pointer_t<decltype(stress)>>;
@@ -967,7 +958,7 @@ namespace sfem {
                                                                                                      out_of_range);
             return launched();
         });
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return ret;
     }
 
@@ -983,7 +974,7 @@ namespace sfem {
                                        const void *const                ref,
                                        real_t *const                    out,
                                        void *const                      stream) {
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         const cudaStream_t s     = (cudaStream_t)stream;
         const int          block = 128;
         real_t             ab    = 0;
@@ -998,14 +989,13 @@ namespace sfem {
             packed_frozen_add_kernel<<<grid_for(total, block), block, 0, s>>>(H[i], alpha[i], out);
             ret = launched();
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return ret;
     }
 
     int cu_prony_packed_squared_norms(const int                        n_terms,
                                       const prony::PackedTensor *const H,
-                                      const int                        n_qp,
-                                      const int                        n_diagonal,
+                                      const prony::TensorRows          tensor,
                                       const real_t *const              beta,
                                       const int                        stress_bytes,
                                       const void *const                S_n,
@@ -1020,7 +1010,7 @@ namespace sfem {
             ret = dispatch_stress(stress_bytes, [&](auto stress) {
                 using S_t = std::remove_const_t<std::remove_pointer_t<decltype(stress)>>;
                 packed_squared_norm_kernel<S_t><<<grid_for(H[i].rows * H[i].n, NORM_BLOCK), NORM_BLOCK, 0, s>>>(
-                        H[i], n_qp, n_diagonal, beta ? beta[i] : real_t(0), (const S_t *)S_n, (const S_t *)ref, &scratch[i]);
+                        H[i], tensor, beta ? beta[i] : real_t(0), (const S_t *)S_n, (const S_t *)ref, &scratch[i]);
                 return launched();
             });
         }

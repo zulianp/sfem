@@ -1,5 +1,6 @@
 #include "sfem_MultistepStrainRate.hpp"
 
+#include "sfem_MultiDomainOp.hpp"
 #include "sfem_Op.hpp"
 #include "sfem_PointFields.hpp"
 #include "sfem_TimeScheme.hpp"
@@ -73,9 +74,11 @@ namespace sfem {
             const std::string block = blk->name();
             PointFields::View H;
             if (fields->point_field(FIELD, block, H) != SFEM_SUCCESS) continue;
-            const smesh::ElemType type = blk->element_type();
+            // A semi-structured block: its micro elements, HEX8, one of every element at a time
+            const int             n_micro = H.n_micro_elements;
+            const smesh::ElemType type    = n_micro > 1 ? smesh::HEX8 : blk->element_type();
             if (H.n_components != 6 || !(type == smesh::TET4 || (type == smesh::HEX8 && H.n_qp == 8))) {
-                fprintf(stderr, "set_multistep_strain_rate: block %s: TET4 or HEX8 only\n", block.c_str());
+                fprintf(stderr, "set_multistep_strain_rate: block %s: TET4, HEX8 or its micro elements only\n", block.c_str());
                 return SFEM_FAILURE;
             }
             material.set_value_in_block(block, "kv_shift", scheme.shift());
@@ -84,23 +87,29 @@ namespace sfem {
             const auto elements = device ? blk->device_elements_SoA() : blk->elements();
             MSRView    v;
             v.pts = pts;
-            v.ev  = elements->data();
             v.terms = terms;
             for (int k = 0; k < terms; ++k) {
                 v.u[k] = scheme.multistep_state(k);
                 v.c[k] = scheme.multistep_coefficient(k);
             }
-            v.H          = H.data;
             v.n_qp       = H.n_qp;
             v.n_elements = H.n_elements;
 
             int err = 0;
-            if (device) {
+            for (int m = 0; m < n_micro; ++m) {
+                const auto rows = n_micro > 1 ? micro_element_rows(blk->element_type(), m, elements) : elements;
+                v.ev            = rows->data();
+                v.H             = H.data + (ptrdiff_t)m * H.n_components * H.n_qp * H.n_elements;
+                if (device) {
 #ifdef SFEM_ENABLE_CUDA
-                if (cu_multistep_strain_rate(type, v, &err, material.execution_context().stream()) != SFEM_SUCCESS) return SFEM_FAILURE;
+                    int bad = 0;
+                    if (cu_multistep_strain_rate(type, v, &bad, material.execution_context().stream()) != SFEM_SUCCESS)
+                        return SFEM_FAILURE;
+                    err += bad;
 #endif
-            } else {
-                err = host_block(type, v);
+                } else {
+                    err += host_block(type, v);
+                }
             }
             if (err) {
                 fprintf(stderr, "set_multistep_strain_rate: block %s: %d elements not positively oriented\n", block.c_str(), err);

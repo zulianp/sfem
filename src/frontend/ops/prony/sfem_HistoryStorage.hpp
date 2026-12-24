@@ -84,6 +84,19 @@ namespace sfem {
             ptrdiff_t       per_tensor(const ptrdiff_t rows) const { return rows / n_qp * n_groups; }
             history_mean_t *tensor(const int t, const ptrdiff_t rows) const { return data + t * per_tensor(rows); }
         };
+
+        /// How the rows (component, point) of a state enter the squared Frobenius norm of its
+        /// tensors: a symmetric tensor's off-diagonal components, those from `n_diagonal` on, count
+        /// twice. An element may hold several tensors of `n_components` at a point, one after the
+        /// other.
+        struct TensorRows {
+            int                       n_qp{1};
+            int                       n_diagonal{1};
+            int                       n_components{1};
+            SFEM_DEVICE_INLINE real_t weight(const ptrdiff_t row) const {
+                return (row / n_qp) % n_components < n_diagonal ? real_t(1) : real_t(2);
+            }
+        };
     }  // namespace prony
 
     HistoryStorage history_storage_from_string(const std::string &name);

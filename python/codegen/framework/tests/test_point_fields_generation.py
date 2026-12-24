@@ -62,7 +62,7 @@ class PointFieldsGenerationTest(unittest.TestCase):
         self.assertIn('#include "sfem_PointFields.hpp"', header)
         self.assertIn("public PointFields", header)
         self.assertIn("int point_field(const std::string &name", header)
-        self.assertIn('impl_->point_field_data(domain.block->name(), "kv_rate_offset")', source)
+        self.assertIn('impl_->point_field_data(domain, "kv_rate_offset")', source)
         self.assertIn('{"kv_rate_offset", 6}', source)
         self.assertNotIn("relaxation", source)
 

@@ -100,9 +100,21 @@ namespace sfem {
 
         const std::vector<RelaxationGroupDeclaration> &declarations() const { return declarations_; }
 
-        /// Register a block before any configuration reaches it. `relaxes` false: its operator walks
-        /// it as micro-element views, which one history cannot serve; a series on it is an error.
-        void add_block(const std::string &block, const ptrdiff_t n_elements, const int n_qp, const bool relaxes = true);
+        /// Register a block before any configuration reaches it. An operator that walks a
+        /// semi-structured block one micro element of every element at a time (MultiDomainOp) says how
+        /// many an element has, `n_micro_elements`, of `n_qp` points each: the state holds the tensors
+        /// of one micro element after those of the other,
+        ///     [micro element][component][point][element],
+        /// and `history` and `stress_scratch` give the part of the one asked for.
+        void add_block(const std::string &block, const ptrdiff_t n_elements, const int n_qp, const int n_micro_elements = 1);
+
+        /// The micro elements of an element of `block` (add_block).
+        int n_micro_elements(const std::string &block) const;
+
+        /// See the relaxation of the same operator on a finer level, whose steps the caller drives:
+        /// `gamma` is the fine one's of the step it is in. The history is not carried, so what this
+        /// level gives is the tangent of a multigrid correction, not the stress.
+        void follow(const std::shared_ptr<const RelaxationGroups> &fine);
 
         /// Give `group` on `block` a spectrum ("" for every block), replacing
         /// its history with one at rest.
@@ -122,8 +134,8 @@ namespace sfem {
         void set_default_error_horizon(const real_t t_end);
 
         /// Term `i` of `group`'s committed history on `block`, decoded on the host into
-        /// `values` (laid out [c][q][e]); `x_n` is the displacement the next step starts from,
-        /// the relaxed stresses are evaluated from it.
+        /// `values` (laid out [c][q][e], one micro element after the other); `x_n` is the displacement
+        /// the next step starts from, the relaxed stresses are evaluated from it.
         void decode_history(const std::string &block,
                             const std::string &group,
                             const int          i,
@@ -159,7 +171,7 @@ namespace sfem {
 
         /// The kernels' inputs, looked up by the names they use.
         real_t        gamma(const std::string &block, const std::string &group) const;
-        const real_t *history(const std::string &block, const std::string &history_name) const;
+        const real_t *history(const std::string &block, const std::string &history_name, const int micro_element = 0) const;
 
         /// The stream the device loops run on, the operator's own: the stresses
         /// they read are written by kernels on it.
@@ -171,7 +183,10 @@ namespace sfem {
         /// from).  Valid only while the stress evaluation runs.  A group whose
         /// slots are float32 (`PronyRelaxation::Options::stress_storage`) is
         /// written to a real_t scratch and rounded into the slot after it.
-        real_t *stress_scratch(const std::string &block, const std::string &stress_name, const int slot);
+        real_t *stress_scratch(const std::string &block,
+                               const std::string &stress_name,
+                               const int          slot,
+                               const int          micro_element = 0);
 
         /// Open a step of `dt` from the converged displacement `x_n`.
         void begin_step(const real_t t, const real_t dt, const real_t *const x_n);
@@ -216,7 +231,7 @@ namespace sfem {
         struct Block {
             ptrdiff_t                                     n_elements{0};
             int                                           n_qp{0};
-            bool                                          relaxes{true};
+            int                                           n_micro{1};
             std::vector<std::shared_ptr<PronyRelaxation>> groups;
             //! A stress slot: real_t, or float32 when the group's stress_storage is.
             struct Slot {
@@ -237,6 +252,10 @@ namespace sfem {
         Block        &block(const std::string &name);
         const Block  &block(const std::string &name) const;
         bool          narrow(const Block &b, const size_t group) const;
+        //! The state's components at a point of `b`, over its micro elements.
+        int n_components(const Block &b, const size_t group) const { return declarations_[group].n_components * b.n_micro; }
+        //! Where the state of a micro element starts (a whole element, -1, at 0).
+        ptrdiff_t offset(const Block &b, const size_t group, const int micro_element) const;
         //! Every group's relaxed stress at `x` into slot `slot`, held until `release_stress`.
         void          evaluate(const real_t *const x, const int slot);
         void          release_stress();
@@ -262,6 +281,8 @@ namespace sfem {
         bool                            track_norms_{false};
         //! Every block's `norms` are the committed history's.
         bool norms_current_{false};
+        //! The finer level this one follows, if any.
+        std::shared_ptr<const RelaxationGroups> fine_;
     };
 
 }  // namespace sfem

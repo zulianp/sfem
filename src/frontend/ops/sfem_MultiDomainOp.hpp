@@ -36,6 +36,15 @@ namespace sfem {
         int micro_element{-1};           ///< Which micro-element view of its block this is, -1 for the whole block
     };
 
+    /// The micro elements of an element: L^3 of a semi-structured hexahedron of level L, else 1.
+    int micro_elements_per_element(const smesh::ElemType type);
+
+    /// The eight node rows of micro element `micro_element` = x + L (y + L z) of every element of a
+    /// semi-structured hexahedral block, in HEX8 order: they view `elements`, on the host or the device.
+    SharedBuffer<idx_t *> micro_element_rows(const smesh::ElemType        type,
+                                             const int                    micro_element,
+                                             const SharedBuffer<idx_t *> &elements);
+
     /**
      * @brief Manages multiple domains for operators that work across multiple mesh blocks
      * 
@@ -83,8 +92,10 @@ namespace sfem {
         void set_micro_elements(bool micro);
         bool micro_elements() const { return micro_; }
         /// Whether `iterate` hands `domain` over as micro-element views. They share the block's
-        /// name: what is stored per block and name cannot be told apart between them.
+        /// name: what is stored per block takes `OpDomain::micro_element` besides it.
         bool splits(const OpDomain &domain) const;
+        /// How many views `iterate` makes of `domain`: 1 for a whole block.
+        int n_micro_elements(const OpDomain &domain) const;
 
         /**
          * @brief Abort if any selected domain has no operator kernel

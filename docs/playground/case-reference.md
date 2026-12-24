@@ -104,6 +104,7 @@ material:
       integrator: linear            # or midpoint
       history_storage: full         # full | float32 | float16 | float16_scaled | int16_scaled | int8_scaled
                                     # | float16_md | int8_md (a float mean per group, the deviations coded)
+                                    #   (not on a refined mesh with the micro basis)
                                     # | quant_grid (int32 codes on one power-of-two grid per stored term)
                                     # | quant_block (quant_grid's codes packed per block of 128 elements)
       history_tolerance: 1e-5       # quant_grid, quant_block: rounding error at most this times each term's running max

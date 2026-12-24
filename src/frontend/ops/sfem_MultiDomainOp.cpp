@@ -34,12 +34,13 @@ namespace sfem {
         }
     }
 
+    int micro_elements_per_element(const smesh::ElemType type) {
+        if (!smesh::is_semistructured_type(type) || !smesh::is_hex_ss_family(type)) return 1;
+        const int level = smesh::proteus_hex_micro_elements_per_dim(type);
+        return level * level * level;
+    }
+
     namespace {
-        /// A semi-structured hex type above level 1, which a micro-element operator splits.
-        bool splits_into_micro_elements(const smesh::ElemType type) {
-            return smesh::is_semistructured_type(type) && smesh::is_hex_ss_family(type) &&
-                   smesh::proteus_hex_micro_elements_per_dim(type) > 1;
-        }
 
         /// The eight node rows of micro element (xi, yi, zi) of every level-L macro element, in
         /// HEX8 order, viewing `elements` (on the host or the device, wherever it lives).
@@ -79,6 +80,14 @@ namespace sfem {
         }
     }  // namespace
 
+    SharedBuffer<idx_t *> micro_element_rows(const smesh::ElemType        type,
+                                             const int                    micro_element,
+                                             const SharedBuffer<idx_t *> &elements) {
+        const int level = smesh::proteus_hex_micro_elements_per_dim(type);
+        return micro_element_rows(
+                level, micro_element % level, (micro_element / level) % level, micro_element / (level * level), elements);
+    }
+
     void MultiDomainOp::set_micro_elements(const bool micro) {
         micro_ = micro;
         micro_views_.clear();
@@ -103,7 +112,11 @@ namespace sfem {
         return micro_views_[name] = std::move(views);
     }
 
-    bool MultiDomainOp::splits(const OpDomain &domain) const { return micro_ && splits_into_micro_elements(domain.element_type); }
+    bool MultiDomainOp::splits(const OpDomain &domain) const { return n_micro_elements(domain) > 1; }
+
+    int MultiDomainOp::n_micro_elements(const OpDomain &domain) const {
+        return micro_ ? micro_elements_per_element(domain.element_type) : 1;
+    }
 
     void MultiDomainOp::prepare_views() {
         for (auto &domain : domains_) {

@@ -749,7 +749,7 @@ namespace sfem {
                         const auto &r = relaxations_.relaxation(b, d.group);
                         relaxations_.squared_norms(b, d.group, n_diagonal, record.x, block_.data());
                         for (int k = 0; k < n; ++k) sums_[k] += block_[k];
-                        sums_[n] += static_cast<real_t>(r.n_qp()) * r.n_elements();
+                        sums_[n] += static_cast<real_t>(r.n_qp()) * relaxations_.n_micro_elements(b) * r.n_elements();
                     }
                     if (comm_->size() > 1) comm_->sum(sums_.data(), n + 1, smesh::TypeToEnum<real_t>::value());
                     for (int k = 0; k < n; ++k) values[c++] = sums_[n] > 0 ? std::sqrt(sums_[k] / sums_[n]) : 0;
@@ -883,14 +883,17 @@ namespace sfem {
             std::vector<real_t> times_;
             smesh::Path         dir_;
             ExecutionSpace      es_;
-            std::vector<real_t> values_, mean_;  // [c][q][e], [c][e]
+            std::vector<real_t> values_, mean_;  // [m][c][q][e], [c][e][m]; m the micro element
 
-            // values_ averaged over each element's points into mean_, then written.
-            int write_mean(const smesh::Path &path, const int nc, const int nq, const ptrdiff_t ne) {
-                mean_.assign((size_t)nc * ne, real_t(0));
-                for (int c = 0; c < nc; ++c)
-                    for (int q = 0; q < nq; ++q)
-                        for (ptrdiff_t e = 0; e < ne; ++e) mean_[(size_t)c * ne + e] += values_[((size_t)c * nq + q) * ne + e] / nq;
+            // values_ averaged over the points of each element, or micro element, into mean_, then
+            // written: the micro elements of an element follow each other, as in the mesh exported.
+            int write_mean(const smesh::Path &path, const int nm, const int nc, const int nq, const ptrdiff_t ne) {
+                mean_.assign((size_t)nc * ne * nm, real_t(0));
+                for (int m = 0; m < nm; ++m)
+                    for (int c = 0; c < nc; ++c)
+                        for (int q = 0; q < nq; ++q)
+                            for (ptrdiff_t e = 0; e < ne; ++e)
+                                mean_[((size_t)c * ne + e) * nm + m] += values_[(((size_t)m * nc + c) * nq + q) * ne + e] / nq;
                 return smesh::array_write(path, mean_.data(), (ptrdiff_t)mean_.size());
             }
 
@@ -901,11 +904,13 @@ namespace sfem {
                 for (const auto &block : relaxations_.block_names()) {
                     for (const auto &group : relaxations_.declarations()) {
                         const auto     &r  = relaxations_.relaxation(block, group.group);
-                        const int       nc = r.n_components(), nq = r.n_qp();
-                        const ptrdiff_t ne = r.n_elements(), n = (ptrdiff_t)nc * nq * ne;
+                        const int       nm = relaxations_.n_micro_elements(block);
+                        const int       nc = r.n_components() / nm, nq = r.n_qp();
+                        const ptrdiff_t ne = r.n_elements(), n = (ptrdiff_t)nm * nc * nq * ne;
                         values_.resize(n);
                         copy_to_host(es_, relaxations_.history(block, group.history), n, values_.data());
-                        if (write_mean(dir / (block + "." + group.group + ".Shist.float64"), nc, nq, ne) != SFEM_SUCCESS) return SFEM_FAILURE;
+                        if (write_mean(dir / (block + "." + group.group + ".Shist.float64"), nm, nc, nq, ne) != SFEM_SUCCESS)
+                            return SFEM_FAILURE;
                     }
                 }
                 // Every stored term from one evaluation of the relaxed stresses at x.
@@ -914,10 +919,12 @@ namespace sfem {
                         x, [&](const std::string &block, const std::string &group, const int i, const real_t *const values) {
                             if (status != SFEM_SUCCESS) return;
                             const auto     &r  = relaxations_.relaxation(block, group);
-                            const int       nc = r.n_components(), nq = r.n_qp();
+                            const int       nm = relaxations_.n_micro_elements(block);
+                            const int       nc = r.n_components() / nm, nq = r.n_qp();
                             const ptrdiff_t ne = r.n_elements();
-                            values_.assign(values, values + (ptrdiff_t)nc * nq * ne);
-                            status = write_mean(dir / (block + "." + group + ".H" + std::to_string(i) + ".float64"), nc, nq, ne);
+                            values_.assign(values, values + (ptrdiff_t)nm * nc * nq * ne);
+                            status = write_mean(
+                                    dir / (block + "." + group + ".H" + std::to_string(i) + ".float64"), nm, nc, nq, ne);
                         });
                 return status;
             }

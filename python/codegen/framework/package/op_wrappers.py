@@ -2454,7 +2454,7 @@ namespace sfem {
     projected_elements = _projected_tangent_elements(material, kernel_sources)
     substitutions = {
         "op": _op_class_name(material),
-        "derefine": _derefine_op_source(_op_class_name(material), True),
+        "derefine": _derefine_op_source(_op_class_name(material), True, relaxes=relaxation),
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "c_abi_include": '#include "%s"' % c_abi_header if c_abi_header else "",
@@ -6907,9 +6907,15 @@ _DEREFINE_OP = """
                                 entry.second.parameters->require_real_value(MATERIAL_PARAMETER_NAMES[i]));
       }
     }
-    return ret;
+%(relaxation)s    return ret;
   }
 """
+
+#: The coarse operator's tangent relaxes with the step the fine one is in (`RelaxationGroups::follow`).
+_DEREFINE_RELAXATION = {
+    False: "",
+    True: "    ret->impl_->relaxation->follow(impl_->relaxation);\n",
+}
 
 _DEREFINE_SCHEME = {
     False: "",
@@ -6922,8 +6928,12 @@ _DEREFINE_SCHEME = {
 }
 
 
-def _derefine_op_source(op_name, holds_scheme):
-    return _DEREFINE_OP % {"op": op_name, "scheme": _DEREFINE_SCHEME[holds_scheme]}
+def _derefine_op_source(op_name, holds_scheme, relaxes=False):
+    return _DEREFINE_OP % {
+        "op": op_name,
+        "scheme": _DEREFINE_SCHEME[holds_scheme],
+        "relaxation": _DEREFINE_RELAXATION[bool(relaxes)],
+    }
 
 
 #: `TimeSteppable` is what a caller casts to in order to attach a scheme, so an
@@ -7340,11 +7350,11 @@ def _relaxation_fragments(
         impl_->space->n_dofs(),
         %(execution_space)s);
     for (auto &entry : impl_->domains->domains()) {
-      const bool split = impl_->domains->splits(entry.second);
+      const int n_micro = impl_->domains->n_micro_elements(entry.second);
       impl_->relaxation->add_block(entry.second.block->name(),
                                    entry.second.block->n_elements(),
-                                   quadrature_points(split ? smesh::HEX8 : entry.second.element_type),
-                                   !split);
+                                   quadrature_points(n_micro > 1 ? smesh::HEX8 : entry.second.element_type),
+                                   n_micro);
     }
     impl_->relaxation->set_stress_evaluation(
         [this](const real_t *const state, const int slot) { return quadrature_output(state, slot); });
@@ -7517,18 +7527,20 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
       int n_components{0};
       int n_qp{0};
       ptrdiff_t n_elements{0};
-      bool split{false};  //!< The block is walked as micro-element views, which one field cannot serve
+      int n_micro{1};  //!< The micro elements the block is walked as, the values of one after those of the other
     };
     //! The caller-set integration-point fields, by block and then by name.
     std::map<std::string, std::map<std::string, PointField>> point_fields;
-    const real_t *point_field_data(const std::string &block, const std::string &name) const {
-      return point_fields.at(block).at(name).data->data();
+    const real_t *point_field_data(const OpDomain &domain, const std::string &name) const {
+      const PointField &f = point_fields.at(domain.block->name()).at(name);
+      const ptrdiff_t micro = domain.micro_element > 0 ? domain.micro_element : 0;
+      return f.data->data() + micro * f.n_components * f.n_qp * f.n_elements;
     }
 """
     setup = """    impl_->point_fields.clear();
     for (auto &entry : impl_->domains->domains()) {
-      const bool split = impl_->domains->splits(entry.second);
-      const int n_qp = point_field_points(split ? smesh::HEX8 : entry.second.element_type);
+      const int n_micro = impl_->domains->n_micro_elements(entry.second);
+      const int n_qp = point_field_points(n_micro > 1 ? smesh::HEX8 : entry.second.element_type);
       const ptrdiff_t n_elements = entry.second.block->n_elements();
       auto &fields = impl_->point_fields[entry.second.block->name()];
       for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {
@@ -7536,8 +7548,8 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
         f.n_components = declaration.second;
         f.n_qp = n_qp;
         f.n_elements = n_elements;
-        f.split = split;
-        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(declaration.second) * n_qp * n_elements,
+        f.n_micro = n_micro;
+        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(n_micro) * declaration.second * n_qp * n_elements,
                                        %(execution_space)s);
       }
     }
@@ -7558,15 +7570,11 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
     if (it == impl_->point_fields.end()) return SFEM_FAILURE;
     auto field = it->second.find(name);
     if (field == it->second.end()) return SFEM_FAILURE;
-    if (field->second.split) {
-      SFEM_ERROR("%(op)s::point_field: no point fields on the micro elements of block %%s; "
-                 "use the high_order basis or a HEX8 mesh\\n", it->first.c_str());
-      return SFEM_FAILURE;
-    }
     out.data = field->second.data->data();
     out.n_components = field->second.n_components;
     out.n_qp = field->second.n_qp;
     out.n_elements = field->second.n_elements;
+    out.n_micro_elements = field->second.n_micro;
     return SFEM_SUCCESS;
   }
 """ % {"op": op}
@@ -7615,7 +7623,8 @@ def _hyperelastic_quadrature_output_dispatch_body(
         components = _components((n_field_components_by_dim or {}).get(dim, dim))
         current_args = [str(arg) for arg in _energy_field_args(dependencies, components, current="x")]
         write_args = [
-            'impl_->relaxation->stress_scratch(domain.block->name(), "%s", slot)' % name for name, _ in outputs
+            'impl_->relaxation->stress_scratch(domain.block->name(), "%s", slot, domain.micro_element)' % name
+            for name, _ in outputs
         ]
         affine = "%s_quadrature_output_%dd_a_msoa" % (material.name, dim)
         isop = "%s_quadrature_output_%dd_i_msoa" % (material.name, dim)
@@ -7698,8 +7707,8 @@ def _quadrature_stream_source(name):
     one the caller sets (`PointFields`), held by the operator per block.
     """
     if is_relaxation_history(name):
-        return 'impl_->relaxation->history(domain.block->name(), "%s")' % name
-    return 'impl_->point_field_data(domain.block->name(), "%s")' % name
+        return 'impl_->relaxation->history(domain.block->name(), "%s", domain.micro_element)' % name
+    return 'impl_->point_field_data(domain, "%s")' % name
 
 
 def _domain_quadrature_stream_args(dependencies):
