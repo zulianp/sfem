@@ -1342,28 +1342,6 @@ __host__ __device__ __forceinline__ void continued_mooney_rivlin_prony_proteus_h
   }
 }
 
-template <typename s_t>
-__host__ __device__ __forceinline__ void continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_block_diag_sym(
-    const idx_t *const RSTR ev,
-    const s_t *const RSTR element_matrix,
-    s_t *const RSTR values) {
-  static constexpr int NC = 3;
-  static constexpr int NS = 8;
-  static constexpr int NDOFS = NC * NS;
-  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
-  for (int i = 0; i < NS; ++i) {
-    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
-    int sym = 0;
-    for (int bi = 0; bi < NC; ++bi) {
-      const int row = bi * NS + i;
-      for (int bj = bi; bj < NC; ++bj) {
-        const int col = bj * NS + i;
-        atomicAdd(&(block[sym++]), element_matrix[row * NDOFS + col]);
-      }
-    }
-  }
-}
-
 template <typename s_t, typename v_t, typename g_t, int FORMAT, bool PROJECT = false>
 __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -1402,7 +1380,7 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) continued_mooney_rivlin_prony_
   const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
   const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
 
-  static_assert(FORMAT == 1 || FORMAT == 6,
+  static_assert(FORMAT == 1,
                 "this kernel has no scatter for the requested matrix format");
   for (ptrdiff_t element = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; element < nelements; element += (ptrdiff_t)blockDim.x * gridDim.x) {
     idx_t ev[NS];
@@ -1454,8 +1432,6 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) continued_mooney_rivlin_prony_
 
     if constexpr (FORMAT == 1) {
       continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_bsr(ev, element_matrix, rowptr, colidx, values);
-    } else if constexpr (FORMAT == 6) {
-      continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   }
 
@@ -1529,47 +1505,6 @@ extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_i_msoa(
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
 }
 
-extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa(
-        const int scalar_bytes,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const *const RSTR points,
-        const real_t C01,
-        const real_t C10,
-        const real_t Jc,
-        const real_t Jmin,
-        const real_t K,
-        const real_t iso_relaxation_gamma,
-        const void *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        const void *const RSTR uz,
-        void *const RSTR values,
-        void *const stream
-) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl");
-    }
-    case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<float, float, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl");
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
-}
-
 extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_psd_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -1635,6 +1570,42 @@ extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_psd_i_m
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_psd_i_msoa", (int)scalar_bytes, (int)values_bytes);
 }
 
+extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::continued_mooney_rivlin_prony_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p1_q2<double>, sfem::codegen::quad_line_q2<double>, double, geom_t, 2, 2>(
+            nelements, elements, points, {{(double)C01, (double)C10, (double)Jc, (double)Jmin, (double)K, (double)iso_relaxation_gamma}}, {{(const double *)iso_history}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
+    }
+    case (int)sizeof(float): {
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::continued_mooney_rivlin_prony_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p1_q2<float>, sfem::codegen::quad_line_q2<float>, float, geom_t, 2, 2>(
+            nelements, elements, points, {{(float)C01, (float)C10, (float)Jc, (float)Jmin, (float)K, (float)iso_relaxation_gamma}}, {{(const float *)iso_history}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
+}
+
 extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_psd_i_msoa(
         const int scalar_bytes,
         const ptrdiff_t nelements,
@@ -1655,20 +1626,15 @@ extern "C" int cu_continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_
         void *const RSTR values,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<double, double, geom_t, 6, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl");
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::continued_mooney_rivlin_prony_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p1_q2<double>, sfem::codegen::quad_line_q2<double>, double, geom_t, 2, 2, true>(
+            nelements, elements, points, {{(double)C01, (double)C10, (double)Jc, (double)Jmin, (double)K, (double)iso_relaxation_gamma}}, {{(const double *)iso_history}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
     }
     case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<float, float, geom_t, 6, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl");
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::continued_mooney_rivlin_prony_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p1_q2<float>, sfem::codegen::quad_line_q2<float>, float, geom_t, 2, 2, true>(
+            nelements, elements, points, {{(float)C01, (float)C10, (float)Jc, (float)Jmin, (float)K, (float)iso_relaxation_gamma}}, {{(const float *)iso_history}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
     }
     default:
       break;

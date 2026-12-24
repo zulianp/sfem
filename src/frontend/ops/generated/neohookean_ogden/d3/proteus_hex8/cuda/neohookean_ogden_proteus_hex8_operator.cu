@@ -1454,11 +1454,11 @@ extern "C" int cu_neohookean_ogden_proteus_hex8_hessian_block_diag_sym_i_msoa(
   switch (scalar_bytes) {
     case (int)sizeof(double): {
         return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::neohookean_ogden_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p1_q2<double>, sfem::codegen::quad_line_q2<double>, double, geom_t, 2, 2>(
-            nelements, elements, points, {{(double)lmbda, (double)mu}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
+            nelements, elements, points, {{(double)lmbda, (double)mu}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
     }
     case (int)sizeof(float): {
         return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::neohookean_ogden_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p1_q2<float>, sfem::codegen::quad_line_q2<float>, float, geom_t, 2, 2>(
-            nelements, elements, points, {{(float)lmbda, (float)mu}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
+            nelements, elements, points, {{(float)lmbda, (float)mu}}, {{nullptr}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
     }
     default:
       break;

@@ -1262,11 +1262,11 @@ extern "C" int cu_modified_mooney_rivlin_proteus_hex64_hessian_bsr_i_msoa(
       switch (values_bytes) {
         case (int)sizeof(double): {
             return sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::modified_mooney_rivlin_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<double>, sfem::codegen::quad_line_q5<double>, double, double, geom_t, 5, 4>(
-                nelements, elements, points, {{(double)c1, (double)c2, (double)kappa}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (double *)values, stream);
+                nelements, elements, points, {{(double)c1, (double)c2, (double)kappa}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (double *)values, stream);
         }
         case (int)sizeof(float): {
             return sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::modified_mooney_rivlin_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<double>, sfem::codegen::quad_line_q5<double>, double, float, geom_t, 5, 4>(
-                nelements, elements, points, {{(double)c1, (double)c2, (double)kappa}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (float *)values, stream);
+                nelements, elements, points, {{(double)c1, (double)c2, (double)kappa}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (float *)values, stream);
         }
         default:
           break;
@@ -1277,7 +1277,7 @@ extern "C" int cu_modified_mooney_rivlin_proteus_hex64_hessian_bsr_i_msoa(
       switch (values_bytes) {
         case (int)sizeof(float): {
             return sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::modified_mooney_rivlin_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<float>, sfem::codegen::quad_line_q5<float>, float, float, geom_t, 5, 4>(
-                nelements, elements, points, {{(float)c1, (float)c2, (float)kappa}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, rowptr, colidx, (float *)values, stream);
+                nelements, elements, points, {{(float)c1, (float)c2, (float)kappa}}, {{nullptr}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, rowptr, colidx, (float *)values, stream);
         }
         default:
           break;
@@ -1310,11 +1310,11 @@ extern "C" int cu_modified_mooney_rivlin_proteus_hex64_hessian_block_diag_sym_i_
   switch (scalar_bytes) {
     case (int)sizeof(double): {
         return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::modified_mooney_rivlin_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<double>, sfem::codegen::quad_line_q5<double>, double, geom_t, 5, 4>(
-            nelements, elements, points, {{(double)c1, (double)c2, (double)kappa}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
+            nelements, elements, points, {{(double)c1, (double)c2, (double)kappa}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
     }
     case (int)sizeof(float): {
         return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::modified_mooney_rivlin_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<float>, sfem::codegen::quad_line_q5<float>, float, geom_t, 5, 4>(
-            nelements, elements, points, {{(float)c1, (float)c2, (float)kappa}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
+            nelements, elements, points, {{(float)c1, (float)c2, (float)kappa}}, {{nullptr}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
     }
     default:
       break;

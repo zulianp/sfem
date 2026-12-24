@@ -273,15 +273,13 @@ PER_THREAD_ELEMENT_MATRIX_BYTES = 96 * 1024
 
 def tensor_product_point_tangent_admits(form, dim, *, on_device, tensor_product):
     """Whether a device tensor-product element's tangent at one point is published for the assembly
-    a block per element: a 3D vector energy reading the state, without integration-point fields.
+    a block per element: a 3D vector energy.
     Every element of the family shares the header that holds it, so the element's size is not asked."""
     return bool(
         on_device
         and tensor_product
         and dim == 3
         and form_n_field_components(form, dim) == 3
-        and form_reads_current(form, default=True)
-        and not quadrature_field_streams(form)
     )
 
 
@@ -374,8 +372,9 @@ def block_diagonal_admits(
 ):
     """Whether the device forms the element's symmetric diagonal blocks (`block_diag_sym`) with a
     kernel of their own, a thread per element and point and no element matrix, from the published
-    point tangent. An element without one (an affine closed form, a tensor-product element with
-    integration-point fields or no state) scatters them from its element matrix."""
+    point tangent. An element without one (an affine closed form) scatters them from its element
+    matrix, which on HEX8 took linear elasticity 54 ms and the Prony materials 55 to 58 ms for 5.3 M
+    dofs on a GH200, against 2.3 ms for Neo-Hookean with this kernel."""
     if "block_diag_sym" not in formats or affine:
         return False
     if tensor_product:
@@ -394,9 +393,10 @@ def block_assembly_admits(
 ):
     """Whether the device assembles the element's BSR a block of threads per element, a thread per
     point (at most 128), rather than a thread per element holding the element matrix: where that
-    matrix is beyond `PER_THREAD_ELEMENT_MATRIX_BYTES`."""
+    matrix is beyond `PER_THREAD_ELEMENT_MATRIX_BYTES`, for a form that reads the state."""
     return bool(
         tensor_product_point_tangent_admits(form, dim, on_device=on_device, tensor_product=tensor_product)
+        and form_reads_current(form, default=True)
         and tensor_product_geometry
         and not affine
         and not projected

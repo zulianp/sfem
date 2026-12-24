@@ -50,6 +50,7 @@ namespace sfem {
                                           idx_t **const SFEM_RESTRICT            elements,
                                           const g_t *const *const SFEM_RESTRICT  points,
                                           const Parameters<s_t, M::n_parameters> parameters,
+                                          const QuadratureFields<s_t, M::n_quadrature_fields> fields,
                                           const ptrdiff_t                        u_stride,
                                           const s_t *const SFEM_RESTRICT         ux,
                                           const s_t *const SFEM_RESTRICT         uy,
@@ -73,6 +74,7 @@ namespace sfem {
                     sh.node[le][s]   = node;
 #pragma unroll
                     for (int d = 0; d < 3; ++d) sh.x[le][d][s] = s_t(points[d][node]);
+                    if (!ux) continue;
                     sh.u[le][0][s] = ux[node * u_stride];
                     sh.u[le][1][s] = uy[node * u_stride];
                     sh.u[le][2][s] = uz[node * u_stride];
@@ -82,8 +84,9 @@ namespace sfem {
                 {
                     const int le = threadIdx.x / NQ, q = threadIdx.x % NQ;
                     if (le < count) {
-                        s_t A[45];
-                        point_tangent<M, Quad, s_t, NQ1, NS1, PROJECT>(sh.b, sh.g, sh.x[le], sh.u[le], q, parameters, A);
+                        s_t A[45], qp[n_quadrature_components<M>() + 1];
+                        load_quadrature_fields<M, NQ>(fields, nelements, first + le, q, qp);
+                        point_tangent<M, Quad, s_t, NQ1, NS1, PROJECT>(sh.b, sh.g, sh.x[le], sh.u[le], q, parameters, qp, A);
                         int c = 0;
 #pragma unroll
                         for (int i = 0; i < 3; ++i) {
@@ -185,12 +188,14 @@ namespace sfem {
             }
 
             /// Adds the element's symmetric diagonal blocks to `values`, 6 entries a node (the upper triangle by
-            /// rows). PROJECT: each point's tangent projected to positive semidefinite first.
+            /// rows). PROJECT: each point's tangent projected to positive semidefinite first. ux, uy and uz are null
+            /// for a material whose tangent does not read the state.
             template <class M, class Ref, class Quad, typename s_t, typename g_t, int NQ1, int NS1, bool PROJECT = false>
             int block_diag_sym(const ptrdiff_t                        nelements,
                                idx_t **const                          elements,
                                const g_t *const *const                points,
                                const Parameters<s_t, M::n_parameters> parameters,
+                               const QuadratureFields<s_t, M::n_quadrature_fields> fields,
                                const ptrdiff_t                        u_stride,
                                const s_t *const                       ux,
                                const s_t *const                       uy,
@@ -203,7 +208,7 @@ namespace sfem {
                 if (nelements <= 0) return SFEM_SUCCESS;
                 const int grid = (int)((nelements + NE - 1) / NE);
                 block_diag_sym_kernel<M, Ref, Quad, s_t, g_t, NQ1, NS1, PROJECT><<<grid, NE * NQ, 0, (cudaStream_t)stream>>>(
-                        nelements, elements, points, parameters, u_stride, ux, uy, uz, values);
+                        nelements, elements, points, parameters, fields, u_stride, ux, uy, uz, values);
                 return cudaPeekAtLastError() == cudaSuccess ? SFEM_SUCCESS : SFEM_FAILURE;
             }
 

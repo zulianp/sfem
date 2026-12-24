@@ -1274,28 +1274,6 @@ __host__ __device__ __forceinline__ void linear_elasticity_proteus_hex27_hessian
   }
 }
 
-template <typename s_t>
-__host__ __device__ __forceinline__ void linear_elasticity_proteus_hex27_hessian_i_msoa_scatter_block_diag_sym(
-    const idx_t *const RSTR ev,
-    const s_t *const RSTR element_matrix,
-    s_t *const RSTR values) {
-  static constexpr int NC = 3;
-  static constexpr int NS = 27;
-  static constexpr int NDOFS = NC * NS;
-  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
-  for (int i = 0; i < NS; ++i) {
-    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
-    int sym = 0;
-    for (int bi = 0; bi < NC; ++bi) {
-      const int row = bi * NS + i;
-      for (int bj = bi; bj < NC; ++bj) {
-        const int col = bj * NS + i;
-        atomicAdd(&(block[sym++]), element_matrix[row * NDOFS + col]);
-      }
-    }
-  }
-}
-
 template <typename s_t, typename v_t, typename g_t, int FORMAT>
 __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) linear_elasticity_proteus_hex27_hessian_i_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -1324,7 +1302,7 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) linear_elasticity_proteus_hex2
   const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p2_q4<s_t>::grad_1d();
   const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q4<s_t>::q_weight_1d();
 
-  static_assert(FORMAT == 1 || FORMAT == 6,
+  static_assert(FORMAT == 1,
                 "this kernel has no scatter for the requested matrix format");
   for (ptrdiff_t element = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; element < nelements; element += (ptrdiff_t)blockDim.x * gridDim.x) {
     idx_t ev[NS];
@@ -1374,8 +1352,6 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) linear_elasticity_proteus_hex2
 
     if constexpr (FORMAT == 1) {
       linear_elasticity_proteus_hex27_hessian_i_msoa_scatter_bsr(ev, element_matrix, rowptr, colidx, values);
-    } else if constexpr (FORMAT == 6) {
-      linear_elasticity_proteus_hex27_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   }
 
@@ -1451,20 +1427,15 @@ extern "C" int cu_linear_elasticity_proteus_hex27_hessian_block_diag_sym_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::linear_elasticity_proteus_hex27_hessian_i_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, lmbda, mu, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("linear_elasticity_proteus_hex27_hessian_i_msoa_assemble_impl");
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::linear_elasticity_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p2_q4<double>, sfem::codegen::quad_line_q4<double>, double, geom_t, 4, 3>(
+            nelements, elements, points, {{(double)lmbda, (double)mu}}, {{nullptr}}, 0, nullptr, nullptr, nullptr, (double *)values, stream);
     }
     case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::linear_elasticity_proteus_hex27_hessian_i_msoa_assemble_impl<float, float, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, lmbda, mu, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("linear_elasticity_proteus_hex27_hessian_i_msoa_assemble_impl");
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::linear_elasticity_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p2_q4<float>, sfem::codegen::quad_line_q4<float>, float, geom_t, 4, 3>(
+            nelements, elements, points, {{(float)lmbda, (float)mu}}, {{nullptr}}, 0, nullptr, nullptr, nullptr, (float *)values, stream);
     }
     default:
       break;

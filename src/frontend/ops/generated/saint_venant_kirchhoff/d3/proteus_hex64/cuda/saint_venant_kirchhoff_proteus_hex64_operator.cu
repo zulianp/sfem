@@ -1273,11 +1273,11 @@ extern "C" int cu_saint_venant_kirchhoff_proteus_hex64_hessian_bsr_i_msoa(
       switch (values_bytes) {
         case (int)sizeof(double): {
             return sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::saint_venant_kirchhoff_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<double>, sfem::codegen::quad_line_q5<double>, double, double, geom_t, 5, 4>(
-                nelements, elements, points, {{(double)lmbda, (double)mu}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (double *)values, stream);
+                nelements, elements, points, {{(double)lmbda, (double)mu}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (double *)values, stream);
         }
         case (int)sizeof(float): {
             return sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::saint_venant_kirchhoff_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<double>, sfem::codegen::quad_line_q5<double>, double, float, geom_t, 5, 4>(
-                nelements, elements, points, {{(double)lmbda, (double)mu}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (float *)values, stream);
+                nelements, elements, points, {{(double)lmbda, (double)mu}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (float *)values, stream);
         }
         default:
           break;
@@ -1288,7 +1288,7 @@ extern "C" int cu_saint_venant_kirchhoff_proteus_hex64_hessian_bsr_i_msoa(
       switch (values_bytes) {
         case (int)sizeof(float): {
             return sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::saint_venant_kirchhoff_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<float>, sfem::codegen::quad_line_q5<float>, float, float, geom_t, 5, 4>(
-                nelements, elements, points, {{(float)lmbda, (float)mu}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, rowptr, colidx, (float *)values, stream);
+                nelements, elements, points, {{(float)lmbda, (float)mu}}, {{nullptr}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, rowptr, colidx, (float *)values, stream);
         }
         default:
           break;
@@ -1320,11 +1320,11 @@ extern "C" int cu_saint_venant_kirchhoff_proteus_hex64_hessian_block_diag_sym_i_
   switch (scalar_bytes) {
     case (int)sizeof(double): {
         return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::saint_venant_kirchhoff_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<double>, sfem::codegen::quad_line_q5<double>, double, geom_t, 5, 4>(
-            nelements, elements, points, {{(double)lmbda, (double)mu}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
+            nelements, elements, points, {{(double)lmbda, (double)mu}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
     }
     case (int)sizeof(float): {
         return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::saint_venant_kirchhoff_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p3_q5<float>, sfem::codegen::quad_line_q5<float>, float, geom_t, 5, 4>(
-            nelements, elements, points, {{(float)lmbda, (float)mu}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
+            nelements, elements, points, {{(float)lmbda, (float)mu}}, {{nullptr}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
     }
     default:
       break;

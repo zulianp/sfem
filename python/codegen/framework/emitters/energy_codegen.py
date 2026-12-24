@@ -1573,24 +1573,37 @@ def _sfem_soa_tensor_product_point_tangent_name(local_prefix):
 TensorProductBSRLaunch = collections.namedtuple("TensorProductBSRLaunch", "point ref quad nq1 ns1")
 
 
-def _tensor_product_bsr_launch_lines(launch, scalar_type, values_type, material_parameter_names, dim, indent="  "):
+def _tensor_product_field_arguments(streams, scalar_type):
+    """The integration-point fields as the library's launches take them (`QuadratureFields`)."""
+    return "{{%s}}" % (
+        ", ".join("(const %s *)%s" % (scalar_type, stream.name) for stream in streams) or "nullptr"
+    )
+
+
+def _tensor_product_bsr_launch_lines(
+    launch, scalar_type, values_type, material_parameter_names, dim, streams=(), indent="  "
+):
     """The entry point's launch of the library's assembly a block per element, on the caller's stream."""
     parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
     state = ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
     return (
         "%sreturn sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::%s, %s<%s>, %s<%s>, %s, %s, geom_t, %d, %d>("
         % (indent, launch.point, launch.ref, scalar_type, launch.quad, scalar_type, scalar_type, values_type, launch.nq1, launch.ns1),
-        "%s    nelements, elements, points, {{%s}}, u_stride, %s, rowptr, colidx, (%s *)values, stream);"
-        % (indent, parameters, state, values_type),
+        "%s    nelements, elements, points, {{%s}}, %s, u_stride, %s, rowptr, colidx, (%s *)values, stream);"
+        % (indent, parameters, _tensor_product_field_arguments(streams, scalar_type), state, values_type),
     )
 
 
 def _tensor_product_block_diagonal_launch_lines(
-    launch, scalar_type, material_parameter_names, dim, projected=False, indent="  "
+    launch, scalar_type, material_parameter_names, dim, uses_current=True, projected=False, streams=(), indent="  "
 ):
     """The entry point's launch of the library's diagonal blocks, on the caller's stream."""
     parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
-    state = ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
+    state = (
+        "u_stride, " + ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
+        if uses_current
+        else "0, " + ", ".join(["nullptr"] * dim)
+    )
     return (
         "%sreturn sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::%s, %s<%s>, %s<%s>, %s, geom_t, %d, %d%s>("
         % (
@@ -1605,8 +1618,8 @@ def _tensor_product_block_diagonal_launch_lines(
             launch.ns1,
             ", true" if projected else "",
         ),
-        "%s    nelements, elements, points, {{%s}}, u_stride, %s, (%s *)values, stream);"
-        % (indent, parameters, state, scalar_type),
+        "%s    nelements, elements, points, {{%s}}, %s, %s, (%s *)values, stream);"
+        % (indent, parameters, _tensor_product_field_arguments(streams, scalar_type), state, scalar_type),
     )
 
 
@@ -1615,8 +1628,11 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False
     reference cell and weighted, packed: `T[(i, m), (j, n)] = (w / det) sum_{d, e} adj[m][d]
     D[(i, d), (j, e)] adj[n][e]`, what `sfem::tensor_product::cuda::bsr_hessian` reads per point. D is
     the element-matrix kernel's own (`_sfem_soa_direct_hessian_tangent_lines`), with `project`
-    projected where `PROJECT` is set."""
+    projected where `PROJECT` is set. `qp` holds the integration-point fields' components at the
+    point, field by field."""
     material = _sfem_soa_direct_hessian_material(form, dim)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    offsets = [sum(stream.n_components for stream in streams[:index]) for index in range(len(streams))]
     parameters = form_material_parameter_names(form)
     adj_names = [current_target().work_item_name("adj", component) for component in range(dim * dim)]
     det_name = current_target().work_item_name("det", 0)
@@ -1628,6 +1644,12 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False
         "// (`%s`)." % TENSOR_PRODUCT_BSR_HESSIAN_HEADER,
         "struct %s {" % name,
         "  static constexpr int n_parameters = %d;" % len(parameters),
+        "  static constexpr int n_quadrature_fields = %d;" % len(streams),
+        "  static __host__ __device__ constexpr int quadrature_components(const int%s) { return %s0; }"
+        % (
+            " field" if streams else "",
+            "".join("field == %d ? %d : " % (index, stream.n_components) for index, stream in enumerate(streams)),
+        ),
         "",
         "  template <typename s_t%s>" % (", %s" % PROJECT_TEMPLATE_PARAMETER if project else ""),
         "  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,",
@@ -1635,8 +1657,13 @@ def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False
         "                                               const s_t *const RSTR adj,",
         "                                               const s_t det,",
         "                                               const s_t w,",
+        "                                               const s_t *const RSTR%s," % (" qp" if streams else ""),
         "                                               s_t *const RSTR T) {",
         *("%sconst s_t %s = parameters[%d];" % (at, parameter, index) for index, parameter in enumerate(parameters)),
+        *(
+            "%sconst s_t *const RSTR %s = qp + %d;" % (at, stream.local, offset)
+            for stream, offset in zip(streams, offsets)
+        ),
         *("%sconst s_t gu_ref%d = gu_ref[%d];" % (at, k, k) for k in range(n_components * dim)),
         *("%sconst s_t %s = adj[%d];" % (at, adj_name, component) for component, adj_name in enumerate(adj_names)),
         "%sconst s_t %s = det;" % (at, det_name),
@@ -10410,7 +10437,13 @@ def _sfem_soa_block_diagonal_lines(
             if tensor_product_launch is not None:
                 return list(
                     _tensor_product_block_diagonal_launch_lines(
-                        tensor_product_launch, scalar_type, parameters, dim, projected=project
+                        tensor_product_launch,
+                        scalar_type,
+                        parameters,
+                        dim,
+                        uses_current=uses_current,
+                        projected=project,
+                        streams=streams,
                     )
                 )
             return list(
@@ -11382,7 +11415,12 @@ def _sfem_soa_hessian_matrix_public_wrapper(
         # `sfem::cooperative::ELEMENTS` elements.
         lambda scalar_type, _positional, values_type=None: list(
             _tensor_product_bsr_launch_lines(
-                tensor_product_launch, scalar_type, values_type or scalar_type, material_parameter_names, dim
+                tensor_product_launch,
+                scalar_type,
+                values_type or scalar_type,
+                material_parameter_names,
+                dim,
+                streams=quadrature_streams,
             )
             if tensor_product_launch is not None
             else (

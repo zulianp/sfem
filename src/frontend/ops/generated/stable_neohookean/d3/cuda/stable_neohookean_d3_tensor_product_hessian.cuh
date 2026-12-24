@@ -460,6 +460,8 @@ static __host__ __device__ __forceinline__ void stable_neohookean_d3_tensor_prod
 // (`sfem_cuda_TensorProductBSRHessian.cuh`).
 struct stable_neohookean_d3_tensor_product_point_tangent {
   static constexpr int n_parameters = 2;
+  static constexpr int n_quadrature_fields = 0;
+  static __host__ __device__ constexpr int quadrature_components(const int) { return 0; }
 
   template <typename s_t>
   static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
@@ -467,6 +469,7 @@ struct stable_neohookean_d3_tensor_product_point_tangent {
                                                const s_t *const RSTR adj,
                                                const s_t det,
                                                const s_t w,
+                                               const s_t *const RSTR,
                                                s_t *const RSTR T) {
     const s_t lmbda = parameters[0];
     const s_t mu = parameters[1];

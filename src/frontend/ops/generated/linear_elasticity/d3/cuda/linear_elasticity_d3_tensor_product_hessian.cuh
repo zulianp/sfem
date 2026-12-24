@@ -12,6 +12,7 @@
 #include "tensor_product_kernels.cuh"
 #include "sfem_cuda_CooperativeAssembly.cuh"
 #include "sfem_cuda_TensorProductBSRHessian.cuh"
+#include "sfem_cuda_TensorProductBlockDiagonal.cuh"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -376,6 +377,140 @@ static __host__ __device__ __forceinline__ void linear_elasticity_d3_tensor_prod
     }
   }
 }
+
+// linear_elasticity_d3_tensor_product_point_tangent: the tangent at one point, pulled back to the reference cell and weighted, packed
+// (`sfem::cooperative::packed`); the device's assembly a block per element reads it
+// (`sfem_cuda_TensorProductBSRHessian.cuh`).
+struct linear_elasticity_d3_tensor_product_point_tangent {
+  static constexpr int n_parameters = 2;
+  static constexpr int n_quadrature_fields = 0;
+  static __host__ __device__ constexpr int quadrature_components(const int) { return 0; }
+
+  template <typename s_t>
+  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
+                                               const s_t *const RSTR gu_ref,
+                                               const s_t *const RSTR adj,
+                                               const s_t det,
+                                               const s_t w,
+                                               const s_t *const RSTR,
+                                               s_t *const RSTR T) {
+    const s_t lmbda = parameters[0];
+    const s_t mu = parameters[1];
+    const s_t gu_ref0 = gu_ref[0];
+    const s_t gu_ref1 = gu_ref[1];
+    const s_t gu_ref2 = gu_ref[2];
+    const s_t gu_ref3 = gu_ref[3];
+    const s_t gu_ref4 = gu_ref[4];
+    const s_t gu_ref5 = gu_ref[5];
+    const s_t gu_ref6 = gu_ref[6];
+    const s_t gu_ref7 = gu_ref[7];
+    const s_t gu_ref8 = gu_ref[8];
+    const s_t adj_value0 = adj[0];
+    const s_t adj_value1 = adj[1];
+    const s_t adj_value2 = adj[2];
+    const s_t adj_value3 = adj[3];
+    const s_t adj_value4 = adj[4];
+    const s_t adj_value5 = adj[5];
+    const s_t adj_value6 = adj[6];
+    const s_t adj_value7 = adj[7];
+    const s_t adj_value8 = adj[8];
+    const s_t det_value0 = det;
+    const s_t idet = s_t(1) / det_value0;
+    const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
+    const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
+    const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
+    const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
+    const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
+    const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
+    const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
+    const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
+    const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
+    s_t D[81];
+    const s_t weak_hess_tmp0 = lmbda + s_t(2)*mu;
+    D[0] = weak_hess_tmp0;
+    D[1] = s_t(0);
+    D[2] = s_t(0);
+    D[3] = s_t(0);
+    D[4] = lmbda;
+    D[5] = s_t(0);
+    D[6] = s_t(0);
+    D[7] = s_t(0);
+    D[8] = lmbda;
+    D[10] = mu;
+    D[11] = s_t(0);
+    D[12] = mu;
+    D[13] = s_t(0);
+    D[14] = s_t(0);
+    D[15] = s_t(0);
+    D[16] = s_t(0);
+    D[17] = s_t(0);
+    D[20] = mu;
+    D[21] = s_t(0);
+    D[22] = s_t(0);
+    D[23] = s_t(0);
+    D[24] = mu;
+    D[25] = s_t(0);
+    D[26] = s_t(0);
+    D[30] = mu;
+    D[31] = s_t(0);
+    D[32] = s_t(0);
+    D[33] = s_t(0);
+    D[34] = s_t(0);
+    D[35] = s_t(0);
+    D[40] = weak_hess_tmp0;
+    D[41] = s_t(0);
+    D[42] = s_t(0);
+    D[43] = s_t(0);
+    D[44] = lmbda;
+    D[50] = mu;
+    D[51] = s_t(0);
+    D[52] = mu;
+    D[53] = s_t(0);
+    D[60] = mu;
+    D[61] = s_t(0);
+    D[62] = s_t(0);
+    D[70] = mu;
+    D[71] = s_t(0);
+    D[80] = weak_hess_tmp0;
+    D[9] = D[1];
+    D[18] = D[2];
+    D[27] = D[3];
+    D[36] = D[4];
+    D[45] = D[5];
+    D[54] = D[6];
+    D[63] = D[7];
+    D[72] = D[8];
+    D[19] = D[11];
+    D[28] = D[12];
+    D[37] = D[13];
+    D[46] = D[14];
+    D[55] = D[15];
+    D[64] = D[16];
+    D[73] = D[17];
+    D[29] = D[21];
+    D[38] = D[22];
+    D[47] = D[23];
+    D[56] = D[24];
+    D[65] = D[25];
+    D[74] = D[26];
+    D[39] = D[31];
+    D[48] = D[32];
+    D[57] = D[33];
+    D[66] = D[34];
+    D[75] = D[35];
+    D[49] = D[41];
+    D[58] = D[42];
+    D[67] = D[43];
+    D[76] = D[44];
+    D[59] = D[51];
+    D[68] = D[52];
+    D[77] = D[53];
+    D[69] = D[61];
+    D[78] = D[62];
+    D[79] = D[71];
+    sfem::cooperative::pullback_symmetric<s_t, 3, 3>(adj, w * idet, D, T);
+  }
+};
 
 } // namespace codegen
 } // namespace sfem

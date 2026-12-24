@@ -68,6 +68,29 @@ class DeviceBlockDiagonalTest(unittest.TestCase):
         header = files["d3/cuda/neohookean_ogden_d3_tensor_product_hessian.cuh"]
         self.assertIn('#include "sfem_cuda_TensorProductBlockDiagonal.cuh"', header)
 
+    def test_a_form_without_a_state_launches_the_library_without_one(self):
+        source = _operator(_generate("linear_elasticity", "PROTEUS_HEX8", BOTH), "linear_elasticity", "PROTEUS_HEX8")
+        entry = _function(source, "cu_linear_elasticity_proteus_hex8_hessian_block_diag_sym_i_msoa")
+        self.assertEqual(entry.count("return sfem::tensor_product::cuda::block_diag_sym<"), 2)
+        self.assertEqual(entry.count("0, nullptr, nullptr, nullptr, "), 2)
+        self.assertNotIn("scatter_block_diag_sym", source)
+        self.assertIn("linear_elasticity_proteus_hex8_hessian_i_msoa_scatter_bsr(", source)
+
+    def test_integration_point_fields_are_read_at_the_point(self):
+        # The history of a Prony series and the rate of a Kelvin-Voigt solid: without them the blocks
+        # came from the element matrix, 14 to 29 products on a GH200.
+        for material, field in (("mooney_rivlin_prony", "iso_history"), ("neohookean_kelvin_voigt", "kv_rate_offset")):
+            files = _generate(material, "PROTEUS_HEX8", BOTH)
+            entry = _function(
+                _operator(files, material, "PROTEUS_HEX8"),
+                "cu_%s_proteus_hex8_hessian_block_diag_sym_i_msoa" % material,
+            )
+            self.assertEqual(entry.count("return sfem::tensor_product::cuda::block_diag_sym<"), 2)
+            self.assertIn("{{(const double *)%s}}, u_stride" % field, entry)
+            header = files["d3/cuda/%s_d3_tensor_product_hessian.cuh" % material]
+            self.assertIn("return field == 0 ? 6 : 0; }", header)
+            self.assertIn("const s_t *const RSTR %s_qp = qp + 0;" % field, header)
+
     def test_the_projected_blocks_are_a_second_entry_point(self):
         files = _generate("neohookean_ogden", "PROTEUS_HEX8", BOTH, project=True)
         source = _operator(files, "neohookean_ogden", "PROTEUS_HEX8")
@@ -83,9 +106,7 @@ class DeviceBlockDiagonalTest(unittest.TestCase):
         self.assertIn("neohookean_ogden_tet10_hessian_i_msoa_block_diag_sym_impl<double, geom_t, true><<<", simplex)
 
     def test_an_element_without_a_point_tangent_scatters_its_matrix(self):
-        """A hexahedron with integration-point fields, and TET4's closed form."""
-        prony = _operator(_generate("mooney_rivlin_prony", "PROTEUS_HEX8", BOTH), "mooney_rivlin_prony", "PROTEUS_HEX8")
-        self.assertIn("mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);", prony)
+        """TET4's closed form."""
         tet4 = _operator(_generate("neohookean_ogden", "TET4", BOTH), "neohookean_ogden", "TET4")
         self.assertIn("neohookean_ogden_tet4_hessian_a_msoa_scatter_block_diag_sym(ev, element_matrix, values);", tet4)
 

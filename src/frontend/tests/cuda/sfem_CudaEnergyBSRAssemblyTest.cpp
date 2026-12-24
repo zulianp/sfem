@@ -13,6 +13,7 @@
 #include "sfem_BSRTangent.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_HistoryDependent.hpp"
+#include "sfem_PointFields.hpp"
 #include "sfem_test.hpp"
 
 #include <ryml.hpp>
@@ -35,6 +36,38 @@ namespace {
             x->data()[i * 3 + 2] = real_t(0.04) * xyz[1][i] * xyz[2][i];
         }
         return x;
+    }
+
+    // The state at the integration points that a material reads: a step from rest committed at half the
+    // deformed state and the next one open, and a strain-rate history that is different at every point.
+    void give_history(Op &op, const Mesh &mesh, const bool device) {
+        const ExecutionSpace es  = device ? EXECUTION_SPACE_DEVICE : EXECUTION_SPACE_HOST;
+        const int            dim = mesh.spatial_dimension();
+        if (auto *history = dynamic_cast<HistoryDependent *>(&op)) {
+            auto                 rest = create_buffer<real_t>(mesh.n_nodes() * dim, es);
+            auto                 x    = create_host_buffer<real_t>(mesh.n_nodes() * dim);
+            const geom_t *const *xyz  = mesh.points()->data();
+            for (ptrdiff_t i = 0; i < mesh.n_nodes(); ++i) {
+                for (int d = 0; d < dim; ++d) x->data()[i * dim + d] = real_t(0.03) * xyz[(d + 1) % dim][i] * xyz[d][i];
+            }
+            if (device) x = smesh::to_device(x);
+            history->begin_step(real_t(0.1), real_t(0.1), rest->data());
+            history->advance(rest->data(), x->data());
+            history->begin_step(real_t(0.2), real_t(0.1), x->data());
+        }
+        if (auto *fields = dynamic_cast<PointFields *>(&op)) {
+            for (const auto &block : mesh.blocks()) {
+                PointFields::View view;
+                if (fields->point_field("kv_rate_offset", block->name(), view) != SFEM_SUCCESS) continue;
+                auto values = create_host_buffer<real_t>(view.n_components * view.n_qp * view.n_micro_elements * view.n_elements);
+                for (size_t i = 0; i < values->size(); ++i) values->data()[i] = real_t(0.02) * std::sin(real_t(0.7) * i);
+                if (device) {
+                    cudaMemcpy(view.data, values->data(), values->size() * sizeof(real_t), cudaMemcpyHostToDevice);
+                } else {
+                    std::copy(values->data(), values->data() + values->size(), view.data);
+                }
+            }
+        }
     }
 
     // max |device - host| / max |host| over the gradient at the deformed state.
@@ -74,13 +107,7 @@ namespace {
         auto       dev  = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_DEVICE);
         if (!host || !dev) return 1;
 
-        for (auto &op : {host, dev}) {
-            if (auto history = std::dynamic_pointer_cast<HistoryDependent>(op)) {
-                // The first step, from the reference configuration, in the operator's space.
-                auto x0 = create_buffer<real_t>(fs->n_dofs(), op == host ? EXECUTION_SPACE_HOST : EXECUTION_SPACE_DEVICE);
-                history->begin_step(real_t(0.1), real_t(0.1), x0->data());
-            }
-        }
+        for (auto &op : {host, dev}) give_history(*op, *mesh, op == dev);
 
         const ptrdiff_t ndofs = fs->n_dofs();
         auto            x     = deformed(mesh, ndofs);
@@ -127,10 +154,7 @@ namespace {
                 if (!op->tangent_projection_supported()) return 1;
                 op->set_tangent_projection(true);
             }
-            if (auto history = std::dynamic_pointer_cast<HistoryDependent>(op)) {
-                auto x0 = create_buffer<real_t>(fs->n_dofs(), op == host ? EXECUTION_SPACE_HOST : EXECUTION_SPACE_DEVICE);
-                history->begin_step(real_t(0.1), real_t(0.1), x0->data());
-            }
+            give_history(*op, *mesh, op == dev);
         }
 
         const ptrdiff_t      n_nodes = fs->n_dofs() / dim, nvals = n_nodes * n_sym;
@@ -279,8 +303,14 @@ int test_proteus_hex64_bsr_on_device() {
 }
 
 int test_prony_bsr_on_device() {
-    SFEM_TEST_ASSERT(assemble_and_compare(cube(), "{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
-                                          "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}") < 1e-12);
+    const char *const prony =
+            "{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}";
+    SFEM_TEST_ASSERT(assemble_and_compare(cube(), prony) < 1e-12);
+    SFEM_TEST_ASSERT(assemble_and_compare(smesh::to_semistructured(2, cube(), true, false), prony) < 1e-12);
+    SFEM_TEST_ASSERT(assemble_and_compare(smesh::promote_to(smesh::HEX27, cube()), prony) < 1e-12);
+    SFEM_TEST_ASSERT(assemble_and_compare(
+                             cube(), "{type: GeneratedNeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}") < 1e-12);
     return SFEM_TEST_SUCCESS;
 }
 

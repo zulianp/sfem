@@ -41,6 +41,37 @@ namespace sfem {
                 s_t value[N];
             };
 
+            /// The integration-point fields a material's tangent reads, a pointer per field: the component c at
+            /// point q of an element is field[(c NQ + q) nelements + element].
+            template <typename s_t, int N>
+            struct QuadratureFields {
+                const s_t *field[N > 0 ? N : 1];
+            };
+
+            /// The fields' components at one point, field by field: what `M::point` takes as `qp`.
+            template <class M, int NQ, typename s_t>
+            __device__ __forceinline__ void load_quadrature_fields(const QuadratureFields<s_t, M::n_quadrature_fields> &fields,
+                                                                   const ptrdiff_t                                      nelements,
+                                                                   const ptrdiff_t                                      element,
+                                                                   const int                                            q,
+                                                                   s_t *const SFEM_RESTRICT                             qp) {
+                int at = 0;
+#pragma unroll
+                for (int f = 0; f < M::n_quadrature_fields; ++f) {
+#pragma unroll
+                    for (int c = 0; c < M::quadrature_components(f); ++c, ++at) {
+                        qp[at] = fields.field[f][(ptrdiff_t)(c * NQ + q) * nelements + element];
+                    }
+                }
+            }
+
+            template <class M>
+            __host__ __device__ constexpr int n_quadrature_components() {
+                int n = 0;
+                for (int f = 0; f < M::n_quadrature_fields; ++f) n += M::quadrature_components(f);
+                return n;
+            }
+
             /// w_q A_q at point q: the geometry and the displacement gradient there from the element's
             /// coordinates x and displacement u (shared memory), then the material's tangent (with PROJECT
             /// projected to positive semidefinite, for a material generated with the projection).
@@ -51,6 +82,7 @@ namespace sfem {
                                                           const s_t (*const u)[NS1 * NS1 * NS1],
                                                           const int                                q,
                                                           const Parameters<s_t, M::n_parameters> &parameters,
+                                                          const s_t *const                         qp,
                                                           s_t (&A)[45]) {
                 static constexpr int NS = NS1 * NS1 * NS1;
                 const s_t(*const b)[NS1] = reinterpret_cast<const s_t(*)[NS1]>(b1);
@@ -82,9 +114,9 @@ namespace sfem {
                 const s_t det = J[0] * adj[0] + J[1] * adj[3] + J[2] * adj[6];
                 const s_t w = Quad::q_weight_1d()[qx] * Quad::q_weight_1d()[qy] * Quad::q_weight_1d()[qz];
                 if constexpr (PROJECT)
-                    M::template point<s_t, true>(parameters.value, gu, adj, det, w, A);
+                    M::template point<s_t, true>(parameters.value, gu, adj, det, w, qp, A);
                 else
-                    M::template point<s_t>(parameters.value, gu, adj, det, w, A);
+                    M::template point<s_t>(parameters.value, gu, adj, det, w, qp, A);
             }
 
             /// The element's NS nodes in ascending order (`sorted`) with the local index of each (`local`):
@@ -255,6 +287,7 @@ namespace sfem {
                                                                                       idx_t **const SFEM_RESTRICT elements,
                                                                                       const g_t *const *const SFEM_RESTRICT points,
                                                                                       const Parameters<s_t, M::n_parameters> parameters,
+                                                                                      const QuadratureFields<s_t, M::n_quadrature_fields> fields,
                                                                                       const ptrdiff_t                       u_stride,
                                                                                       const s_t *const SFEM_RESTRICT        ux,
                                                                                       const s_t *const SFEM_RESTRICT        uy,
@@ -294,7 +327,11 @@ namespace sfem {
                     sort_nodes<NS>(sh.node, sh.sorted, sh.local);
 
                     s_t A[45];
-                    if (q < NQ) point_tangent<M, Quad, s_t, NQ1, NS1>(sh.b, sh.g, sh.x, sh.u, q, parameters, A);
+                    if (q < NQ) {
+                        s_t qp[n_quadrature_components<M>() + 1];
+                        load_quadrature_fields<M, NQ>(fields, nelements, e, q, qp);
+                        point_tangent<M, Quad, s_t, NQ1, NS1>(sh.b, sh.g, sh.x, sh.u, q, parameters, qp, A);
+                    }
 
                     for (int j = 0; j < NS; ++j) {
                         __syncthreads();  // the previous node's contractions are done with flux and block
@@ -346,6 +383,7 @@ namespace sfem {
                             idx_t **const                         elements,
                             const g_t *const *const               points,
                             const Parameters<s_t, M::n_parameters> parameters,
+                            const QuadratureFields<s_t, M::n_quadrature_fields> fields,
                             const ptrdiff_t                       u_stride,
                             const s_t *const                      ux,
                             const s_t *const                      uy,
@@ -375,7 +413,7 @@ namespace sfem {
                 }
 #endif
                 bsr_hessian_kernel<M, Ref, Quad, s_t, v_t, g_t, NQ1, NS1><<<grid, GROUP * GROUPS, 0, (cudaStream_t)stream>>>(
-                        nelements, elements, points, parameters, u_stride, ux, uy, uz, rowptr, colidx, values);
+                        nelements, elements, points, parameters, fields, u_stride, ux, uy, uz, rowptr, colidx, values);
                 return cudaPeekAtLastError() == cudaSuccess ? SFEM_SUCCESS : SFEM_FAILURE;
             }
 
