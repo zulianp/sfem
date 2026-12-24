@@ -39,7 +39,9 @@ in the subtrees marked *passed through* below, which their own readers interpret
 |---|---|---|---|
 | `path` | path | | An SFEM (smesh) raw mesh folder. |
 | `blocks` | list of names | all | With `path`: read only these blocks and their nodes. The written mesh's `node_mapping` gives each node's id in the file. |
-| `box.n` | `[nx, ny, nz]` | `[1, 1, 1]` | A HEX8 box mesh with `n` elements per axis, instead of `path`. |
+| `box.n` | `[nx, ny, nz]` | `[1, 1, 1]` | A box mesh with `n` cells per axis, instead of `path`. |
+| `box.type` | `HEX8`, `TET4` | `HEX8` | Its elements. |
+| `box.checkerboard` | bool | `false` | HEX8 cells that alternate between two blocks, `white` and `black`; `n` is even. |
 | `box.min`, `box.max` | `[x, y, z]` | `[0, 0, 0]`, `[1, 1, 1]` | The box's corners. |
 | `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve, before the sidesets are read. |
 | `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `refine`; one rank only. |

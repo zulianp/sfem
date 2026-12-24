@@ -128,6 +128,7 @@ list(APPEND SFEM_MODULES
     frontend/ops/prony
     frontend/ops/inexact
     frontend/nonlinear
+    frontend/cases
     frontend/mech
 )
 

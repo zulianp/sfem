@@ -32,6 +32,9 @@ namespace sfem {
         /// back, grown).
         void set_export_dt(const real_t dt);
 
+        /// The solution's field, in place of "disp".
+        void set_solution_name(const std::string &name);
+
         /// A field filled at each export, n_dofs entries in the function's execution space.
         void add_field(const std::string &name, const std::function<int(const StepRecord &, real_t *const)> &fill);
 

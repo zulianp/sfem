@@ -114,6 +114,7 @@ namespace sfem {
         int                       export_freq{1};
         real_t                    export_dt{0};
         std::shared_ptr<Output>   output;  // null on the ranks that do not write
+        std::string               solution_name{"disp"};
         std::vector<Field>        fields;
         SharedBuffer<real_t>      scratch;
         size_t                    index{0};
@@ -160,7 +161,7 @@ namespace sfem {
             }
         }
 
-        const char *name(const size_t k) const { return k == 0 ? "disp" : fields[k - 1].name.c_str(); }
+        const char *name(const size_t k) const { return k == 0 ? solution_name.c_str() : fields[k - 1].name.c_str(); }
 
         /// What failed in the output. Gathered, rank 0 writes alone and the other ranks cannot be
         /// told: the whole job stops.
@@ -290,6 +291,8 @@ namespace sfem {
     }
 
     FieldExport::~FieldExport() = default;
+
+    void FieldExport::set_solution_name(const std::string &name) { impl_->solution_name = name; }
 
     void FieldExport::add_field(const std::string &name, const std::function<int(const StepRecord &, real_t *const)> &fill) {
         if (!impl_->scratch) impl_->scratch = create_buffer<real_t>(impl_->f->space()->n_dofs(), impl_->f->execution_space());

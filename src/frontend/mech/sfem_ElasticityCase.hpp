@@ -1,20 +1,9 @@
 #ifndef SFEM_ELASTICITY_CASE_HPP
 #define SFEM_ELASTICITY_CASE_HPP
 
-#include <list>
-#include <memory>
-#include <string>
-#include <vector>
-
-#include "sfem_base.hpp"
+#include "sfem_CaseFile.hpp"
 
 #ifdef SFEM_ENABLE_RYAML
-#include <ryml.hpp>
-#include <ryml_std.hpp>
-
-namespace smesh {
-    class Communicator;
-}
 
 namespace sfem {
 
@@ -156,7 +145,7 @@ namespace sfem {
     /// ```
     ///
     /// Relative paths are read against the case file's directory.
-    class ElasticityCase {
+    class ElasticityCase final : public CaseFile {
     public:
         /// Reads the file, applies `overrides` ("solver.newton.max_it=50", "mesh.box.n=[4,4,4]"),
         /// and checks the keys. Null, with the reason on stderr, when any of that fails.
@@ -174,21 +163,8 @@ namespace sfem {
                                                      const std::string              &base_dir,
                                                      const std::vector<std::string> &overrides = {});
 
-        ryml::ConstNodeRef root() const;
-        const std::string &base_dir() const;
-
-        /// The case as resolved: the file with its overrides applied.
-        std::string emit() const;
-
-        /// `path` relative to the case's directory, or as given when absolute.
-        std::string resolve(const std::string &path) const;
-
     private:
         ElasticityCase() = default;
-
-        ryml::Tree            tree_;
-        std::list<ryml::Tree> overrides_;
-        std::string           base_dir_;
     };
 
 }  // namespace sfem
