@@ -13,7 +13,6 @@
 #include "mass.hpp"
 
 #include "dirichlet.hpp"
-#include "neumann.hpp"
 
 #include "cvfem_tri3_diffusion.hpp"
 #include "tet4_laplacian.hpp"

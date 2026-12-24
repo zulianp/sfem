@@ -2,7 +2,6 @@
 #include "boundary_condition.hpp"
 
 #include "dirichlet.hpp"
-#include "neumann.hpp"
 #include "sfem_defs.hpp"
 
 #include "matrixio_array.h"

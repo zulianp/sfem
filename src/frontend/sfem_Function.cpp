@@ -26,7 +26,6 @@
 
 #include "dirichlet.hpp"
 #include "integrate_values.hpp"
-#include "neumann.hpp"
 
 #include <sys/stat.h>
 // #include <sys/wait.h>

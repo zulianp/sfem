@@ -3,7 +3,6 @@
 // C
 
 // 
-// #include "sfem_sshex8_skin.hpp"
 #include "smesh_ssquad4_mesh.hpp"
 
 #include "smesh_device_buffer.hpp"
