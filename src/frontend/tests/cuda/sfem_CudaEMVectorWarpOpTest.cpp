@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <memory>
 #include <vector>
 
@@ -245,10 +246,40 @@ int test_em_vector_warp_cg_vs_linear_elasticity() {
     return SFEM_TEST_SUCCESS;
 }
 
+/// The scalar matrices' two kernels, a thread or a row of threads per element, agree on numbers of
+/// elements that do not fill the last warp.
+int test_scalar_warp_apply() {
+    const char *const variable = "SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP";
+    for (const int n : {1, 3, 8, 11}) {
+        // 5, 45, 320 and 605 elements
+        auto mesh = Mesh::create_hex8_cube(Communicator::world(), n, n, 5, 0, 0, 0, 1, 1, 1);
+        auto fs   = FunctionSpace::create(mesh, 1);
+        auto op   = create_op(fs, "em:Laplacian", EXECUTION_SPACE_DEVICE);
+        SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
+
+        auto h = create_host_buffer<real_t>(fs->n_dofs());
+        for (ptrdiff_t i = 0; i < fs->n_dofs(); ++i) h->data()[i] = std::sin((real_t)(i + 1));
+        auto x = smesh::to_device(h);
+
+        std::shared_ptr<Buffer<real_t>> y[2];
+        for (int warp = 0; warp < 2; ++warp) {
+            y[warp] = create_buffer<real_t>(fs->n_dofs(), EXECUTION_SPACE_DEVICE);
+            setenv(variable, warp ? "1" : "0", 1);
+            const int err = op->apply(nullptr, x->data(), y[warp]->data());
+            unsetenv(variable);
+            SFEM_TEST_ASSERT(err == SFEM_SUCCESS);
+        }
+        SFEM_TEST_ASSERT(compare_device_vectors("scalar warp", y[0], y[1], sizeof(real_t) == 8 ? 1e-12 : 1e-5) ==
+                         SFEM_TEST_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_em_vector_warp_apply_vs_linear_elasticity);
     SFEM_RUN_TEST(test_em_vector_warp_cg_vs_linear_elasticity);
+    SFEM_RUN_TEST(test_scalar_warp_apply);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

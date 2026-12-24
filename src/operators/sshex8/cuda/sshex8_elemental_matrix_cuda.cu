@@ -47,7 +47,8 @@ __global__ void cu_affine_hex8_elemental_matrix_apply_kernel_warp(const ptrdiff_
     const int       tile_idx = threadIdx.x & 0x7;
     const int       tilex8   = tile << 3;
 
-    const ptrdiff_t nelements_padded = (nelements / 8) * 8;
+    // Rounded up: the lanes of a warp leave the loop together, those past the last element idle.
+    const ptrdiff_t nelements_padded = ((nelements + 7) / 8) * 8;
     const ptrdiff_t stride           = blockDim.x * gridDim.x / 8;
 
     const idx_t *const SFEM_RESTRICT ii = elements[tile_idx];

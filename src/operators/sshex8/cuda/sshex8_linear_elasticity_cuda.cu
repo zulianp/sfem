@@ -5,7 +5,6 @@
 #include "sfem_macros.hpp"
 
 #include "hex8_linear_elasticity_inline_cuda.hpp"
-#include "hex8_linear_elasticity_integral_inline_cuda.hpp"
 #include "hex8_linear_elasticity_matrix_inline_cuda.hpp"
 #include "sshex8_inline_cuda.hpp"
 
@@ -154,433 +153,6 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_sshex8_linear_elasticity_a
         for (int d = 0; d < 3; d++) {
             cu_sshex8_scatter_add<T, LEVEL, T>(nelements, e, elements, out_block[d], out_stride, g_out[d]);
         }
-    }
-}
-
-template <typename T, int LEVEL>
-static __host__ __device__ void apply_micro_loop(const T *const elemental_matrix, const T *const u_block, T *const out_block) {
-    // Micro-loop
-    for (int zi = 0; zi < LEVEL; zi++) {
-        for (int yi = 0; yi < LEVEL; yi++) {
-            for (int xi = 0; xi < LEVEL; xi++) {
-                T u[8];
-                T out[8];
-
-                int lev[8] = {cu_sshex8_lidx(LEVEL, xi, yi, zi),
-                              cu_sshex8_lidx(LEVEL, xi + 1, yi, zi),
-                              cu_sshex8_lidx(LEVEL, xi + 1, yi + 1, zi),
-                              cu_sshex8_lidx(LEVEL, xi, yi + 1, zi),
-                              cu_sshex8_lidx(LEVEL, xi, yi, zi + 1),
-                              cu_sshex8_lidx(LEVEL, xi + 1, yi, zi + 1),
-                              cu_sshex8_lidx(LEVEL, xi + 1, yi + 1, zi + 1),
-                              cu_sshex8_lidx(LEVEL, xi, yi + 1, zi + 1)};
-
-                // "local" to micro-buffer
-                for (int v = 0; v < 8; v++) {
-                    u[v] = u_block[lev[v]];
-                }
-
-                // Reset micro-accumulator
-                for (int i = 0; i < 8; i++) {
-                    out[i] = 0;
-                }
-
-                // Compute
-                for (int i = 0; i < 8; i++) {
-                    const T *const row = &elemental_matrix[i * 8];
-                    const T        ui  = u[i];
-
-                    for (int j = 0; j < 8; j++) {
-                        assert(row[j] == row[j]);
-                        out[j] += ui * row[j];
-                    }
-                }
-
-                // micro-buffer to "local"
-                for (int v = 0; v < 8; v++) {
-                    out_block[lev[v]] += out[v];
-                }
-            }
-        }
-    }
-}
-
-// #define HEX8_SEGMENTED_SYMBOLIC
-
-#define HEX8_SEGMENTED_TENSOR_LOOP
-#ifndef HEX8_SEGMENTED_TENSOR_LOOP
-#define SEGEMENTED_QUADRATURE_LOOP(fun)                                                                         \
-    do                                                                                                          \
-        for (int k = 0; k < n_qp; k++) {                                                                        \
-            fun<T, T>(mu, lambda, sub_adjugate, sub_determinant, qx[k], qy[k], qz[k], qw[k], elemental_matrix); \
-        }                                                                                                       \
-    while (0)
-
-#else
-#define SEGEMENTED_QUADRATURE_LOOP(fun)                 \
-    do                                                  \
-        for (int kz = 0; kz < n_qp; kz++) {             \
-            for (int ky = 0; ky < n_qp; ky++) {         \
-                for (int kx = 0; kx < n_qp; kx++) {     \
-                    fun<T, T>(mu,                       \
-                              lambda,                   \
-                              sub_adjugate,             \
-                              sub_determinant,          \
-                              qx[kx],                   \
-                              qx[ky],                   \
-                              qx[kz],                   \
-                              qw[kx] * qw[ky] * qw[kz], \
-                              elemental_matrix);        \
-                }                                       \
-            }                                           \
-        }                                               \
-    while (0)
-#endif
-
-template <typename T, int LEVEL>
-__global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_sshex8_linear_elasticity_apply_local_mem_segmented_kernel(
-        const ptrdiff_t                          nelements,
-        idx_t **const SFEM_RESTRICT              elements,
-        const ptrdiff_t                          jacobian_stride,
-        const cu_jacobian_t *const SFEM_RESTRICT g_jacobian_adjugate,
-        const cu_jacobian_t *const SFEM_RESTRICT g_jacobian_determinant,
-        const T                                  mu,
-        const T                                  lambda,
-        const ptrdiff_t                          u_stride,
-        const T *const SFEM_RESTRICT             g_ux,
-        const T *const SFEM_RESTRICT             g_uy,
-        const T *const SFEM_RESTRICT             g_uz,
-        const ptrdiff_t                          out_stride,
-        T *const SFEM_RESTRICT                   g_outx,
-        T *const SFEM_RESTRICT                   g_outy,
-        T *const SFEM_RESTRICT                   g_outz) {
-    static const int BLOCK_SIZE   = LEVEL + 1;
-    static const int BLOCK_SIZE_2 = BLOCK_SIZE * BLOCK_SIZE;
-    static const int BLOCK_SIZE_3 = BLOCK_SIZE_2 * BLOCK_SIZE;
-
-#ifdef HEX8_SEGMENTED_TENSOR_LOOP
-    static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
-    static const T   qw[2] = {1. / 2, 1. / 2};
-#endif
-
-    // "local" memory
-    T u_block[BLOCK_SIZE_3];
-    T out_block[3][BLOCK_SIZE_3];
-
-    T sub_adjugate[9];
-    T sub_determinant;
-    T elemental_matrix[8 * 8];
-
-    const T *g_u[3]   = {g_ux, g_uy, g_uz};
-    T       *g_out[3] = {g_outx, g_outy, g_outz};
-
-    for (ptrdiff_t e = blockIdx.x * blockDim.x + threadIdx.x; e < nelements; e += blockDim.x * gridDim.x) {
-        // Reset block accumulator
-        for (int d = 0; d < 3; d++) {
-            for (int i = 0; i < BLOCK_SIZE_3; i++) {
-                out_block[d][i] = 0;
-            }
-        }
-
-        // Get geometry
-        sub_adjugate[0] = g_jacobian_adjugate[0 * jacobian_stride + e];
-        sub_adjugate[1] = g_jacobian_adjugate[1 * jacobian_stride + e];
-        sub_adjugate[2] = g_jacobian_adjugate[2 * jacobian_stride + e];
-        sub_adjugate[3] = g_jacobian_adjugate[3 * jacobian_stride + e];
-        sub_adjugate[4] = g_jacobian_adjugate[4 * jacobian_stride + e];
-        sub_adjugate[5] = g_jacobian_adjugate[5 * jacobian_stride + e];
-        sub_adjugate[6] = g_jacobian_adjugate[6 * jacobian_stride + e];
-        sub_adjugate[7] = g_jacobian_adjugate[7 * jacobian_stride + e];
-        sub_adjugate[8] = g_jacobian_adjugate[8 * jacobian_stride + e];
-        sub_determinant = g_jacobian_determinant[e];
-
-        {
-            const T h = 1. / LEVEL;
-            cu_hex8_sub_adj_0_in_place<T>(h, sub_adjugate, &sub_determinant);
-        }
-
-        // X
-        {
-            // Gather from global to "local"
-            cu_sshex8_gather<T, LEVEL, T>(nelements, e, elements, u_stride, g_u[0], u_block);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_0_0<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_0_0);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[0]);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_1_0<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_1_0);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[1]);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_2_0<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_2_0);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[2]);
-        }
-
-        // Y
-        {
-            // Gather from global to "local"
-            cu_sshex8_gather<T, LEVEL, T>(nelements, e, elements, u_stride, g_u[1], u_block);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_0_1<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_0_1);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[0]);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_1_1<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_1_1);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[1]);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_2_1<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_2_1);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[2]);
-        }
-
-        // Z
-        {
-            // Gather from global to "local"
-            cu_sshex8_gather<T, LEVEL, T>(nelements, e, elements, u_stride, g_u[2], u_block);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_0_2<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_0_2);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[0]);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_1_2<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_1_2);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[1]);
-
-#ifdef HEX8_SEGMENTED_SYMBOLIC
-            cu_hex8_linear_elasticity_integral_matrix_block_2_2<T, T>(
-                    mu, lambda, sub_adjugate, sub_determinant, elemental_matrix);
-#else
-            for (int i = 0; i < 64; i++) {
-                elemental_matrix[i] = 0;
-            }
-            SEGEMENTED_QUADRATURE_LOOP(cu_hex8_linear_elasticity_matrix_block_2_2);
-#endif
-
-            apply_micro_loop<T, LEVEL>(elemental_matrix, u_block, out_block[2]);
-        }
-
-        // // Scatter from "local" to global
-        for (int d = 0; d < 3; d++) {
-            cu_sshex8_scatter_add<T, LEVEL, T>(nelements, e, elements, out_block[d], out_stride, g_out[d]);
-        }
-    }
-}
-
-template <typename T, int LEVEL>
-__global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_sshex8_linear_elasticity_apply_shared_mem_segmented_kernel(
-        const ptrdiff_t                          nelements,
-        idx_t **const SFEM_RESTRICT              elements,
-        const ptrdiff_t                          jacobian_stride,
-        const cu_jacobian_t *const SFEM_RESTRICT g_jacobian_adjugate,
-        const cu_jacobian_t *const SFEM_RESTRICT g_jacobian_determinant,
-        const T                                  mu,
-        const T                                  lambda,
-        const ptrdiff_t                          u_stride,
-        const T *const SFEM_RESTRICT             g_ux,
-        const T *const SFEM_RESTRICT             g_uy,
-        const T *const SFEM_RESTRICT             g_uz,
-        const ptrdiff_t                          out_stride,
-        T *const SFEM_RESTRICT                   g_outx,
-        T *const SFEM_RESTRICT                   g_outy,
-        T *const SFEM_RESTRICT                   g_outz) {
-    static const int BLOCK_SIZE   = LEVEL + 1;
-    static const int BLOCK_SIZE_2 = BLOCK_SIZE * BLOCK_SIZE;
-    static const int BLOCK_SIZE_3 = BLOCK_SIZE_2 * BLOCK_SIZE;
-    static const int N_MICRO      = LEVEL * LEVEL * LEVEL;
-
-    static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
-    static const T   qw[2] = {1. / 2, 1. / 2};
-
-    __shared__ T u_block[3][BLOCK_SIZE_3];
-    __shared__ T out_block[3][BLOCK_SIZE_3];
-    __shared__ T elemental_matrices[9][8 * 8];
-
-    const int thread_id = threadIdx.x;
-
-    for (ptrdiff_t e = blockIdx.x; e < nelements; e += gridDim.x) {
-        for (int i = thread_id; i < BLOCK_SIZE_3; i += blockDim.x) {
-            const idx_t     node = elements[i][e];
-            const ptrdiff_t in   = node * u_stride;
-
-            u_block[0][i]   = g_ux[in];
-            u_block[1][i]   = g_uy[in];
-            u_block[2][i]   = g_uz[in];
-            out_block[0][i] = 0;
-            out_block[1][i] = 0;
-            out_block[2][i] = 0;
-        }
-
-        if (thread_id == 0) {
-            T sub_adjugate[9];
-            T sub_determinant;
-
-            sub_adjugate[0] = g_jacobian_adjugate[0 * jacobian_stride + e];
-            sub_adjugate[1] = g_jacobian_adjugate[1 * jacobian_stride + e];
-            sub_adjugate[2] = g_jacobian_adjugate[2 * jacobian_stride + e];
-            sub_adjugate[3] = g_jacobian_adjugate[3 * jacobian_stride + e];
-            sub_adjugate[4] = g_jacobian_adjugate[4 * jacobian_stride + e];
-            sub_adjugate[5] = g_jacobian_adjugate[5 * jacobian_stride + e];
-            sub_adjugate[6] = g_jacobian_adjugate[6 * jacobian_stride + e];
-            sub_adjugate[7] = g_jacobian_adjugate[7 * jacobian_stride + e];
-            sub_adjugate[8] = g_jacobian_adjugate[8 * jacobian_stride + e];
-            sub_determinant = g_jacobian_determinant[e];
-
-            cu_hex8_sub_adj_0_in_place<T>((T)(1. / LEVEL), sub_adjugate, &sub_determinant);
-
-#define BUILD_SEGMENTED_MATRIX_BLOCK(block_idx, fun)               \
-    do {                                                           \
-        T *const elemental_matrix = elemental_matrices[block_idx]; \
-        for (int i = 0; i < 64; i++) {                             \
-            elemental_matrix[i] = 0;                               \
-        }                                                          \
-        SEGEMENTED_QUADRATURE_LOOP(fun);                           \
-    } while (0)
-
-            BUILD_SEGMENTED_MATRIX_BLOCK(0, cu_hex8_linear_elasticity_matrix_block_0_0);
-            BUILD_SEGMENTED_MATRIX_BLOCK(1, cu_hex8_linear_elasticity_matrix_block_1_0);
-            BUILD_SEGMENTED_MATRIX_BLOCK(2, cu_hex8_linear_elasticity_matrix_block_2_0);
-            BUILD_SEGMENTED_MATRIX_BLOCK(3, cu_hex8_linear_elasticity_matrix_block_0_1);
-            BUILD_SEGMENTED_MATRIX_BLOCK(4, cu_hex8_linear_elasticity_matrix_block_1_1);
-            BUILD_SEGMENTED_MATRIX_BLOCK(5, cu_hex8_linear_elasticity_matrix_block_2_1);
-            BUILD_SEGMENTED_MATRIX_BLOCK(6, cu_hex8_linear_elasticity_matrix_block_0_2);
-            BUILD_SEGMENTED_MATRIX_BLOCK(7, cu_hex8_linear_elasticity_matrix_block_1_2);
-            BUILD_SEGMENTED_MATRIX_BLOCK(8, cu_hex8_linear_elasticity_matrix_block_2_2);
-
-#undef BUILD_SEGMENTED_MATRIX_BLOCK
-        }
-
-        __syncthreads();
-
-        for (int micro_id = thread_id; micro_id < N_MICRO; micro_id += blockDim.x) {
-            const int xi = micro_id % LEVEL;
-            const int yi = (micro_id / LEVEL) % LEVEL;
-            const int zi = micro_id / (LEVEL * LEVEL);
-
-            const int lev[8] = {cu_sshex8_lidx(LEVEL, xi, yi, zi),
-                                cu_sshex8_lidx(LEVEL, xi + 1, yi, zi),
-                                cu_sshex8_lidx(LEVEL, xi + 1, yi + 1, zi),
-                                cu_sshex8_lidx(LEVEL, xi, yi + 1, zi),
-                                cu_sshex8_lidx(LEVEL, xi, yi, zi + 1),
-                                cu_sshex8_lidx(LEVEL, xi + 1, yi, zi + 1),
-                                cu_sshex8_lidx(LEVEL, xi + 1, yi + 1, zi + 1),
-                                cu_sshex8_lidx(LEVEL, xi, yi + 1, zi + 1)};
-
-            T out[3][8];
-
-            for (int d = 0; d < 3; d++) {
-                for (int v = 0; v < 8; v++) {
-                    out[d][v] = 0;
-                }
-            }
-
-            for (int c = 0; c < 3; c++) {
-                T u[8];
-
-                for (int v = 0; v < 8; v++) {
-                    u[v] = u_block[c][lev[v]];
-                }
-
-                for (int d = 0; d < 3; d++) {
-                    const T *const elemental_matrix = elemental_matrices[c * 3 + d];
-
-                    for (int i = 0; i < 8; i++) {
-                        const T *const row = &elemental_matrix[i * 8];
-                        const T        ui  = u[i];
-
-                        for (int j = 0; j < 8; j++) {
-                            out[d][j] += ui * row[j];
-                        }
-                    }
-                }
-            }
-
-            for (int d = 0; d < 3; d++) {
-                for (int v = 0; v < 8; v++) {
-                    atomicAdd(&out_block[d][lev[v]], out[d][v]);
-                }
-            }
-        }
-
-        __syncthreads();
-
-        for (int i = thread_id; i < BLOCK_SIZE_3; i += blockDim.x) {
-            const idx_t     node    = elements[i][e];
-            const ptrdiff_t out_idx = node * out_stride;
-
-            atomicAdd(&g_outx[out_idx], out_block[0][i]);
-            atomicAdd(&g_outy[out_idx], out_block[1][i]);
-            atomicAdd(&g_outz[out_idx], out_block[2][i]);
-        }
-
-        __syncthreads();
     }
 }
 
@@ -1242,57 +814,6 @@ __global__ __launch_bounds__(128, 4) void cu_affine_sshex8_linear_elasticity_app
 }
 #endif  // !SFEM_ENABLE_HIP
 
-#define local_mem_kernel cu_affine_sshex8_linear_elasticity_apply_local_mem_segmented_kernel
-// #define local_mem_kernel cu_affine_sshex8_linear_elasticity_apply_local_mem_kernel
-
-template <typename T, int LEVEL>
-int cu_affine_sshex8_linear_elasticity_apply_local_mem_tpl(const ptrdiff_t                          nelements,
-                                                           idx_t **const SFEM_RESTRICT              elements,
-                                                           const ptrdiff_t                          jacobian_stride,
-                                                           const cu_jacobian_t *const SFEM_RESTRICT jacobian_adjugate,
-                                                           const cu_jacobian_t *const SFEM_RESTRICT jacobian_determinant,
-                                                           const T                                  mu,
-                                                           const T                                  lambda,
-                                                           const ptrdiff_t                          u_stride,
-                                                           const T *const SFEM_RESTRICT             ux,
-                                                           const T *const SFEM_RESTRICT             uy,
-                                                           const T *const SFEM_RESTRICT             uz,
-                                                           const ptrdiff_t                          out_stride,
-                                                           T *const SFEM_RESTRICT                   outx,
-                                                           T *const SFEM_RESTRICT                   outy,
-                                                           T *const SFEM_RESTRICT                   outz,
-                                                           void                                    *stream) {
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-
-    int block_size = 128;
-#ifdef SFEM_USE_OCCUPANCY_MAX_POTENTIAL
-    {
-        int min_grid_size;
-        cudaOccupancyMaxPotentialBlockSize(&min_grid_size, &block_size, local_mem_kernel<T, LEVEL>, 0, 0);
-    }
-#endif  // SFEM_USE_OCCUPANCY_MAX_POTENTIAL
-
-    const ptrdiff_t n_blocks = MAX(ptrdiff_t(1), (nelements + block_size - 1) / block_size);
-
-    local_mem_kernel<T, LEVEL><<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements,
-                                                                                  elements,
-                                                                                  jacobian_stride,
-                                                                                  jacobian_adjugate,
-                                                                                  jacobian_determinant,
-                                                                                  mu,
-                                                                                  lambda,
-                                                                                  u_stride,
-                                                                                  ux,
-                                                                                  uy,
-                                                                                  uz,
-                                                                                  out_stride,
-                                                                                  outx,
-                                                                                  outy,
-                                                                                  outz);
-
-    return sfem::launch_status(stream, __func__);
-}
-
 template <typename T, int LEVEL>
 int cu_affine_sshex8_linear_elasticity_apply_local_mem_original_tpl(const ptrdiff_t                          nelements,
                                                                     idx_t **const SFEM_RESTRICT              elements,
@@ -1324,49 +845,6 @@ int cu_affine_sshex8_linear_elasticity_apply_local_mem_original_tpl(const ptrdif
     const ptrdiff_t n_blocks = MAX(ptrdiff_t(1), (nelements + block_size - 1) / block_size);
 
     cu_affine_sshex8_linear_elasticity_apply_local_mem_kernel<T, LEVEL>
-            <<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements,
-                                                                elements,
-                                                                jacobian_stride,
-                                                                jacobian_adjugate,
-                                                                jacobian_determinant,
-                                                                mu,
-                                                                lambda,
-                                                                u_stride,
-                                                                ux,
-                                                                uy,
-                                                                uz,
-                                                                out_stride,
-                                                                outx,
-                                                                outy,
-                                                                outz);
-
-    return sfem::launch_status(stream, __func__);
-}
-
-template <typename T, int LEVEL>
-int cu_affine_sshex8_linear_elasticity_apply_shared_mem_segmented_tpl(const ptrdiff_t                          nelements,
-                                                                      idx_t **const SFEM_RESTRICT              elements,
-                                                                      const ptrdiff_t                          jacobian_stride,
-                                                                      const cu_jacobian_t *const SFEM_RESTRICT jacobian_adjugate,
-                                                                      const cu_jacobian_t *const SFEM_RESTRICT
-                                                                                                   jacobian_determinant,
-                                                                      const T                      mu,
-                                                                      const T                      lambda,
-                                                                      const ptrdiff_t              u_stride,
-                                                                      const T *const SFEM_RESTRICT ux,
-                                                                      const T *const SFEM_RESTRICT uy,
-                                                                      const T *const SFEM_RESTRICT uz,
-                                                                      const ptrdiff_t              out_stride,
-                                                                      T *const SFEM_RESTRICT       outx,
-                                                                      T *const SFEM_RESTRICT       outy,
-                                                                      T *const SFEM_RESTRICT       outz,
-                                                                      void                        *stream) {
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-
-    dim3 block_size(128, 1, 1);
-    dim3 n_blocks(MIN(nelements, sfem_cuda_max_grid_dim_x()), 1, 1);
-
-    cu_affine_sshex8_linear_elasticity_apply_shared_mem_segmented_kernel<T, LEVEL>
             <<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements,
                                                                 elements,
                                                                 jacobian_stride,
@@ -2179,17 +1657,13 @@ int cu_affine_sshex8_linear_elasticity_apply_warp_tpl(const ptrdiff_t           
 }
 
 #define my_kernel cu_affine_sshex8_linear_elasticity_apply_warp_tpl
-// #define my_kernel cu_affine_sshex8_linear_elasticity_apply_local_mem_tpl
-#define my_kernel_large cu_affine_sshex8_linear_elasticity_apply_local_mem_tpl
-#define my_kernel_segmented cu_affine_sshex8_linear_elasticity_apply_shared_mem_segmented_tpl
 #define my_kernel_local_mem_original cu_affine_sshex8_linear_elasticity_apply_local_mem_original_tpl
 #define my_kernel_tensor_product cu_affine_sshex8_linear_elasticity_apply_tensor_product_tpl
 #define my_kernel_tensor_product_opt cu_affine_sshex8_linear_elasticity_apply_tensor_product_opt_tpl
 #define my_kernel_level8_gather cu_affine_sshex8_linear_elasticity_apply_level8_gather_tpl
 
-// SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL: 0=local_mem_seg, 1=shared_mem_seg, 2=warp, 3=local_mem,
-// 4=TP (CUDA), 5=gather, 6=TP opt (launch_bounds+padded shared; CUDA, the CUDA default), 7=AMD FP64
-// matrix cores (HIP, the HIP default; in float, or on a GPU without them, the gather kernel).
+// SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL: 3=local_mem, 4=TP (CUDA), 5=gather, 6=TP opt (launch_bounds+padded shared; CUDA, the
+// CUDA default), 7=AMD FP64 matrix cores (HIP, the HIP default; in float, or on a GPU without them, the gather kernel).
 static int cu_sshex8_linear_elasticity_level8_kernel() {
     static int kernel = -1;
 
@@ -2197,7 +1671,7 @@ static int cu_sshex8_linear_elasticity_level8_kernel() {
 #if defined(SFEM_ENABLE_HIP) && !defined(__HIP_PLATFORM_SPIRV__)
         // The TP kernels (4, 6) multiply on NVIDIA's double-precision tensor cores (mma PTX); AMD's
         // FP64 matrix cores take the same GEMM in kernel 7. MI300A, 44^3 macro elements (44 M nodes):
-        // 7.66 ms against 15.3 (5, gather), 54.1 (0), 49.6 (2) and 49.5 ms (3).
+        // 7.66 ms against 15.3 (5, gather) and 49.5 ms (3).
         int SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL = 7;
 #elif defined(SFEM_ENABLE_HIP)
         // chipStar (Intel GPUs) has neither matrix-unit kernel (4 and 6 are mma PTX, 7 AMD's): the
@@ -2210,13 +1684,13 @@ static int cu_sshex8_linear_elasticity_level8_kernel() {
 #endif
         SFEM_READ_ENV(SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL, atoi);
 #if defined(SFEM_ENABLE_HIP) && !defined(__HIP_PLATFORM_SPIRV__)
-        const bool valid = SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL >= 0 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL <= 7 &&
+        const bool valid = SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL >= 3 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL <= 7 &&
                            SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL != 4 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL != 6;
 #elif defined(SFEM_ENABLE_HIP)
-        const bool valid = SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL >= 0 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL <= 5 &&
+        const bool valid = SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL >= 3 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL <= 5 &&
                            SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL != 4;
 #else
-        const bool valid = SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL >= 0 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL <= 6;
+        const bool valid = SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL >= 3 && SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL <= 6;
 #endif
         if (!valid) {
             SFEM_ERROR("SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=%d: not a level-8 kernel of this build\n",
@@ -2309,42 +1783,6 @@ static int cu_affine_sshex8_linear_elasticity_apply_tpl(const int               
         }
         case 8: {
             switch (cu_sshex8_linear_elasticity_level8_kernel()) {
-                case 0: {
-                    return my_kernel_large<real_t, 8>(nelements,
-                                                      elements,
-                                                      jacobian_stride,
-                                                      (cu_jacobian_t *)jacobian_adjugate,
-                                                      (cu_jacobian_t *)jacobian_determinant,
-                                                      mu,
-                                                      lambda,
-                                                      u_stride,
-                                                      (real_t *)ux,
-                                                      (real_t *)uy,
-                                                      (real_t *)uz,
-                                                      out_stride,
-                                                      (real_t *)outx,
-                                                      (real_t *)outy,
-                                                      (real_t *)outz,
-                                                      stream);
-                }
-                case 2: {
-                    return my_kernel<real_t, 8>(nelements,
-                                                elements,
-                                                jacobian_stride,
-                                                (cu_jacobian_t *)jacobian_adjugate,
-                                                (cu_jacobian_t *)jacobian_determinant,
-                                                mu,
-                                                lambda,
-                                                u_stride,
-                                                (real_t *)ux,
-                                                (real_t *)uy,
-                                                (real_t *)uz,
-                                                out_stride,
-                                                (real_t *)outx,
-                                                (real_t *)outy,
-                                                (real_t *)outz,
-                                                stream);
-                }
                 case 3: {
                     return my_kernel_local_mem_original<real_t, 8>(nelements,
                                                                    elements,
@@ -2460,22 +1898,7 @@ static int cu_affine_sshex8_linear_elasticity_apply_tpl(const int               
                 }
 #endif
                 default: {
-                    return my_kernel_segmented<real_t, 8>(nelements,
-                                                          elements,
-                                                          jacobian_stride,
-                                                          (cu_jacobian_t *)jacobian_adjugate,
-                                                          (cu_jacobian_t *)jacobian_determinant,
-                                                          mu,
-                                                          lambda,
-                                                          u_stride,
-                                                          (real_t *)ux,
-                                                          (real_t *)uy,
-                                                          (real_t *)uz,
-                                                          out_stride,
-                                                          (real_t *)outx,
-                                                          (real_t *)outy,
-                                                          (real_t *)outz,
-                                                          stream);
+                    return SFEM_FAILURE;  // refused where the variable is read
                 }
             }
         }
