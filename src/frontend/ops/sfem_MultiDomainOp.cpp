@@ -14,19 +14,22 @@
 namespace sfem {
 
     MultiDomainOp::MultiDomainOp(const std::shared_ptr<FunctionSpace> &space, const std::vector<std::string> &block_names) {
+        const auto add = [&](const std::shared_ptr<smesh::Mesh::Block> &block) {
+            // The domains go by name: of two blocks with one, the operator would leave out the first.
+            int n_named = 0;
+            for (auto &other : space->mesh()->blocks()) n_named += other->name() == block->name();
+            if (n_named > 1) SFEM_ERROR("%d blocks of the mesh are named '%s': an operator needs a name for each\n", n_named, block->name().c_str());
+            domains_[block->name()] = OpDomain{block->element_type(), block, std::make_shared<Parameters>(), nullptr};
+        };
         if (block_names.empty()) {
-            for (auto &block : space->mesh()->blocks()) {
-                domains_[block->name()] =
-                        OpDomain{block->element_type(), block, std::make_shared<Parameters>(), nullptr};
-            }
+            for (auto &block : space->mesh()->blocks()) add(block);
         } else {
             for (auto &block_name : block_names) {
                 auto block = space->mesh()->find_block(block_name);
                 if (!block) {
                     SFEM_ERROR("Block %s not found", block_name.c_str());
                 }
-                domains_[block_name] =
-                        OpDomain{block->element_type(), block, std::make_shared<Parameters>(), nullptr};
+                add(block);
             }
         }
     }
