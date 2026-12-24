@@ -6,11 +6,12 @@
 
 #include "utils.h"
 
+#include "sfem_ConditionItem.hpp"
+#include "sfem_FunctionSpace.hpp"
 #include "sfem_defs.hpp"
 #include "sfem_logger.hpp"
 #include "smesh_mesh.hpp"
 #include "smesh_sideset.hpp"
-#include "sfem_FunctionSpace.hpp"
 
 #include "integrate_values.hpp"
 #include "neumann.hpp"
@@ -287,6 +288,25 @@ namespace sfem {
         impl_->space = space;
     }
 
+    // Whether the conditions write inside a vector of the space and read inside their values. The
+    // components are every rank's alike; the values are the rank's own, and a mistake in them ends the job.
+    static bool inside(const std::shared_ptr<FunctionSpace>                   &space,
+                       const std::vector<struct NeumannConditions::Condition> &conditions) {
+        const int block_size = space->block_size();
+        for (const auto &c : conditions) {
+            if (!c.follower_pressure && (c.component < 0 || c.component >= block_size)) {
+                fprintf(stderr, "NeumannConditions: component %d of %d\n", c.component, block_size);
+                return false;
+            }
+            const ptrdiff_t n = c.surface->extent(1);
+            if (c.values && ptrdiff_t(c.values->size()) != n) {
+                SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
+                return false;
+            }
+        }
+        return true;
+    }
+
     std::shared_ptr<NeumannConditions> NeumannConditions::create_from_env(const std::shared_ptr<FunctionSpace> &space) {
         SFEM_TRACE_SCOPE("NeumannConditions::create_from_env");
 
@@ -393,6 +413,10 @@ namespace sfem {
             int         i   = 0;
             while (pch != NULL) {
                 printf("Parsing comps (%d/%d): %s\n", i + 1, count, pch);
+                if (i >= int(conds.size())) {
+                    fprintf(stderr, "SFEM_NEUMANN_COMPONENT: more components than sets (%d)\n", int(conds.size()));
+                    return nullptr;
+                }
                 conds[i].component = atoi(pch);
                 i++;
 
@@ -408,7 +432,10 @@ namespace sfem {
             int         i   = 0;
             while (pch != NULL) {
                 printf("Parsing  values (%d/%d): %s\n", i + 1, count, pch);
-                assert(i < count);
+                if (i >= int(conds.size())) {
+                    fprintf(stderr, "SFEM_NEUMANN_VALUE: more values than sets (%d)\n", int(conds.size()));
+                    return nullptr;
+                }
 
                 if (strncmp(pch, path_key, path_key_len) == 0) {
                     conds[i].value = 0;
@@ -442,6 +469,7 @@ namespace sfem {
             }
         }
 
+        if (!inside(space, conds)) return nullptr;
         return neumann_conditions;
     }
 
@@ -471,15 +499,21 @@ namespace sfem {
         for (auto c : conds.children()) {
             std::vector<std::shared_ptr<Sideset>> sidesets;
 
-            const bool is_sideset  = c["type"].readable() && c["type"].val() == "sideset";
-            const bool is_pressure = c["type"].readable() && c["type"].val() == "pressure";
-            const bool is_file     = c["format"].readable() && c["format"].val() == "file";
-            const bool is_expr     = c["format"].readable() && c["format"].val() == "expr";
-            const bool is_name     = c["format"].readable() && c["format"].val() == "name";
+            const ConditionItem item("neumann_conditions", c);
+            if (!item.only({"type", "format", "name", "path", "parent", "lfi", "component", "value", "profile"}) ||
+                !item.one_of("type", {"sideset", "pressure"}) || !item.one_of("format", {"name", "file", "expr"})) {
+                return nullptr;
+            }
 
-            assert(is_sideset || is_pressure);
-            SFEM_UNUSED(is_sideset);
-            assert(is_file || is_expr || is_name);
+            const bool is_pressure = item.text("type") == "pressure";
+            const bool is_file     = item.text("format") == "file";
+            const bool is_expr     = item.text("format") == "expr";
+            const bool is_name     = item.text("format") == "name";
+            if ((is_file && !item.required("path")) || (is_name && !item.required("name")) ||
+                (is_expr && !(item.required("parent") && item.required("lfi"))) || (!is_pressure && !item.numbers("component")) ||
+                !item.required("value") || (!c["value"].is_map() && !item.numbers("value"))) {
+                return nullptr;
+            }
 
             if (is_name) {
                 std::string name;
@@ -494,8 +528,10 @@ namespace sfem {
                 c["path"].load(&path);
                 sidesets = {Sideset::create_from_file(space->mesh()->comm(), smesh::Path(lookup.resolve(path)))};
             } else if (is_expr) {
-                assert(c["parent"].is_seq());
-                assert(c["lfi"].is_seq());
+                if (!c["parent"].is_seq() || !c["lfi"].is_seq() || c["parent"].num_children() != c["lfi"].num_children()) {
+                    item.fail("parent and lfi must be lists of the same length");
+                    return nullptr;
+                }
 
                 ptrdiff_t size   = c["parent"].num_children();
                 auto      parent = create_host_buffer<element_idx_t>(size);
@@ -511,20 +547,19 @@ namespace sfem {
                     p.load(&lfi->data()[lfi_count++]);
                 }
 
-                assert(lfi_count == parent_count);
                 sidesets = {std::make_shared<Sideset>(space->mesh()->comm(), parent, lfi)};
             }
 
             std::vector<int>     component;
             std::vector<real_t>  value;
             SharedBuffer<real_t> file_values;
-            auto                 node_value     = c["value"];
-            auto                 node_component = c["component"];
-
-            assert(node_value.readable());
+            auto                 node_value = c["value"];
 
             if (is_pressure) {
-                assert(!node_value.is_seq());
+                if (!node_value.has_val()) {
+                    item.fail("the value of a pressure is one number");
+                    return nullptr;
+                }
                 struct Condition nc;
                 nc.sidesets = sidesets;
                 node_value.load(&nc.value);
@@ -536,11 +571,11 @@ namespace sfem {
                 continue;
             }
 
-            assert(node_component.readable());
+            auto node_component = c["component"];
 
             if (node_value.is_map()) {
                 if (!node_value.has_child("path")) {
-                    SFEM_ERROR("File-backed Neumann value requires path\n");
+                    item.fail("a value read from a file requires its path");
                     return nullptr;
                 }
                 std::string value_path;
@@ -566,12 +601,12 @@ namespace sfem {
             }
 
             if (file_values && component.size() != 1) {
-                SFEM_ERROR("A file-backed Neumann value requires exactly one component\n");
+                item.fail("a value read from a file requires exactly one component");
                 return nullptr;
             }
 
             if (!file_values && component.size() != value.size()) {
-                SFEM_ERROR("Inconsistent sizes for component (%d) and value (%d)\n", (int)component.size(), (int)value.size());
+                item.fail(std::to_string(component.size()) + " components and " + std::to_string(value.size()) + " values");
                 return nullptr;
             }
 
@@ -614,8 +649,14 @@ namespace sfem {
                                        const count_t *const rowptr,
                                        const idx_t *const   colidx,
                                        real_t *const        values) {
-        // Vector-valued CRS assembly uses node blocks before conversion to scalar CRS.
-        return hessian_bsr(x, rowptr, colidx, values);
+        SFEM_UNUSED(x);
+        SFEM_UNUSED(rowptr);
+        SFEM_UNUSED(colidx);
+        SFEM_UNUSED(values);
+        if (is_linear()) return SFEM_SUCCESS;
+        // The tangent of a pressure is blocks on the graph of the nodes, not entries on that of the dofs.
+        fprintf(stderr, "NeumannConditions: a follower pressure is assembled in BSR, not in CRS\n");
+        return SFEM_FAILURE;
     }
 
     int NeumannConditions::hessian_bsr(const real_t *const  x,
@@ -623,6 +664,8 @@ namespace sfem {
                                        const idx_t *const   colidx,
                                        real_t *const        values) {
         SFEM_TRACE_SCOPE("NeumannConditions::hessian_bsr");
+
+        if (is_linear()) return SFEM_SUCCESS;
 
         auto      space = impl_->space;
         auto      mesh  = space->mesh();
@@ -1246,6 +1289,7 @@ namespace sfem {
             }
         }
 
+        if (!inside(space, nc->impl_->conditions)) return nullptr;
         return nc;
     }
 
@@ -1302,6 +1346,7 @@ namespace sfem {
                                                   const std::vector<NeumannConditions::Condition> &conditions,
                                                   const ExecutionSpace                             es) {
         auto conds = NeumannConditions::create(space, conditions);
+        if (!conds) return nullptr;
         if (es == EXECUTION_SPACE_DEVICE) {
             return to_device(conds);
         }

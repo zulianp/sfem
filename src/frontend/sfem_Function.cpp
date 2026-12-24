@@ -439,6 +439,8 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Function::hessian_crs");
 
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_crs in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -447,7 +449,10 @@ namespace sfem {
 
         if (impl_->handle_constraints) {
             for (auto &c : impl_->constraints) {
-                c->hessian_crs(x, rowptr, colidx, values);
+                if (c->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
+                    std::cerr << "Failed hessian_crs in a constraint\n";
+                    return SFEM_FAILURE;
+                }
             }
         }
 
@@ -469,6 +474,8 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Function::hessian_bsr");
 
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_bsr_typed(x, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_bsr in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -477,7 +484,10 @@ namespace sfem {
 
         if (impl_->handle_constraints) {
             for (auto &c : impl_->constraints) {
-                c->hessian_bsr_typed(x, rowptr, colidx, values_type, values);
+                if (c->hessian_bsr_typed(x, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
+                    std::cerr << "Failed hessian_bsr in a constraint\n";
+                    return SFEM_FAILURE;
+                }
             }
         }
 
@@ -491,6 +501,8 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Function::hessian_dia");
 
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_dia(x, diag_offsets, ndiag, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_dia in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -508,6 +520,8 @@ namespace sfem {
                                    real_t **const       off_diag_values) {
         SFEM_TRACE_SCOPE("Function::hessian_bcrs_sym");
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_bcrs_sym(x, rowptr, colidx, block_stride, diag_values, off_diag_values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_bcrs_sym in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -523,6 +537,8 @@ namespace sfem {
                                   real_t *const        off_diag_values) {
         SFEM_TRACE_SCOPE("Function::hessian_crs_sym");
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_crs_sym(x, rowptr, colidx, diag_values, off_diag_values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_crs_sym in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
