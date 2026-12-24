@@ -110,7 +110,7 @@ int test_ssgmg_poisson_cube() {
     return test_linear_problem(f, smesh::Path("test_ssgmg_poisson_cube"));
 }
 
-int test_ssgmg_linear_elasticity_cube() {
+static int linear_elasticity_cube(const char *const SFEM_OPERATOR) {
     auto     es   = sfem::EXECUTION_SPACE_HOST;
 
     const char *SFEM_EXECUTION_SPACE{nullptr};
@@ -119,8 +119,6 @@ int test_ssgmg_linear_elasticity_cube() {
     if (SFEM_EXECUTION_SPACE) {
         es = sfem::execution_space_from_string(SFEM_EXECUTION_SPACE);
     }
-
-    const char *SFEM_OPERATOR       = "LinearElasticity";
 
     int SFEM_ELEMENT_REFINE_LEVEL = 4;
     SFEM_READ_ENV(SFEM_ELEMENT_REFINE_LEVEL, atoi);
@@ -166,6 +164,11 @@ int test_ssgmg_linear_elasticity_cube() {
 
     return test_linear_problem(f, smesh::Path("test_ssgmg_linear_elasticity_cube"));
 }
+
+int test_ssgmg_linear_elasticity_cube() { return linear_elasticity_cube("LinearElasticity"); }
+
+// Block diagonals, no point diagonal: every level, the coarse solver's included, is preconditioned by blocks.
+int test_ssgmg_generated_linear_elasticity_cube() { return linear_elasticity_cube("GeneratedLinearElasticity"); }
 
 int test_ssgmg_sstet4_em_linear_elasticity_cube() {
     auto es = sfem::EXECUTION_SPACE_HOST;
@@ -236,6 +239,7 @@ int main(int argc, char *argv[]) {
 
     SFEM_RUN_TEST(test_ssgmg_poisson_cube);
     SFEM_RUN_TEST(test_ssgmg_linear_elasticity_cube);
+    SFEM_RUN_TEST(test_ssgmg_generated_linear_elasticity_cube);
     SFEM_RUN_TEST(test_ssgmg_sstet4_em_linear_elasticity_cube);
 
     SFEM_UNIT_TEST_FINALIZE();
