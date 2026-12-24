@@ -64,7 +64,7 @@ namespace sfem {
     /// initial_conditions:
     ///   displacement: {components: [u.0.raw, u.1.raw, u.2.raw]}   # or file: interleaved
     ///   velocity: {file: v.raw}              # dynamic, Newmark or BDF2
-    ///   acceleration: {file: a.raw}          # dynamic, Newmark; otherwise it starts from a = 0
+    ///   acceleration: {file: a.raw}          # dynamic, Newmark; otherwise from M a = f - r(u, v)
     /// contact:                               # one backend (sfem_PlaygroundContact.hpp); host or device
     ///   backend: node_sdf                    # node_sdf: nodes against the SDF's B-spline, MPRGP in
     ///                                        # frames (steady, quasi_static, dynamic with newmark or

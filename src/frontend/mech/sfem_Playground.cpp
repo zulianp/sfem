@@ -831,12 +831,82 @@ namespace sfem {
                 if (read_into(node["velocity"], velocity->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
             }
             if (has(node, "acceleration")) {
-                // Newmark starts from it; without one it starts from rest, a = 0.
+                // Newmark starts from it; without one it starts from the balance of the forces.
                 if (!acceleration) {
                     fprintf(stderr, "Playground: an initial acceleration needs a Newmark scheme\n");
                     return SFEM_FAILURE;
                 }
                 if (read_into(node["acceleration"], acceleration->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            }
+            return SFEM_SUCCESS;
+        }
+
+        /// An interval at the start far shorter than a step, and far above rounding.
+        real_t start_interval() const { return stepper->options().dt * (sizeof(real_t) == 8 ? real_t(1e-3) : real_t(0.1)); }
+
+        /// The rates Newmark starts from where initial_conditions gives none: on the prescribed dofs
+        /// those of the prescribed motion, elsewhere the acceleration that balances the forces present
+        /// at the start (NewmarkScheme::balance_acceleration).
+        int start_newmark(const ElasticityCase &config) {
+            auto            given    = child(config.root(), "initial_conditions");
+            const bool      given_v  = given.readable() && has(given, "velocity");
+            const bool      given_a  = given.readable() && has(given, "acceleration");
+            const real_t    t0       = stepper->options().t0;
+            const ptrdiff_t ndofs    = fs->n_dofs();
+            auto            blas     = sfem::blas<real_t>(es);
+            auto            set_time = [&](const real_t t) {
+                for (size_t i = 0; i < n_conditions; ++i) {
+                    if (time_dependent[i](t) != SFEM_SUCCESS) return SFEM_FAILURE;
+                }
+                return SFEM_SUCCESS;
+            };
+
+            // One-sided differences of the prescribed values; the conditions are left at t0.
+            const real_t         h = start_interval();
+            SharedBuffer<real_t> w[3];
+            for (int k = 2; k >= 0; --k) {
+                if (set_time(t0 + k * h) != SFEM_SUCCESS) return SFEM_FAILURE;
+                auto at = create_buffer<real_t>(ndofs, es);
+                blas->copy(ndofs, x->data(), at->data());
+                if (f->apply_constraints(at->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+                w[k] = at;
+#ifdef SFEM_ENABLE_CUDA
+                if (es == EXECUTION_SPACE_DEVICE) w[k] = smesh::to_host(at);
+#endif
+            }
+            auto                v  = create_host_buffer<real_t>(ndofs);
+            auto                a  = create_host_buffer<real_t>(ndofs);
+            const real_t *const w0 = w[0]->data(), *const w1 = w[1]->data(), *const w2 = w[2]->data();
+            real_t *const vp = v->data(), *const ap = a->data();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < ndofs; ++i) {
+                const real_t d1 = w1[i] - w0[i], d2 = w2[i] - w1[i];
+                // Values that jump right after t0 have no rate.
+                const bool jump = std::abs(d2) < real_t(0.1) * std::abs(d1);
+                vp[i]           = jump ? 0 : (3 * d1 - d2) / (2 * h);
+                ap[i]           = jump ? 0 : (d2 - d1) / (h * h);
+            }
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                v = smesh::to_device(v);
+                a = smesh::to_device(a);
+            }
+#endif
+            if (!given_v && f->copy_constrained_dofs(v->data(), newmark->velocity()->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (given_a) return SFEM_SUCCESS;
+            if (f->copy_constrained_dofs(a->data(), newmark->acceleration()->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+
+            // The stress of a strained start is the relaxed one only within a step, of no length here;
+            // the history goes back to rest for the first one.
+            auto history = child(given, "displacement").readable() ? std::dynamic_pointer_cast<HistoryDependent>(material) : nullptr;
+            if (history) history->begin_step(t0, h, x->data());
+            const int status = newmark->balance_acceleration(f);
+            if (history) history->reset_history(x->data());
+            if (status != SFEM_SUCCESS) {
+                fprintf(stderr,
+                        "Playground: the initial acceleration could not be computed; initial_conditions.acceleration gives "
+                        "one\n");
+                return SFEM_FAILURE;
             }
             return SFEM_SUCCESS;
         }
@@ -1482,6 +1552,7 @@ namespace sfem {
         }
 
         std::vector<std::function<int(const real_t)>> time_dependent;
+        size_t                                        n_conditions{0};  ///< the first ones, all but the contact's
     };
 
     Playground::Playground() : impl_(std::make_unique<Impl>()) {}
@@ -1550,6 +1621,7 @@ namespace sfem {
         if (impl.build_fields(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_scheme(config, regime) != SFEM_SUCCESS) return nullptr;
         if (impl.read_solver_options(config) != SFEM_SUCCESS) return nullptr;
+        impl.n_conditions = impl.time_dependent.size();
         if (impl.build_contact(config, regime) != SFEM_SUCCESS) return nullptr;
         if (impl.attach_scheme() != SFEM_SUCCESS) return nullptr;
         if (impl.build_solver() != SFEM_SUCCESS) return nullptr;
@@ -1565,6 +1637,7 @@ namespace sfem {
             impl.restart.reset();
             impl.restarted = true;
         }
+        if (impl.newmark && !impl.restarted && impl.start_newmark(config) != SFEM_SUCCESS) return nullptr;
         // The contact's start (node_sdf: the penetration to release), not on a restart: the
         // checkpoint carries it (NodeObstacleStep).
         if (impl.contact.start && !impl.restarted && impl.contact.start(impl.x->data()) != SFEM_SUCCESS) return nullptr;

@@ -1,11 +1,17 @@
 #include "sfem_NewmarkScheme.hpp"
 
+#include <algorithm>
+#include <cstdio>
 #include <cstring>
+#include <limits>
 
 #include "sfem_Checkpoint.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_LinearOperatorFactory.hpp"
+#include "sfem_ShiftableJacobi.hpp"
 #include "sfem_blas_factory.hpp"
+#include "sfem_cg.hpp"
 #include "sfem_defs.hpp"
 #include "sfem_logger.hpp"
 
@@ -114,6 +120,68 @@ namespace sfem {
         blas->axpy(ndofs, -impl_->shift, impl_->u_hat->data(), impl_->z->data());
 
         impl_->inertia->set_alpha(impl_->alpha_a);
+    }
+
+    int NewmarkScheme::balance_acceleration(const std::shared_ptr<Function> &f) {
+        SFEM_TRACE_SCOPE("NewmarkScheme::balance_acceleration");
+
+        auto           &impl  = *impl_;
+        const ptrdiff_t ndofs = impl.space->n_dofs();
+        auto            blas  = impl.blas;
+        const auto      where = impl.inertia->execution_context();
+
+        // The rate the material reads is v_n itself, and there is no inertia.
+        impl.shift = 0;
+        blas->copy(ndofs, impl.v_n->data(), impl.z->data());
+        impl.inertia->set_alpha(0);
+
+        // rhs = -gradient, a_n on the constrained dofs.
+        auto rhs = create_buffer<real_t>(ndofs, impl.es);
+        if (f->gradient(impl.u_n->data(), rhs->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+        blas->scal(ndofs, -1, rhs->data());
+
+        auto a = create_buffer<real_t>(ndofs, impl.es);
+        blas->copy(ndofs, impl.inertia->mass()->data(), a->data());
+        blas->reciprocal(ndofs, 1, a->data());
+        blas->xypaz(ndofs, a->data(), rhs->data(), 0, a->data());
+        if (f->copy_constrained_dofs(impl.a_n->data(), a->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+
+        if (!impl.inertia->hessian_is_diagonal()) {
+            // The consistent mass: from the lumped one's acceleration, preconditioned by it.
+            auto mass = Function::create(impl.space);
+            mass->add_operator(impl.inertia);
+            for (auto &c : f->constraints()) mass->add_constraint(c);
+            if (f->copy_constrained_dofs(impl.a_n->data(), rhs->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+
+            impl.inertia->set_alpha(1);
+            auto diag = create_buffer<real_t>(ndofs, impl.es);
+            blas->copy(ndofs, impl.inertia->mass()->data(), diag->data());
+            f->set_value_to_constrained_dofs(1, diag->data());
+
+            // The product with the consistent mass has no distributed form.
+            const bool distributed = impl.space->mesh()->comm()->size() > 1;
+            auto       op = create_linear_operator(distributed ? op_type::BSR : op_type::MATRIX_FREE, mass, nullptr, impl.es);
+            if (!op) return SFEM_FAILURE;
+            auto cg     = create_cg<real_t>(op, impl.es);
+            cg->verbose = false;
+            cg->set_n_dofs(op->rows());
+            cg->set_preconditioner_op(create_shiftable_jacobi(diag, impl.es));
+            cg->set_rtol(std::max(real_t(1e-12), 100 * std::numeric_limits<real_t>::epsilon()));
+            cg->set_atol(0);
+            cg->set_max_it(1000);
+            cg->set_initial_guess_zero(false);
+            const int status = cg->apply(rhs->data(), a->data());
+            impl.inertia->set_alpha(0);
+            if (status != SFEM_SUCCESS) {
+                fprintf(stderr, "NewmarkScheme: the consistent mass could not be solved for the initial acceleration\n");
+                return SFEM_FAILURE;
+            }
+        }
+
+        // The ghost rows of a gradient are not complete.
+        if (impl.space->synchronize(a->data(), where) != SFEM_SUCCESS) return SFEM_FAILURE;
+        blas->copy(ndofs, a->data(), impl.a_n->data());
+        return SFEM_SUCCESS;
     }
 
     void NewmarkScheme::reconstruct(const real_t *const x,

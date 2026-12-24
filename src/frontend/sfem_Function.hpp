@@ -88,6 +88,7 @@ namespace sfem {
         void add_constraint(const std::shared_ptr<Constraint> &c);
         void remove_constraint(const std::shared_ptr<Constraint> &c);
         bool has_constraint(const std::shared_ptr<Constraint> &c) const;
+        const std::vector<std::shared_ptr<Constraint>> &constraints() const;
         void clear_constraints();
         void add_dirichlet_conditions(const std::shared_ptr<DirichletConditions> &c);
 

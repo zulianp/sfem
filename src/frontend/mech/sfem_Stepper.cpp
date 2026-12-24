@@ -239,6 +239,11 @@ namespace sfem {
         }
         blas->copy(ndofs, x, x_n->data());
         impl.started = true;
+        // A history gives the stress of the state it holds within a step: what is written of the
+        // initial state reads the first one's.
+        if (!impl.restarted) {
+            for (auto &h : impl.histories) h->begin_step(t, opts.dt, x);
+        }
         if (impl.notify([&](StepObserver &o) { return o.initial(record); }) != SFEM_SUCCESS) return SFEM_FAILURE;
 
         while (t < t_end - tol) {

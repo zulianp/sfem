@@ -343,6 +343,8 @@ namespace sfem {
         return std::find(impl_->constraints.begin(), impl_->constraints.end(), c) != impl_->constraints.end();
     }
 
+    const std::vector<std::shared_ptr<Constraint>> &Function::constraints() const { return impl_->constraints; }
+
     void Function::clear_constraints() { impl_->constraints.clear(); }
 
     void Function::add_dirichlet_conditions(const std::shared_ptr<DirichletConditions> &c) { add_constraint(c); }

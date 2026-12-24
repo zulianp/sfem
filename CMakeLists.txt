@@ -704,6 +704,13 @@ if(SFEM_ENABLE_TESTING)
                 set_tests_properties(sfem_ParallelNodeListTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
             endforeach()
             list(APPEND SFEM_TARGETS sfem_ParallelNodeListTest)
+
+            foreach(np 2 4)
+                add_test(
+                    NAME sfem_NewmarkStartTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_NewmarkStartTest>)
+                set_tests_properties(sfem_NewmarkStartTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
         endif()
 
         # A team prepare that fails on one rank stops the job at once, with the solver's message:

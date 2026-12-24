@@ -204,8 +204,10 @@ and an optional `profile`.
 component per node) or `{components: [u.0.raw, u.1.raw, u.2.raw]}`. Values are in the mesh file's
 node numbering.
 
-- `velocity` needs `dynamic` with Newmark or BDF2; `acceleration` Newmark (otherwise the run starts
-  from zero acceleration).
+- `velocity` needs `dynamic` with Newmark or BDF2; `acceleration` Newmark.
+- What is not given, under Newmark: the prescribed nodes start with the velocity and acceleration of
+  their prescribed motion, the others at rest and with the acceleration that balances the forces
+  present at the start. The scheme is then second order from its first step.
 - With a displacement, history-dependent materials start relaxed in that state.
 - Under MPI every rank reads the whole file.
 
@@ -492,7 +494,9 @@ Every `profile` (and `loads.profile`, `contact.node_sdf.release`) is a map with 
 - `contact.backend: ssmgc` is not available;
 - `output.path` needs `mesh.path`, because rank 0 gathers the fields onto the file's mesh;
 - `output.quantities` is not available;
-- `initial_conditions` need the mesh's node ids.
+- `initial_conditions` need the mesh's node ids;
+- without contact, a nonlinear material needs `newton.line_search.enabled: false`: the energy and
+  residual merits are serial.
 
 **On the device** (`execution_space: device`):
 

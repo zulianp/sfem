@@ -129,6 +129,7 @@ int test_sequence() {
     SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(same(log,
                           {"set_time(0,0)",
+                           "history.begin(0,0.5)",
                            "initial(0,0)",
                            "set_time(0.5,0)",
                            "scheme.begin(0,0.5)",
@@ -185,7 +186,8 @@ int test_cutback() {
 
     SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(same(log,
-                          {"initial(0,0)",
+                          {"history.begin(0,1)",
+                           "initial(0,0)",
                            "history.begin(1,1)",
                            "solve(0,1)",
                            "failed(1,1)",
