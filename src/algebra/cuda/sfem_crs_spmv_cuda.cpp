@@ -580,7 +580,7 @@ namespace sfem {
         SFEM_UNUSED(colidx);
         SFEM_UNUSED(values);
         SFEM_UNUSED(scale_output);
-        SFEM_ERROR("Not implemented!\n");
+        SFEM_ERROR("The device product of a CRS matrix needs a build with SFEM_ENABLE_CUSPARSE=ON\n");
         return nullptr;
     }
 
@@ -597,7 +597,7 @@ namespace sfem {
         SFEM_UNUSED(values);
         SFEM_UNUSED(diag_values);
         SFEM_UNUSED(scale_output);
-        SFEM_ERROR("Not implemented!\n");
+        SFEM_ERROR("The device product of a COO_SYM matrix needs a build with SFEM_ENABLE_CUSPARSE=ON\n");
         return nullptr;
     }
 

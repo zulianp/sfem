@@ -482,9 +482,14 @@ namespace sfem {
             std::shared_ptr<Buffer<idx_t *>>    elements;
             std::shared_ptr<Buffer<jacobian_t>> jacobian_adjugate;
             std::shared_ptr<Buffer<geom_t>>     jacobian_determinant;
-            /// A semi-structured hex domain without the affine approximation: its macro elements'
-            /// corners, which the isoparametric kernels evaluate the Jacobian from (null otherwise).
+            /// A hex domain without the affine approximation: its (macro) elements' corners, which the
+            /// isoparametric kernels evaluate the Jacobian from (null otherwise).
             std::shared_ptr<Buffer<geom_t>> corners;
+            /// HEX8 with `corners`: the elements' nodes in the order of a semi-structured element of level 1.
+            std::shared_ptr<Buffer<idx_t *>> level1_elements;
+
+            /// The connectivity the isoparametric kernels read.
+            idx_t **isoparametric_elements() const { return level1_elements ? level1_elements->data() : elements->data(); }
 
             ptrdiff_t n_elements() const {
                 assert(elements);
@@ -563,23 +568,29 @@ namespace sfem {
             return ret;
         }
 
-        /// The corners of a semi-structured hex domain's macro elements on the device, for the
-        /// isoparametric kernels: `corners[(d * 8 + v) * nelements + e]` is coordinate d of corner v,
-        /// in HEX8 order.
+        /// Where a semi-structured hex element of `level` has its corners, in HEX8 order.
+        static void hex8_corners(const int level, int *const corner) {
+            const int lidx[8] = {sshex8_lidx(level, 0, 0, 0),
+                                 sshex8_lidx(level, level, 0, 0),
+                                 sshex8_lidx(level, level, level, 0),
+                                 sshex8_lidx(level, 0, level, 0),
+                                 sshex8_lidx(level, 0, 0, level),
+                                 sshex8_lidx(level, level, 0, level),
+                                 sshex8_lidx(level, level, level, level),
+                                 sshex8_lidx(level, 0, level, level)};
+            std::copy(lidx, lidx + 8, corner);
+        }
+
+        /// The corners of a hex domain's (macro) elements on the device, for the isoparametric kernels:
+        /// `corners[(d * 8 + v) * nelements + e]` is coordinate d of corner v, in HEX8 order.
         static std::shared_ptr<Buffer<geom_t>> create_gpu_sshex8_corners(const std::shared_ptr<FunctionSpace> &space,
                                                                          const OpDomain                       &domain) {
-            const int       level     = smesh::semistructured_level(domain.element_type);
             const ptrdiff_t nelements = domain.block->n_elements();
             idx_t **const   elements  = domain.block->elements()->data();
             geom_t **const  xyz       = space->mesh()->points()->data();
-            const int       corner[8] = {sshex8_lidx(level, 0, 0, 0),
-                                         sshex8_lidx(level, level, 0, 0),
-                                         sshex8_lidx(level, level, level, 0),
-                                         sshex8_lidx(level, 0, level, 0),
-                                         sshex8_lidx(level, 0, 0, level),
-                                         sshex8_lidx(level, level, 0, level),
-                                         sshex8_lidx(level, level, level, level),
-                                         sshex8_lidx(level, 0, level, level)};
+            int             corner[8] = {0, 1, 2, 3, 4, 5, 6, 7};
+            if (sfem::is_semistructured_type(domain.element_type))
+                hex8_corners(smesh::semistructured_level(domain.element_type), corner);
 
             auto corners = sfem::create_host_buffer<geom_t>(24 * nelements);
             auto c       = corners->data();
@@ -591,6 +602,26 @@ namespace sfem {
                 }
             }
             return smesh::to_device(corners);
+        }
+
+        /// The device table of HEX8 elements, its rows in the order of a semi-structured element of level 1.
+        static std::shared_ptr<Buffer<idx_t *>> create_gpu_level1_elements(const std::shared_ptr<Buffer<idx_t *>> &elements) {
+            int corner[8];
+            hex8_corners(1, corner);
+
+            idx_t *hex8[8], *level1[8];
+            smesh::device::device_to_host(size_t(8), elements->data(), hex8);
+            for (int v = 0; v < 8; ++v) level1[corner[v]] = hex8[v];
+
+            idx_t **table = smesh::device::alloc<idx_t *>(size_t(8));
+            smesh::device::host_to_device(size_t(8), level1, table);
+            // The rows stay the elements', which the deleter keeps.
+            return Buffer<idx_t *>::own(
+                    8,
+                    elements->extent(1),
+                    table,
+                    [elements](int /*n*/, void **ptr) { smesh::device::destroy(ptr); },
+                    smesh::MEMORY_SPACE_DEVICE);
         }
 
         static int populate_gpu_le_domains_sharing_jacobians(const MultiDomainOp                  &fine_domains,
@@ -640,7 +671,47 @@ namespace sfem {
         }
     }  // namespace
 
-    class GPULaplacian final : public Op {
+    /// A linear operator without a load: its energy at x is 1/2 x . (K x), taken from its product.
+    class GPUQuadraticOp : public Op {
+    public:
+        int value(const real_t *x, real_t *const out) override {
+            const real_t zero = 0;
+            return value_steps(x, x, 1, &zero, out);
+        }
+
+        /// 1/2 x . (K x) + s x . (K h) + s^2 / 2 h . (K h): two products for any number of steps.
+        int value_steps(const real_t       *x,
+                        const real_t       *h,
+                        const int           nsteps,
+                        const real_t *const steps,
+                        real_t *const       out) override {
+            SFEM_TRACE_SCOPE("GPUQuadraticOp::value_steps");
+            const ptrdiff_t n    = n_dofs_domain();
+            auto            blas = sfem::blas<real_t>(EXECUTION_SPACE_DEVICE);
+            if (!product_ || ptrdiff_t(product_->size()) != n) product_ = create_buffer<real_t>(n, EXECUTION_SPACE_DEVICE);
+            real_t *const product = product_->data();
+
+            blas->zeros(n, product);
+            if (apply(nullptr, x, product) != SFEM_SUCCESS) return SFEM_FAILURE;
+            const real_t xx = blas->dot(n, x, product);
+
+            real_t xh = 0, hh = 0;
+            if (std::any_of(steps, steps + nsteps, [](const real_t s) { return s != 0; })) {
+                blas->zeros(n, product);
+                if (apply(nullptr, h, product) != SFEM_SUCCESS) return SFEM_FAILURE;
+                xh = blas->dot(n, x, product);
+                hh = blas->dot(n, h, product);
+            }
+
+            for (int i = 0; i < nsteps; ++i) out[i] += xx / 2 + steps[i] * (xh + steps[i] * hh / 2);
+            return SFEM_SUCCESS;
+        }
+
+    private:
+        std::shared_ptr<Buffer<real_t>> product_;
+    };
+
+    class GPULaplacian final : public GPUQuadraticOp {
     public:
         std::shared_ptr<FunctionSpace> space;
         std::shared_ptr<MultiDomainOp> domains;
@@ -855,11 +926,6 @@ namespace sfem {
             });
         }
 
-        int value(const real_t * /*x*/, real_t *const /*out*/) override {
-            SFEM_IMPLEMENT_ME();
-            return SFEM_FAILURE;
-        }
-
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
 
@@ -891,15 +957,15 @@ namespace sfem {
         }
     };
 
-    class GPULinearElasticity final : public Op {
+    class GPULinearElasticity final : public GPUQuadraticOp {
     public:
         std::shared_ptr<FunctionSpace> space;
         std::shared_ptr<MultiDomainOp> domains;
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
         void                          *stream{nullptr};
         smesh::ElemType                element_type{smesh::INVALID};
-        /// One Jacobian per (macro) element, as the host operator: on a semi-structured hex mesh
-        /// without it the kernels evaluate the macro element's Jacobian at every quadrature point.
+        /// One Jacobian per (macro) element, as the host operator: on a hex mesh without it the
+        /// kernels evaluate the (macro) element's Jacobian at every quadrature point.
         bool use_affine_approximation{true};
 
         static std::unique_ptr<Op> create(const std::shared_ptr<FunctionSpace> &space) {
@@ -918,7 +984,12 @@ namespace sfem {
             }
         }
 
-        /// The isoparametric kernels' corners, on a semi-structured hex domain only.
+        /// The level the isoparametric kernels take: one micro element for a plain HEX8.
+        static int isoparametric_level(const OpDomain &domain) {
+            return is_semistructured_type(domain.element_type) ? smesh::semistructured_level(domain.element_type) : 1;
+        }
+
+        /// The isoparametric kernels' corners, on a hex domain without the affine approximation only.
         static const geom_t *isoparametric_corners(const OpDomain &domain) {
             auto domain_op = std::static_pointer_cast<GPULinearElasticityOpData>(domain.user_data);
             return domain_op && domain_op->corners ? domain_op->corners->data() : nullptr;
@@ -982,8 +1053,7 @@ namespace sfem {
                     if (sfem::is_semistructured_type(et)) {
                         return smesh::is_hex_ss_family(et);
                     }
-                    return et == smesh::TET4 || et == smesh::TET10 || et == smesh::MACRO_TET4 || et == smesh::HEX8 ||
-                           et == smesh::TRI3;
+                    return et == smesh::TET4 || et == smesh::TET10 || et == smesh::MACRO_TET4 || et == smesh::HEX8;
                 }) != SFEM_SUCCESS) {
                 return SFEM_FAILURE;
             }
@@ -1000,10 +1070,12 @@ namespace sfem {
                 if (!domain_op || !domain_op->jacobian_adjugate || !domain_op->jacobian_determinant) {
                     return SFEM_FAILURE;
                 }
-                if (!use_affine_approximation && sfem::is_semistructured_type(domain.element_type) &&
-                    smesh::is_hex_ss_family(domain.element_type)) {
+                const bool plain = domain.element_type == smesh::HEX8;
+                if (!use_affine_approximation && (plain || (sfem::is_semistructured_type(domain.element_type) &&
+                                                            smesh::is_hex_ss_family(domain.element_type)))) {
                     domain_op->corners = create_gpu_sshex8_corners(space, domain);
-                    if (!domain_op->corners) {
+                    if (plain) domain_op->level1_elements = create_gpu_level1_elements(domain_op->elements);
+                    if (!domain_op->corners || (plain && !domain_op->level1_elements)) {
                         return SFEM_FAILURE;
                     }
                 }
@@ -1040,6 +1112,13 @@ namespace sfem {
                     return SFEM_FAILURE;
                 }
 
+                if (isoparametric_corners(domain)) {
+                    fprintf(stderr,
+                            "gpu:LinearElasticity: the BSR assembly of HEX8 takes one Jacobian per element; without "
+                            "ASSUME_AFFINE use GeneratedLinearElasticity\n");
+                    return SFEM_FAILURE;
+                }
+
                 auto domain_op = std::static_pointer_cast<GPULinearElasticityOpData>(domain.user_data);
                 auto mu        = domain.parameters->require_real_value("mu");
                 auto lambda    = domain.parameters->require_real_value("lambda");
@@ -1068,9 +1147,9 @@ namespace sfem {
                 auto lambda    = domain.parameters->require_real_value("lambda");
 
                 if (const geom_t *const corners = isoparametric_corners(domain)) {
-                    return cu_sshex8_linear_elasticity_diag(smesh::semistructured_level(domain.element_type),
+                    return cu_sshex8_linear_elasticity_diag(isoparametric_level(domain),
                                                             domain_op->n_elements(),
-                                                            domain_op->elements->data(),
+                                                            domain_op->isoparametric_elements(),
                                                             domain_op->n_elements(),
                                                             corners,
                                                             mu,
@@ -1106,9 +1185,9 @@ namespace sfem {
                 auto lambda    = domain.parameters->require_real_value("lambda");
 
                 if (const geom_t *const corners = isoparametric_corners(domain)) {
-                    return cu_sshex8_linear_elasticity_apply(smesh::semistructured_level(domain.element_type),
+                    return cu_sshex8_linear_elasticity_apply(isoparametric_level(domain),
                                                              domain_op->n_elements(),
-                                                             domain_op->elements->data(),
+                                                             domain_op->isoparametric_elements(),
                                                              domain_op->n_elements(),
                                                              corners,
                                                              mu,
@@ -1149,9 +1228,9 @@ namespace sfem {
                 auto lambda    = domain.parameters->require_real_value("lambda");
 
                 if (const geom_t *const corners = isoparametric_corners(domain)) {
-                    return cu_sshex8_linear_elasticity_apply(smesh::semistructured_level(domain.element_type),
+                    return cu_sshex8_linear_elasticity_apply(isoparametric_level(domain),
                                                              domain_op->n_elements(),
-                                                             domain_op->elements->data(),
+                                                             domain_op->isoparametric_elements(),
                                                              domain_op->n_elements(),
                                                              corners,
                                                              mu,
@@ -1199,9 +1278,9 @@ namespace sfem {
                 auto lambda    = domain.parameters->require_real_value("lambda");
 
                 if (const geom_t *const corners = isoparametric_corners(domain)) {
-                    return cu_sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(domain.element_type),
+                    return cu_sshex8_linear_elasticity_block_diag_sym(isoparametric_level(domain),
                                                                       domain_op->n_elements(),
-                                                                      domain_op->elements->data(),
+                                                                      domain_op->isoparametric_elements(),
                                                                       domain_op->n_elements(),
                                                                       corners,
                                                                       mu,
@@ -1269,11 +1348,6 @@ namespace sfem {
                                                                values,
                                                                stream);
             });
-        }
-
-        int value(const real_t * /*x*/, real_t *const /*out*/) override {
-            SFEM_IMPLEMENT_ME();
-            return SFEM_FAILURE;
         }
 
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
@@ -1363,7 +1437,7 @@ namespace sfem {
         };
     }  // namespace
 
-    class GPUEMOp : public Op {
+    class GPUEMOp : public GPUQuadraticOp {
     public:
         std::shared_ptr<FunctionSpace> space;
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
@@ -1480,11 +1554,6 @@ namespace sfem {
 
         int gradient(const real_t *const x, real_t *const out) override { return apply(nullptr, x, out); }
 
-        int value(const real_t * /*x*/, real_t *const /*out*/) override {
-            SFEM_ERROR("[Error] GPUEMOp::value NOT IMPLEMENTED!\n");
-            return SFEM_FAILURE;
-        }
-
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
 
@@ -1495,7 +1564,7 @@ namespace sfem {
         ptrdiff_t   n_dofs_image() const override { return space->n_dofs(); }
     };
 
-    class GPUEMWarpOp : public Op {
+    class GPUEMWarpOp : public GPUQuadraticOp {
     public:
         std::shared_ptr<FunctionSpace> space;
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
@@ -1613,11 +1682,6 @@ namespace sfem {
 
         int gradient(const real_t *const x, real_t *const out) override { return apply(nullptr, x, out); }
 
-        int value(const real_t * /*x*/, real_t *const /*out*/) override {
-            SFEM_ERROR("[Error] GPUEMWarpOp::value NOT IMPLEMENTED!\n");
-            return SFEM_FAILURE;
-        }
-
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
 
@@ -1628,7 +1692,7 @@ namespace sfem {
         ptrdiff_t   n_dofs_image() const override { return space->n_dofs(); }
     };
 
-    class GPUEMMultiVectorWarpOp : public Op {
+    class GPUEMMultiVectorWarpOp : public GPUQuadraticOp {
     public:
         std::shared_ptr<FunctionSpace> space;
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
@@ -1757,11 +1821,6 @@ namespace sfem {
 
         int gradient(const real_t *const x, real_t *const out) override { return apply(nullptr, x, out); }
 
-        int value(const real_t * /*x*/, real_t *const /*out*/) override {
-            SFEM_ERROR("[Error] GPUEMMultiVectorWarpOp::value NOT IMPLEMENTED!\n");
-            return SFEM_FAILURE;
-        }
-
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
 
@@ -1782,7 +1841,7 @@ namespace sfem {
         }
     };
 
-    class GPUEMVectorWarpOp : public Op {
+    class GPUEMVectorWarpOp : public GPUQuadraticOp {
     public:
         std::shared_ptr<FunctionSpace>       space;
         enum smesh::PrimitiveType            real_type{smesh::SMESH_DEFAULT};
@@ -1983,11 +2042,6 @@ namespace sfem {
         }
 
         int gradient(const real_t *const x, real_t *const out) override { return apply(nullptr, x, out); }
-
-        int value(const real_t *x, real_t *const out) override {
-            assert(linear_elasticity);
-            return linear_elasticity->value(x, out);
-        }
 
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }

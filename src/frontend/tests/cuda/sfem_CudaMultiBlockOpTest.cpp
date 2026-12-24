@@ -2,14 +2,17 @@
 #include <cmath>
 #include <cstdio>
 #include <memory>
+#include <string>
 #include <vector>
 
 #include "sfem_test.hpp"
 
 #include "sfem_API.hpp"
+#include "sfem_BLAS_cuda.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_Function_incore_cuda.hpp"
-#include "sfem_BLAS_cuda.hpp"
+#include "sfem_LinearOperatorFactory.hpp"
+#include "sfem_Merit.hpp"
 
 #include "smesh_semistructured.hpp"
 
@@ -183,10 +186,10 @@ int test_ss_gpu_linear_elasticity_levels_vs_host() {
     return SFEM_TEST_SUCCESS;
 }
 
-// LinearElasticity without the affine approximation on a distorted semi-structured mesh, where it
+// LinearElasticity without the affine approximation on a distorted mesh, HEX8 or semi-structured, where it
 // differs from it by about 1%: the device's isoparametric kernels against the host's (which
 // sfem_BSRTangentTest holds to the HEX8 operator) -- the action, the diagonal and the diagonal blocks.
-int test_ss_gpu_linear_elasticity_isoparametric_vs_host() {
+static int isoparametric_vs_host(const int level) {
     auto hex = Mesh::create_hex8_cube(Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1);
     {
         geom_t *const *const xyz = hex->points()->data();
@@ -197,7 +200,7 @@ int test_ss_gpu_linear_elasticity_isoparametric_vs_host() {
             xyz[2][i] -= geom_t(0.12) * x * y;
         }
     }
-    auto            fs  = FunctionSpace::create(smesh::to_semistructured(2, hex, true, false), 3);
+    auto            fs  = FunctionSpace::create(level > 1 ? smesh::to_semistructured(level, hex, true, false) : hex, 3);
     const ptrdiff_t n   = fs->n_dofs();
     const real_t    tol = sizeof(real_t) == sizeof(double) ? real_t(1e-10) : real_t(1e-4);
 
@@ -231,7 +234,108 @@ int test_ss_gpu_linear_elasticity_isoparametric_vs_host() {
     device_zeros(blocks_d);
     SFEM_TEST_ASSERT(op_h->hessian_block_diag_sym(nullptr, blocks_h->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(op_d->hessian_block_diag_sym(nullptr, blocks_d->data()) == SFEM_SUCCESS);
-    return compare_host_device("isoparametric diagonal blocks", blocks_h, blocks_d, tol);
+    SFEM_TEST_ASSERT(compare_host_device("isoparametric diagonal blocks", blocks_h, blocks_d, tol) == SFEM_TEST_SUCCESS);
+
+    // The energy is the products'; the device's BSR assembly is the affine one and refuses.
+    const real_t steps[3] = {0, 0.5, 2};
+    real_t       e_h[3] = {0, 0, 0}, e_d[3] = {0, 0, 0};
+    SFEM_TEST_ASSERT(op_d->value_steps(x_d->data(), y_d->data(), 3, steps, e_d) == SFEM_SUCCESS);
+    for (int k = 0; k < 3; ++k) {
+        auto z_h = host_zeros(n), kz_h = host_zeros(n);
+        for (ptrdiff_t i = 0; i < n; ++i) z_h->data()[i] = x_h->data()[i] + steps[k] * y_h->data()[i];
+        SFEM_TEST_ASSERT(op_h->apply(nullptr, z_h->data(), kz_h->data()) == SFEM_SUCCESS);
+        for (ptrdiff_t i = 0; i < n; ++i) e_h[k] += z_h->data()[i] * kz_h->data()[i] / 2;
+        SFEM_TEST_ASSERT(std::abs(e_h[k] - e_d[k]) <= 10 * tol * std::abs(e_h[k]));
+    }
+    if (level == 1) SFEM_TEST_ASSERT(op_d->hessian_bsr(nullptr, nullptr, nullptr, nullptr) == SFEM_FAILURE);
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_gpu_linear_elasticity_isoparametric_vs_host() { return isoparametric_vs_host(1); }
+int test_ss_gpu_linear_elasticity_isoparametric_vs_host() { return isoparametric_vs_host(2); }
+
+// The linear operators have an energy: a line search that picks its merit takes it, and it is the host's.
+int test_linear_operators_have_an_energy() {
+    auto hex = Mesh::create_hex8_cube(Communicator::self(), 3, 2, 2);
+    for (const int level : {1, 2}) {
+        for (const char *const name : {"Laplacian", "LinearElasticity"}) {
+            const int block_size = std::string(name) == "Laplacian" ? 1 : 3;
+            auto      fs = FunctionSpace::create(level > 1 ? smesh::to_semistructured(level, hex, true, false) : hex, block_size);
+            const ptrdiff_t n = fs->n_dofs();
+            auto            x = block_size == 1 ? fill_scalar_host(*fs) : fill_vector_host(*fs);
+            auto            h = host_zeros(n);
+            for (ptrdiff_t i = 0; i < n; ++i) h->data()[i] = std::sin(real_t(i));
+
+            const real_t steps[2] = {0, 0.7};
+            real_t       merit[2] = {0, 0}, expected[2] = {0, 0};
+            auto         op_h = create_op(fs, name, EXECUTION_SPACE_HOST);
+            SFEM_TEST_ASSERT(op_h->initialize() == SFEM_SUCCESS);
+            for (int k = 0; k < 2; ++k) {
+                auto z = host_zeros(n), kz = host_zeros(n);
+                for (ptrdiff_t i = 0; i < n; ++i) z->data()[i] = x->data()[i] + steps[k] * h->data()[i];
+                SFEM_TEST_ASSERT(op_h->apply(nullptr, z->data(), kz->data()) == SFEM_SUCCESS);
+                for (ptrdiff_t i = 0; i < n; ++i) expected[k] += z->data()[i] * kz->data()[i] / 2;
+            }
+
+            auto f    = Function::create(fs);
+            auto op_d = create_op(fs, name, EXECUTION_SPACE_DEVICE);
+            SFEM_TEST_ASSERT(op_d->initialize() == SFEM_SUCCESS);
+            f->add_operator(op_d);
+            auto energy = create_merit(f, "auto");
+            SFEM_TEST_ASSERT(energy && std::string(energy->name()) == "energy");
+            auto x_d = smesh::to_device(x), h_d = smesh::to_device(h);
+            SFEM_TEST_ASSERT(energy->evaluate(x_d->data(), h_d->data(), 2, steps, merit) == SFEM_SUCCESS);
+            const real_t tol = sizeof(real_t) == sizeof(double) ? real_t(1e-10) : real_t(1e-4);
+            for (int k = 0; k < 2; ++k) SFEM_TEST_ASSERT(std::abs(merit[k] - expected[k]) <= tol * std::abs(expected[k]));
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The macro tetrahedra: a TET10 mesh taken as eight linear tetrahedra an element, product and diagonal.
+int test_macro_tet4_vs_host() {
+    auto mesh = smesh::promote_to(smesh::TET10, Mesh::create_tet4_cube(Communicator::self(), 3, 3, 2, 0, 0, 0, 1, 1, 1));
+    for (const char *const name : {"Laplacian", "LinearElasticity"}) {
+        auto                            fs = FunctionSpace::create(mesh, name[1] == 'a' ? 1 : 3);
+        auto                            x  = name[1] == 'a' ? fill_scalar_host(*fs) : fill_vector_host(*fs);
+        std::shared_ptr<Buffer<real_t>> y[2], d[2];
+        for (const auto es : {EXECUTION_SPACE_HOST, EXECUTION_SPACE_DEVICE}) {
+            const bool device = es == EXECUTION_SPACE_DEVICE;
+            auto       op     = create_op(fs, name, es);
+            SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
+            op->override_element_types({smesh::MACRO_TET4});
+            y[device] = create_buffer<real_t>(fs->n_dofs(), es);
+            d[device] = create_buffer<real_t>(fs->n_dofs(), es);
+            auto in   = device ? smesh::to_device(x) : x;
+            SFEM_TEST_ASSERT(op->apply(nullptr, in->data(), y[device]->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(op->hessian_diag(nullptr, d[device]->data()) == SFEM_SUCCESS);
+        }
+        SFEM_TEST_ASSERT(compare_host_device("macro tet4 product", y[0], y[1], 1e-5) == SFEM_TEST_SUCCESS);
+        SFEM_TEST_ASSERT(compare_host_device("macro tet4 diagonal", d[0], d[1], 1e-5) == SFEM_TEST_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A linear problem is assembled without a state, on the device as on the host.
+int test_crs_without_a_state() {
+#ifdef SFEM_ENABLE_CUSPARSE
+    auto                            fs = FunctionSpace::create(Mesh::create_hex8_cube(Communicator::self(), 3, 2, 2), 1);
+    auto                            x  = fill_scalar_host(*fs);
+    std::shared_ptr<Buffer<real_t>> y[2];
+    for (const auto es : {EXECUTION_SPACE_HOST, EXECUTION_SPACE_DEVICE}) {
+        const bool device = es == EXECUTION_SPACE_DEVICE;
+        auto       f      = Function::create(fs);
+        auto       op     = create_op(fs, "Laplacian", es);
+        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+        f->add_operator(op);
+        auto A = create_linear_operator(op_type::CRS, f, nullptr, es);
+        SFEM_TEST_ASSERT(A != nullptr);
+        y[device] = create_buffer<real_t>(fs->n_dofs(), es);
+        SFEM_TEST_ASSERT(A->apply(device ? smesh::to_device(x)->data() : x->data(), y[device]->data()) == SFEM_SUCCESS);
+    }
+    SFEM_TEST_ASSERT(compare_host_device("CRS without a state", y[0], y[1], 1e-10) == SFEM_TEST_SUCCESS);
+#endif
+    return SFEM_TEST_SUCCESS;
 }
 
 // A kernel that did not start leaves an error behind: the product that launched it fails, and only that one.  (A debug
@@ -267,8 +371,12 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_checkerboard_ss_gpu_laplacian_vs_host);
     SFEM_RUN_TEST(test_ss_gpu_em_laplacian_vs_host);
     SFEM_RUN_TEST(test_ss_gpu_em_linear_elasticity_vs_linear_elasticity);
+    SFEM_RUN_TEST(test_gpu_linear_elasticity_isoparametric_vs_host);
     SFEM_RUN_TEST(test_ss_gpu_linear_elasticity_isoparametric_vs_host);
     SFEM_RUN_TEST(test_ss_gpu_linear_elasticity_levels_vs_host);
+    SFEM_RUN_TEST(test_linear_operators_have_an_energy);
+    SFEM_RUN_TEST(test_macro_tet4_vs_host);
+    SFEM_RUN_TEST(test_crs_without_a_state);
     SFEM_RUN_TEST(test_failed_launch_fails_the_product);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

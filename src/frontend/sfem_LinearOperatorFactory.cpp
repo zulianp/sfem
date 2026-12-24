@@ -347,14 +347,15 @@ namespace sfem {
                                                                            const SharedBuffer<real_t>            &x,
                                                                            const sfem::ExecutionSpace             es) {
         SFEM_UNUSED(es);
-        auto crs_graph = f->crs_graph();
+        auto                crs_graph = f->crs_graph();
+        const real_t *const x_data    = (x) ? x->data() : nullptr;
 
 #ifdef SFEM_ENABLE_CUDA
         if (es == sfem::EXECUTION_SPACE_DEVICE) {
             auto d_crs_graph = smesh::to_device(crs_graph);
             auto values      = sfem::create_buffer<real_t>(d_crs_graph->nnz(), es);
 
-            if (f->hessian_crs(x->data(), d_crs_graph->rowptr()->data(), d_crs_graph->colidx()->data(), values->data()) !=
+            if (f->hessian_crs(x_data, d_crs_graph->rowptr()->data(), d_crs_graph->colidx()->data(), values->data()) !=
                 SFEM_SUCCESS) {
                 return nullptr;
             }
@@ -369,7 +370,6 @@ namespace sfem {
 #endif
         auto values = sfem::create_host_buffer<real_t>(crs_graph->nnz());
 
-        const real_t *const x_data = (x) ? x->data() : nullptr;
         if (f->hessian_crs(x_data, crs_graph->rowptr()->data(), crs_graph->colidx()->data(), values->data()) != SFEM_SUCCESS) {
             return nullptr;
         }
