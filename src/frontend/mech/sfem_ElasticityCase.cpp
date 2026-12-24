@@ -55,6 +55,7 @@ namespace sfem {
                 "fields[].file",
                 "fields[].values_per_element",
                 "fields[].inclusion.a11",
+                "fields[].inclusion.volume_preserving",
                 "fields[].inclusion.radius",
                 "fields[].inclusion.center",
                 "fields[].profile.*",

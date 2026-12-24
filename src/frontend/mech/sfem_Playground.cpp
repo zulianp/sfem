@@ -58,37 +58,44 @@ namespace sfem {
     using namespace case_read;
 
     namespace {
-        /// The active strain of a spherical inclusion, per element: diag(a11, 1, 1) / det inside the
-        /// ball, the identity outside, 9 entries per element, row-major.
+        /// The active strain of a spherical inclusion, per element, 9 entries, row-major, the blocks of the
+        /// mesh one after the other: a stretch `a` along x inside the ball, diag(a, 1, 1), or with
+        /// `volume_preserving` diag(a, a^-1/2, a^-1/2); the identity outside. The materials weigh their
+        /// energy by its determinant.
         void fill_inclusion(const std::shared_ptr<Mesh> &mesh,
                             const real_t                 center[3],
                             const real_t                 radius,
-                            const real_t                 a11,
+                            const real_t                 a,
+                            const bool                   volume_preserving,
                             real_t *const                Fa) {
-            const ptrdiff_t nelements = mesh->n_elements();
-            const int       nxe       = mesh->n_nodes_per_element(0);
-            auto            elements  = mesh->elements(0)->data();
-            auto            points    = mesh->points()->data();
-            const real_t    r2        = radius * radius;
+            const auto   points = mesh->points()->data();
+            const real_t r2     = radius * radius;
+            const real_t b      = volume_preserving ? 1 / std::sqrt(a) : real_t(1);
+
+            ptrdiff_t begin = 0;
+            for (const auto &block : mesh->blocks()) {
+                const ptrdiff_t nelements = block->n_elements();
+                const int       nxe       = block->n_nodes_per_element();
+                const auto      elements  = block->elements()->data();
 
 #pragma omp parallel for
-            for (ptrdiff_t e = 0; e < nelements; ++e) {
-                real_t c[3] = {0, 0, 0};
-                for (int v = 0; v < nxe; ++v) {
-                    for (int d = 0; d < 3; ++d) c[d] += points[d][elements[v][e]];
+                for (ptrdiff_t e = 0; e < nelements; ++e) {
+                    real_t c[3] = {0, 0, 0};
+                    for (int v = 0; v < nxe; ++v) {
+                        for (int d = 0; d < 3; ++d) c[d] += points[d][elements[v][e]];
+                    }
+                    real_t d2 = 0;
+                    for (int d = 0; d < 3; ++d) {
+                        const real_t dc = c[d] / nxe - center[d];
+                        d2 += dc * dc;
+                    }
+                    const bool    inside = d2 <= r2;
+                    real_t *const F      = &Fa[9 * (begin + e)];
+                    for (int k = 0; k < 9; ++k) F[k] = 0;
+                    F[0] = inside ? a : real_t(1);
+                    F[4] = F[8] = inside ? b : real_t(1);
                 }
-                real_t d2 = 0;
-                for (int d = 0; d < 3; ++d) {
-                    const real_t dc = c[d] / nxe - center[d];
-                    d2 += dc * dc;
-                }
-                const real_t a = d2 <= r2 ? a11 : real_t(1);
-                real_t *const F = &Fa[9 * e];
-                for (int k = 0; k < 9; ++k) F[k] = 0;
-                // diag(a, 1, 1) divided by its determinant a.
-                F[0] = 1;
-                F[4] = 1 / a;
-                F[8] = 1 / a;
+                begin += nelements;
             }
         }
 
@@ -313,6 +320,13 @@ namespace sfem {
                 }
 
                 if (has(field, "file")) {
+                    if (reordered) {
+                        fprintf(stderr,
+                                "Playground: the file of field %s holds the elements in the order of the mesh file, which "
+                                "mesh.reorder does not keep\n",
+                                name.c_str());
+                        return SFEM_FAILURE;
+                    }
                     const ptrdiff_t n      = read<ptrdiff_t>(field, "values_per_element", 9) * mesh->n_elements();
                     auto            values = create_host_buffer<real_t>(n);
                     if (read_state_field(config.resolve(read_string(field, "file", "")), n, values->data()) != SFEM_SUCCESS) {
@@ -328,8 +342,9 @@ namespace sfem {
                     real_t span    = std::min(hi[0] - lo[0], std::min(hi[1] - lo[1], hi[2] - lo[2]));
                     auto center    = read_list<real_t>(inclusion, "center",
                                                      {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2});
-                    const real_t radius = read<real_t>(inclusion, "radius", span / 4);
-                    const real_t a11    = read<real_t>(inclusion, "a11", real_t(0.5));
+                    const real_t radius            = read<real_t>(inclusion, "radius", span / 4);
+                    const real_t a11               = read<real_t>(inclusion, "a11", real_t(0.5));
+                    const bool   volume_preserving = read<bool>(inclusion, "volume_preserving", false);
                     LoadProfile  profile;
                     if (has(field, "profile") && LoadProfile::from_yaml(field["profile"], profile, config.base_dir()) != SFEM_SUCCESS) {
                         return SFEM_FAILURE;
@@ -344,7 +359,15 @@ namespace sfem {
                     auto m      = mesh;
                     time_dependent.push_back([=](const real_t t) {
                         const real_t c[3] = {center[0], center[1], center[2]};
-                        fill_inclusion(m, c, radius, 1 - (1 - a11) * profile.value(t), values->data());
+                        const real_t a    = 1 - (1 - a11) * profile.value(t);
+                        if (!(a > 0)) {
+                            fprintf(stderr,
+                                    "Playground: fields.inclusion: stretch %g at t = %g; it has to be positive\n",
+                                    (double)a,
+                                    (double)t);
+                            return SFEM_FAILURE;
+                        }
+                        fill_inclusion(m, c, radius, a, volume_preserving, values->data());
                         op->set_field(name.c_str(), values, 0);
                         return SFEM_SUCCESS;
                     });

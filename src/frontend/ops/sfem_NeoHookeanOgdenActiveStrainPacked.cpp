@@ -14,6 +14,7 @@
 #include "smesh_mesh.hpp"
 
 #include "sfem_ElasticityAssemblyData.hpp"
+#include "sfem_ElementField.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_OpTracer.hpp"
 
@@ -126,12 +127,9 @@ namespace sfem {
             impl_->Fa_stride.resize(impl_->packed->n_blocks(), (ptrdiff_t)0);
             int dim = impl_->space->mesh()->spatial_dimension();
 
-            impl_->Fa[0] = sfem::create_host_buffer<real_t>(dim * dim);
-            for (int d1 = 0; d1 < dim; d1++) {
-                for (int d2 = 0; d2 < dim; d2++) {
-                    impl_->Fa[0]->data()[d1 * dim + d2] = d1 == d2;
-                }
-            }
+            auto identity = sfem::create_host_buffer<real_t>(dim * dim);
+            for (int d = 0; d < dim; d++) identity->data()[d * dim + d] = 1;
+            for (auto &Fa : impl_->Fa) Fa = identity;
         }
 
         return SFEM_SUCCESS;
@@ -476,12 +474,8 @@ namespace sfem {
         // Accept AoS active strain buffer for all blocks
         if (name && (strcmp(name, "active_strain_aos") == 0 || strcmp(name, "Fa_aos") == 0 ||
                      strcmp(name, "active_strain") == 0 || strcmp(name, "Fa") == 0)) {
-            if (impl_->Fa.empty()) {
-                impl_->Fa.resize(impl_->packed->n_blocks());
-                impl_->Fa_stride.resize(impl_->packed->n_blocks(), (ptrdiff_t)9);
-            }
-            impl_->Fa[0]        = v;
-            impl_->Fa_stride[0] = (ptrdiff_t)9;
+            impl_->Fa = element_field_by_block(*impl_->space->mesh(), v, 9);
+            impl_->Fa_stride.assign(impl_->Fa.size(), (ptrdiff_t)9);
         }
     }
 

@@ -193,12 +193,14 @@ constraints:
 
 Fields handed to the material (`Op::set_field`), each with a **required** `name` and either:
 
-- `file`: a raw `real_t` file with `values_per_element` (default 9) values per element;
-- `inclusion`: an active strain `diag(a, 1, 1)` in a ball, `a(t) = 1 - (1 - a11) profile(t)`,
-  with `a11` (default 0.5), `radius` (default a quarter of the box's smallest side) and `center`
-  (default the box's centre);
+- `file`: a raw `real_t` file with `values_per_element` (default 9) values per element, in the order
+  of the mesh file, block after block (not with `mesh.reorder`);
+- `inclusion`: an active strain `diag(a, 1, 1)` in a ball, `a(t) = 1 - (1 - a11) profile(t) > 0`,
+  with `a11` (default 0.5), `radius` (default a quarter of the box's smallest side), `center`
+  (default the box's centre) and `volume_preserving` (default `false`; `true`:
+  `diag(a, a^-1/2, a^-1/2)`). It is the shape a free element takes without stress;
 
-and an optional `profile`.
+and, for an inclusion, an optional `profile`.
 
 ## initial_conditions
 

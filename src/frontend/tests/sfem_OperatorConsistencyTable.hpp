@@ -190,7 +190,7 @@ NeoHookeanOgdenActiveStrainPacked HEX27 create=abort
 NeoHookeanOgdenActiveStrainPacked SSHEX8 create=abort
 NeoHookeanOgdenActiveStrainPacked SSTET4 create=abort
 NeoHookeanOgdenActiveStrainPacked MIXED create=abort
-NeoHookeanOgdenActiveStrainPacked TWOBLOCK create=abort
+NeoHookeanOgdenActiveStrainPacked TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 NeoHookeanOgdenActiveStrainPacked SSTWOBLOCK create=abort
 MooneyRivlinActiveStrainPacked TRI3 create=abort
 MooneyRivlinActiveStrainPacked TRI6 create=abort
@@ -203,7 +203,7 @@ MooneyRivlinActiveStrainPacked HEX27 create=abort
 MooneyRivlinActiveStrainPacked SSHEX8 create=abort
 MooneyRivlinActiveStrainPacked SSTET4 create=abort
 MooneyRivlinActiveStrainPacked MIXED create=abort
-MooneyRivlinActiveStrainPacked TWOBLOCK create=abort
+MooneyRivlinActiveStrainPacked TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 MooneyRivlinActiveStrainPacked SSTWOBLOCK create=abort
 Hyperelasticity TRI3 create=abort
 Hyperelasticity TRI6 create=abort

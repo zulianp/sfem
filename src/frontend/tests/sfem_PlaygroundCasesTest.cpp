@@ -1,5 +1,7 @@
 // Small cases through the whole playground, one per regime.
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -30,6 +32,136 @@ namespace {
     }
 
 }  // namespace
+
+// A body whose active strain is the same everywhere takes that shape without stress; with a ball inside,
+// the same elements in one block or in two that alternate give the same solution.
+int test_active_strain_inclusion() {
+    const char *const yaml     = R"(
+mesh:
+  box: {n: [4, 4, 4]}
+  sidesets:
+    - {name: x0, plane: {axis: x, at: min}}
+    - {name: y0, plane: {axis: y, at: min}}
+    - {name: z0, plane: {axis: z, at: min}}
+material: {type: NeoHookeanOgdenActiveStrainPacked, mu: 1, lambda: 1}
+fields:
+  - name: active_strain
+    inclusion: {a11: 1.5, radius: 100}
+    profile: {type: linear_ramp, start_time: 0, end_time: 1}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: x0, component: 0, value: 0}
+  - {type: sideset, format: name, name: y0, component: 1, value: 0}
+  - {type: sideset, format: name, name: z0, component: 2, value: 0}
+regime: quasi_static
+time: {dt: 0.25, t_end: 1}
+solver: {newton: {verbose: false, atol: 1e-10, rtol: 0}, linear: {format: MF, preconditioner: none}}
+log: {level: quiet}
+)";
+    const std::string material = "material.type=";
+    for (const std::string type : {"NeoHookeanOgdenActiveStrainPacked", "MooneyRivlinActiveStrainPacked"}) {
+        for (const bool volume_preserving : {false, true}) {
+            for (const char *const blocks : {"false", "true"}) {
+                auto pg =
+                        assemble(yaml,
+                                 {material + type,
+                                  std::string("mesh.box.checkerboard=") + blocks,
+                                  std::string("fields.0.inclusion.volume_preserving=") + (volume_preserving ? "true" : "false")});
+                SFEM_TEST_ASSERT(pg != nullptr);
+                SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+                const real_t        side      = volume_preserving ? 1 / std::sqrt(real_t(1.5)) : real_t(1);
+                const real_t        stretch[] = {1.5, side, side};
+                auto                mesh      = pg->function()->space()->mesh();
+                auto                xyz       = mesh->points()->data();
+                const real_t *const u         = pg->solution()->data();
+                real_t              error     = 0;
+                for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                    for (int d = 0; d < 3; ++d) error = std::max(error, std::abs(u[3 * i + d] - (stretch[d] - 1) * xyz[d][i]));
+                }
+                printf("  %s, volume_preserving %d, checkerboard %s: off the stress-free shape by %.2e\n",
+                       type.c_str(),
+                       (int)volume_preserving,
+                       blocks,
+                       (double)error);
+                SFEM_TEST_ASSERT(error < 1e-6);
+            }
+        }
+
+        std::map<std::array<int, 3>, std::array<real_t, 3>> displacement;
+        real_t                                              difference = 0, size = 0;
+        for (const char *const blocks : {"false", "true"}) {
+            auto pg = assemble(yaml,
+                               {material + type,
+                                std::string("mesh.box.checkerboard=") + blocks,
+                                "fields.0.inclusion.radius=0.3",
+                                "fields.0.inclusion.a11=0.7",
+                                "fields.0.inclusion.center=[0.6, 0.5, 0.4]"});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            auto                mesh = pg->function()->space()->mesh();
+            auto                xyz  = mesh->points()->data();
+            const real_t *const u    = pg->solution()->data();
+            for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                std::array<int, 3> at;
+                for (int d = 0; d < 3; ++d) at[d] = (int)std::lround(4 * xyz[d][i]);
+                const auto entry = displacement.insert({at, {u[3 * i], u[3 * i + 1], u[3 * i + 2]}}).first;
+                for (int d = 0; d < 3; ++d) {
+                    difference = std::max(difference, std::abs(u[3 * i + d] - entry->second[d]));
+                    size       = std::max(size, std::abs(u[3 * i + d]));
+                }
+            }
+        }
+        printf("  %s, a ball: %.2e between one block and two, displacement %.2e\n",
+               type.c_str(),
+               (double)difference,
+               (double)size);
+        SFEM_TEST_ASSERT(displacement.size() == 125 && size > 1e-2 && difference < 1e-7);
+
+        // The same ball from a file, one value of the stretch per element of the two blocks; refused on a reordered mesh.
+        auto space = sfem::FunctionSpace::create(
+                sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::world(), 4, 4, 4, 0, 0, 0, 1, 1, 1), 3);
+        auto                mesh = space->mesh();
+        auto                xyz  = mesh->points()->data();
+        std::vector<real_t> Fa;
+        for (const auto &block : mesh->blocks()) {
+            auto elements = block->elements()->data();
+            for (ptrdiff_t e = 0; e < block->n_elements(); ++e) {
+                const real_t center[] = {0.6, 0.5, 0.4};
+                real_t       d2       = 0;
+                for (int d = 0; d < 3; ++d) {
+                    real_t c = 0;
+                    for (int v = 0; v < 8; ++v) c += xyz[d][elements[v][e]] / 8;
+                    d2 += (c - center[d]) * (c - center[d]);
+                }
+                const real_t a = d2 <= 0.09 ? 0.7 : 1;
+                Fa.insert(Fa.end(), {a, 0, 0, 0, 1, 0, 0, 0, 1});
+            }
+        }
+        const std::string path = "active_strain_" + type + ".raw";
+        std::ofstream(path, std::ios::binary).write((const char *)Fa.data(), (std::streamsize)(Fa.size() * sizeof(real_t)));
+        const std::vector<std::string> from_file = {
+                material + type, "mesh.box.checkerboard=true", "fields=[{name: active_strain, file: " + path + "}]"};
+        auto pg = assemble(yaml, from_file);
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto                mesh_f = pg->function()->space()->mesh();
+        auto                xyz_f  = mesh_f->points()->data();
+        const real_t *const u      = pg->solution()->data();
+        real_t              off    = 0;
+        for (ptrdiff_t i = 0; i < mesh_f->n_nodes(); ++i) {
+            std::array<int, 3> at;
+            for (int d = 0; d < 3; ++d) at[d] = (int)std::lround(4 * xyz_f[d][i]);
+            for (int d = 0; d < 3; ++d) off = std::max(off, std::abs(u[3 * i + d] - displacement.at(at)[d]));
+        }
+        printf("  %s, the ball from a file: off by %.2e\n", type.c_str(), (double)off);
+        SFEM_TEST_ASSERT(off < 1e-7);
+
+        auto reordered = from_file;
+        reordered.push_back("mesh.reorder=hilbert3");
+        SFEM_TEST_ASSERT(assemble(yaml, reordered) == nullptr);
+        std::filesystem::remove(path);
+    }
+    return SFEM_TEST_SUCCESS;
+}
 
 // Linear elasticity with the affine displacement u = A X on the whole boundary: trilinear elements
 // represent it exactly, so the interior nodes take it to the solver's tolerance.
@@ -1414,6 +1546,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
     SFEM_RUN_TEST(test_quasi_static_stretch);
+    SFEM_RUN_TEST(test_active_strain_inclusion);
     SFEM_RUN_TEST(test_mesh_blocks);
     SFEM_RUN_TEST(test_tet4_packed_matches_plain);
     SFEM_RUN_TEST(test_plane_within_block);
