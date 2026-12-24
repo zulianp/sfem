@@ -458,6 +458,7 @@ namespace sfem {
         ret->impl_->block_names     = impl_->block_names;
         ret->impl_->consistent_mass = impl_->consistent_mass;
         ret->impl_->consistent      = impl_->consistent;
+        if (impl_->scaled) ret->impl_->scaled = create_buffer<real_t>(impl_->scaled->size(), impl_->es);
         return ret;
     }
 

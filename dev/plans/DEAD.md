@@ -158,6 +158,8 @@ Evidence verified on branch `audit-tests`: outside comments, the name appears on
 - [ ] `operators/tri6/tri6_laplacian.cpp` (1 of 8 functions): `tri6_laplacian_diag_opt`.
 - [ ] The `_team` entry points (9), which only the OpenMP team work would call: `operators/neohookean_ogden.cpp`: `neohookean_ogden_apply_aos_team`, `neohookean_ogden_partial_assembly_apply_team`, `neohookean_ogden_compressed_partial_assembly_apply_team`; `operators/linear_elasticity.cpp`: `linear_elasticity_apply_aos_team`, `linear_elasticity_apply_adjugate_aos_team`, `linear_elasticity_apply_adjugate_soa_team`; `operators/laplacian.cpp`: `laplacian_apply_team`; `operators/mass.cpp`: `apply_mass_team`; `operators/vector_laplacian.cpp`: `vector_laplacian_apply_team`.
 
+- [ ] `Function::linear_op_variant` (`frontend/sfem_Function.cpp`), and with it `Op::clone()` and its 18 host and 4 device implementations: nothing else calls them but `sfem_InertiaPotentialTest`.
+
 ### Functions in headers
 
 Found the same way for `static` and `inline` functions, which the list above left out: 57 functions, 7,247 lines.

@@ -133,6 +133,10 @@ int test_density_per_block() {
         }
         SFEM_TEST_ASSERT(lumped.hessian_diag(nullptr, diag.data()) == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(lumped.clone()->hessian_diag(nullptr, cloned.data()) == SFEM_SUCCESS);
+        std::vector<real_t> gradient(ndofs, 0), cloned_gradient(ndofs, 0);
+        SFEM_TEST_ASSERT(lumped.gradient(ones.data(), gradient.data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(lumped.clone()->gradient(ones.data(), cloned_gradient.data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(cloned_gradient == gradient);
         SFEM_TEST_ASSERT(consistent.apply(nullptr, ones.data(), rows.data()) == SFEM_SUCCESS);
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
             SFEM_TEST_ASSERT(std::abs(diag[i] - 3 * expected[i]) <= 1e-6 * 3000);  // geom_t is single
