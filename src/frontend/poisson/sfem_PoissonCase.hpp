@@ -14,7 +14,7 @@ namespace sfem {
     /// ```yaml
     /// execution_space: host                  # host | device
     /// mesh:
-    ///   box: {type: HEX8, n: [20, 20, 20], min: [0, 0, 0], max: [1, 1, 1]}
+    ///   box: {type: HEX8, checkerboard: true, n: [20, 20, 20], min: [0, 0, 0], max: [1, 1, 1]}
     ///   refine: 4                            # semi-structured: what preconditioner multigrid needs
     ///   sidesets:
     ///     - {name: bottom, plane: {axis: z, at: min}}

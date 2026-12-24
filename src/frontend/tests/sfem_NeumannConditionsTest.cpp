@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
+#include <vector>
 
 #include "sfem_API.hpp"
 #include "sfem_NeumannConditions.hpp"
@@ -170,6 +172,79 @@ int test_quad4_follower_pressure() {
     return verify_derivatives(op, space);
 }
 
+// On a refined mesh the loads are those of the mesh of its micro elements, node by node: a traction and a
+// pressure on two sides that meet. A value per face counts for the macro element's face.
+int test_refined_mesh() {
+    const int  n = 2, level = 4;
+    const auto two_sides = [](const geom_t x, const geom_t, const geom_t z) { return x > 1 - 1e-5 || z > 1 - 1e-5; };
+    for (const auto type : {smesh::HEX8, smesh::TET4}) {
+        auto       coarse  = sfem::Mesh::create_cube(sfem::Communicator::self(), type, n, n, n, 0, 0, 0, 1, 1, 1);
+        auto       plain   = sfem::Mesh::create_cube(sfem::Communicator::self(), type, n * level, n * level, n * level, 0, 0, 0, 1, 1, 1);
+        auto       refined = smesh::to_semistructured(level, coarse, true, false);
+        const auto node    = [&](const std::shared_ptr<sfem::Mesh> &mesh, const ptrdiff_t i) {
+            int id = 0;
+            for (int d = 0; d < 3; ++d) id = id * (n * level + 1) + (int)std::lround(mesh->points()->data()[d][i] * n * level);
+            return id;
+        };
+        for (const bool pressure : {false, true}) {
+            std::vector<double> loads[2];
+            for (int k = 0; k < 2; ++k) {
+                auto                               mesh  = k ? refined : plain;
+                auto                               space = sfem::FunctionSpace::create(mesh, 3);
+                sfem::NeumannConditions::Condition c;
+                c.sidesets          = sfem::Sideset::create_from_selector(mesh, two_sides);
+                c.value             = 1.5;
+                c.component         = 1;
+                c.follower_pressure = pressure;
+                auto op             = sfem::NeumannConditions::create(space, {c});
+                SFEM_TEST_ASSERT(op != nullptr);
+                SFEM_TEST_EQ(op->conditions()[0].surface->extent(1), (size_t)(2 * n * n * level * level * (type == smesh::HEX8 ? 1 : 2)));
+                std::vector<real_t> x(space->n_dofs(), 0), g(space->n_dofs(), 0);
+                SFEM_TEST_ASSERT(op->gradient(x.data(), g.data()) == SFEM_SUCCESS);
+                loads[k].assign(3 * (n * level + 1) * (n * level + 1) * (n * level + 1), 0);
+                for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                    for (int d = 0; d < 3; ++d) loads[k][3 * node(mesh, i) + d] += g[3 * i + d];
+                }
+            }
+            double worst = 0, largest = 0;
+            for (size_t i = 0; i < loads[0].size(); ++i) {
+                worst   = std::max(worst, std::abs(loads[0][i] - loads[1][i]));
+                largest = std::max(largest, std::abs(loads[0][i]));
+            }
+            printf("  %s, %s: largest load %g, difference %g\n", smesh::type_to_string(type), pressure ? "pressure" : "traction", largest, worst);
+            SFEM_TEST_ASSERT(largest > 0 && worst < 1e-6 * largest);
+            double sum = 0;
+            for (size_t i = 1; i < loads[1].size(); i += 3) sum += loads[1][i];
+            SFEM_TEST_ASSERT(pressure || std::abs(std::abs(sum) - 2 * 1.5) < 1e-6);
+        }
+
+        // Face e with the value e + 1: the sum of the faces' own loads.
+        auto            space = sfem::FunctionSpace::create(refined, 1);
+        auto            side  = sfem::Sideset::create_from_selector(refined, two_sides);
+        const ptrdiff_t faces = side[0]->size();
+        SFEM_TEST_ASSERT(side.size() == 1 && faces > 0);
+        sfem::NeumannConditions::Condition all{.sidesets = side, .values = sfem::create_host_buffer<real_t>(faces), .value = 1};
+        std::vector<sfem::NeumannConditions::Condition> single;
+        for (ptrdiff_t e = 0; e < faces; ++e) {
+            all.values->data()[e] = e + 1;
+            auto parent = sfem::create_host_buffer<element_idx_t>(1);
+            auto lfi    = sfem::create_host_buffer<int16_t>(1);
+            parent->data()[0] = side[0]->parent()->data()[e];
+            lfi->data()[0]    = side[0]->lfi()->data()[e];
+            single.push_back({.sidesets = {std::make_shared<sfem::Sideset>(refined->comm(), parent, lfi)}, .value = real_t(e + 1)});
+        }
+        std::vector<real_t> a(space->n_dofs(), 0), b(space->n_dofs(), 0);
+        SFEM_TEST_ASSERT(sfem::NeumannConditions::create(space, {all})->gradient(nullptr, a.data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(sfem::NeumannConditions::create(space, single)->gradient(nullptr, b.data()) == SFEM_SUCCESS);
+        SFEM_ASSERT_ARRAY_APPROX_EQ(space->n_dofs(), a.data(), b.data(), 1e-12);
+
+        // One polynomial per macro element has other loads.
+        space->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
+        SFEM_TEST_ASSERT(sfem::NeumannConditions::create(space, {all}) == nullptr);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 #ifdef SFEM_ENABLE_RYAML
 int test_tri3_yaml_follower_pressure() {
     auto mesh  = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 1, 1, 1);
@@ -229,6 +304,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_tri3_follower_pressure);
     SFEM_RUN_TEST(test_quad4_follower_pressure);
+    SFEM_RUN_TEST(test_refined_mesh);
 #ifdef SFEM_ENABLE_RYAML
     SFEM_RUN_TEST(test_tri3_yaml_follower_pressure);
     SFEM_RUN_TEST(test_quad4_yaml_follower_pressure);

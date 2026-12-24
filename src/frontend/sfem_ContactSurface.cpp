@@ -16,6 +16,7 @@
 #include "sfem_ContactConditions.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_Input.hpp"
+#include "sfem_MicroSides.hpp"
 #include "sfem_blas_factory.hpp"
 #include "smesh_semistructured.hpp"
 #include "smesh_sshex8.hpp"
@@ -572,82 +573,7 @@ namespace sfem {
         auto     &ssmesh = *space->mesh();
         const int level  = smesh::semistructured_level(ssmesh);
 
-        std::vector<std::shared_ptr<Buffer<idx_t *>>> parts;
-        smesh::ElemType                               family  = smesh::INVALID;
-        smesh::ElemType                               surf_st = smesh::INVALID;
-
-        for (const auto &ss : sidesets) {
-            if (!ss) {
-                continue;
-            }
-            auto block = ssmesh.block(ss->block_id());
-            if (!block) {
-                SFEM_ERROR("Unable to find block %d for contact sideset!\n", static_cast<int>(ss->block_id()));
-            }
-            const auto blk_family = smesh::ss_source_family(block->element_type());
-            if (family == smesh::INVALID) {
-                family = blk_family;
-            } else if (family != blk_family) {
-                SFEM_ERROR("SSMeshContactSurface: mixed SS families in one contact surface are not supported\n");
-            }
-            if (ss->parent()->size() == 0) {
-                continue;
-            }
-            auto extracted = smesh::create_surface_from_sideset(space->mesh(), ss);
-            if (!extracted.second) {
-                SFEM_ERROR("Unable to extract surface from sideset!\n");
-            }
-            surf_st = extracted.first;
-            parts.push_back(extracted.second);
-        }
-
-        if (family == smesh::INVALID) {
-            if (ssmesh.n_blocks() == 0) {
-                SFEM_ERROR("SSMeshContactSurface: mesh has no blocks\n");
-            }
-            family = smesh::ss_source_family(ssmesh.element_type(0));
-        }
-
-        if (family == smesh::TRI3) {
-            SFEM_ERROR("SSMeshContactSurface: no SS TRI volume family; unstructured TRI3 is MeshContactSurface, not SSMGC\n");
-        }
-
-        if (family != smesh::HEX8 && family != smesh::TET4 && family != smesh::QUAD4) {
-            SFEM_ERROR("SSMeshContactSurface: SS family %s is not implemented for contact\n",
-                       smesh::type_to_string(family));
-        }
-
-        SharedBuffer<idx_t *> semi_structured_sides;
-        if (parts.empty()) {
-            int nxe = smesh::ssquad4_nxe(level);
-            if (family == smesh::TET4) {
-                nxe = smesh::sstri_nxe(level);
-            } else if (family == smesh::QUAD4) {
-                nxe = smesh::ssedge_nxe(level);
-            } else {
-                nxe = (level + 1) * (level + 1);
-            }
-            semi_structured_sides = sfem::create_host_buffer<idx_t>(nxe, 0);
-        } else if (parts.size() == 1) {
-            semi_structured_sides = parts[0];
-        } else {
-            const int       nxe = static_cast<int>(parts[0]->extent(0));
-            ptrdiff_t       ne  = 0;
-            for (const auto &p : parts) {
-                if (static_cast<int>(p->extent(0)) != nxe) {
-                    SFEM_ERROR("SSMeshContactSurface: sideset SoA row mismatch\n");
-                }
-                ne += p->extent(1);
-            }
-            semi_structured_sides = sfem::create_host_buffer<idx_t>(nxe, ne);
-            ptrdiff_t off         = 0;
-            for (const auto &p : parts) {
-                for (int r = 0; r < nxe; ++r) {
-                    std::memcpy(semi_structured_sides->data()[r] + off, p->data()[r], p->extent(1) * sizeof(idx_t));
-                }
-                off += p->extent(1);
-            }
-        }
+        auto [family, semi_structured_sides] = macro_sides(space->mesh(), sidesets);
 
         auto node_mapping = sfem::create_host_buffer<idx_t>(0);
         if (semi_structured_sides->extent(1) > 0) {
@@ -691,34 +617,7 @@ namespace sfem {
         SharedBuffer<idx_t> geometry_node_mapping = node_mapping;
         pack_owned_contact_nodes(space->mesh(), node_mapping, semi_structured_sides, geometry_node_mapping);
 
-        int  nnxs = 4;
-        int  nexs = level * level;
-        auto elem_type = smesh::QUADSHELL4;
-        if (family == smesh::TET4) {
-            nnxs      = 3;
-            nexs      = smesh::sstri_txe(level);
-            elem_type = smesh::TRISHELL3;
-        } else if (family == smesh::QUAD4) {
-            nnxs      = 2;
-            nexs      = smesh::ssedge_txe(level);
-            elem_type = smesh::EDGESHELL2;
-        }
-
-        auto sides = sfem::create_host_buffer<idx_t>(nnxs, semi_structured_sides->extent(1) * nexs);
-        if (semi_structured_sides->extent(1) > 0) {
-            if (family == smesh::HEX8) {
-                smesh::ssquad4_to_standard_quad4_mesh(
-                        level, semi_structured_sides->extent(1), semi_structured_sides->data(), sides->data());
-            } else if (family == smesh::TET4) {
-                smesh::sstri_to_standard_tri3_mesh(
-                        level, semi_structured_sides->extent(1), semi_structured_sides->data(), sides->data());
-            } else {
-                smesh::ssedge_to_standard_edge2_mesh(
-                        level, semi_structured_sides->extent(1), semi_structured_sides->data(), sides->data());
-            }
-        }
-
-        (void)surf_st;
+        const auto [elem_type, sides] = micro_sides(family, level, semi_structured_sides);
 
         auto ret                          = std::make_unique<SSMeshContactSurface>();
         ret->impl_->space                 = space;

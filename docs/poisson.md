@@ -44,7 +44,7 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 | `material.kappa` | `1` | The coefficient. |
 | `material.blocks` | | `[{name, kappa}]`: the coefficient per block. Every block of the mesh is listed; one without `kappa` takes `material.kappa`. |
 | `loads.source.value` | `0` | `s`, constant. |
-| `loads.source.blocks` | | `[{name, value}]`: the source of single blocks; the others keep `loads.source.value`. Not on `mesh.basis: high_order`. |
+| `loads.source.blocks` | | `[{name, value}]`: the source of single blocks; the others keep `loads.source.value`. |
 | `loads.neumann[].value` | | The flux `kappa du/dn` into the domain. |
 | `dirichlet_conditions` | **required** | They fix the solution's constant. |
 | `solver.linear.format` | `MF` | An assembled format (`CRS`, `SELL`, `DIA`, ...) runs on one rank and on the host; on the device only `CRS`, in a build with `SFEM_ENABLE_CUSPARSE`. |
@@ -54,6 +54,9 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 
 The run prints the elements, dofs, iterations, the relative residual, and the times of the set-up and
 the solve. It fails where the solver stops short of its tolerance; the output is written all the same.
+
+A refined mesh (`mesh.refine`) is of HEX8 elements with `mesh.basis: micro`: `GeneratedLaplace` has no
+kernels for refined TET4 or for `high_order`.
 
 `preconditioner: multigrid` (one V-cycle over the levels of the macro elements) needs `mesh.refine`.
 On cubes its iterations do not grow with the refinement, where Jacobi's double with each halving of the

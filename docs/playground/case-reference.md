@@ -140,7 +140,8 @@ A `neumann` entry:
 
 - `type: sideset`, or `type: pressure` for a follower pressure with a scalar `value`;
 - `format: name` with `name` (a sideset of `mesh.sidesets`), or `format: file` with `path`;
-- `component` (int or list), `value` (scalar, list, or `{path: values.raw}` for one component);
+- `component` (int or list), `value` (scalar, list, or `{path: values.raw}` for one component: a value per
+  face, on a refined mesh per face of a macro element; not with `mesh.basis: high_order`);
 - an optional `profile`.
 
 ```yaml

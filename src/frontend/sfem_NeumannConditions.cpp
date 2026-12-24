@@ -8,6 +8,7 @@
 
 #include "sfem_ConditionItem.hpp"
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_MicroSides.hpp"
 #include "sfem_defs.hpp"
 #include "sfem_logger.hpp"
 #include "smesh_mesh.hpp"
@@ -36,7 +37,7 @@
 
 // C++ includes
 //
-// #include "smesh_semistructured.hpp"
+#include "smesh_semistructured.hpp"
 
 #include "smesh_glob.hpp"
 
@@ -310,7 +311,6 @@ namespace sfem {
     std::shared_ptr<NeumannConditions> NeumannConditions::create_from_env(const std::shared_ptr<FunctionSpace> &space) {
         SFEM_TRACE_SCOPE("NeumannConditions::create_from_env");
 
-        auto  neumann_conditions     = std::make_unique<NeumannConditions>(space);
         char *SFEM_NEUMANN_SURFACE   = 0;
         char *SFEM_NEUMANN_SIDESET   = 0;
         char *SFEM_NEUMANN_VALUE     = 0;
@@ -323,12 +323,9 @@ namespace sfem {
 
         assert(!SFEM_NEUMANN_SURFACE || !SFEM_NEUMANN_SIDESET);
 
-        if (!SFEM_NEUMANN_SURFACE && !SFEM_NEUMANN_SIDESET) return neumann_conditions;
+        if (!SFEM_NEUMANN_SURFACE && !SFEM_NEUMANN_SIDESET) return create(space, std::vector<struct Condition>());
 
-        auto comm = space->mesh()->comm();
-        int  rank = comm->rank();
-
-        auto &conds = neumann_conditions->impl_->conditions;
+        std::vector<struct Condition> conds;
 
         char       *sets     = SFEM_NEUMANN_SIDESET ? SFEM_NEUMANN_SIDESET : SFEM_NEUMANN_SURFACE;
         const char *splitter = ",";
@@ -393,13 +390,9 @@ namespace sfem {
                     cneumann_conditions.surface      = manage_host_buffer(nnxs, nse, surface);
 
                 } else {
-                    auto sideset = Sideset::create_from_file(space->mesh()->comm(), smesh::Path(pch));
+                    auto sideset = read_sideset(space->mesh(), pch);
+                    if (!sideset) return nullptr;
                     cneumann_conditions.sidesets.push_back(sideset);
-
-                    auto mesh_for_surface            = space->mesh();
-                    auto surface                     = smesh::create_surface_from_sideset(mesh_for_surface, sideset);
-                    cneumann_conditions.element_type = surface.first;
-                    cneumann_conditions.surface      = surface.second;
                 }
 
                 conds.push_back(cneumann_conditions);
@@ -444,18 +437,6 @@ namespace sfem {
                     if (!values) {
                         SFEM_ERROR("Failed to read file %s\n", pch + path_key_len);
                     }
-                    const ptrdiff_t lsize = values ? (ptrdiff_t)values->size() : 0;
-
-                    if ((ptrdiff_t)conds[i].surface->extent(1) != lsize) {
-                        if (!rank) {
-                            SFEM_ERROR(
-                                    "read_boundary_conditions: len(idx) != len(values) (%ld != "
-                                    "%ld)\nfile:%s\n",
-                                    (long)conds[i].surface->extent(1),
-                                    (long)lsize,
-                                    pch + path_key_len);
-                        }
-                    }
 
                     conds[i].value  = 1;
                     conds[i].values = values;
@@ -469,8 +450,7 @@ namespace sfem {
             }
         }
 
-        if (!inside(space, conds)) return nullptr;
-        return neumann_conditions;
+        return create(space, conds);
     }
 
     std::shared_ptr<NeumannConditions> NeumannConditions::create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
@@ -1267,18 +1247,43 @@ namespace sfem {
                 std::pair<smesh::ElemType, std::shared_ptr<Buffer<idx_t *>>>>
                 sideset_to_surface;
 
+        const bool refined = space->has_semi_structured_mesh();
         for (auto &c : nc->impl_->conditions) {
             if (!c.surface) {
+                if (refined && space->semi_structured_basis() != FunctionSpace::SemiStructuredBasis::MICRO) {
+                    fprintf(stderr, "NeumannConditions: on a refined mesh the loads need the micro basis\n");
+                    return nullptr;
+                }
+                ptrdiff_t n_sides = 0;
+                for (const auto &s : c.sidesets) n_sides += s->size();
+
                 auto it = sideset_to_surface.find(c.sidesets[0]);
                 if (it == sideset_to_surface.end()) {
-                    auto mesh_for_surface             = space->mesh();
-                    auto surface                      = smesh::create_surface_from_sidesets(mesh_for_surface, c.sidesets);
+                    auto                                              mesh_for_surface = space->mesh();
+                    std::pair<smesh::ElemType, SharedBuffer<idx_t *>> surface{smesh::INVALID, nullptr};
+                    if (!refined) {
+                        surface = smesh::create_surface_from_sidesets(mesh_for_surface, c.sidesets);
+                    } else if (n_sides > 0) {
+                        const auto macro = macro_sides(mesh_for_surface, c.sidesets);
+                        surface = micro_sides(macro.first, smesh::semistructured_level(*mesh_for_surface), macro.second);
+                    }
+                    if (n_sides > 0 && !surface.second) {
+                        SFEM_ERROR("NeumannConditions: no surface from the %td faces of a condition\n", n_sides);
+                        return nullptr;
+                    }
                     c.element_type                    = surface.first;
                     c.surface                         = surface.second;
                     sideset_to_surface[c.sidesets[0]] = surface;
                 } else {
                     c.element_type = it->second.first;
                     c.surface      = it->second.second;
+                }
+                // A value per face of a macro element is that of its micro elements' faces.
+                if (refined && c.values && c.surface && ptrdiff_t(c.values->size()) == n_sides && n_sides > 0) {
+                    const ptrdiff_t per_side = c.surface->extent(1) / n_sides;
+                    auto            values   = create_host_buffer<real_t>(c.surface->extent(1));
+                    for (ptrdiff_t i = 0; i < c.surface->extent(1); ++i) values->data()[i] = c.values->data()[i / per_side];
+                    c.values = values;
                 }
             }
             if (c.follower_pressure && space->mesh()->spatial_dimension() == 3) {

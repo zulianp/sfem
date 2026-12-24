@@ -213,6 +213,14 @@ int test_flux() {
                 error(COLUMN, {std::string("mesh.box.type=") + type}, [](real_t, real_t, real_t z) { return 5 + 0.75 * z; });
         SFEM_TEST_ASSERT(e >= 0 && e < 1e-6);
     }
+    if (distributed()) return SFEM_TEST_SUCCESS;
+    // On a refined mesh too, which the multigrid needs.
+    for (const char *const preconditioner : {"jacobi", "multigrid"}) {
+        const double e = error(COLUMN,
+                               {"mesh.refine=4", std::string("solver.linear.preconditioner=") + preconditioner},
+                               [](real_t, real_t, real_t z) { return 5 + 0.75 * z; });
+        SFEM_TEST_ASSERT(e >= 0 && e < 1e-6);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
