@@ -33,6 +33,7 @@ namespace sfem {
         SharedBlock      block;         ///< Reference to the mesh block
         SharedParameters parameters;     ///< Domain-specific parameters
         std::shared_ptr<void> user_data; ///< User data for the domain
+        int micro_element{-1};           ///< Which micro-element view of its block this is, -1 for the whole block
     };
 
     /**
@@ -81,6 +82,9 @@ namespace sfem {
          */
         void set_micro_elements(bool micro);
         bool micro_elements() const { return micro_; }
+        /// Whether `iterate` hands `domain` over as micro-element views. They share the block's
+        /// name: what is stored per block and name cannot be told apart between them.
+        bool splits(const OpDomain &domain) const;
 
         /**
          * @brief Abort if any selected domain has no operator kernel
@@ -128,11 +132,18 @@ namespace sfem {
 
         /**
          * @brief Set a value in a block
-         * @param block_name Name of the block
+         * @param block_name Name of the block, or empty for every block of the operator
          * @param var_name Name of the variable
          * @param value Value to set
          */
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value);
+
+        /// The names of the operator's blocks.
+        std::vector<std::string> block_names() const;
+        /// The parameters of the blocks with the same name in `from`.
+        void copy_parameters(const MultiDomainOp &from);
+        /// The same blocks and parameters on another level of the mesh, without user data.
+        std::shared_ptr<MultiDomainOp> on_level(const std::shared_ptr<FunctionSpace> &space) const;
 
     private:
         std::map<std::string, OpDomain> domains_;  ///< Map of domain name to domain info

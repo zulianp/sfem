@@ -100,8 +100,9 @@ namespace sfem {
 
         const std::vector<RelaxationGroupDeclaration> &declarations() const { return declarations_; }
 
-        /// Register a block before any configuration reaches it.
-        void add_block(const std::string &block, const ptrdiff_t n_elements, const int n_qp);
+        /// Register a block before any configuration reaches it. `relaxes` false: its operator walks
+        /// it as micro-element views, which one history cannot serve; a series on it is an error.
+        void add_block(const std::string &block, const ptrdiff_t n_elements, const int n_qp, const bool relaxes = true);
 
         /// Give `group` on `block` a spectrum ("" for every block), replacing
         /// its history with one at rest.
@@ -215,6 +216,7 @@ namespace sfem {
         struct Block {
             ptrdiff_t                                     n_elements{0};
             int                                           n_qp{0};
+            bool                                          relaxes{true};
             std::vector<std::shared_ptr<PronyRelaxation>> groups;
             //! A stress slot: real_t, or float32 when the group's stress_storage is.
             struct Slot {

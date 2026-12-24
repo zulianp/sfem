@@ -93,22 +93,24 @@ namespace sfem {
                 for (int xi = 0; xi < level; ++xi) {
                     auto rows  = micro_element_rows(level, xi, yi, zi, domain.block->elements());
                     auto block = std::make_shared<smesh::Mesh::Block>(domain.block->name(), smesh::HEX8, rows);
-                    views.push_back(OpDomain{smesh::HEX8, block, domain.parameters, nullptr});
+                    views.push_back(OpDomain{smesh::HEX8, block, domain.parameters, nullptr, (int)views.size()});
                 }
             }
         }
         return micro_views_[name] = std::move(views);
     }
 
+    bool MultiDomainOp::splits(const OpDomain &domain) const { return micro_ && splits_into_micro_elements(domain.element_type); }
+
     void MultiDomainOp::prepare_views() {
         for (auto &domain : domains_) {
-            if (micro_ && splits_into_micro_elements(domain.second.element_type)) micro_views(domain.first, domain.second);
+            if (splits(domain.second)) micro_views(domain.first, domain.second);
         }
     }
 
     int MultiDomainOp::iterate(const std::function<int(const OpDomain &)> &func) {
         for (auto &domain : domains_) {
-            if (micro_ && splits_into_micro_elements(domain.second.element_type)) {
+            if (splits(domain.second)) {
                 for (const auto &view : micro_views(domain.first, domain.second)) {
                     const int err = func(view);
                     if (err != SFEM_SUCCESS) return err;
@@ -126,8 +128,7 @@ namespace sfem {
     int MultiDomainOp::require_supported_types(const char                                      *op_name,
                                                const std::function<bool(smesh::ElemType)> &has_kernel) const {
         for (const auto &kv : domains_) {
-            const auto et = micro_ && splits_into_micro_elements(kv.second.element_type) ? smesh::HEX8
-                                                                                           : kv.second.element_type;
+            const auto et = splits(kv.second) ? smesh::HEX8 : kv.second.element_type;
             if (has_kernel(et)) {
                 continue;
             }
@@ -195,9 +196,30 @@ namespace sfem {
     void MultiDomainOp::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         auto block = domains_.find(block_name);
         if (block == domains_.end()) {
-            SFEM_ERROR("Block %s not found", block_name.c_str());
+            if (!block_name.empty()) SFEM_ERROR("Block %s not found", block_name.c_str());
+            for (auto &domain : domains_) domain.second.parameters->set_value(var_name, value);
+            return;
         }
         block->second.parameters->set_value(var_name, value);
+    }
+
+    std::vector<std::string> MultiDomainOp::block_names() const {
+        std::vector<std::string> names;
+        for (const auto &domain : domains_) names.push_back(domain.first);
+        return names;
+    }
+
+    void MultiDomainOp::copy_parameters(const MultiDomainOp &from) {
+        for (const auto &domain : from.domains_) {
+            const auto it = domains_.find(domain.first);
+            if (it != domains_.end()) it->second.parameters->set_values(*domain.second.parameters);
+        }
+    }
+
+    std::shared_ptr<MultiDomainOp> MultiDomainOp::on_level(const std::shared_ptr<FunctionSpace> &space) const {
+        auto ret = std::make_shared<MultiDomainOp>(space, block_names());
+        ret->copy_parameters(*this);
+        return ret;
     }
 
 }  // namespace sfem

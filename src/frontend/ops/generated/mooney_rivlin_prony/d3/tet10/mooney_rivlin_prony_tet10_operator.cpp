@@ -757,12 +757,10 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_objective_steps_packed_i_msoa_i
         s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         const geom_t *const RSTR coordinate_component = coordinate_components[d];
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
-          const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
-          const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
         }
       }
       const s_t *const u_components[NC] = {ux, uy, uz};
@@ -1939,25 +1937,31 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_gradient_packed_i_msoa_impl(
       const ptrdiff_t n_pack_nodes = n_contiguous + n_ghost;
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
           pk_component_out[k] = s_t(0);
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
         }
       }
@@ -2209,25 +2213,31 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_gradient_packed_two_pass_i_msoa
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const ptrdiff_t ghost_off = ghost_ptr[pack];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
           pk_component_out[k] = s_t(0);
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
         }
       }
@@ -3732,15 +3742,23 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_apply_packed_i_msoa_impl(
       const ptrdiff_t n_pack_nodes = n_contiguous + n_ghost;
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       const s_t *const h_components[NC] = {hx, hy, hz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
         s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         const s_t *const RSTR h_component = h_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
@@ -3748,13 +3766,11 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_apply_packed_i_msoa_impl(
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
           pk_h_component[k] = h_component[node * h_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
           pk_h_component[n_contiguous + k] = h_component[node * h_stride];
         }
@@ -4072,15 +4088,23 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_apply_packed_two_pass_i_msoa_im
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const ptrdiff_t ghost_off = ghost_ptr[pack];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       const s_t *const h_components[NC] = {hx, hy, hz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
         s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         const s_t *const RSTR h_component = h_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
@@ -4088,13 +4112,11 @@ static SFEM_INLINE int mooney_rivlin_prony_tet10_apply_packed_two_pass_i_msoa_im
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
           pk_h_component[k] = h_component[node * h_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
           pk_h_component[n_contiguous + k] = h_component[node * h_stride];
         }

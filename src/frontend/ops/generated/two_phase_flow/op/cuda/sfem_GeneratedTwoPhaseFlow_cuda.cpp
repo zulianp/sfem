@@ -784,7 +784,7 @@ namespace sfem {
   std::shared_ptr<Op> GPUGeneratedTwoPhaseFlow::derefine(const std::shared_ptr<FunctionSpace> &space) {
     SFEM_TRACE_SCOPE("GPUGeneratedTwoPhaseFlow::derefine");
     auto ret = std::make_shared<GPUGeneratedTwoPhaseFlow>(space);
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,

@@ -693,9 +693,11 @@ namespace sfem {
         impl_->space->n_dofs(),
         EXECUTION_SPACE_DEVICE);
     for (auto &entry : impl_->domains->domains()) {
+      const bool split = impl_->domains->splits(entry.second);
       impl_->relaxation->add_block(entry.second.block->name(),
                                    entry.second.block->n_elements(),
-                                   quadrature_points(entry.second.element_type));
+                                   quadrature_points(split ? smesh::HEX8 : entry.second.element_type),
+                                   !split);
     }
     impl_->relaxation->set_stress_evaluation(
         [this](const real_t *const state, const int slot) { return quadrature_output(state, slot); });
@@ -1207,7 +1209,7 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,

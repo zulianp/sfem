@@ -5027,6 +5027,27 @@ _PACKED_VALUE_BODY_BY_EXPANDED = {
 }
 
 
+def _packed_coordinate_gather_lines(dim, coordinate_type="geom_t"):
+    """A pack's node coordinates into its scratch, in a loop over the ND coordinates.
+
+    Never inside the loop over the NC components of the field: a scalar field would get x alone.
+    """
+    return [
+        "      const %s *const coordinate_components[ND] = {%s};"
+        % (coordinate_type, ", ".join(_component_name(d) for d in range(dim))),
+        "      for (int d = 0; d < ND; ++d) {",
+        "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
+        "        const %s *const RSTR coordinate_component = coordinate_components[d];" % coordinate_type,
+        "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
+        "          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);",
+        "        }",
+        "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
+        "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);",
+        "        }",
+        "      }",
+    ]
+
+
 def _sfem_soa_packed_objective_steps_public_wrappers(
     function_name,
     dim,
@@ -5182,32 +5203,12 @@ def _sfem_soa_packed_objective_steps_public_wrappers(
                 "      const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];",
             ]
         )
-        if not is_affine:
-            lines.append(
-                "      const geom_t *const coordinate_components[ND] = {%s};"
-                % ", ".join(_component_name(d) for d in range(dim))
-            )
         # Two loops, because the counts differ: the mesh has ND
         # coordinates per node and the field has NC values.  One
         # loop served both for as long as every energy material was a
         # displacement, where the two are equal.
         if not is_affine:
-            lines.extend(
-                [
-                    "      for (int d = 0; d < ND; ++d) {",
-                    "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
-                    "        const geom_t *const RSTR coordinate_component = coordinate_components[d];",
-                    "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
-                    "          const idx_t node = owned_nodes_ptr[pack] + k;",
-                    "          pk_coordinate[k] = s_t(coordinate_component[node]);",
-                    "        }",
-                    "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
-                    "          const idx_t node = ghosts[k];",
-                    "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);",
-                    "        }",
-                    "      }",
-                ]
-            )
+            lines.extend(_packed_coordinate_gather_lines(dim))
         lines.extend(
             [
                 "      const s_t *const u_components[NC] = {%s};"
@@ -7118,10 +7119,7 @@ def _sfem_soa_packed_apply_public_wrappers(
                     ]
                 )
             if not is_affine:
-                lines.append(
-                    "      const geom_t *const coordinate_components[ND] = {%s};"
-                    % ", ".join(_component_name(d) for d in range(dim))
-                )
+                lines.extend(_packed_coordinate_gather_lines(dim))
             if uses_current:
                 lines.append(
                     "      const s_t *const u_components[NC] = {%s};"
@@ -7140,10 +7138,6 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "        s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;",
                 ]
             )
-            if not is_affine:
-                lines.append(
-                    "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;"
-                )
             if uses_current:
                 lines.append(
                     "        s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;"
@@ -7151,10 +7145,6 @@ def _sfem_soa_packed_apply_public_wrappers(
             if uses_direction:
                 lines.append(
                     "        s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;"
-                )
-            if not is_affine:
-                lines.append(
-                    "        const geom_t *const RSTR coordinate_component = coordinate_components[d];"
                 )
             if uses_current:
                 lines.append(
@@ -7171,8 +7161,6 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "          const idx_t node = owned_nodes_ptr[pack] + k;",
                 ]
             )
-            if not is_affine:
-                lines.append("          pk_coordinate[k] = s_t(coordinate_component[node]);")
             if uses_current:
                 lines.append("          pk_u_component[k] = u_component[node * u_stride];")
             if uses_direction:
@@ -7184,10 +7172,6 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "          const idx_t node = ghosts[k];",
                 ]
             )
-            if not is_affine:
-                lines.append(
-                    "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);"
-                )
             if uses_current:
                 lines.append(
                     "          pk_u_component[n_contiguous + k] = u_component[node * u_stride];"
@@ -9493,52 +9477,28 @@ def _sfem_soa_hessian_packed_crs_passes(
                 "      const ptrdiff_t n_contiguous = owned_nodes_ptr[pack + 1] - owned_nodes_ptr[pack];",
                 "      const ptrdiff_t n_ghost = ghost_ptr[pack + 1] - ghost_ptr[pack];",
                 "      const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];",
-                "      const g_t *const coordinate_components[ND] = {%s};"
-                % ", ".join(_component_name(d) for d in range(dim)),
-            ]
-        )
-        if uses_current:
-            lines.append(
-                "      const s_t *const u_components[NC] = {%s};"
-                % ", ".join("u%s" % _component_name(d) for d in range(n_field_components))
-            )
-        lines.extend(
-            [
-                "      for (int d = 0; d < ND; ++d) {",
-                "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
-                "        const g_t *const RSTR coordinate_component = coordinate_components[d];",
+                *_packed_coordinate_gather_lines(dim, "g_t"),
             ]
         )
         if uses_current:
             lines.extend(
                 [
+                    "      const s_t *const u_components[NC] = {%s};"
+                    % ", ".join("u%s" % _component_name(d) for d in range(n_field_components)),
+                    "      for (int d = 0; d < NC; ++d) {",
                     "        s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;",
                     "        const s_t *const RSTR u_component = u_components[d];",
+                    "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
+                    "          pk_u_component[k] = u_component[(owned_nodes_ptr[pack] + k) * u_stride];",
+                    "        }",
+                    "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
+                    "          pk_u_component[n_contiguous + k] = u_component[ghosts[k] * u_stride];",
+                    "        }",
+                    "      }",
                 ]
             )
         lines.extend(
             [
-                "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
-                "          const idx_t node = owned_nodes_ptr[pack] + k;",
-                "          pk_coordinate[k] = s_t(coordinate_component[node]);",
-            ]
-        )
-        if uses_current:
-            lines.append("          pk_u_component[k] = u_component[node * u_stride];")
-        lines.extend(
-            [
-                "        }",
-                "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
-                "          const idx_t node = ghosts[k];",
-                "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);",
-            ]
-        )
-        if uses_current:
-            lines.append("          pk_u_component[n_contiguous + k] = u_component[node * u_stride];")
-        lines.extend(
-            [
-                "        }",
-                "      }",
                 "",
                 "      for (ptrdiff_t element = e_start; element < e_end; ++element) {",
                 "        s_t element_matrix[NDOFS * NDOFS];",
@@ -9561,11 +9521,17 @@ def _sfem_soa_hessian_packed_crs_passes(
                 "            bcoordinate_data[shape * ND + d]" + _first_slot() + " = pk_coordinates[d * max_nodes_per_pack + %s];" % ("packed_node" if identity_stream_shape_order else "coordinate_packed_node"),
             ]
         )
+        lines.append("          }")
         if uses_current:
-            lines.append("            bu_data[shape * NC + d]%s = pk_u[d * max_nodes_per_pack + packed_node];" % _first_slot())
+            lines.extend(
+                [
+                    "          for (int d = 0; d < NC; ++d) {",
+                    "            bu_data[shape * NC + d]%s = pk_u[d * max_nodes_per_pack + packed_node];" % _first_slot(),
+                    "          }",
+                ]
+            )
         lines.extend(
             [
-                "          }",
                 "        }",
                 "",
             ]

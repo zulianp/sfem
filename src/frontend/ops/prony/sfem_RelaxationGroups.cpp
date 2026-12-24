@@ -62,10 +62,11 @@ namespace sfem {
         return it->second;
     }
 
-    void RelaxationGroups::add_block(const std::string &name, const ptrdiff_t n_elements, const int n_qp) {
+    void RelaxationGroups::add_block(const std::string &name, const ptrdiff_t n_elements, const int n_qp, const bool relaxes) {
         Block b;
         b.n_elements = n_elements;
         b.n_qp       = n_qp;
+        b.relaxes    = relaxes;
         PronyRelaxation::Options options;
         options.execution_space = es_;
         options.stream          = stream_;
@@ -87,6 +88,12 @@ namespace sfem {
         for (auto &entry : blocks_) {
             if (!block_name.empty() && entry.first != block_name) continue;
             Block &b = entry.second;
+            if (!b.relaxes && series.n_terms() > 0) {
+                SFEM_ERROR(
+                        "RelaxationGroups: no history on the micro elements of block \"%s\"; "
+                        "use the high_order basis or a HEX8 mesh\n",
+                        entry.first.c_str());
+            }
             // Released first, so the old state and the new are never held together.
             b.groups[g].reset();
             b.groups[g] = std::make_shared<PronyRelaxation>(

@@ -625,7 +625,7 @@ _TEAM_PREPARE_INEXACT = {
     True: """    if (!impl_->inexact.assembled() && impl_->space->has_packed_mesh()) {
       auto mesh = impl_->space->packed_mesh();
       impl_->domains->iterate([&](const OpDomain &domain) {
-        const int block = packed_block_id_for_domain(*mesh, *domain.block);
+        const int block = packed_block_id_for_domain(*mesh, domain);
         if (block >= 0) impl_->inexact.packed_view(*mesh, block, 3);
         return SFEM_SUCCESS;
       });
@@ -1436,7 +1436,7 @@ _INEXACT_PACKED_VIEW = {
       const inexact::PackedView *packed = nullptr;
       if (impl_->space->has_packed_mesh()) {
         auto mesh = impl_->space->packed_mesh();
-        const int block = packed_block_id_for_domain(*mesh, *domain.block);
+        const int block = packed_block_id_for_domain(*mesh, domain);
         if (block >= 0) {
           view = impl_->inexact.packed_view(*mesh, block, 3);
           packed = &view;
@@ -1880,10 +1880,12 @@ namespace sfem {
       return 0;
     }
 
-    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed,
-                                       const smesh::Mesh::Block &block) {
+    //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
+    //! semi-structured block, whose packs hold whole macro elements.
+    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
+      if (domain.micro_element >= 0) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
-        if (packed.block_name(i) == block.name()) {
+        if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
         }
       }
@@ -3519,10 +3521,12 @@ namespace sfem {
       return 0;
     }
 
-    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed,
-                                       const smesh::Mesh::Block &block) {
+    //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
+    //! semi-structured block, whose packs hold whole macro elements.
+    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
+      if (domain.micro_element >= 0) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
-        if (packed.block_name(i) == block.name()) {
+        if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
         }
       }
@@ -6879,7 +6883,7 @@ _HEADER_TIME_SCHEME_DECLARATION = {
 _HEADER_TIME_SCHEME_INCLUDE = {False: "", True: '#include "sfem_TimeScheme.hpp"\n'}
 
 #: A coarser level of a semi-structured hierarchy (SSMGC, SSGMG) asks every operator of the
-#: Function for itself on the coarse space.  The same material there, its parameters block by
+#: Function for itself on the coarse space.  The same material on the same blocks, its parameters by
 #: block, and a held scheme seen from that level (`derefine_time_scheme`: the fine shift and
 #: weights, the inertia rediscretised).  Affine options are not carried: they are a speed choice,
 #: and a micro-element view reads its geometry isoparametrically.
@@ -6887,7 +6891,7 @@ _DEREFINE_OP = """
   std::shared_ptr<Op> %(op)s::derefine(const std::shared_ptr<FunctionSpace> &space) {
     SFEM_TRACE_SCOPE("%(op)s::derefine");
     auto ret = std::make_shared<%(op)s>(space);%(scheme)s
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,
@@ -7328,9 +7332,11 @@ def _relaxation_fragments(
         impl_->space->n_dofs(),
         %(execution_space)s);
     for (auto &entry : impl_->domains->domains()) {
+      const bool split = impl_->domains->splits(entry.second);
       impl_->relaxation->add_block(entry.second.block->name(),
                                    entry.second.block->n_elements(),
-                                   quadrature_points(entry.second.element_type));
+                                   quadrature_points(split ? smesh::HEX8 : entry.second.element_type),
+                                   !split);
     }
     impl_->relaxation->set_stress_evaluation(
         [this](const real_t *const state, const int slot) { return quadrature_output(state, slot); });
@@ -7503,6 +7509,7 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
       int n_components{0};
       int n_qp{0};
       ptrdiff_t n_elements{0};
+      bool split{false};  //!< The block is walked as micro-element views, which one field cannot serve
     };
     //! The caller-set integration-point fields, by block and then by name.
     std::map<std::string, std::map<std::string, PointField>> point_fields;
@@ -7512,7 +7519,8 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
 """
     setup = """    impl_->point_fields.clear();
     for (auto &entry : impl_->domains->domains()) {
-      const int n_qp = point_field_points(entry.second.element_type);
+      const bool split = impl_->domains->splits(entry.second);
+      const int n_qp = point_field_points(split ? smesh::HEX8 : entry.second.element_type);
       const ptrdiff_t n_elements = entry.second.block->n_elements();
       auto &fields = impl_->point_fields[entry.second.block->name()];
       for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {
@@ -7520,6 +7528,7 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
         f.n_components = declaration.second;
         f.n_qp = n_qp;
         f.n_elements = n_elements;
+        f.split = split;
         f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(declaration.second) * n_qp * n_elements,
                                        %(execution_space)s);
       }
@@ -7541,6 +7550,11 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
     if (it == impl_->point_fields.end()) return SFEM_FAILURE;
     auto field = it->second.find(name);
     if (field == it->second.end()) return SFEM_FAILURE;
+    if (field->second.split) {
+      SFEM_ERROR("%(op)s::point_field: no point fields on the micro elements of block %%s; "
+                 "use the high_order basis or a HEX8 mesh\\n", it->first.c_str());
+      return SFEM_FAILURE;
+    }
     out.data = field->second.data->data();
     out.n_components = field->second.n_components;
     out.n_qp = field->second.n_qp;
@@ -10817,7 +10831,7 @@ def _residual_apply_dispatch_body(
                 [
                     "%s    if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                     "%s      auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s      const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                    "%s      const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                     "%s      if (packed_block >= 0) {" % indent,
                     "%s        auto packed_elements = packed->elements(packed_block);" % indent,
                     "%s        auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11066,7 +11080,7 @@ def _residual_apply_dispatch_body(
                 [
                     "%s  if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                     "%s    auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s    const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                    "%s    const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                     "%s    if (packed_block >= 0) {" % indent,
                     "%s      auto packed_elements = packed->elements(packed_block);" % indent,
                     "%s      auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11600,7 +11614,7 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
                     [
                         "%s    if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                         "%s      auto packed = impl_->space->packed_mesh();" % indent,
-                        "%s      const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                        "%s      const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                         "%s      if (packed_block >= 0) {" % indent,
                         "%s        auto packed_elements = packed->elements(packed_block);" % indent,
                         "%s        auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11664,7 +11678,7 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
                 [
                     "%s  if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                     "%s    auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s    const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                    "%s    const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                     "%s    if (packed_block >= 0) {" % indent,
                     "%s      auto packed_elements = packed->elements(packed_block);" % indent,
                     "%s      auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11738,7 +11752,7 @@ def _hyperelastic_gradient_packed_dispatch_body(material_name, kernel_sources, g
     affine_lines = [
         "%sif ((%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11792,7 +11806,7 @@ def _hyperelastic_gradient_packed_dispatch_body(material_name, kernel_sources, g
     lines = [
         "%sif (!(%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11859,7 +11873,7 @@ def _hyperelastic_objective_steps_packed_dispatch_body(material_name, kernel_sou
     affine_lines = [
         "%sif ((%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11925,7 +11939,7 @@ def _hyperelastic_objective_steps_packed_dispatch_body(material_name, kernel_sou
     lines = [
         "%sif (!(%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,

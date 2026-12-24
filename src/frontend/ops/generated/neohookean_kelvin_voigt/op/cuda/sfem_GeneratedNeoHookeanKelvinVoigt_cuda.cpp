@@ -441,6 +441,7 @@ namespace sfem {
       int n_components{0};
       int n_qp{0};
       ptrdiff_t n_elements{0};
+      bool split{false};  //!< The block is walked as micro-element views, which one field cannot serve
     };
     //! The caller-set integration-point fields, by block and then by name.
     std::map<std::string, std::map<std::string, PointField>> point_fields;
@@ -701,7 +702,8 @@ namespace sfem {
     }
     impl_->point_fields.clear();
     for (auto &entry : impl_->domains->domains()) {
-      const int n_qp = point_field_points(entry.second.element_type);
+      const bool split = impl_->domains->splits(entry.second);
+      const int n_qp = point_field_points(split ? smesh::HEX8 : entry.second.element_type);
       const ptrdiff_t n_elements = entry.second.block->n_elements();
       auto &fields = impl_->point_fields[entry.second.block->name()];
       for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {
@@ -709,6 +711,7 @@ namespace sfem {
         f.n_components = declaration.second;
         f.n_qp = n_qp;
         f.n_elements = n_elements;
+        f.split = split;
         f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(declaration.second) * n_qp * n_elements,
                                        EXECUTION_SPACE_DEVICE);
       }
@@ -751,6 +754,11 @@ namespace sfem {
     if (it == impl_->point_fields.end()) return SFEM_FAILURE;
     auto field = it->second.find(name);
     if (field == it->second.end()) return SFEM_FAILURE;
+    if (field->second.split) {
+      SFEM_ERROR("GPUGeneratedNeoHookeanKelvinVoigt::point_field: no point fields on the micro elements of block %s; "
+                 "use the high_order basis or a HEX8 mesh\n", it->first.c_str());
+      return SFEM_FAILURE;
+    }
     out.data = field->second.data->data();
     out.n_components = field->second.n_components;
     out.n_qp = field->second.n_qp;
@@ -1179,7 +1187,7 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,
