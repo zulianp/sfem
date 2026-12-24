@@ -95,10 +95,6 @@ set(SFEM_MODULES
     ssmg
 )
 
-if(SFEM_ENABLE_EXPLICIT_VECTORIZATION)
-    list(APPEND SFEM_MODULES operators/tet4/vectorized)
-endif()
-
 if(SFEM_ENABLE_AMG)
     list(APPEND SFEM_MODULES amg)
 endif()
@@ -389,8 +385,8 @@ if(NOT SFEM_ENABLE_MINIMAL)
     set(DRIVERS "${C_DRIVERS};${CPP_DRIVERS}")
 
     if(${SFEM_SCALAR_TYPE} STREQUAL "float32")
-        # FIXME these executables need to be fixed when compiling with real_t=float32
-        list (APPEND SFEM_EXCLUDED_EXEC assemble;assemble3;cvfem_assemble;taylor_hood_navier_stokes)
+        # FIXME this executable needs to be fixed when compiling with real_t=float32
+        list (APPEND SFEM_EXCLUDED_EXEC taylor_hood_navier_stokes)
     endif()
 
     if(NOT SFEM_ENABLE_MPI)

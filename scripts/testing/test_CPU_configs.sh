@@ -131,7 +131,6 @@ FLAG_NAMES=(
     RYAML
     SCCD
     SSDF
-    EXPLICIT_VECTORIZATION
     AVX2
     AVX512
     AVX512_SORT
@@ -149,7 +148,6 @@ flag_cmake_name() {
         RYAML) echo SFEM_ENABLE_RYAML ;;
         SCCD) echo SFEM_ENABLE_SCCD ;;
         SSDF) echo SFEM_ENABLE_SSDF ;;
-        EXPLICIT_VECTORIZATION) echo SFEM_ENABLE_EXPLICIT_VECTORIZATION ;;
         AVX2) echo SFEM_ENABLE_AVX2 ;;
         AVX512) echo SFEM_ENABLE_AVX512 ;;
         AVX512_SORT) echo SFEM_ENABLE_AVX512_SORT ;;
@@ -401,7 +399,7 @@ generate_masks_quick() {
   local default_mask=0
     for i in "${!ACTIVE_FLAGS[@]}"; do
         case "${ACTIVE_FLAGS[$i]}" in
-            AMG|MPI|RYAML|EXPLICIT_VECTORIZATION) default_mask=$((default_mask | (1 << i))) ;;
+            AMG|MPI|RYAML) default_mask=$((default_mask | (1 << i))) ;;
         esac
     done
     GENERATED_MASKS+=("$default_mask")

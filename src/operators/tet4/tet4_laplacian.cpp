@@ -3,10 +3,6 @@
 #include "tet4_inline_cpu.hpp"
 #include "tet4_laplacian_inline_cpu.hpp"
 
-#ifdef SFEM_ENABLE_EXPLICIT_VECTORIZATION
-#include "vtet4_laplacian.hpp"
-#endif
-
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -74,15 +70,6 @@ int tet4_laplacian_apply_team(const ptrdiff_t nelements,
                               geom_t **const SFEM_RESTRICT points,
                               const real_t *const SFEM_RESTRICT u,
                               real_t *const SFEM_RESTRICT values) {
-#ifdef SFEM_ENABLE_EXPLICIT_VECTORIZATION
-    int SFEM_ENABLE_V = 0;
-    SFEM_READ_ENV(SFEM_ENABLE_V, atoi);
-
-    if (SFEM_ENABLE_V) {
-        return vtet4_laplacian_apply(nelements, nnodes, elements, points, u, values);
-    }
-#endif
-
     SFEM_UNUSED(nnodes);
 
     const geom_t *const x = points[0];
@@ -260,15 +247,6 @@ int tet4_laplacian_apply_opt_team(const ptrdiff_t nelements,
                                   const jacobian_t *const SFEM_RESTRICT fff_all,
                                   const real_t *const SFEM_RESTRICT u,
                                   real_t *const SFEM_RESTRICT values) {
-#ifdef SFEM_ENABLE_EXPLICIT_VECTORIZATION
-    int SFEM_ENABLE_V = 0;
-    SFEM_READ_ENV(SFEM_ENABLE_V, atoi);
-
-    if (SFEM_ENABLE_V) {
-        return vtet4_laplacian_apply_opt(nelements, elements, fff_all, u, values);
-    }
-#endif
-
 #pragma omp for
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         accumulator_t element_vector[4];

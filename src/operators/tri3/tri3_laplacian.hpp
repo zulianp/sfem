@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include "sfem_base.hpp"
 
-// Code generated with laplace_op.py (mixed symbolic and numerical integration)
+// Code generated with laplace_op.py (mixed symbolic and numerical integration; python/codegen, in git at d6460d82f)
 
 int tri3_laplacian_assemble_value(const ptrdiff_t nelements,
                                   const ptrdiff_t nnodes,

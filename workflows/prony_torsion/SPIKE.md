@@ -415,7 +415,7 @@ The sharpest evidence was a severity sweep on the amount of accumulated Prony hi
 Zero at zero severity and monotone in it: the fault was entirely in the tangent's history term,
 which is a pure geometric stiffness `I (x) S_hist`.
 
-1. **Element-matrix ordering** (`python/codegen/sr_visco_hyper_unique_Hi.py`,
+1. **Element-matrix ordering** (`python/codegen/sr_visco_hyper_unique_Hi.py`, in git at `d6460d82f`,
    `__compute_geom_stiff_single`). The geometric term was scattered node-major,
    `row = test_node*dim + d`, into a matrix that the rest of the codebase — `FE.SoA` in
    `grad_tensorize`, the algorithmic hessian beside it, and `hex8_local_to_global_bsr3` which

@@ -22,7 +22,6 @@ set(SFEM_HIP_ARCHITECTURES "gfx942" CACHE STRING "HIP (AMD GPU) architectures to
 option(SFEM_ENABLE_CUSPARSE "cuSPARSE (hipSPARSE) for the device CRS and BSR products" OFF)
 option(SFEM_ENABLE_CUBLAS "cuBLAS (hipBLAS) for the device vector operations" OFF)
 option(SFEM_ENABLE_DEV_MODE "Add additional flags for more strict compilation" OFF)
-option(SFEM_ENABLE_EXPLICIT_VECTORIZATION "Enable explicit vectorization kernels" ON)
 option(SFEM_ENABLE_GLIBCXX_DEBUG "uses flags -D_GLIBCXX_DEBUG when compiling in debug mode" OFF)
 option(SFEM_ENABLE_LAPACK "Enable Lapck support" OFF)
 option(SFEM_ENABLE_MEM_DIAGNOSTICS "Enable mem diagonstics" ON)
@@ -48,13 +47,6 @@ if(SFEM_ENABLE_SSDF AND NOT SFEM_ENABLE_CUBIQL)
     message(STATUS "SFEM_ENABLE_CUBIQL enabled because SFEM_ENABLE_SSDF is ON")
     set(SFEM_ENABLE_CUBIQL ON CACHE BOOL "Enable cuBQL acceleration in SSDF" FORCE)
 endif()
-
-if(WIN32)        
-    set(SFEM_ENABLE_EXPLICIT_VECTORIZATION
-        OFF
-        CACHE STRING "Enable explicit vectorization kernels" FORCE)
-endif()
-
 
 option(SFEM_USE_OCCUPANCY_MAX_POTENTIAL "Enable usage of cudaOccupancyMaxPotentialBlockSize" OFF)
 option(SFEM_ENABLE_TRACE "Enable trace facilities: smesh writes smesh.trace.csv (override with SMESH_TRACE_FILE in the env)" ON)

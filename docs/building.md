@@ -46,7 +46,6 @@ llvm)/bin/clang -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++`) works w
 | `SFEM_ENABLE_MINIMAL` | OFF | The library only, no drivers or tests. |
 | `SFEM_ENABLE_DEV_MODE` | OFF | Warnings are errors in SFEM's own C, C++ and CUDA sources. |
 | `SFEM_ENABLE_TRACE` | ON | Timings of the main phases, written to `smesh.trace.csv`. |
-| `SFEM_ENABLE_EXPLICIT_VECTORIZATION` | ON | Hand-vectorised kernels. |
 | `SFEM_ENABLE_AVX2`, `SFEM_ENABLE_AVX512` | OFF | x86 intrinsics. |
 | `BUILD_SHARED_LIBS` | ON | libsfem and the libraries built with it (smesh, sresample, SCCD, SSDF, RapidYAML) are shared; executables load them at run time. OFF links everything statically into each executable. |
 

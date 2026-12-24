@@ -54,7 +54,6 @@ export SPHERE_FOLDER=$PWD
 # refs=(0 1 2 3 4 5)
 refs=(0 1 2 3)
 n_refs=${#refs[@]}
-largest_matrix=4
 
 for r in ${refs[@]}
 do
@@ -77,12 +76,6 @@ do
 
 	mkdir -p matrix_vector
 	echo "op: LinearElasticity" > matrix_vector/meta.yaml
-
-	if [[ $r -le $largest_matrix ]]
-	then
-		SFEM_HANDLE_DIRICHLET=0 SFEM_HANDLE_NEUMANN=0 SFEM_HANDLE_RHS=0 assemble refined matrix_scalar
-		SFEM_HANDLE_DIRICHLET=0 SFEM_HANDLE_NEUMANN=0 SFEM_HANDLE_RHS=0 assemble3 refined matrix_vector
-	fi
 
 	cd $SPHERE_FOLDER
 done
@@ -121,7 +114,6 @@ export CYLINDER_FOLDER=$PWD
 
 refs=(0 1 2 3 4)
 n_refs=${#refs[@]}
-largest_matrix=3
 
 for r in ${refs[@]}
 do
@@ -144,12 +136,6 @@ do
 
 	mkdir -p matrix_vector
 	echo "op: LinearElasticity" > matrix_vector/meta.yaml
-
-	if [[ $r -le $largest_matrix ]]
-	then
-		SFEM_HANDLE_DIRICHLET=0 SFEM_HANDLE_NEUMANN=0 SFEM_HANDLE_RHS=0 assemble  refined matrix_scalar
-		SFEM_HANDLE_DIRICHLET=0 SFEM_HANDLE_NEUMANN=0 SFEM_HANDLE_RHS=0 assemble3 refined matrix_vector
-	fi
 
 	cd $CYLINDER_FOLDER
 done
