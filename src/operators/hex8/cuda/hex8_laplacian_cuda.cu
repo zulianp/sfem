@@ -277,7 +277,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_hex8_laplacian_apply_taylo
         }
 
         for (int d = 0; d < 6; d++) {
-            fff[d] = g_fff[d * fff_stride];
+            fff[d] = g_fff[d * fff_stride + e];
         }
 
         for (int v = 0; v < 8; ++v) {
@@ -374,7 +374,7 @@ __global__ void cu_affine_hex8_laplacian_crs_sym_kernel(const ptrdiff_t         
         }
 
         for (int d = 0; d < 6; d++) {
-            fff[d] = g_fff[d * fff_stride];
+            fff[d] = g_fff[d * fff_stride + e];
         }
 
         T element_matrix[8 * 8];

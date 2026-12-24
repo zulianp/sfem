@@ -325,11 +325,6 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_hex8_linear_elasticity_bsr
             ev[v] = elements[v][e];
         }
 
-        T block[9];
-        for (int d = 0; d < 9; d++) {
-            block[d] = 0;
-        }
-
         for (int i = 0; i < 8; i++) {
             const int          lenrow   = rowptr[ev[i] + 1] - rowptr[ev[i]];
             const idx_t *const row      = &colidx[rowptr[ev[i]]];
@@ -340,6 +335,11 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_hex8_linear_elasticity_bsr
 
             for (int j = 0; j < 8; j++) {
                 T *const g_block = &g_blocks[ks[j] * 9];
+
+                T block[9];
+                for (int d = 0; d < 9; d++) {
+                    block[d] = 0;
+                }
 
                 for (int kz = 0; kz < n_qp; kz++) {
                     for (int ky = 0; ky < n_qp; ky++) {
