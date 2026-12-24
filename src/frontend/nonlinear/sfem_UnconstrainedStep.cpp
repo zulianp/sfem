@@ -308,8 +308,8 @@ namespace sfem {
         impl.state                              = create_buffer<real_t>(impl.ndofs, es);
         impl.rhs                                = create_buffer<real_t>(impl.ndofs, es);
 
-        // create_linear_operator turns a name it does not know into BSR_SYM, which an operator
-        // without a symmetric block assembly aborts on: a misspelt format has to stop here.
+        // create_linear_operator falls back to CRS on a scalar problem's unknown name: a misspelt
+        // format has to stop here.
         {
             const OperatorType formats[] = {op_type::MATRIX_FREE,
                                             op_type::CRS,
@@ -317,7 +317,6 @@ namespace sfem {
                                             op_type::ALIGNEDCRS,
                                             op_type::CRS_SYM,
                                             op_type::BSR,
-                                            op_type::BSR_SYM,
                                             op_type::DIA,
                                             op_type::COO_SYM,
                                             op_type::SPLITDACRS,

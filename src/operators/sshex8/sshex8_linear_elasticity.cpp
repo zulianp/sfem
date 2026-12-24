@@ -1163,23 +1163,6 @@ int affine_sshex8_elasticity_bsr(const int                          level,
     return SFEM_SUCCESS;
 }
 
-int affine_sshex8_elasticity_crs_sym(const int                          /*level*/,
-                                     const ptrdiff_t                    /*nelements*/,
-                                     const ptrdiff_t                    /*nnodes*/,
-                                     idx_t **const SFEM_RESTRICT        /*elements*/,
-                                     geom_t **const SFEM_RESTRICT       /*points*/,
-                                     const real_t                       /*mu*/,
-                                     const real_t                       /*lambda*/,
-                                     const count_t *const SFEM_RESTRICT /*rowptr*/,
-                                     const idx_t *const SFEM_RESTRICT   /*colidx*/,
-                                     // Output in SoA format (6)
-                                     real_t **const SFEM_RESTRICT /*block_diag*/,
-                                     real_t **const SFEM_RESTRICT /*block_offdiag*/) {
-    // TODO Implement
-    assert(0);
-    return SFEM_FAILURE;
-}
-
 int affine_sshex8_linear_elasticity_diag(const int                    level,
                                          const ptrdiff_t              nelements,
                                          const ptrdiff_t              /*nnodes*/,

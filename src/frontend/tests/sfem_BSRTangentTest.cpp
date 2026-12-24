@@ -389,6 +389,15 @@ int test_semi_structured_mesh_non_affine() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A format a vector problem does not have gives no operator; it once gave another format.
+int test_unavailable_formats() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0));
+    for (const char *format : {"BSR_SYM", "CRS_SYM", "bsr"}) {
+        SFEM_TEST_ASSERT(!sfem::create_linear_operator(format, p.f, nullptr, sfem::EXECUTION_SPACE_HOST));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_diagonal_and_row_sums);
@@ -398,6 +407,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_accounted_bytes);
     SFEM_RUN_TEST(test_semi_structured_mesh);
     SFEM_RUN_TEST(test_semi_structured_mesh_non_affine);
+    SFEM_RUN_TEST(test_unavailable_formats);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

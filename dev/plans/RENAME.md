@@ -89,15 +89,13 @@ The public C++ methods already use `n_dofs`/`n_nodes`/`n_elements`: no `ndofs()`
 
 ## 5. Hessian format suffixes
 
-**Convention.** `hessian_<format>[_sym][_<layout>]`, where `<format>` is the lowercase name of the matrix class that stores the result (`crs`, `bsr`, `coo`, `dia`, `sell`) and qualifiers are spelled out. BCRS and BSR are the same storage, block compressed rows. The library's class is `BSR` (`algebra/bsr/sfem_BSR.hpp`), and the format string `op_type::BSR_SYM` is already assembled by `hessian_bcrs_sym` (`frontend/sfem_API.hpp:1629`), so the word `bcrs` goes.
+**Convention.** `hessian_<format>[_sym][_<layout>]`, where `<format>` is the lowercase name of the matrix class that stores the result (`crs`, `bsr`, `coo`, `dia`, `sell`) and qualifiers are spelled out. BCRS and BSR are the same storage, block compressed rows. The library's class is `BSR` (`algebra/bsr/sfem_BSR.hpp`), so the word `bcrs` goes: the format BSR_SYM, its kernels and `BCRSSymSpMV` (H1, H2, half of H3) were removed.
 
-- [ ] H1 `hessian_bcrs_sym` → `hessian_bsr_sym`: 31/16 (`frontend/ops/sfem_Op.hpp:173`, `sfem_LinearOperatorFactory.cpp:108`, op implementations, codegen).
-- [ ] H2 kernels `*_bcrs_sym` (`linear_elasticity_bcrs_sym`, `neohookean_ogden_bcrs_sym`, `hex8_neohookean_ogden[_active_strain]_bcrs_sym`, `hex8_mooney_rivlin_active_strain_bcrs_sym`, `h_bcrs_sym`) → `*_bsr_sym`: 24 occ. Kernel names follow H1.
-- [ ] H3 class `BCRSSymSpMV` in `algebra/sfem_bcrs_sym_SpMV.hpp` → `BSRSym` in `sfem_BSRSym.hpp` (5/1 plus 1 include). Also `algebra/sfem_crs_sym_SpMV.hpp` → `sfem_CRSSym.hpp` (class `CRSSym`, 3 includes).
+- [ ] H3 `algebra/sfem_crs_sym_SpMV.hpp` → `sfem_CRSSym.hpp` (class `CRSSym`, 3 includes).
 - [ ] H4 `hessian_scrs` / class `SCRS` → `hessian_split_crs` / `SplitCRS`: 2/1 and 7/1 (`sfem_LinearOperatorFactory.cpp:340`, `algebra/crs/scrs.hpp:73`).
 - [ ] H5 `hessian_acrs` / class `ACRS` → `hessian_aligned_crs` / `AlignedCRS`: 2/1 and 7/1 (`sfem_LinearOperatorFactory.cpp:320`, `algebra/crs/acrs.hpp:23`).
 - [ ] H6 `hessian_sdacrs` / class `SDACRS` → `hessian_split_aligned_crs` / `SplitAlignedCRS`: 2/1 and 7/1 (`sfem_LinearOperatorFactory.cpp:299`, `algebra/crs/sdacrs.hpp:74`). Please confirm what "DA" expands to: the class keeps a separate diagonal block (`diag_rowptr`, `diag_colidx`, `diag_values`).
-- [ ] H7 format strings `"SPLITCRS"`, `"ALIGNEDCRS"`, `"SPLITDACRS"` (`base/sfem_defs.hpp:18-25`) → `"SPLIT_CRS"`, `"ALIGNED_CRS"`, `"SPLIT_ALIGNED_CRS"`, matching `CRS_SYM`/`BSR_SYM`/`COO_SYM`. These are user input (`solver.linear.format`, `SFEM_OPERATOR`), so: **alias**, the old strings are not accepted.
+- [ ] H7 format strings `"SPLITCRS"`, `"ALIGNEDCRS"`, `"SPLITDACRS"` (`base/sfem_defs.hpp:18-25`) → `"SPLIT_CRS"`, `"ALIGNED_CRS"`, `"SPLIT_ALIGNED_CRS"`, matching `CRS_SYM`/`COO_SYM`. These are user input (`solver.linear.format`, `SFEM_OPERATOR`), so: **alias**, the old strings are not accepted.
 
 **Considered, no change:**
 - `hessian_bsr_typed` (113/59) keeps its own name. As an overload of the virtual `hessian_bsr`, it would be hidden in every derived class that overrides only one of the two.

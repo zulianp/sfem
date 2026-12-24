@@ -512,24 +512,6 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    int Function::hessian_bcrs_sym(const real_t *const  x,
-                                   const count_t *const rowptr,
-                                   const idx_t *const   colidx,
-                                   const ptrdiff_t      block_stride,
-                                   real_t **const       diag_values,
-                                   real_t **const       off_diag_values) {
-        SFEM_TRACE_SCOPE("Function::hessian_bcrs_sym");
-        for (auto &op : impl_->ops) {
-            // A residual that does not read the state (a load) has no tangent.
-            if (!op->residual_depends_on_state()) continue;
-            if (op->hessian_bcrs_sym(x, rowptr, colidx, block_stride, diag_values, off_diag_values) != SFEM_SUCCESS) {
-                std::cerr << "Failed hessian_bcrs_sym in op: " << op->name() << "\n";
-                return SFEM_FAILURE;
-            }
-        }
-        return SFEM_SUCCESS;
-    }
-
     int Function::hessian_crs_sym(const real_t *const  x,
                                   const count_t *const rowptr,
                                   const idx_t *const   colidx,

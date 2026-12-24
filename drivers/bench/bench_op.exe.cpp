@@ -152,7 +152,6 @@ void add_matrix_based_vector_ops(const int                       dim,
     ops.push_back({.name = "LinearElasticity", .type = sfem::op_type::BSR, .block_size = dim});
 
     if (element_type == smesh::HEX8) {
-        ops.push_back({.name = "LinearElasticity", .type = sfem::op_type::BSR_SYM, .block_size = dim});  // FIXME
         ops.push_back({.name = "NeoHookeanOgden", .type = sfem::op_type::BSR, .block_size = dim});
     }
 }

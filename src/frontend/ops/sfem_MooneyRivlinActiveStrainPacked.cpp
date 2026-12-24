@@ -480,50 +480,6 @@ namespace sfem {
         });
     }
 
-    int MooneyRivlinActiveStrainPacked::hessian_bcrs_sym(const real_t *const  x,
-                                                            const count_t *const rowptr,
-                                                            const idx_t *const   colidx,
-                                                            const ptrdiff_t      block_stride,
-                                                            real_t **const       diag_values,
-                                                            real_t **const       off_diag_values) {
-        SFEM_TRACE_SCOPE("MooneyRivlinActiveStrainPacked::hessian_bcrs_sym");
-        auto mesh = impl_->space->mesh();
-        return impl_->iterate([&](const OpDomain &domain) -> int {
-            if (domain.element_type != smesh::HEX8) {
-                SFEM_ERROR("MooneyRivlinActiveStrainPacked::hessian_bcrs_sym only implemented for smesh::HEX8\n");
-                return SFEM_FAILURE;
-            }
-            auto b           = *std::static_pointer_cast<int>(domain.user_data);
-            const real_t *Fa = impl_->Fa[b] ? impl_->Fa[b]->data() : nullptr;
-            if (!Fa) {
-                SFEM_ERROR("Active strain Fa not set for block %s\n", impl_->packed->block_name(b).c_str());
-                return SFEM_FAILURE;
-            }
-            const ptrdiff_t Fa_stride = impl_->Fa_stride[b];
-
-            const real_t *Fa_soa[9];
-            for (int k = 0; k < 9; ++k) Fa_soa[k] = Fa + k;
-
-            return hex8_mooney_rivlin_active_strain_bcrs_sym(domain.block->n_elements(),
-                                                                1,
-                                                                domain.block->elements()->data(),
-                                                                mesh->points()->data(),
-                                                                domain.parameters->get_real_value("mu", impl_->mu),
-                                                                domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                Fa_stride,
-                                                                Fa_soa,
-                                                                3,
-                                                                &x[0],
-                                                                &x[1],
-                                                                &x[2],
-                                                                rowptr,
-                                                                colidx,
-                                                                block_stride,
-                                                                diag_values,
-                                                                off_diag_values);
-        });
-    }
-
 #ifdef SFEM_ENABLE_RYAML
     std::shared_ptr<Op> MooneyRivlinActiveStrainPacked::create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                                                         const ryml::ConstNodeRef             &node) {

@@ -106,13 +106,6 @@ namespace sfem {
 
         int hessian_dia(const real_t *const x, const int *const diag_offsets, const ptrdiff_t ndiag, real_t *const values);
 
-        int hessian_bcrs_sym(const real_t *const  x,
-                             const count_t *const rowptr,
-                             const idx_t *const   colidx,
-                             const ptrdiff_t      block_stride,
-                             real_t **const       diag_values,
-                             real_t **const       off_diag_values);
-
         int hessian_crs_sym(const real_t *const  x,
                             const count_t *const rowptr,
                             const idx_t *const   colidx,

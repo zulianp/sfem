@@ -78,13 +78,6 @@ namespace sfem {
                         const idx_t *const   colidx,
                         real_t *const        values) override;
 
-        int hessian_bcrs_sym(const real_t *const  x,
-                             const count_t *const rowptr,
-                             const idx_t *const   colidx,
-                             const ptrdiff_t      block_stride,
-                             real_t **const       diag_values,
-                             real_t **const       off_diag_values) override;
-
     private:
         /// out += H h over every element: by the threads of the caller's region (TEAM) or opening its own.
         template <bool TEAM>

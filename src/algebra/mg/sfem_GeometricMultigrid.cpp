@@ -103,6 +103,7 @@ namespace sfem {
         for (int i = 0; i < (int)data->functions.size(); i++) {
             auto f  = data->functions[i];
             auto op = sfem::create_linear_operator(op_type, f, nullptr, f->execution_space());
+            if (!op) SFEM_ERROR("create_gmg_operators: no operator of format %s\n", op_type);
             operators.push_back(op);
         }
         return operators;

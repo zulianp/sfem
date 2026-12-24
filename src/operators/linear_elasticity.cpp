@@ -604,36 +604,6 @@ int linear_elasticity_bsr(const smesh::ElemType              element_type,
     }
 }
 
-int linear_elasticity_bcrs_sym(const smesh::ElemType              element_type,
-                               const ptrdiff_t                    nelements,
-                               const ptrdiff_t                    nnodes,
-                               idx_t **const SFEM_RESTRICT        elements,
-                               geom_t **const SFEM_RESTRICT       points,
-                               const real_t                       mu,
-                               const real_t                       lambda,
-                               const count_t *const SFEM_RESTRICT rowptr,
-                               const idx_t *const SFEM_RESTRICT   colidx,
-                               const ptrdiff_t                    block_stride,
-                               real_t **const SFEM_RESTRICT       diag_values,
-                               real_t **const SFEM_RESTRICT       off_diag_values) {
-    if (sfem::is_semistructured_type(element_type)) {
-        SFEM_ERROR("linear_elasticity_bcrs_sym not implemented for semi-structured element type %s\n",
-                   type_to_string(element_type));
-        return SFEM_FAILURE;
-    }
-
-    switch (element_type) {
-        case smesh::HEX8: {
-            return affine_hex8_linear_elasticity_crs_sym(
-                    nelements, nnodes, elements, points, mu, lambda, rowptr, colidx, block_stride, diag_values, off_diag_values);
-        }
-        default: {
-            SFEM_ERROR("linear_elasticity_bcrs_sym not implemented for type %s\n", type_to_string(element_type));
-            return SFEM_FAILURE;
-        }
-    }
-}
-
 bool linear_elasticity_block_diag_sym_supported(const smesh::ElemType element_type) {
     if (sfem::is_semistructured_type(element_type)) {
         return smesh::is_hex_ss_family(element_type) || smesh::is_tet_ss_family(element_type);

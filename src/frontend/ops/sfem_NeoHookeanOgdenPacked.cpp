@@ -1300,35 +1300,6 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    int NeoHookeanOgdenPacked::hessian_bcrs_sym(const real_t *const  x,
-                                                const count_t *const rowptr,
-                                                const idx_t *const   colidx,
-                                                const ptrdiff_t      block_stride,
-                                                real_t **const       diag_values,
-                                                real_t **const       off_diag_values) {
-        auto mesh = impl_->space->mesh();
-        return impl_->iterate([&](const OpDomain &domain) -> int {
-            return neohookean_ogden_bcrs_sym(domain.element_type,
-                                             domain.block->n_elements(),
-                                             1,
-                                             domain.block->elements()->data(),
-                                             mesh->points()->data(),
-                                             domain.parameters->get_real_value("mu", impl_->mu),
-                                             domain.parameters->get_real_value("lambda", impl_->lambda),
-                                             3,
-                                             &x[0],
-                                             &x[1],
-                                             &x[2],
-                                             rowptr,
-                                             colidx,
-                                             block_stride,
-                                             diag_values,
-                                             off_diag_values);
-        });
-        SFEM_TRACE_SCOPE("NeoHookeanOgdenPacked::hessian_bcrs_sym");
-        return SFEM_SUCCESS;
-    }
-
 #ifdef SFEM_ENABLE_RYAML
     std::shared_ptr<Op> NeoHookeanOgdenPacked::create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                                                const ryml::ConstNodeRef             &node) {

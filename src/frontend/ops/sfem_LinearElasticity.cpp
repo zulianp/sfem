@@ -612,40 +612,6 @@ namespace sfem {
         });
     }
 
-    int LinearElasticity::hessian_bcrs_sym(const real_t *const  /*x*/,
-                                           const count_t *const /*rowptr*/,
-                                           const idx_t *const   /*colidx*/,
-                                           const ptrdiff_t      block_stride,
-                                           real_t **const       diag_values,
-                                           real_t **const       off_diag_values) {
-        SFEM_TRACE_SCOPE("LinearElasticity::hessian_bcrs_sym");
-
-        auto mesh  = impl_->space->mesh();
-        auto graph = impl_->space->mesh()->node_to_node_graph_upper_triangular();
-
-        return impl_->iterate([&](const OpDomain &domain) {
-            auto block        = domain.block;
-            auto lambda       = domain.parameters->require_real_value("lambda");
-            auto mu           = domain.parameters->require_real_value("mu");
-            auto element_type = domain.element_type;
-
-            if (refuses_isoparametric_matrix(domain, "symmetric BSR")) return SFEM_FAILURE;
-
-            return linear_elasticity_bcrs_sym(element_type,
-                                              block->n_elements(),
-                                              mesh->n_nodes(),
-                                              block->elements()->data(),
-                                              mesh->points()->data(),
-                                              mu,
-                                              lambda,
-                                              graph->rowptr()->data(),
-                                              graph->colidx()->data(),
-                                              block_stride,
-                                              diag_values,
-                                              off_diag_values);
-        });
-    }
-
     bool LinearElasticity::hessian_block_diag_sym_supported() const {
         if (!impl_->domains) return false;
         for (const auto &d : impl_->domains->domains()) {

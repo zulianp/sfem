@@ -529,8 +529,7 @@ namespace {
                             {"CRS_SYM", [](const Problem &p) { return check_format<true>(p, "CRS_SYM"); }},
                             {"COO_SYM", [](const Problem &p) { return check_format<true>(p, "COO_SYM"); }},
                             {"SPLITCRS", [](const Problem &p) { return check_format<true>(p, "SPLITCRS"); }},
-                            {"BSR", [](const Problem &p) { return check_format<false>(p, "BSR"); }},
-                            {"BSR_SYM", [](const Problem &p) { return check_format<false>(p, "BSR_SYM"); }}};
+                            {"BSR", [](const Problem &p) { return check_format<false>(p, "BSR"); }}};
 
     constexpr int n_checks = sizeof(checks) / sizeof(checks[0]);
 

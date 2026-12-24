@@ -302,6 +302,8 @@ namespace sfem {
 
         auto linear_op        = sfem::create_linear_operator(SFEM_FINE_OP_TYPE, f, nullptr, es);
         auto linear_op_coarse = sfem::create_linear_operator(SFEM_COARSE_OP_TYPE, f_coarse, nullptr, es);
+        if (!linear_op) SFEM_ERROR("create_ssmg: no operator of format %s\n", SFEM_FINE_OP_TYPE);
+        if (!linear_op_coarse) SFEM_ERROR("create_ssmg: no operator of format %s\n", SFEM_COARSE_OP_TYPE);
 
         // auto smoother = sfem::create_cheb3<real_t>(linear_op, es);
         // smoother->eigen_solver_tol = 1e-2;

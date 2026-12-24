@@ -142,7 +142,6 @@ Evidence verified on branch `audit-tests`: outside comments, the name appears on
 - [ ] `operators/macro_tet4/macro_tet4_laplacian.cpp` (2 of 8 functions): `macro_tet4_laplacian_crs_opt`, `macro_tet4_laplacian_diag_opt`.
 - [ ] `operators/macro_tet4/macro_tet4_linear_elasticity.cpp` (2 of 6 functions): `macro_tet4_linear_elasticity_apply_opt`, `macro_tet4_linear_elasticity_diag_opt`.
 - [ ] `operators/macro_tri3/macro_tri3_laplacian.cpp` (2 of 8 functions): `macro_tri3_laplacian_crs_opt`, `macro_tri3_laplacian_diag_opt`.
-- [ ] `operators/sshex8/sshex8_linear_elasticity.cpp` (1 of 14 functions): `affine_sshex8_elasticity_crs_sym`.
 - [ ] `operators/sstet4/sstet4_laplacian.cpp` (2 of 21 functions): `sstet4_txe`, `sstet4_laplacian_apply_elementwise`.
 - [ ] `operators/stokes_mini.cpp` (2 of 6 functions): `stokes_mini_assemble_gradient_aos`, `stokes_mini_apply_aos`.
 - [ ] `operators/tet10/tet10_linear_elasticity.cpp` (2 of 6 functions): `tet10_linear_elasticity_apply_opt`, `tet10_linear_elasticity_diag_opt`.

@@ -144,17 +144,6 @@ int affine_hex8_linear_elasticity_bsr(const ptrdiff_t                    nelemen
  * @param block_offdiag Array of off-diagonal blocks of size 6
  * @return int Error code (0 on success)
  */
-int affine_hex8_linear_elasticity_crs_sym(const ptrdiff_t                    nelements,
-                                          const ptrdiff_t                    nnodes,
-                                          idx_t **const SFEM_RESTRICT        elements,
-                                          geom_t **const SFEM_RESTRICT       points,
-                                          const real_t                       mu,
-                                          const real_t                       lambda,
-                                          const count_t *const SFEM_RESTRICT rowptr,
-                                          const idx_t *const SFEM_RESTRICT   colidx,
-                                          const ptrdiff_t                    block_stride,
-                                          real_t **const SFEM_RESTRICT       block_diag,
-                                          real_t **const SFEM_RESTRICT       block_offdiag);
 
 int affine_hex8_linear_elasticity_diag(const ptrdiff_t              nelements,
                                        const ptrdiff_t              nnodes,

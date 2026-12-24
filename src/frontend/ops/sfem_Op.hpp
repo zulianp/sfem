@@ -255,28 +255,6 @@ namespace sfem {
         }
 
         /**
-         * @brief Assemble the symmetric Hessian matrix in block CRS format
-         * @param x Current solution vector
-         * @param rowptr Row pointer array for CRS format
-         * @param colidx Column index array for CRS format
-         * @param block_stride Block size (ptrdiff_t)
-         * @param diag_values Diagonal values array (output, real_t**)
-         * @param off_diag_values Off-diagonal values array (output, real_t**)
-         * @return SFEM_SUCCESS on success, SFEM_FAILURE on error
-         *
-         * This method assembles the symmetric Hessian matrix in block CRS format.
-         */
-        virtual int hessian_bcrs_sym(const real_t *const  /*x*/,
-                                     const count_t *const /*rowptr*/,
-                                     const idx_t *const   /*colidx*/,
-                                     const ptrdiff_t      /*block_stride*/,
-                                     real_t **const       /*diag_values*/,
-                                     real_t **const       /*off_diag_values*/) {
-            SFEM_ERROR("hessian_bcrs_sym not implemented for this operator");
-            return SFEM_FAILURE;
-        }
-
-        /**
          * @brief Assemble the block diagonal symmetric Hessian matrix
          * @param x Current solution vector
          * @param values Block diagonal values array (output)
