@@ -282,6 +282,13 @@ namespace sfem {
         impl_->conditions.push_back(cdc);
     }
 
+    static SharedBuffer<real_t> values_at(const SharedBuffer<real_t> &values, const SharedBuffer<ptrdiff_t> &entries) {
+        const ptrdiff_t n   = entries->size();
+        auto            ret = create_host_buffer<real_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) ret->data()[i] = values->data()[entries->data()[i]];
+        return ret;
+    }
+
     // FIXME check for duplicate sidesets read from disk!
     std::shared_ptr<DirichletConditions> DirichletConditions::create_from_env(const std::shared_ptr<FunctionSpace> &space) {
         SFEM_TRACE_SCOPE("DirichletConditions::create_from_env");
@@ -319,6 +326,9 @@ namespace sfem {
 
         printf("conds = %d, splitter=%c\n", count, splitter[0]);
 
+        // For the lists of nodes: their length, and the entry each node of this rank came from.
+        std::vector<std::pair<ptrdiff_t, SharedBuffer<ptrdiff_t>>> listed;
+
         // NODESET/SIDESET
         {
             const char *pch = strtok(sets, splitter);
@@ -335,6 +345,9 @@ namespace sfem {
                         SFEM_ERROR("Failed to read file %s\n", pch);
                         break;
                     }
+                    listed.emplace_back(cdc.nodeset->size(), nullptr);
+                    cdc.nodeset = space->nodes_from_file_ids(cdc.nodeset, &listed.back().second);
+                    if (!cdc.nodeset) return nullptr;
                 } else {
                     cdc.sidesets.push_back(Sideset::create_from_file(comm, smesh::Path(pch)));
                     auto mesh_for_sidesets = space->mesh();
@@ -378,18 +391,19 @@ namespace sfem {
                     }
                     const ptrdiff_t lsize = values ? (ptrdiff_t)values->size() : 0;
 
-                    if ((ptrdiff_t)conds[i].nodeset->size() != lsize) {
+                    const ptrdiff_t n_expected = listed.empty() ? (ptrdiff_t)conds[i].nodeset->size() : listed[i].first;
+                    if (n_expected != lsize) {
                         if (!rank) {
                             SFEM_ERROR(
                                     "read_boundary_conditions: len(idx) != len(values) (%ld != "
                                     "%ld)\nfile:%s\n",
-                                    (long)conds[i].nodeset->size(),
+                                    (long)n_expected,
                                     (long)lsize,
                                     pch + path_key_len);
                         }
                     }
 
-                    conds[i].values = values;
+                    conds[i].values = listed.empty() ? values : values_at(values, listed[i].second);
 
                 } else {
                     conds[i].value = atof(pch);
@@ -413,6 +427,9 @@ namespace sfem {
         for (auto c : node.children()) {
             std::vector<std::shared_ptr<Sideset>> sidesets;
             std::shared_ptr<Buffer<idx_t>>        nodeset;
+            // For a list of nodes: its length, and the entry each node of this rank came from.
+            ptrdiff_t               n_listed{0};
+            SharedBuffer<ptrdiff_t> listed;
 
             const bool is_sideset = c["type"].readable() && c["type"].val() == "sideset";
             const bool is_file    = c["format"].readable() && c["format"].val() == "file";
@@ -476,27 +493,9 @@ namespace sfem {
                     }
                 }
 
-                // An explicit node list speaks the numbering the mesh had on
-                // disk.  If the space has since been packed, that numbering is
-                // gone: the ids name different nodes, and a solve on them
-                // converges to a different problem without saying so.  A sideset
-                // needs none of this -- it names elements and local faces, and
-                // packing does not move elements -- which is why only this
-                // branch maps.
-                if (const auto map = space->packed_node_map()) {
-                    auto       *const ids   = nodeset->data();
-                    const auto *const to_new = map->data();
-                    const ptrdiff_t   nnodes = map->size();
-                    for (ptrdiff_t i = 0; i < (ptrdiff_t)nodeset->size(); ++i) {
-                        if (ids[i] < 0 || ids[i] >= nnodes) {
-                            SFEM_ERROR("node %ld in a Dirichlet nodeset is out of range for a "
-                                       "mesh of %ld nodes\n",
-                                       (long)ids[i],
-                                       (long)nnodes);
-                        }
-                        ids[i] = to_new[ids[i]];
-                    }
-                }
+                n_listed = nodeset->size();
+                nodeset  = space->nodes_from_file_ids(nodeset, &listed);
+                if (!nodeset) return nullptr;
             }
 
             std::vector<int>     component;
@@ -518,13 +517,15 @@ namespace sfem {
                 node_value["path"].load(&value_path);
                 value_path  = lookup.resolve(value_path);
                 file_values = Buffer<real_t>::from_file(smesh::Path(value_path));
-                if (!file_values || file_values->size() != nodeset->size()) {
+                const ptrdiff_t n_expected = listed ? n_listed : static_cast<ptrdiff_t>(nodeset->size());
+                if (!file_values || static_cast<ptrdiff_t>(file_values->size()) != n_expected) {
                     SFEM_ERROR("Dirichlet value file %s has %td entries; expected %td\n",
                                value_path.c_str(),
                                file_values ? static_cast<ptrdiff_t>(file_values->size()) : ptrdiff_t(0),
-                               static_cast<ptrdiff_t>(nodeset->size()));
+                               n_expected);
                     return nullptr;
                 }
+                if (listed) file_values = values_at(file_values, listed);
             } else if (node_value.is_seq()) {
                 node_value.load(&value);
             } else {

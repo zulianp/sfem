@@ -693,6 +693,17 @@ if(SFEM_ENABLE_TESTING)
                 set_tests_properties(sfem_ParallelCollectivesTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
             endforeach()
             list(APPEND SFEM_TARGETS sfem_ParallelCollectivesTest)
+
+            # Lists of nodes in the numbering of the mesh file, however the mesh was read.
+            add_executable(sfem_ParallelNodeListTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelNodeListTest.cpp)
+            target_link_libraries(sfem_ParallelNodeListTest PRIVATE sfem)
+            foreach(np 1 2 3)
+                add_test(
+                    NAME sfem_ParallelNodeListTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelNodeListTest>)
+                set_tests_properties(sfem_ParallelNodeListTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
+            list(APPEND SFEM_TARGETS sfem_ParallelNodeListTest)
         endif()
 
         # A team prepare that fails on one rank stops the job at once, with the solver's message:

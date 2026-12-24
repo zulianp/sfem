@@ -456,6 +456,21 @@ namespace sfem {
             if (has(root, "dirichlet_conditions")) {
                 auto list = conditions(config, root["dirichlet_conditions"], "dirichlet_conditions");
                 if (!list.readable()) return SFEM_FAILURE;
+                // What makes a new mesh does not keep the numbers of the file's nodes. Refined whole, a
+                // mesh keeps its nodes first and in order.
+                auto       mesh_node = child(root, "mesh");
+                const bool refined   = promoted || read<int>(mesh_node, "refine", 0) > 0;
+                const bool reordered = read_string(mesh_node, "reorder", "none") != "none";
+                if (reordered || (refined && !read_list<std::string>(mesh_node, "blocks", {}).empty())) {
+                    for (auto c : list.children()) {
+                        if (read_string(c, "type", "") == "sideset") continue;
+                        fprintf(stderr,
+                                "Playground: a list of nodes names them by their numbers in the mesh file, which %s does "
+                                "not keep; use a sideset\n",
+                                reordered ? "mesh.reorder" : "mesh.blocks with mesh.refine or mesh.promote_to_p2");
+                        return SFEM_FAILURE;
+                    }
+                }
                 auto dirichlet = DirichletConditions::create_from_yaml(fs, list, lookup);
                 if (!dirichlet) return SFEM_FAILURE;
 #ifdef SFEM_ENABLE_CUDA
@@ -755,17 +770,12 @@ namespace sfem {
             // The files speak the numbering on disk: the mesh's node_mapping names each node's entry
             // there, after a block-selective read or packing's renumbering. Distributed, every rank
             // reads the whole file and takes its nodes, ghosts included, by their ids in it.
-            SharedBuffer<idx_t> file_ids = mesh->node_mapping();
-            if (mesh->comm()->size() > 1) {
-                auto ids = mesh->distributed()->node_mapping();
-                if (!ids || (ptrdiff_t)ids->size() < mesh->n_nodes()) {
-                    fprintf(stderr, "Playground: initial_conditions need the file id of every node of a distributed mesh\n");
-                    return SFEM_FAILURE;
-                }
-                file_ids = create_host_buffer<idx_t>(mesh->n_nodes());
-                std::copy(ids->data(), ids->data() + mesh->n_nodes(), file_ids->data());
+            const auto file_ids = fs->file_node_ids();
+            if (!file_ids) {
+                fprintf(stderr, "Playground: initial_conditions need the file id of every node\n");
+                return SFEM_FAILURE;
             }
-            const idx_t *const file_nodes = file_ids && (ptrdiff_t)file_ids->size() == mesh->n_nodes() ? file_ids->data() : nullptr;
+            const idx_t *const file_nodes = file_ids->data();
 
             auto read_into = [&](const ryml::ConstNodeRef &entry, real_t *const out) {
                 const ptrdiff_t ndofs = fs->n_dofs();

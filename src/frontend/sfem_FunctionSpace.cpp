@@ -1,6 +1,7 @@
 #include "sfem_FunctionSpace.hpp"
 
 #include <stddef.h>
+#include <algorithm>
 #include <cstddef>
 #include <memory>
 
@@ -34,7 +35,6 @@ namespace sfem {
         //: to `mesh` in place.  Kept because nothing else records it: anything
         //: still speaking the numbering the mesh had -- a nodeset read from a
         //: file, most of all -- is unreconstructable without it.
-        SharedBuffer<idx_t> packed_node_map;
         //: synchronize's exchanges, host and device, built on first use: packing renumbers the
         //: nodes they name.
         std::shared_ptr<smesh::Exchange> exchange[2];
@@ -335,30 +335,22 @@ namespace sfem {
 
     std::vector<smesh::ElemType> FunctionSpace::element_types() const { return impl_->element_types; }
 
-    int FunctionSpace::initialize_packed_mesh() {
-        // Built twice, on purpose.  `create(..., modify_mesh=true)` renumbers the
-        // mesh in place and then drops the permutation it used, so a caller
-        // holding node ids in the old numbering has no way back.  A
-        // non-modifying build keeps that map, is a pure function of the same
-        // mesh and pack size, and therefore produces the map the modifying one
-        // is about to apply.  The cost is one extra partition pass at setup,
-        // against a class of bug whose symptom is a solve that converges to the
-        // wrong problem in silence.
-        auto probe = FunctionSpace::PackedMesh::create(impl_->mesh, {}, false);
-        if (!probe) return SFEM_FAILURE;
-        impl_->packed_node_map = probe->node_map();
+    static SharedBuffer<idx_t> identity_ids(const ptrdiff_t n) {
+        auto ret = create_host_buffer<idx_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) ret->data()[i] = static_cast<idx_t>(i);
+        return ret;
+    }
 
+    int FunctionSpace::initialize_packed_mesh() {
         // The renumbering moves the mesh's node_mapping with the nodes. A mesh read whole has none;
         // give it the identity, so that a written mesh still says which node of its file each of
         // its nodes is (a block-selective read already set one).
         if (impl_->mesh->comm()->size() == 1 && !impl_->mesh->node_mapping()) {
-            const ptrdiff_t n_nodes = impl_->mesh->n_nodes();
-            auto            ids     = create_host_buffer<idx_t>(n_nodes);
-            for (ptrdiff_t i = 0; i < n_nodes; ++i) ids->data()[i] = static_cast<idx_t>(i);
-            impl_->mesh->set_node_mapping(ids);
+            impl_->mesh->set_node_mapping(identity_ids(impl_->mesh->n_nodes()));
         }
 
         impl_->packed_mesh = FunctionSpace::PackedMesh::create(impl_->mesh, {}, true);
+        if (!impl_->packed_mesh) return SFEM_FAILURE;
         // Everything keyed by node number describes the numbering before.
         for (auto &e : impl_->exchange) e.reset();
         impl_->node_to_node_graph.reset();
@@ -407,6 +399,80 @@ namespace sfem {
 
     const std::shared_ptr<FunctionSpace::PackedMesh> &FunctionSpace::packed_mesh() { return impl_->packed_mesh; }
 
-    SharedBuffer<idx_t> FunctionSpace::packed_node_map() const { return impl_->packed_node_map; }
+    SharedBuffer<idx_t> FunctionSpace::file_node_ids() const {
+        const auto     &mesh    = impl_->mesh;
+        const ptrdiff_t n_nodes = mesh->n_nodes();
+
+        if (mesh->is_distributed() && mesh->comm()->size() > 1) {
+            auto ids = mesh->distributed()->node_mapping();
+            if (!ids || (ptrdiff_t)ids->size() < n_nodes) return nullptr;
+            auto ret = create_host_buffer<idx_t>(n_nodes);
+            std::copy(ids->data(), ids->data() + n_nodes, ret->data());
+            return ret;
+        }
+
+        if (auto ids = mesh->node_mapping()) return (ptrdiff_t)ids->size() == n_nodes ? ids : nullptr;
+
+        return identity_ids(n_nodes);
+    }
+
+    SharedBuffer<idx_t> FunctionSpace::nodes_from_file_ids(const SharedBuffer<idx_t> &ids,
+                                                           SharedBuffer<ptrdiff_t>   *positions) const {
+        SFEM_TRACE_SCOPE("FunctionSpace::nodes_from_file_ids");
+
+        const auto file_ids = file_node_ids();
+        if (!file_ids) {
+            SFEM_ERROR("A list of nodes needs the number of every node in the mesh file, which this mesh does not have\n");
+            return nullptr;
+        }
+
+        const auto        &comm    = impl_->mesh->comm();
+        const ptrdiff_t    n_nodes = impl_->mesh->n_nodes();
+        const ptrdiff_t    n_owned = impl_->nowned / impl_->block_size;
+        const idx_t *const in_file = file_ids->data();
+        const idx_t *const list    = ids->data();
+        const ptrdiff_t    size    = ids->size();
+
+        ptrdiff_t n_file = 0;
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) n_file = std::max(n_file, ptrdiff_t(in_file[i]) + 1);
+        n_file = comm->max(n_file);
+
+        auto         local   = create_host_buffer<idx_t>(n_file);
+        idx_t *const to_node = local->data();
+        for (ptrdiff_t i = 0; i < n_file; ++i) to_node[i] = -1;
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) to_node[in_file[i]] = static_cast<idx_t>(i);
+
+        ptrdiff_t n_here = 0, n_owned_here = 0;
+        for (ptrdiff_t i = 0; i < size; ++i) {
+            const idx_t node = list[i] >= 0 && list[i] < n_file ? to_node[list[i]] : idx_t(-1);
+            n_here += node >= 0;
+            n_owned_here += node >= 0 && node < n_owned;
+        }
+
+        const ptrdiff_t n_missing = size - comm->sum(n_owned_here);
+        if (n_missing != 0) {
+            if (comm->sum(n_owned) == n_file) {
+                SFEM_ERROR("%ld of the %ld nodes of a list are no nodes of the mesh, which has %ld\n",
+                           (long)n_missing,
+                           (long)size,
+                           (long)n_file);
+                return nullptr;
+            }
+            if (comm->rank() == 0) {
+                printf("%ld of the %ld nodes of a list are not in the blocks that were read\n", (long)n_missing, (long)size);
+            }
+        }
+
+        auto ret = create_host_buffer<idx_t>(n_here);
+        auto pos = create_host_buffer<ptrdiff_t>(n_here);
+        for (ptrdiff_t i = 0, k = 0; i < size; ++i) {
+            const idx_t node = list[i] >= 0 && list[i] < n_file ? to_node[list[i]] : idx_t(-1);
+            if (node < 0) continue;
+            ret->data()[k]   = node;
+            pos->data()[k++] = i;
+        }
+        if (positions) *positions = pos;
+        return ret;
+    }
 }  // namespace sfem
 
