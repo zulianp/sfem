@@ -168,6 +168,10 @@ No default selects them. Each is reached only through its environment variable, 
 - [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=2`: elasticity on level 8, by warps; its launch fails.
 - [ ] `SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP=1`: em:Laplacian HEX8, by warps; it drops the last `nelements % 8` elements.
 
+## The old resampling module (audit of 2026-12-24, M9 and M10)
+
+- [ ] `src/resampling/`, `drivers/resampling/grid_to_mesh.exe.cpp`, `workflows/resample/` and `SFEM_ENABLE_RESAMPLING` (OFF by default), 28,600 lines. Every mesh-level transfer ends the job on TET4 and TET10, the only elements the driver takes, and behind that the default TET10 kernel samples up to a cell off. The code is kept in `external/sresample/legacy/`, whose `src/` has the exact TET4 and HEX8 transfers; TET10 is not ported.
+
 ## Checked, still used (not for removal)
 
 - `drivers/assemble.exe.cpp` is run by `benchmark/initialize.sh:83,150` and `gpu_test/test_assemble.sh:36`.
