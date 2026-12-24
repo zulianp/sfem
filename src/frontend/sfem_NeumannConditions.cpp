@@ -297,7 +297,8 @@ namespace sfem {
                 fprintf(stderr, "NeumannConditions: component %d of %d\n", c.component, block_size);
                 return false;
             }
-            const ptrdiff_t n = c.surface->extent(1);
+            // A rank without any of the faces has no surface.
+            const ptrdiff_t n = c.surface ? c.surface->extent(1) : 0;
             if (c.values && ptrdiff_t(c.values->size()) != n) {
                 SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
                 return false;

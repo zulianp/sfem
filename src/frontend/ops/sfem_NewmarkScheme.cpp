@@ -140,10 +140,11 @@ namespace sfem {
         if (f->gradient(impl.u_n->data(), rhs->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
         blas->scal(ndofs, -1, rhs->data());
 
-        auto a = create_buffer<real_t>(ndofs, impl.es);
-        blas->copy(ndofs, impl.inertia->mass()->data(), a->data());
-        blas->reciprocal(ndofs, 1, a->data());
-        blas->xypaz(ndofs, a->data(), rhs->data(), 0, a->data());
+        auto a       = create_buffer<real_t>(ndofs, impl.es);
+        auto inverse = create_buffer<real_t>(ndofs, impl.es);
+        blas->copy(ndofs, impl.inertia->mass()->data(), inverse->data());
+        blas->reciprocal(ndofs, 1, inverse->data());
+        blas->xypaz(ndofs, inverse->data(), rhs->data(), 0, a->data());
         if (f->copy_constrained_dofs(impl.a_n->data(), a->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
 
         if (!impl.inertia->hessian_is_diagonal()) {

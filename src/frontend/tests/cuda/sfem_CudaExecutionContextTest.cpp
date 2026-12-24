@@ -63,6 +63,11 @@ int test_blas_reports_its_context() {
 }
 
 int test_blas_runs_on_its_stream() {
+#ifndef NDEBUG
+    // Every launch is waited for in a debug build (SFEM_CHECK_LAUNCH): it would wait for the closed gate.
+    printf("  (debug build: launches are synchronous)\n");
+    return SFEM_TEST_SKIPPED;
+#endif
     const ptrdiff_t     n = 100000;
     std::vector<real_t> hx(n), hy(n);
     for (ptrdiff_t i = 0; i < n; ++i) {

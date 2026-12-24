@@ -601,15 +601,27 @@ namespace {
         return os.str();
     }
 
+    // The table is of a build without assertions. With them, what is refused or left out may stop at one.
+#ifdef NDEBUG
+    constexpr bool with_assertions = false;
+#else
+    constexpr bool with_assertions = true;
+#endif
+
     // Word by word; "WRONG|CRASH" in the table stands for a check that reads out of bounds and may do either.
     bool matches(const std::string &recorded, const std::string &now) {
         std::istringstream a(recorded), b(now);
         std::string        x, y;
         while (true) {
-            const bool has_x = bool(a >> x), has_y = bool(b >> y);
+            const bool has_x = bool(a >> x);
+            const auto name  = has_x ? x.substr(0, x.find('=') + 1) : std::string();
+            bool       has_y = bool(b >> y);
+            while (with_assertions && has_y && y.size() > 6 && y.compare(y.size() - 6, 6, "=abort") == 0 &&
+                   (!has_x || y != name + "abort")) {
+                has_y = bool(b >> y);
+            }
             if (!has_x || !has_y) return has_x == has_y;
-            if (x == y) continue;
-            const auto name = x.substr(0, x.find('=') + 1);
+            if (x == y || (with_assertions && x == name + "refused" && y == name + "abort")) continue;
             if (x != name + "WRONG|CRASH" || (y != name + "WRONG" && y != name + "CRASH")) return false;
         }
     }
