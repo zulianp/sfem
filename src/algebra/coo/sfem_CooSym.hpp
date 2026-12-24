@@ -28,9 +28,46 @@ namespace sfem {
         SharedBuffer<T> values;
         SharedBuffer<T> diag_values;
 
+        // The off-diagonal entries of every row, those below the diagonal included: entry_ is their place in
+        // `values`, column_ their column.
+        SharedBuffer<count_t> rowptr_;
+        SharedBuffer<count_t> entry_;
+        SharedBuffer<R> column_;
+
         void default_init() {
             blas = OpenMPBLAS<T>::create();
+            create_rows();
             apply_ = [=](const T* const x, T* const y) { return coo_sym_spmv_(x, y); };
+        }
+
+        void create_rows() {
+            const R* const offdiag_row_indices = offdiag_rowidx->data();
+            const R* const offdiag_col_indices = offdiag_colidx->data();
+            const count_t offdiag_nnz = values->size();
+
+            rowptr_ = create_host_buffer<count_t>(ndofs + 1);
+            entry_ = create_host_buffer<count_t>(2 * (ptrdiff_t)offdiag_nnz);
+            column_ = create_host_buffer<R>(2 * (ptrdiff_t)offdiag_nnz);
+            count_t* const rowptr = rowptr_->data();
+            count_t* const entry = entry_->data();
+            R* const column = column_->data();
+
+            // rowptr[i + 1] is where row i's next entry goes, at last the end of the row.
+            for (count_t k = 0; k < offdiag_nnz; k++) {
+                if (offdiag_row_indices[k] + 2 <= ndofs) rowptr[offdiag_row_indices[k] + 2]++;
+                if (offdiag_col_indices[k] + 2 <= ndofs) rowptr[offdiag_col_indices[k] + 2]++;
+            }
+            for (ptrdiff_t i = 2; i <= ndofs; i++) rowptr[i] += rowptr[i - 1];
+            for (count_t k = 0; k < offdiag_nnz; k++) {
+                const R i = offdiag_row_indices[k];
+                const R j = offdiag_col_indices[k];
+                const count_t at_i = rowptr[i + 1]++;
+                entry[at_i] = k;
+                column[at_i] = j;
+                const count_t at_j = rowptr[j + 1]++;
+                entry[at_j] = k;
+                column[at_j] = i;
+            }
         }
 
         /* Operator */
@@ -46,28 +83,19 @@ namespace sfem {
 
         /* Sparse Matrix-Vector Multiplication using SymmCOO format */
         int coo_sym_spmv_(const T* const SFEM_RESTRICT x, T* const SFEM_RESTRICT y) {
-            const R* const offdiag_row_indices = offdiag_rowidx->data();
-            const R* const offdiag_col_indices = offdiag_colidx->data();
+            const count_t* const rowptr = rowptr_->data();
+            const count_t* const entry = entry_->data();
+            const R* const column = column_->data();
             const T* const offdiag_values = values->data();
             const T* const diag = diag_values->data();
-            const count_t offdiag_nnz = values->size();
 
-#pragma omp parallel for
-            for (R k = 0; k < ndofs; k++) {
-                y[k] += diag[k] * x[k];
-            }
-
-            // #pragma omp parallel for
-            for (R k = 0; k < offdiag_nnz; k++) {
-                const R i = offdiag_row_indices[k];
-                const R j = offdiag_col_indices[k];
-                const T val = offdiag_values[k];
-
-                // #pragma omp atomic update
-                y[j] += x[i] * val;
-
-                // #pragma omp atomic update
-                y[i] += x[j] * val;
+#pragma omp parallel for schedule(static)
+            for (R i = 0; i < ndofs; i++) {
+                T sum = diag[i] * x[i];
+                for (count_t p = rowptr[i]; p < rowptr[i + 1]; p++) {
+                    sum += offdiag_values[entry[p]] * x[column[p]];
+                }
+                y[i] += sum;
             }
 
             if (bdy_dofs) {

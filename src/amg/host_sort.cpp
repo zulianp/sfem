@@ -48,7 +48,7 @@ int compare_weights(const void *a, const void *b) {
     idx_t idx_b = *(const idx_t *)b;
     if (global_weights[idx_a] < global_weights[idx_b]) return 1;
     if (global_weights[idx_a] > global_weights[idx_b]) return -1;
-    return 0;
+    return idx_a < idx_b ? -1 : idx_a > idx_b;  // Stable, as on the device
 }
 
 int compare_indices(const void *a, const void *b) {
@@ -57,8 +57,9 @@ int compare_indices(const void *a, const void *b) {
 
     if (global_row_indices[idx_a] != global_row_indices[idx_b])
         return global_row_indices[idx_a] - global_row_indices[idx_b];
-    else
+    if (global_col_indices[idx_a] != global_col_indices[idx_b])
         return global_col_indices[idx_a] - global_col_indices[idx_b];
+    return idx_a < idx_b ? -1 : idx_a > idx_b;
 }
 
 void cycle_leader_swap(idx_t *rows, idx_t *cols, real_t *values, idx_t *indices, count_t N) {
