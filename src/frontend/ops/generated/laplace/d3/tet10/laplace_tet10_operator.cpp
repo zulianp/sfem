@@ -4052,6 +4052,29 @@ static SFEM_INLINE void laplace_tet10_hessian_i_msoa_scatter_crs(
   }
 }
 
+template <typename s_t>
+static SFEM_INLINE void laplace_tet10_hessian_i_msoa_scatter_block_diag_sym(
+    const idx_t *const RSTR ev,
+    const s_t *const RSTR element_matrix,
+    s_t *const RSTR values) {
+  static constexpr int NC = 1;
+  static constexpr int NS = 10;
+  static constexpr int NDOFS = NC * NS;
+  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
+  for (int i = 0; i < NS; ++i) {
+    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
+    int sym = 0;
+    for (int bi = 0; bi < NC; ++bi) {
+      const int row = bi * NS + i;
+      for (int bj = bi; bj < NC; ++bj) {
+        const int col = bj * NS + i;
+#pragma omp atomic update
+        block[sym++] += element_matrix[row * NDOFS + col];
+      }
+    }
+  }
+}
+
 template <typename s_t, typename v_t, typename g_t, int FORMAT>
 static int laplace_tet10_hessian_i_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -4081,7 +4104,7 @@ static int laplace_tet10_hessian_i_msoa_assemble_impl(
   const s_t *const isoparametric_grad_ref_z = sfem::codegen::ref_tet10_q11<s_t>::grad_ref_z();
   const s_t *const isoparametric_q_weight = sfem::codegen::quad_tet_q11<s_t>::q_weight();
 
-  static_assert(FORMAT == 0 || FORMAT == 1,
+  static_assert(FORMAT == 0 || FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
   auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
     idx_t ev[NS];
@@ -4167,6 +4190,8 @@ static int laplace_tet10_hessian_i_msoa_assemble_impl(
       laplace_tet10_hessian_i_msoa_scatter_bsr(ev, element_matrix, owned, rowptr, colidx, values);
     } else if constexpr (FORMAT == 0) {
       laplace_tet10_hessian_i_msoa_scatter_crs(ev, element_matrix, rowptr, colidx, values);
+    } else if constexpr (FORMAT == 6) {
+      laplace_tet10_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   };
   if constexpr (FORMAT == 1) {
@@ -4250,4 +4275,26 @@ extern "C" int laplace_tet10_hessian_bsr_i_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("laplace_tet10_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int laplace_tet10_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        void *const RSTR values
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::laplace_tet10_hessian_i_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, points, kappa, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::laplace_tet10_hessian_i_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, points, kappa, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("laplace_tet10_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
 }

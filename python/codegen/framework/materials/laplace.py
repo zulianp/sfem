@@ -38,7 +38,7 @@ material = gen.CodeGenerator(
     # The formats the shipped tree carries.  They used to be requested from the
     # command line, which no generator script passes, so a regeneration deleted
     # them.
-    matrix_formats=("crs", "bsr"),
+    matrix_formats=("crs", "bsr", "block_diag_sym"),
 )
 
 

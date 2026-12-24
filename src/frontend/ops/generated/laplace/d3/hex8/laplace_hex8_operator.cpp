@@ -38,6 +38,15 @@ extern "C" int laplace_proteus_hex8_gradient_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx
 );
+extern "C" int laplace_proteus_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        void *const RSTR values
+);
 extern "C" int laplace_proteus_hex8_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -623,6 +632,28 @@ extern "C" int laplace_hex8_gradient_i_msoa(
         elements[6]
     };
     return laplace_proteus_hex8_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, u_stride, ux, out_stride, outx);
+}
+
+extern "C" int laplace_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        void *const RSTR values
+) {
+    idx_t *proteus_elements[8] = {
+        elements[0],
+        elements[1],
+        elements[3],
+        elements[2],
+        elements[4],
+        elements[5],
+        elements[7],
+        elements[6]
+    };
+    return laplace_proteus_hex8_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, values);
 }
 
 extern "C" int laplace_hex8_hessian_bsr_i_msoa(

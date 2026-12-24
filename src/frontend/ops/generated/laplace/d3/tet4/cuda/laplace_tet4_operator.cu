@@ -552,6 +552,28 @@ __host__ __device__ __forceinline__ void laplace_tet4_hessian_a_msoa_scatter_bsr
   }
 }
 
+template <typename s_t>
+__host__ __device__ __forceinline__ void laplace_tet4_hessian_a_msoa_scatter_block_diag_sym(
+    const idx_t *const RSTR ev,
+    const s_t *const RSTR element_matrix,
+    s_t *const RSTR values) {
+  static constexpr int NC = 1;
+  static constexpr int NS = 4;
+  static constexpr int NDOFS = NC * NS;
+  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
+  for (int i = 0; i < NS; ++i) {
+    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
+    int sym = 0;
+    for (int bi = 0; bi < NC; ++bi) {
+      const int row = bi * NS + i;
+      for (int bj = bi; bj < NC; ++bj) {
+        const int col = bj * NS + i;
+        atomicAdd(&(block[sym++]), element_matrix[row * NDOFS + col]);
+      }
+    }
+  }
+}
+
 template <typename s_t, typename v_t, typename g_t, int FORMAT>
 __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_tet4_hessian_a_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -583,7 +605,7 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_tet4_hessian_a_msoa_as
   static constexpr int NS = 4;
   static constexpr int NDOFS = NC * NS;
 
-  static_assert(FORMAT == 1,
+  static_assert(FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
   for (ptrdiff_t element = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; element < nelements; element += (ptrdiff_t)blockDim.x * gridDim.x) {
     idx_t ev[NS];
@@ -621,6 +643,8 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_tet4_hessian_a_msoa_as
 
     if constexpr (FORMAT == 1) {
       laplace_tet4_hessian_a_msoa_scatter_bsr(ev, element_matrix, rowptr, colidx, values);
+    } else if constexpr (FORMAT == 6) {
+      laplace_tet4_hessian_a_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   }
 
@@ -691,4 +715,44 @@ extern "C" int cu_laplace_tet4_hessian_bsr_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("laplace_tet4_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int cu_laplace_tet4_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = 256;
+        const int grid_size = (int)((nelements + block_size - 1) / block_size);
+        sfem::codegen::laplace_tet4_hessian_a_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        return sfem::codegen::launch_status("laplace_tet4_hessian_a_msoa_assemble_impl");
+    }
+    case (int)sizeof(float): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = 256;
+        const int grid_size = (int)((nelements + block_size - 1) / block_size);
+        sfem::codegen::laplace_tet4_hessian_a_msoa_assemble_impl<float, float, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        return sfem::codegen::launch_status("laplace_tet4_hessian_a_msoa_assemble_impl");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("laplace_tet4_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }

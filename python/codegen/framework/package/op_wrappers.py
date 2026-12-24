@@ -828,7 +828,8 @@ def _tangent_is_constant(form_collections):
 def _header(material, residual, publishes_value_steps=None, node_wise=False,
             holds_time_scheme=None, relaxes=False, state_independent=False, linear=False,
             publishes_inexact=False, team=False, projects_tangent=False, caches_geometry=False,
-            point_fields=False, caches_load=False, assembles_block_diagonal=False):
+            point_fields=False, caches_load=False, assembles_block_diagonal=False,
+            scalar_field=False):
     """The Op's declared interface.
 
     ``publishes_value_steps`` says whether this Op offers the Newton
@@ -909,6 +910,12 @@ def _header(material, residual, publishes_value_steps=None, node_wise=False,
     if assembles_block_diagonal:
         matrix_methods += """
     bool hessian_block_diag_sym_supported() const override { return true; }"""
+        # A scalar field's blocks are the diagonal, what a Jacobi smoother asks for.
+        if scalar_field:
+            matrix_methods += """
+    int hessian_diag(const real_t *const x, real_t *const values) override {
+      return hessian_block_diag_sym(x, values);
+    }"""
     return """#pragma once
 
 #include "sfem_Op.hpp"
@@ -2681,6 +2688,7 @@ namespace sfem {
             assembles_block_diagonal=any(
                 "_hessian_block_diag_sym_" in name for name in _c_abi_signatures(kernel_sources)
             ),
+            scalar_field=all(n == 1 for n in n_field_components_by_dim.values()),
         ),
         _bind_team_views(source, _op_class_name(material)),
     )
