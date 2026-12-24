@@ -7,28 +7,28 @@ Laplacian TRI3 create=abort
 Laplacian TRI6 create=abort
 Laplacian QUAD4 create=abort
 Laplacian QUAD9 create=abort
-Laplacian TET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-Laplacian TET10 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-Laplacian HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+Laplacian TET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+Laplacian TET10 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+Laplacian HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 Laplacian HEX27 create=abort
-Laplacian SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+Laplacian SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 Laplacian SSTET4 create=abort
-Laplacian MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-Laplacian TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-Laplacian SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+Laplacian MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+Laplacian TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+Laplacian SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 em:Laplacian TRI3 create=abort
 em:Laplacian TRI6 create=abort
 em:Laplacian QUAD4 create=abort
 em:Laplacian QUAD9 create=abort
 em:Laplacian TET4 create=abort
 em:Laplacian TET10 create=abort
-em:Laplacian HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+em:Laplacian HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 em:Laplacian HEX27 create=abort
-em:Laplacian SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort derefine_to_2=abort derefine_to_1=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+em:Laplacian SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort derefine_to_2=abort derefine_to_1=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 em:Laplacian SSTET4 create=abort
 em:Laplacian MIXED create=abort
-em:Laplacian TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-em:Laplacian SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort derefine_to_2=abort derefine_to_1=abort derefine_block=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+em:Laplacian TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+em:Laplacian SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort derefine_to_2=abort derefine_to_1=abort derefine_block=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 EMWarpOp TRI3 create=abort
 EMWarpOp TRI6 create=abort
 EMWarpOp QUAD4 create=abort
@@ -37,11 +37,11 @@ EMWarpOp TET4 create=abort
 EMWarpOp TET10 create=abort
 EMWarpOp HEX8 create=abort
 EMWarpOp HEX27 create=abort
-EMWarpOp SSHEX8 apply=abort reference=abort reference_gradient=abort adds=abort symmetry=abort value=abort steps=abort diag=abort derefine_to_2=abort derefine_to_1=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+EMWarpOp SSHEX8 apply=abort reference=abort reference_gradient=abort adds=abort symmetry=abort value=abort steps=abort diag=abort derefine_to_2=abort derefine_to_1=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 EMWarpOp SSTET4 create=abort
 EMWarpOp MIXED create=abort
 EMWarpOp TWOBLOCK create=abort
-EMWarpOp SSTWOBLOCK apply=abort reference=abort reference_gradient=abort adds=abort symmetry=abort value=abort steps=abort diag=abort derefine_to_2=abort derefine_to_1=abort derefine_block=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+EMWarpOp SSTWOBLOCK apply=abort reference=abort reference_gradient=abort adds=abort symmetry=abort value=abort steps=abort diag=abort derefine_to_2=abort derefine_to_1=abort derefine_block=abort CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 LinearElasticity TRI3 create=abort
 LinearElasticity TRI6 create=abort
 LinearElasticity QUAD4 create=abort
@@ -81,19 +81,19 @@ EMMultiVectorWarpOp SSTET4 create=abort
 EMMultiVectorWarpOp MIXED create=abort
 EMMultiVectorWarpOp TWOBLOCK create=abort
 EMMultiVectorWarpOp SSTWOBLOCK apply=abort reference=abort reference_gradient=abort adds=abort symmetry=abort value=abort steps=abort diag=abort derefine_to_2=abort derefine_to_1=abort derefine_block=abort BSR=abort
-GeneratedLaplace TRI3 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace TRI6 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace QUAD4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace QUAD9 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace TET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace TET10 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace HEX27 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace SSTET4 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused derefine_to_2=refused derefine_to_1=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
-GeneratedLaplace SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=abort SPLITCRS=refused
+GeneratedLaplace TRI3 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace TRI6 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace QUAD4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace QUAD9 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace TET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace TET10 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace HEX27 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace SSTET4 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused derefine_to_2=refused derefine_to_1=refused CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
+GeneratedLaplace SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=refused SELL=refused CRS_SYM=refused COO_SYM=refused SPLITCRS=refused
 GeneratedVectorMass TRI3 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok diag=abort BSR=ok
 GeneratedVectorMass TRI6 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused diag=abort BSR=refused
 GeneratedVectorMass QUAD4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok diag=abort BSR=ok

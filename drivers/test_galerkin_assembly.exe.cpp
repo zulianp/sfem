@@ -105,6 +105,7 @@ int test_galerkin_assembly(const std::shared_ptr<sfem::Communicator> &comm, int 
 
     printf("Coarse op:\t%s\n", SFEM_COARSE_OP_TYPE);
     coarse_op = sfem::create_linear_operator(SFEM_COARSE_OP_TYPE, f_coarse, nullptr, es);
+    if (!fine_op || !coarse_op) return SFEM_FAILURE;
 
     auto restriction      = sfem::create_hierarchical_restriction(fs, fs_coarse, es);
     auto prolong_unconstr = sfem::create_hierarchical_prolongation(fs_coarse, fs, es);

@@ -473,7 +473,8 @@ namespace sfem {
         // These convert and apply their matrix in host loops.
         const bool host_only =
                 !own_tangent && (format == op_type::SELL || format == op_type::SPLITCRS || format == op_type::ALIGNEDCRS ||
-                                 format == op_type::SPLITDACRS || format == op_type::DIA || format == op_type::CRS_SYM);
+                                 format == op_type::SPLITDACRS || format == op_type::DIA || format == op_type::CRS_SYM ||
+                                 format == op_type::COO_SYM);
         if (es == EXECUTION_SPACE_DEVICE && host_only) {
             fprintf(stderr, "create_linear_operator: format \"%s\" runs on the host only; use MF or CRS\n", format.c_str());
             return nullptr;

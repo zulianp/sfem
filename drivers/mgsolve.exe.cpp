@@ -161,6 +161,7 @@ int mgsolve(const std::shared_ptr<sfem::Communicator> &comm, int argc, char *arg
     std::shared_ptr<sfem::MatrixFreeLinearSolver<real_t>> smoother;
 
     linear_op = sfem::create_linear_operator(SFEM_FINE_OP_TYPE, f, x, es);
+    if (!linear_op) return SFEM_FAILURE;
 
     if (SFEM_USE_CHEB) {
         auto cheb = sfem::create_cheb3<real_t>(linear_op, es);
@@ -193,6 +194,7 @@ int mgsolve(const std::shared_ptr<sfem::Communicator> &comm, int argc, char *arg
 
         std::shared_ptr<sfem::Operator<real_t>> linear_op_coarse;
         linear_op_coarse = sfem::create_linear_operator(SFEM_COARSE_OP_TYPE, f_coarse, nullptr, es);
+        if (!linear_op_coarse) return SFEM_FAILURE;
 
         auto c_coarse      = sfem::create_buffer<real_t>(fs_coarse->n_dofs(), es);
         auto r_coarse      = sfem::create_buffer<real_t>(fs_coarse->n_dofs(), es);
