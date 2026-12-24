@@ -37,17 +37,6 @@ namespace sfem {
             }
         }
 
-        void neo_copy_material(const MultiDomainOp &from, MultiDomainOp &to) {
-            for (const auto &kv : from.domains()) {
-                auto it = to.domains().find(kv.first);
-                if (it == to.domains().end()) {
-                    continue;
-                }
-                it->second.parameters->set_value("mu", kv.second.parameters->require_real_value("mu"));
-                it->second.parameters->set_value("lambda", kv.second.parameters->require_real_value("lambda"));
-            }
-        }
-
         int neohookean_partial_assembly_metric_cols(const smesh::ElemType element_type) {
             if (is_semistructured_type(element_type)) {
                 return HEX8_S_IKMN_SIZE;
@@ -456,8 +445,8 @@ namespace sfem {
         }
 
         auto ret            = std::make_shared<NeoHookeanOgden>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        neo_copy_material(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->lor(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         ret->impl_->mu                       = impl_->mu;
         ret->impl_->lambda                   = impl_->lambda;
         ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
@@ -469,8 +458,8 @@ namespace sfem {
 
         if (space->has_semi_structured_mesh() && is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<NeoHookeanOgden>(space);
-            ret->initialize({});
-            neo_copy_material(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             ret->impl_->mu                       = impl_->mu;
             ret->impl_->lambda                   = impl_->lambda;
             ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
@@ -480,8 +469,8 @@ namespace sfem {
         if (impl_->space->has_semi_structured_mesh() && is_semistructured_type(impl_->space->element_type()) &&
             !is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<NeoHookeanOgden>(space);
-            ret->initialize({});
-            neo_copy_material(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             ret->impl_->mu                       = impl_->mu;
             ret->impl_->lambda                   = impl_->lambda;
             ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
@@ -489,8 +478,8 @@ namespace sfem {
         }
 
         auto ret            = std::make_shared<NeoHookeanOgden>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
-        neo_copy_material(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->derefine(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         ret->impl_->mu                       = impl_->mu;
         ret->impl_->lambda                   = impl_->lambda;
         ret->impl_->use_affine_approximation = impl_->use_affine_approximation;

@@ -438,8 +438,12 @@ namespace sfem {
             }
         };
 
+        static real_t diffusion(const OpDomain &domain) { return domain.parameters->require_real_value("k"); }
+
+        //! The metric of a block times its diffusion coefficient `k`.
         static std::shared_ptr<Buffer<jacobian_t>> create_gpu_laplacian_fff(const std::shared_ptr<FunctionSpace> &space,
-                                                                            const smesh::block_idx_t              block_id) {
+                                                                            const smesh::block_idx_t              block_id,
+                                                                            const real_t                          k) {
             constexpr ptrdiff_t fff_size = 6;
 
             auto fff_src = smesh::FFF::create_SoA(space->mesh(), smesh::MEMORY_SPACE_HOST, block_id);
@@ -453,7 +457,10 @@ namespace sfem {
             auto *const       dst = flat_fff->data();
             const auto *const src = fff_src->fff_SoA()->data();
             for (ptrdiff_t d = 0; d < fff_size; d++) {
-                memcpy(&dst[d * nelements], src[d], nelements * sizeof(jacobian_t));
+#pragma omp parallel for
+                for (ptrdiff_t e = 0; e < nelements; e++) {
+                    dst[d * nelements + e] = static_cast<jacobian_t>(k * src[d][e]);
+                }
             }
 
             return smesh::to_device(flat_fff);
@@ -466,7 +473,7 @@ namespace sfem {
             ret->elements     = domain.block->device_elements_SoA();
 
             const auto block_id = block_id_for_domain(*space->mesh(), *domain.block);
-            ret->fff            = create_gpu_laplacian_fff(space, block_id);
+            ret->fff            = create_gpu_laplacian_fff(space, block_id, diffusion(domain));
             return ret;
         }
 
@@ -522,18 +529,6 @@ namespace sfem {
             for (auto &kv : m.domains()) {
                 kv.second.parameters->set_value("mu", mu);
                 kv.second.parameters->set_value("lambda", lambda);
-            }
-        }
-
-        static void gpu_linear_elasticity_copy_material(const MultiDomainOp &from, MultiDomainOp &to) {
-            for (const auto &kv : from.domains()) {
-                auto it = to.domains().find(kv.first);
-                if (it == to.domains().end()) {
-                    continue;
-                }
-
-                it->second.parameters->set_value("mu", kv.second.parameters->require_real_value("mu"));
-                it->second.parameters->set_value("lambda", kv.second.parameters->require_real_value("lambda"));
             }
         }
 
@@ -667,6 +662,7 @@ namespace sfem {
         int initialize(const std::vector<std::string> &block_names = {}) override {
             SFEM_TRACE_SCOPE("GPULaplacian:initialize");
             domains = std::make_shared<MultiDomainOp>(space, block_names);
+            domains->set_value_in_block("", "k", 1);
             if (domains->require_supported_types("gpu:Laplacian", [](const smesh::ElemType et) {
                     if (sfem::is_semistructured_type(et)) {
                         return smesh::is_hex_ss_family(et);
@@ -696,36 +692,30 @@ namespace sfem {
             return domains->iterate(func);
         }
 
-        std::vector<std::string> selected_block_names() const {
-            std::vector<std::string> ret;
-            if (!domains) {
-                return ret;
-            }
-
-            for (const auto &it : domains->domains()) {
-                ret.push_back(it.first);
-            }
-
-            return ret;
-        }
-
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> &derefined_space) override {
-            const auto block_names = selected_block_names();
+            const auto block_names = domains->block_names();
 
             if (derefined_space->has_semi_structured_mesh() && is_semistructured_type(derefined_space->element_type())) {
                 auto ret = std::make_shared<GPULaplacian>(derefined_space);
                 ret->initialize(block_names);
+                for (const auto &kv : domains->domains()) {
+                    ret->set_value_in_block(kv.first, "k", diffusion(kv.second));
+                }
                 return ret;
             }
 
             if (space->has_semi_structured_mesh() && is_semistructured_type(element_type)) {
                 auto ret = std::make_shared<GPULaplacian>(derefined_space);
                 ret->initialize(block_names);
+                for (const auto &kv : domains->domains()) {
+                    ret->set_value_in_block(kv.first, "k", diffusion(kv.second));
+                }
                 return ret;
             }
 
             auto ret     = std::make_shared<GPULaplacian>(derefined_space);
             ret->domains = domains->derefine(derefined_space, block_names);
+            ret->domains->copy_parameters(*domains);
             for (auto &n2d : ret->domains->domains()) {
                 OpDomain &domain    = n2d.second;
                 auto      domain_op = create_gpu_laplacian_op_data(derefined_space, domain);
@@ -882,8 +872,15 @@ namespace sfem {
         }
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
-            if (domains) {
-                domains->set_value_in_block(block_name, var_name, value);
+            if (!domains) return;
+            domains->set_value_in_block(block_name, var_name, value);
+            if (var_name != "k") return;
+            // The kernels take the coefficient with the metric.
+            for (auto &kv : domains->domains()) {
+                if (!block_name.empty() && kv.first != block_name) continue;
+                auto op_data = std::static_pointer_cast<GPULaplacianOpData>(kv.second.user_data);
+                if (op_data)
+                    op_data->fff = create_gpu_laplacian_fff(space, block_id_for_domain(*space->mesh(), *kv.second.block), value);
             }
         }
 
@@ -928,13 +925,13 @@ namespace sfem {
         }
 
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> &derefined_space) override {
-            const auto block_names = selected_block_names();
+            const auto block_names = domains->block_names();
 
             if (derefined_space->has_semi_structured_mesh() && is_semistructured_type(derefined_space->element_type())) {
                 auto ret                      = std::make_shared<GPULinearElasticity>(derefined_space);
                 ret->use_affine_approximation = use_affine_approximation;
                 ret->domains                  = std::make_shared<MultiDomainOp>(derefined_space, block_names);
-                gpu_linear_elasticity_copy_material(*domains, *ret->domains);
+                ret->domains->copy_parameters(*domains);
                 if (populate_gpu_le_domains_sharing_jacobians(*domains, ret->domains) != SFEM_SUCCESS) {
                     return nullptr;
                 }
@@ -945,7 +942,7 @@ namespace sfem {
                 auto ret                      = std::make_shared<GPULinearElasticity>(derefined_space);
                 ret->use_affine_approximation = use_affine_approximation;
                 ret->domains                  = std::make_shared<MultiDomainOp>(derefined_space, block_names);
-                gpu_linear_elasticity_copy_material(*domains, *ret->domains);
+                ret->domains->copy_parameters(*domains);
                 if (populate_gpu_le_domains_sharing_jacobians(*domains, ret->domains) != SFEM_SUCCESS) {
                     return nullptr;
                 }
@@ -955,7 +952,7 @@ namespace sfem {
             auto ret                      = std::make_shared<GPULinearElasticity>(derefined_space);
             ret->use_affine_approximation = use_affine_approximation;
             ret->domains                  = domains->derefine(derefined_space, block_names);
-            gpu_linear_elasticity_copy_material(*domains, *ret->domains);
+            ret->domains->copy_parameters(*domains);
 
             for (auto &n2d : ret->domains->domains()) {
                 OpDomain &domain    = n2d.second;
@@ -1022,19 +1019,6 @@ namespace sfem {
         int iterate(const std::function<int(const OpDomain &)> &func) const {
             assert(domains);
             return domains->iterate(func);
-        }
-
-        std::vector<std::string> selected_block_names() const {
-            std::vector<std::string> ret;
-            if (!domains) {
-                return ret;
-            }
-
-            for (const auto &it : domains->domains()) {
-                ret.push_back(it.first);
-            }
-
-            return ret;
         }
 
         int hessian_crs(const real_t *const  /*x*/,
@@ -1318,10 +1302,6 @@ namespace sfem {
     };
 
     namespace {
-        static bool gpu_em_block_is_selected(const std::string &name, const std::vector<std::string> &block_names) {
-            return block_names.empty() || std::find(block_names.begin(), block_names.end(), name) != block_names.end();
-        }
-
         static int require_gpu_em_hex_block(const char *const op_name, const smesh::Mesh &mesh, const size_t block_id) {
             const auto et = mesh.element_type(static_cast<smesh::block_idx_t>(block_id));
             if (!smesh::is_hex_ss_family(et)) {
@@ -1340,16 +1320,35 @@ namespace sfem {
             return smesh::to_device(soa_to_aos(1, nxe, space->mesh()->elements(block_id)));
         }
 
+        /// The mesh of the macro elements: a refined element's node rows are its lattice, not its corners.
         static std::shared_ptr<smesh::Mesh> gpu_em_element_matrix_mesh(const std::shared_ptr<FunctionSpace> &space) {
-            auto mesh = space->has_semi_structured_mesh() ? smesh::derefine(space->mesh(), 1) : space->mesh();
-            if (mesh && mesh->element_type(0) == smesh::PROTEUS_HEX8) {
-                mesh = smesh::sshex_to_hex8(mesh);
+            return space->has_semi_structured_mesh() ? space->derefine(1)->mesh() : space->mesh();
+        }
+
+        /// k times the Laplacian's matrix of a micro element, one per (macro) element of the block, its rows
+        /// in lattice order (`cartesian`) or in HEX8 order.
+        static std::shared_ptr<Buffer<real_t>> gpu_em_laplacian_matrices(const std::shared_ptr<FunctionSpace> &space,
+                                                                         const smesh::block_idx_t              block_id,
+                                                                         const real_t                          k,
+                                                                         const bool                            cartesian) {
+            auto            mesh     = gpu_em_element_matrix_mesh(space);
+            const int       level    = space->has_semi_structured_mesh() ? smesh::semistructured_level(*space->mesh()) : 1;
+            const ptrdiff_t ne       = mesh->n_elements(block_id);
+            auto            matrices = sfem::create_host_buffer<real_t>(ne * 64);
+            const auto      kernel   = cartesian ? &sshex8_laplacian_element_matrix_cartesian : &sshex8_laplacian_element_matrix;
+            if (kernel(level, ne, mesh->n_nodes(), mesh->elements(block_id)->data(), mesh->points()->data(), matrices->data()) !=
+                SFEM_SUCCESS) {
+                return nullptr;
             }
-            return mesh;
+            real_t *const A = matrices->data();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < ne * 64; ++i) A[i] *= k;
+            return matrices;
         }
 
         struct GPUEMSoABlock {
             bool                             is_ss{false};
+            smesh::block_idx_t                block_id{0};
             ptrdiff_t                        n_elements{0};
             std::shared_ptr<Buffer<idx_t *>> elements;
             std::shared_ptr<Buffer<real_t *>> element_matrix;
@@ -1370,6 +1369,7 @@ namespace sfem {
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
         void                          *stream{nullptr};
         std::vector<GPUEMSoABlock>     blocks;
+        std::shared_ptr<MultiDomainOp> domains;  ///< The blocks and their diffusion coefficient `k`
 
         GPUEMOp(const std::shared_ptr<FunctionSpace> &space) : space(space) {}
 
@@ -1390,21 +1390,17 @@ namespace sfem {
         }
 
         int initialize(const std::vector<std::string> &block_names = {}) override {
-            auto mesh    = space->mesh();
-            auto em_mesh = gpu_em_element_matrix_mesh(space);
-            if (!em_mesh) {
-                SFEM_ERROR("GPUEMOp: sshex_to_hex8(derefine) failed\n");
-                return SFEM_FAILURE;
-            }
+            auto mesh = space->mesh();
+            domains   = std::make_shared<MultiDomainOp>(space, block_names);
+            domains->set_value_in_block("", "k", 1);
             blocks.clear();
 
-            int err = SFEM_SUCCESS;
             for (size_t b = 0; b < mesh->n_blocks(); ++b) {
-                if (!gpu_em_block_is_selected(mesh->block(b)->name(), block_names)) {
+                if (!domains->domains().count(mesh->block(b)->name())) {
                     continue;
                 }
 
-                err = require_gpu_em_hex_block(name(), *mesh, b);
+                const int err = require_gpu_em_hex_block(name(), *mesh, b);
                 if (err != SFEM_SUCCESS) {
                     return err;
                 }
@@ -1415,30 +1411,31 @@ namespace sfem {
                     continue;
                 }
 
-                const auto et    = mesh->element_type(bid);
-                const bool is_ss = is_semistructured_type(et);
-                const int  level = is_ss ? smesh::semistructured_level(*space->mesh()) : 1;
-
-                auto h_element_matrix = sfem::create_host_buffer<real_t>(ne * 64);
-                err                   = sshex8_laplacian_element_matrix_cartesian(level,
-                                                                 ne,
-                                                                 em_mesh->n_nodes(),
-                                                                 em_mesh->elements(bid)->data(),
-                                                                 em_mesh->points()->data(),
-                                                                 h_element_matrix->data());
-                if (err != SFEM_SUCCESS) {
-                    return err;
-                }
-
                 GPUEMSoABlock bd;
-                bd.is_ss          = is_ss;
+                bd.is_ss          = is_semistructured_type(mesh->element_type(bid));
+                bd.block_id       = bid;
                 bd.n_elements     = ne;
                 bd.elements       = mesh->block(bid)->device_elements_SoA();
-                bd.element_matrix = smesh::to_device(sfem::aos_to_soa(64, ne, 1, 64, h_element_matrix));
                 blocks.push_back(std::move(bd));
             }
 
-            return err;
+            return assemble();
+        }
+
+        int assemble() {
+            for (auto &bd : blocks) {
+                const auto &domain = domains->domains().at(space->mesh()->block(bd.block_id)->name());
+                // The products read the matrices in HEX8 order.
+                const auto matrices = gpu_em_laplacian_matrices(space, bd.block_id, diffusion(domain), false);
+                if (!matrices) return SFEM_FAILURE;
+                bd.element_matrix = smesh::to_device(sfem::aos_to_soa(64, bd.n_elements, 1, 64, matrices));
+            }
+            return SFEM_SUCCESS;
+        }
+
+        void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
+            domains->set_value_in_block(block_name, var_name, value);
+            if (var_name == "k" && assemble() != SFEM_SUCCESS) SFEM_ERROR("%s: the element matrices failed\n", name());
         }
 
         int apply(const real_t *const /*x*/, const real_t *const h, real_t *const out) override {
@@ -1504,6 +1501,7 @@ namespace sfem {
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
         void                          *stream{nullptr};
         std::vector<GPUEMAoSBlock>     blocks;
+        std::shared_ptr<MultiDomainOp> domains;  ///< The blocks and their diffusion coefficient `k`
         bool                           cartesian_ordering{true};
 
         GPUEMWarpOp(const std::shared_ptr<FunctionSpace> &space) : space(space) {}
@@ -1531,11 +1529,13 @@ namespace sfem {
             }
 
             auto &ssm = *space->mesh();
+            domains   = std::make_shared<MultiDomainOp>(space, block_names);
+            domains->set_value_in_block("", "k", 1);
             blocks.clear();
 
             int err = SFEM_SUCCESS;
             for (size_t b = 0; b < ssm.n_blocks(); ++b) {
-                if (!gpu_em_block_is_selected(ssm.block(b)->name(), block_names)) {
+                if (!domains->domains().count(ssm.block(b)->name())) {
                     continue;
                 }
 
@@ -1550,36 +1550,30 @@ namespace sfem {
                     continue;
                 }
 
-                auto h_element_matrix = sfem::create_host_buffer<real_t>(ne * 64);
-                if (cartesian_ordering) {
-                    err = sshex8_laplacian_element_matrix_cartesian(smesh::semistructured_level(ssm),
-                                                                    ne,
-                                                                    ssm.n_nodes(),
-                                                                    ssm.elements(bid)->data(),
-                                                                    ssm.points()->data(),
-                                                                    h_element_matrix->data());
-                } else {
-                    err = sshex8_laplacian_element_matrix(smesh::semistructured_level(ssm),
-                                                          ne,
-                                                          ssm.n_nodes(),
-                                                          ssm.elements(bid)->data(),
-                                                          ssm.points()->data(),
-                                                          h_element_matrix->data());
-                }
-                if (err != SFEM_SUCCESS) {
-                    return err;
-                }
-
                 GPUEMAoSBlock bd;
                 bd.block_id       = bid;
                 bd.name           = ssm.block(b)->name();
                 bd.n_elements     = ne;
                 bd.elements       = create_device_elements_aos_block(space, bid);
-                bd.element_matrix = smesh::to_device(h_element_matrix);
                 blocks.push_back(std::move(bd));
             }
 
-            return err;
+            return assemble();
+        }
+
+        int assemble() {
+            for (auto &bd : blocks) {
+                const real_t k        = diffusion(domains->domains().at(bd.name));
+                const auto   matrices = gpu_em_laplacian_matrices(space, bd.block_id, k, cartesian_ordering);
+                if (!matrices) return SFEM_FAILURE;
+                bd.element_matrix = smesh::to_device(matrices);
+            }
+            return SFEM_SUCCESS;
+        }
+
+        void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
+            domains->set_value_in_block(block_name, var_name, value);
+            if (var_name == "k" && assemble() != SFEM_SUCCESS) SFEM_ERROR("%s: the element matrices failed\n", name());
         }
 
         int apply(const real_t *const /*x*/, const real_t *const h, real_t *const out) override {
@@ -1640,6 +1634,7 @@ namespace sfem {
         enum smesh::PrimitiveType      real_type{smesh::SMESH_DEFAULT};
         void                          *stream{nullptr};
         std::vector<GPUEMAoSBlock>     blocks;
+        std::shared_ptr<MultiDomainOp> domains;  ///< The blocks and their diffusion coefficient `k`
         bool                           cartesian_ordering{true};
 
         GPUEMMultiVectorWarpOp(const std::shared_ptr<FunctionSpace> &space) : space(space) {}
@@ -1671,11 +1666,13 @@ namespace sfem {
             }
 
             auto &ssm = *space->mesh();
+            domains   = std::make_shared<MultiDomainOp>(space, block_names);
+            domains->set_value_in_block("", "k", 1);
             blocks.clear();
 
             int err = SFEM_SUCCESS;
             for (size_t b = 0; b < ssm.n_blocks(); ++b) {
-                if (!gpu_em_block_is_selected(ssm.block(b)->name(), block_names)) {
+                if (!domains->domains().count(ssm.block(b)->name())) {
                     continue;
                 }
 
@@ -1690,36 +1687,30 @@ namespace sfem {
                     continue;
                 }
 
-                auto h_element_matrix = sfem::create_host_buffer<real_t>(ne * 64);
-                if (cartesian_ordering) {
-                    err = sshex8_laplacian_element_matrix_cartesian(smesh::semistructured_level(ssm),
-                                                                    ne,
-                                                                    ssm.n_nodes(),
-                                                                    ssm.elements(bid)->data(),
-                                                                    ssm.points()->data(),
-                                                                    h_element_matrix->data());
-                } else {
-                    err = sshex8_laplacian_element_matrix(smesh::semistructured_level(ssm),
-                                                          ne,
-                                                          ssm.n_nodes(),
-                                                          ssm.elements(bid)->data(),
-                                                          ssm.points()->data(),
-                                                          h_element_matrix->data());
-                }
-                if (err != SFEM_SUCCESS) {
-                    return err;
-                }
-
                 GPUEMAoSBlock bd;
                 bd.block_id       = bid;
                 bd.name           = ssm.block(b)->name();
                 bd.n_elements     = ne;
                 bd.elements       = create_device_elements_aos_block(space, bid);
-                bd.element_matrix = smesh::to_device(h_element_matrix);
                 blocks.push_back(std::move(bd));
             }
 
-            return err;
+            return assemble();
+        }
+
+        int assemble() {
+            for (auto &bd : blocks) {
+                const real_t k        = diffusion(domains->domains().at(bd.name));
+                const auto   matrices = gpu_em_laplacian_matrices(space, bd.block_id, k, cartesian_ordering);
+                if (!matrices) return SFEM_FAILURE;
+                bd.element_matrix = smesh::to_device(matrices);
+            }
+            return SFEM_SUCCESS;
+        }
+
+        void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
+            domains->set_value_in_block(block_name, var_name, value);
+            if (var_name == "k" && assemble() != SFEM_SUCCESS) SFEM_ERROR("%s: the element matrices failed\n", name());
         }
 
         int apply(const real_t *const /*x*/, const real_t *const h, real_t *const out) override {
@@ -1784,6 +1775,7 @@ namespace sfem {
             auto ret                = std::make_shared<GPUEMMultiVectorWarpOp>(space);
             ret->real_type          = real_type;
             ret->blocks             = blocks;
+            ret->domains            = domains;
             ret->cartesian_ordering = cartesian_ordering;
             ret->stream             = stream;
             return ret;
@@ -1796,9 +1788,7 @@ namespace sfem {
         enum smesh::PrimitiveType            real_type{smesh::SMESH_DEFAULT};
         void                                *stream{nullptr};
         std::vector<GPUEMAoSBlock>           blocks;
-        std::shared_ptr<GPULinearElasticity> linear_elasticity;
-        real_t                               mu{1};
-        real_t                               lambda{1};
+        std::shared_ptr<GPULinearElasticity> linear_elasticity;  ///< Its domains hold the blocks' `mu` and `lambda`
 
         GPUEMVectorWarpOp(const std::shared_ptr<FunctionSpace> &space) : space(space) {}
 
@@ -1832,18 +1822,14 @@ namespace sfem {
             if (derefined_space->has_semi_structured_mesh() && is_semistructured_type(derefined_space->element_type())) {
                 auto ret            = std::make_shared<GPUEMVectorWarpOp>(derefined_space);
                 ret->real_type      = real_type;
-                ret->mu             = mu;
-                ret->lambda         = lambda;
-                ret->blocks.reserve(blocks.size());
-                for (const auto &bd : blocks) {
-                    GPUEMAoSBlock c = bd;
-                    c.n_elements    = derefined_space->mesh()->n_elements(bd.block_id);
-                    c.elements      = create_device_elements_aos_block(derefined_space, bd.block_id);
-                    ret->blocks.push_back(std::move(c));
-                }
+                ret->stream         = stream;
                 ret->linear_elasticity =
                         std::static_pointer_cast<GPULinearElasticity>(linear_elasticity->derefine(derefined_space));
                 if (!ret->linear_elasticity) {
+                    return nullptr;
+                }
+                // The matrices are the micro elements': they scale with the level.
+                if (ret->create_blocks() != SFEM_SUCCESS) {
                     return nullptr;
                 }
                 return ret;
@@ -1856,8 +1842,9 @@ namespace sfem {
         int assemble_block_matrix(const smesh::Mesh                 &em_mesh,
                                   const smesh::block_idx_t           bid,
                                   std::shared_ptr<Buffer<real_t>>   &out_matrix) {
-            auto     &ssm = *space->mesh();
-            const ptrdiff_t ne = em_mesh.n_elements(bid);
+            auto           &ssm              = *space->mesh();
+            const auto     &parameters       = *linear_elasticity->domains->domains().at(ssm.block(bid)->name()).parameters;
+            const ptrdiff_t ne               = em_mesh.n_elements(bid);
             auto h_element_matrix = sfem::create_host_buffer<scalar_t>(ne * 24 * 24);
 
             int err = sshex8_linear_elasticity_element_matrix_cartesian(smesh::semistructured_level(ssm),
@@ -1865,8 +1852,8 @@ namespace sfem {
                                                                         em_mesh.n_nodes(),
                                                                         em_mesh.elements(bid)->data(),
                                                                         em_mesh.points()->data(),
-                                                                        mu,
-                                                                        lambda,
+                                                                        parameters.require_real_value("mu"),
+                                                                        parameters.require_real_value("lambda"),
                                                                         h_element_matrix->data());
             if (err != SFEM_SUCCESS) {
                 return err;
@@ -1891,53 +1878,33 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        int rebuild_element_matrices(const std::vector<std::string> &block_names, const bool create_blocks) {
-            auto em_mesh = gpu_em_element_matrix_mesh(space);
-            if (!em_mesh) {
-                SFEM_ERROR("GPUEMVectorWarpOp: sshex_to_hex8(derefine) failed\n");
-                return SFEM_FAILURE;
-            }
-
-            auto &ssm = *space->mesh();
-            int   err = SFEM_SUCCESS;
-
-            if (create_blocks) {
-                blocks.clear();
-                for (size_t b = 0; b < ssm.n_blocks(); ++b) {
-                    if (!gpu_em_block_is_selected(ssm.block(b)->name(), block_names)) {
-                        continue;
-                    }
-
-                    err = require_gpu_em_hex_block(name(), ssm, b);
-                    if (err != SFEM_SUCCESS) {
-                        return err;
-                    }
-
-                    const auto bid = static_cast<smesh::block_idx_t>(b);
-                    GPUEMAoSBlock bd;
-                    bd.block_id   = bid;
-                    bd.name       = ssm.block(b)->name();
-                    bd.n_elements = ssm.n_elements(bid);
-                    bd.elements   = create_device_elements_aos_block(space, bid);
-                    err           = assemble_block_matrix(*em_mesh, bid, bd.element_matrix);
-                    if (err != SFEM_SUCCESS) {
-                        return err;
-                    }
-                    blocks.push_back(std::move(bd));
-                }
-                return SFEM_SUCCESS;
-            }
-
-            for (auto &bd : blocks) {
-                if (!gpu_em_block_is_selected(bd.name, block_names)) {
+        /// The blocks of `linear_elasticity`, with their element matrices.
+        int create_blocks() {
+            auto  em_mesh = gpu_em_element_matrix_mesh(space);
+            auto &ssm     = *space->mesh();
+            blocks.clear();
+            for (size_t b = 0; b < ssm.n_blocks(); ++b) {
+                if (!linear_elasticity->domains->domains().count(ssm.block(b)->name())) {
                     continue;
                 }
-                err = assemble_block_matrix(*em_mesh, bd.block_id, bd.element_matrix);
+
+                int err = require_gpu_em_hex_block(name(), ssm, b);
                 if (err != SFEM_SUCCESS) {
                     return err;
                 }
-            }
 
+                const auto    bid = static_cast<smesh::block_idx_t>(b);
+                GPUEMAoSBlock bd;
+                bd.block_id   = bid;
+                bd.name       = ssm.block(b)->name();
+                bd.n_elements = ssm.n_elements(bid);
+                bd.elements   = create_device_elements_aos_block(space, bid);
+                err           = assemble_block_matrix(*em_mesh, bid, bd.element_matrix);
+                if (err != SFEM_SUCCESS) {
+                    return err;
+                }
+                blocks.push_back(std::move(bd));
+            }
             return SFEM_SUCCESS;
         }
 
@@ -1949,27 +1916,19 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
 
-            real_t SFEM_SHEAR_MODULUS        = mu;
-            real_t SFEM_FIRST_LAME_PARAMETER = lambda;
+            real_t SFEM_SHEAR_MODULUS        = 1;
+            real_t SFEM_FIRST_LAME_PARAMETER = 1;
             SFEM_READ_ENV(SFEM_SHEAR_MODULUS, atof);
             SFEM_READ_ENV(SFEM_FIRST_LAME_PARAMETER, atof);
-            mu     = SFEM_SHEAR_MODULUS;
-            lambda = SFEM_FIRST_LAME_PARAMETER;
-
-            int err = rebuild_element_matrices(block_names, true);
-            if (err != SFEM_SUCCESS) {
-                return err;
-            }
 
             // Companion matrix-free LE for hessian_diag / block_diag / BSR / etc.
             linear_elasticity = std::make_shared<GPULinearElasticity>(space);
-            err               = linear_elasticity->initialize(block_names);
+            const int err     = linear_elasticity->initialize(block_names);
             if (err != SFEM_SUCCESS) {
                 return err;
             }
-            // Seed all domains (empty block_name is not a valid MultiDomainOp key)
-            gpu_linear_elasticity_seed_material(*linear_elasticity->domains, mu, lambda);
-            return SFEM_SUCCESS;
+            gpu_linear_elasticity_seed_material(*linear_elasticity->domains, SFEM_SHEAR_MODULUS, SFEM_FIRST_LAME_PARAMETER);
+            return create_blocks();
         }
 
         int apply(const real_t *const /*x*/, const real_t *const h, real_t *const out) override {
@@ -2044,50 +2003,18 @@ namespace sfem {
             ret->real_type         = real_type;
             ret->blocks            = blocks;
             ret->linear_elasticity = linear_elasticity;
-            ret->mu                = mu;
-            ret->lambda            = lambda;
             ret->stream            = stream;
             return ret;
         }
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
-            if (!block_name.empty()) {
-                bool exists = false;
-                for (size_t b = 0; b < space->mesh()->n_blocks(); ++b) {
-                    if (space->mesh()->block(b)->name() == block_name) {
-                        exists = true;
-                        break;
-                    }
-                }
-                if (!exists) {
-                    return;
-                }
-            }
-
-            bool changed = false;
-            if (var_name == "mu") {
-                mu      = value;
-                changed = true;
-            } else if (var_name == "lambda") {
-                lambda  = value;
-                changed = true;
-            }
-
-            if (changed && !blocks.empty()) {
-                std::vector<std::string> names;
-                if (!block_name.empty()) {
-                    names.push_back(block_name);
-                }
-                rebuild_element_matrices(names, false);
-            }
-
-            if (linear_elasticity && linear_elasticity->domains) {
-                if (block_name.empty()) {
-                    for (auto &kv : linear_elasticity->domains->domains()) {
-                        kv.second.parameters->set_value(var_name, value);
-                    }
-                } else {
-                    linear_elasticity->set_value_in_block(block_name, var_name, value);
+            linear_elasticity->set_value_in_block(block_name, var_name, value);
+            if (var_name != "mu" && var_name != "lambda") return;
+            auto em_mesh = gpu_em_element_matrix_mesh(space);
+            for (auto &bd : blocks) {
+                if (!block_name.empty() && bd.name != block_name) continue;
+                if (assemble_block_matrix(*em_mesh, bd.block_id, bd.element_matrix) != SFEM_SUCCESS) {
+                    SFEM_ERROR("%s: the element matrices failed\n", name());
                 }
             }
         }

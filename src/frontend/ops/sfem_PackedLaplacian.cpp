@@ -768,6 +768,25 @@ namespace sfem {
         void print_info() { domains->print_info(); }
 
         int iterate(const std::function<int(const OpDomain &)> &func) { return domains->iterate(func); }
+
+        /// The metric of pack block b times the diffusion coefficient `k` of its domain.
+        int fill_metric(const int b, const OpDomain &domain) {
+            auto mesh_ptr = space->mesh();
+            auto fff_src =
+                    smesh::FFF::create_AoS(mesh_ptr, smesh::MEMORY_SPACE_HOST, block_id_for_packed(*mesh_ptr, *domain.block));
+            if (!fff_src) {
+                return SFEM_FAILURE;
+            }
+            const real_t            k   = domain.parameters->get_real_value("k", 1);
+            const ptrdiff_t         n   = domain.block->n_elements() * 6;
+            const jacobian_t *const src = fff_src->fff_AoS()->data();
+            jacobian_t *const       dst = fff[b]->data();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                dst[i] = static_cast<jacobian_t>(k * src[i]);
+            }
+            return SFEM_SUCCESS;
+        }
     };
 
     ptrdiff_t PackedLaplacian::n_dofs_domain() const { return impl_->space->n_dofs(); }
@@ -807,14 +826,9 @@ namespace sfem {
             domain->second.user_data = std::static_pointer_cast<void>(std::make_shared<int>(b));
             impl_->fff[b]            = create_host_buffer<jacobian_t>(domain->second.block->n_elements() * 6);
 
-            auto mesh_ptr = impl_->space->mesh();
-            auto fff_src  = smesh::FFF::create_AoS(
-                    mesh_ptr, smesh::MEMORY_SPACE_HOST, block_id_for_packed(*mesh_ptr, *domain->second.block));
-            if (!fff_src) {
+            if (impl_->fill_metric(b, domain->second) != SFEM_SUCCESS) {
                 return SFEM_FAILURE;
             }
-            const size_t nbytes = (size_t)domain->second.block->n_elements() * 6u * sizeof(jacobian_t);
-            memcpy(impl_->fff[b]->data(), fff_src->fff_AoS()->data(), nbytes);
         }
 
         impl_->views.resize(impl_->packed->n_blocks());
@@ -1049,6 +1063,12 @@ namespace sfem {
 
     void PackedLaplacian::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
+        if (var_name != "k") return;
+        for (const auto &domain : impl_->domains->domains()) {
+            if (!block_name.empty() && block_name != domain.first) continue;
+            const int b = *std::static_pointer_cast<int>(domain.second.user_data);
+            if (impl_->fill_metric(b, domain.second) != SFEM_SUCCESS) SFEM_ERROR("PackedLaplacian: the metric failed\n");
+        }
     }
 
     void PackedLaplacian::override_element_types(const std::vector<smesh::ElemType> &element_types) {

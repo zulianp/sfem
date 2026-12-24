@@ -11,15 +11,9 @@
 
 #include "smesh_glob.hpp"
 
-#include <algorithm>
-
 namespace sfem {
 
     namespace {
-        static bool block_is_selected(const std::string &name, const std::vector<std::string> &block_names) {
-            return block_names.empty() || std::find(block_names.begin(), block_names.end(), name) != block_names.end();
-        }
-
         static int require_supported_block(const char *const op_name, const smesh::Mesh &mesh, const size_t block_id) {
             const auto element_type = mesh.element_type(static_cast<smesh::block_idx_t>(block_id));
             if (!is_semistructured_type(element_type)) {
@@ -36,18 +30,12 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        static smesh::ElemType standard_base_elem(const smesh::ElemType element_type) {
-            const auto family = smesh::ss_source_family(element_type);
-            return family == smesh::TET4 ? smesh::TET4 : macro_base_elem(element_type);
-        }
-
-        static std::shared_ptr<sstet4_linear_elasticity_stencil_t> make_sstet4_stencil(
-                const int                         level,
-                const ptrdiff_t                   nelements,
-                idx_t **const SFEM_RESTRICT       elements,
-                geom_t **const SFEM_RESTRICT      points,
-                const real_t                      mu,
-                const real_t                      lambda) {
+        static std::shared_ptr<sstet4_linear_elasticity_stencil_t> make_sstet4_stencil(const int                    level,
+                                                                                       const ptrdiff_t              nelements,
+                                                                                       idx_t **const SFEM_RESTRICT  elements,
+                                                                                       geom_t **const SFEM_RESTRICT points,
+                                                                                       const real_t                 mu,
+                                                                                       const real_t                 lambda) {
             sstet4_linear_elasticity_stencil_t *stencil = nullptr;
             if (sstet4_linear_elasticity_stencil_create_from_points(level, nelements, elements, points, mu, lambda, &stencil) !=
                 SFEM_SUCCESS) {
@@ -56,14 +44,6 @@ namespace sfem {
 
             return std::shared_ptr<sstet4_linear_elasticity_stencil_t>(
                     stencil, [](sstet4_linear_elasticity_stencil_t *s) { sstet4_linear_elasticity_stencil_destroy(s); });
-        }
-
-        static std::shared_ptr<smesh::Mesh> element_matrix_mesh(const std::shared_ptr<FunctionSpace> &space) {
-            auto mesh = space->has_semi_structured_mesh() ? smesh::derefine(space->mesh(), 1) : space->mesh();
-            if (mesh && mesh->element_type(0) == smesh::PROTEUS_HEX8) {
-                mesh = smesh::sshex_to_hex8(mesh);
-            }
-            return mesh;
         }
     }  // namespace
 
@@ -110,18 +90,17 @@ namespace sfem {
         if (space->has_semi_structured_mesh()) {
             auto ret          = std::make_shared<SemiStructuredEMLinearElasticity>(space);
             ret->element_type = element_type;
-            ret->mu           = mu;
-            ret->lambda       = lambda;
-            ret->initialize();
+            ret->domains      = domains->on_level(space);
+            if (ret->assemble("") != SFEM_SUCCESS) return nullptr;
             return ret;
         }
 
         auto ret = std::make_shared<LinearElasticity>(space);
-        ret->initialize();
-        ret->set_value_in_block("", "mu", mu);
-        ret->set_value_in_block("", "lambda", lambda);
-        std::vector<smesh::ElemType> element_types(space->n_blocks(), standard_base_elem(element_type));
-        ret->override_element_types(element_types);
+        if (ret->initialize(domains->block_names()) != SFEM_SUCCESS) return nullptr;
+        for (const auto &domain : domains->domains()) {
+            ret->set_value_in_block(domain.first, "mu", domain.second.parameters->require_real_value("mu"));
+            ret->set_value_in_block(domain.first, "lambda", domain.second.parameters->require_real_value("lambda"));
+        }
         return ret;
     }
 
@@ -130,68 +109,65 @@ namespace sfem {
     int SemiStructuredEMLinearElasticity::initialize(const std::vector<std::string> &block_names) {
         SFEM_TRACE_SCOPE("SemiStructuredEMLinearElasticity::initialize");
 
-        auto &ssm = *space->mesh();
-
-        real_t SFEM_SHEAR_MODULUS        = mu;
-        real_t SFEM_FIRST_LAME_PARAMETER = lambda;
+        real_t SFEM_SHEAR_MODULUS        = 1;
+        real_t SFEM_FIRST_LAME_PARAMETER = 1;
         SFEM_READ_ENV(SFEM_SHEAR_MODULUS, atof);
         SFEM_READ_ENV(SFEM_FIRST_LAME_PARAMETER, atof);
-        mu     = SFEM_SHEAR_MODULUS;
-        lambda = SFEM_FIRST_LAME_PARAMETER;
 
-        auto mesh = element_matrix_mesh(space);
-        if (!mesh) {
-            return SFEM_FAILURE;
-        }
+        domains = std::make_shared<MultiDomainOp>(space, block_names);
+        domains->set_value_in_block("", "mu", SFEM_SHEAR_MODULUS);
+        domains->set_value_in_block("", "lambda", SFEM_FIRST_LAME_PARAMETER);
+        return assemble("");
+    }
+
+    int SemiStructuredEMLinearElasticity::assemble(const std::string &block_name) {
+        auto &ssm  = *space->mesh();
+        auto  mesh = space->derefine(1)->mesh();
 
         const auto n_blocks = ssm.n_blocks();
-        element_matrices.assign(n_blocks, nullptr);
-        sstet4_stencils.assign(n_blocks, nullptr);
-        element_matrix = nullptr;
+        element_matrices.resize(n_blocks);
+        sstet4_stencils.resize(n_blocks);
 
-        int err = SFEM_SUCCESS;
         for (size_t b = 0; b < n_blocks; ++b) {
             const auto block_id = static_cast<smesh::block_idx_t>(b);
-            if (!block_is_selected(ssm.block(b)->name(), block_names)) {
+            const auto domain   = domains->domains().find(ssm.block(b)->name());
+            if (domain == domains->domains().end() || (!block_name.empty() && block_name != domain->first)) {
                 continue;
             }
 
-            err = require_supported_block(name(), ssm, b);
+            int err = require_supported_block(name(), ssm, b);
             if (err != SFEM_SUCCESS) {
                 return err;
             }
 
-            const auto family = smesh::ss_source_family(ssm.element_type(block_id));
+            const real_t mu     = domain->second.parameters->require_real_value("mu");
+            const real_t lambda = domain->second.parameters->require_real_value("lambda");
+            const auto   family = smesh::ss_source_family(ssm.element_type(block_id));
             if (family == smesh::HEX8) {
                 auto matrix = sfem::create_host_buffer<scalar_t>(mesh->n_elements(block_id) * 24 * 24);
-                err         = sshex8_linear_elasticity_element_matrix_cartesian(smesh::semistructured_level(ssm),
-                                                                        mesh->n_elements(block_id),
-                                                                        mesh->n_nodes(),
-                                                                        mesh->elements(block_id)->data(),
-                                                                        mesh->points()->data(),
-                                                                        mu,
-                                                                        lambda,
-                                                                        matrix->data());
+                err         = sshex8_linear_elasticity_element_matrix(smesh::semistructured_level(ssm),
+                                                                      mesh->n_elements(block_id),
+                                                                      mesh->n_nodes(),
+                                                                      mesh->elements(block_id)->data(),
+                                                                      mesh->points()->data(),
+                                                                      mu,
+                                                                      lambda,
+                                                                      matrix->data());
                 if (err != SFEM_SUCCESS) {
                     return err;
                 }
 
                 element_matrices[b] = matrix;
-                if (!element_matrix) {
-                    element_matrix = matrix;
-                }
             } else {
-                auto stencil = make_sstet4_stencil(smesh::semistructured_level(ssm),
-                                                   ssm.n_elements(block_id),
-                                                   ssm.elements(block_id)->data(),
-                                                   ssm.points()->data(),
-                                                   mu,
-                                                   lambda);
-                if (!stencil) {
+                sstet4_stencils[b] = make_sstet4_stencil(smesh::semistructured_level(ssm),
+                                                         ssm.n_elements(block_id),
+                                                         ssm.elements(block_id)->data(),
+                                                         ssm.points()->data(),
+                                                         mu,
+                                                         lambda);
+                if (!sstet4_stencils[b]) {
                     return SFEM_FAILURE;
                 }
-
-                sstet4_stencils[b] = stencil;
             }
         }
 
@@ -214,17 +190,18 @@ namespace sfem {
         for (size_t b = 0; b < element_matrices.size(); ++b) {
             const auto block_id = static_cast<smesh::block_idx_t>(b);
             if (element_matrices[b]) {
-                err = affine_sshex8_linear_elasticity_diag(smesh::semistructured_level(ssm),
-                                                       ssm.n_elements(block_id),
-                                                       ssm.n_nodes(),
-                                                       ssm.elements(block_id)->data(),
-                                                       ssm.points()->data(),
-                                                       mu,
-                                                       lambda,
-                                                       3,
-                                                       &out[0],
-                                                       &out[1],
-                                                       &out[2]);
+                const auto &parameters = *domains->domains().at(ssm.block(b)->name()).parameters;
+                err                    = affine_sshex8_linear_elasticity_diag(smesh::semistructured_level(ssm),
+                                                                              ssm.n_elements(block_id),
+                                                                              ssm.n_nodes(),
+                                                                              ssm.elements(block_id)->data(),
+                                                                              ssm.points()->data(),
+                                                                              parameters.require_real_value("mu"),
+                                                                              parameters.require_real_value("lambda"),
+                                                                              3,
+                                                                              &out[0],
+                                                                              &out[1],
+                                                                              &out[2]);
             } else if (sstet4_stencils[b]) {
                 err = sstet4_linear_elasticity_diag_stencil(sstet4_stencils[b].get(),
                                                             ssm.n_elements(block_id),
@@ -250,31 +227,32 @@ namespace sfem {
         for (size_t b = 0; b < element_matrices.size(); ++b) {
             const auto block_id = static_cast<smesh::block_idx_t>(b);
             if (element_matrices[b]) {
-                err = affine_sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(ssm),
-                                                                     ssm.n_elements(block_id),
-                                                                     ssm.n_nodes(),
-                                                                     ssm.elements(block_id)->data(),
-                                                                     ssm.points()->data(),
-                                                                     mu,
-                                                                     lambda,
-                                                                     6,
-                                                                     &values[0],
-                                                                     &values[1],
-                                                                     &values[2],
-                                                                     &values[3],
-                                                                     &values[4],
-                                                                     &values[5]);
+                const auto &parameters = *domains->domains().at(ssm.block(b)->name()).parameters;
+                err                    = affine_sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(ssm),
+                                                                                        ssm.n_elements(block_id),
+                                                                                        ssm.n_nodes(),
+                                                                                        ssm.elements(block_id)->data(),
+                                                                                        ssm.points()->data(),
+                                                                                        parameters.require_real_value("mu"),
+                                                                                        parameters.require_real_value("lambda"),
+                                                                                        6,
+                                                                                        &values[0],
+                                                                                        &values[1],
+                                                                                        &values[2],
+                                                                                        &values[3],
+                                                                                        &values[4],
+                                                                                        &values[5]);
             } else if (sstet4_stencils[b]) {
                 err = sstet4_linear_elasticity_block_diag_sym_stencil(sstet4_stencils[b].get(),
-                                                                       ssm.n_elements(block_id),
-                                                                       ssm.elements(block_id)->data(),
-                                                                       6,
-                                                                       &values[0],
-                                                                       &values[1],
-                                                                       &values[2],
-                                                                       &values[3],
-                                                                       &values[4],
-                                                                       &values[5]);
+                                                                      ssm.n_elements(block_id),
+                                                                      ssm.elements(block_id)->data(),
+                                                                      6,
+                                                                      &values[0],
+                                                                      &values[1],
+                                                                      &values[2],
+                                                                      &values[3],
+                                                                      &values[4],
+                                                                      &values[5]);
             }
 
             if (err != SFEM_SUCCESS) {
@@ -299,23 +277,20 @@ namespace sfem {
             auto &matrix = element_matrices[b];
             if (matrix) {
                 err = SFEM_TEAM_KERNEL(TEAM, sshex8_stencil_element_matrix_apply3)(level,
-                                                           block_views[b].n_elements,
-                                                           block_views[b].elements,
-                                                           matrix->data(),
-                                                           3,
-                                                           &h[0],
-                                                           &h[1],
-                                                           &h[2],
-                                                           3,
-                                                           &out[0],
-                                                           &out[1],
-                                                           &out[2]);
+                                                                                   block_views[b].n_elements,
+                                                                                   block_views[b].elements,
+                                                                                   matrix->data(),
+                                                                                   3,
+                                                                                   &h[0],
+                                                                                   &h[1],
+                                                                                   &h[2],
+                                                                                   3,
+                                                                                   &out[0],
+                                                                                   &out[1],
+                                                                                   &out[2]);
             } else if (sstet4_stencils[b]) {
-                err = SFEM_TEAM_KERNEL(TEAM, sstet4_linear_elasticity_apply_stencil_global_vectorized)(sstet4_stencils[b].get(),
-                                                                               block_views[b].n_elements,
-                                                                               block_views[b].elements,
-                                                                               h,
-                                                                               out);
+                err = SFEM_TEAM_KERNEL(TEAM, sstet4_linear_elasticity_apply_stencil_global_vectorized)(
+                        sstet4_stencils[b].get(), block_views[b].n_elements, block_views[b].elements, h, out);
             } else {
                 continue;
             }
@@ -332,9 +307,8 @@ namespace sfem {
         double tick = smesh::time_seconds();
         int    err  = SFEM_SUCCESS;
         if (team_supported()) {
-            err = op_team_region(*this, space->n_dofs(), [&](const Team &team) {
-                return team_apply(team, x, h, out, ElementScope::ALL);
-            });
+            err = op_team_region(
+                    *this, space->n_dofs(), [&](const Team &team) { return team_apply(team, x, h, out, ElementScope::ALL); });
         } else {
             err = team_prepare();
             if (err == SFEM_SUCCESS) err = apply_blocks<false>(h, out);
@@ -355,10 +329,10 @@ namespace sfem {
     bool SemiStructuredEMLinearElasticity::team_supported() const { return !mesh_is_distributed(*space->mesh()); }
 
     int SemiStructuredEMLinearElasticity::team_apply(const Team &team,
-                       const real_t *const /*x*/,
-                       const real_t *const h,
-                       real_t *const       out,
-                       const ElementScope  scope) {
+                                                     const real_t *const /*x*/,
+                                                     const real_t *const h,
+                                                     real_t *const       out,
+                                                     const ElementScope  scope) {
         (void)team;
         if (scope == ElementScope::SHARED_AND_AURA) return SFEM_SUCCESS;
         return apply_blocks<true>(h, out);
@@ -380,49 +354,9 @@ namespace sfem {
     void SemiStructuredEMLinearElasticity::set_value_in_block(const std::string &block_name,
                                                               const std::string &var_name,
                                                               const real_t       value) {
-        bool changed = false;
-        if (var_name == "mu") {
-            mu      = value;
-            changed = true;
-        } else if (var_name == "lambda") {
-            lambda  = value;
-            changed = true;
-        }
-
-        if (changed && (element_matrix || !sstet4_stencils.empty())) {
-            auto &ssm  = *space->mesh();
-            auto  mesh = element_matrix_mesh(space);
-            if (!mesh) {
-                return;
-            }
-
-            for (size_t b = 0; b < element_matrices.size(); ++b) {
-                if (!block_name.empty() && block_name != ssm.block(b)->name()) {
-                    continue;
-                }
-
-                const auto block_id = static_cast<smesh::block_idx_t>(b);
-                if (element_matrices[b]) {
-                    sshex8_linear_elasticity_element_matrix_cartesian(smesh::semistructured_level(ssm),
-                                                                      mesh->n_elements(block_id),
-                                                                      mesh->n_nodes(),
-                                                                      mesh->elements(block_id)->data(),
-                                                                      mesh->points()->data(),
-                                                                      mu,
-                                                                      lambda,
-                                                                      element_matrices[b]->data());
-                } else if (sstet4_stencils[b]) {
-                    sstet4_stencils[b] = make_sstet4_stencil(smesh::semistructured_level(ssm),
-                                                             ssm.n_elements(block_id),
-                                                             ssm.elements(block_id)->data(),
-                                                             ssm.points()->data(),
-                                                             mu,
-                                                             lambda);
-                    if (!sstet4_stencils[b]) {
-                        SFEM_ERROR("Failed to rebuild SSTET4 linear elasticity stencil\n");
-                    }
-                }
-            }
+        domains->set_value_in_block(block_name, var_name, value);
+        if ((var_name == "mu" || var_name == "lambda") && assemble(block_name) != SFEM_SUCCESS) {
+            SFEM_ERROR("em:LinearElasticity: the element matrices failed\n");
         }
     }
 

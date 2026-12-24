@@ -1,18 +1,19 @@
 #include "sfem_Laplacian.hpp"
 
 #include "laplacian.hpp"
-#include "sfem_team.h"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_OpTracer.hpp"
 #include "sfem_Parameters.hpp"
+#include "sfem_add_scaled.hpp"
 #include "sfem_defs.hpp"
 #include "sfem_logger.hpp"
-#include "sstet4_laplacian.hpp"
+#include "sfem_team.h"
 #include "smesh_glob.hpp"
 #include "smesh_kernel_data.hpp"
 #include "smesh_mesh.hpp"
 #include "smesh_spaces.hpp"
+#include "sstet4_laplacian.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -75,16 +76,6 @@ namespace sfem {
         static void laplacian_seed_diffusion(MultiDomainOp &m, const real_t k) {
             for (auto &kv : m.domains()) {
                 kv.second.parameters->set_value("k", k);
-            }
-        }
-
-        static void laplacian_copy_diffusion(const MultiDomainOp &from, MultiDomainOp &to) {
-            for (const auto &kv : from.domains()) {
-                auto it = to.domains().find(kv.first);
-                if (it == to.domains().end()) {
-                    continue;
-                }
-                it->second.parameters->set_value("k", kv.second.parameters->get_real_value("k", real_t(1)));
             }
         }
 
@@ -313,8 +304,8 @@ namespace sfem {
             return nullptr;
         }
         auto ret            = std::make_shared<Laplacian>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        laplacian_copy_diffusion(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->lor(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         return ret;
     }
 
@@ -323,8 +314,8 @@ namespace sfem {
 
         if (space->has_semi_structured_mesh() && is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<Laplacian>(space);
-            ret->initialize({});
-            laplacian_copy_diffusion(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             return ret;
         }
 
@@ -333,14 +324,14 @@ namespace sfem {
         if (impl_->space->has_semi_structured_mesh() && is_semistructured_type(impl_->space->element_type()) &&
             !is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<Laplacian>(space);
-            ret->initialize({});
-            laplacian_copy_diffusion(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             return ret;
         }
 
         auto ret            = std::make_shared<Laplacian>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
-        laplacian_copy_diffusion(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->derefine(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         return ret;
     }
 
@@ -358,14 +349,16 @@ namespace sfem {
         auto graph = impl_->space->dof_to_dof_graph();
 
         return impl_->iterate([&](const OpDomain &domain) {
-            return laplacian_crs(domain.element_type,
-                                 domain.block->n_elements(),
-                                 mesh->n_nodes(),
-                                 domain.block->elements()->data(),
-                                 mesh->points()->data(),
-                                 graph->rowptr()->data(),
-                                 graph->colidx()->data(),
-                                 values);
+            return add_scaled(domain_diffusion(domain), graph->nnz(), values, [&](real_t *const out) {
+                return laplacian_crs(domain.element_type,
+                                     domain.block->n_elements(),
+                                     mesh->n_nodes(),
+                                     domain.block->elements()->data(),
+                                     mesh->points()->data(),
+                                     graph->rowptr()->data(),
+                                     graph->colidx()->data(),
+                                     out);
+            });
         });
     }
 
@@ -379,15 +372,21 @@ namespace sfem {
         auto mesh = impl_->space->mesh();
 
         return impl_->iterate([&](const OpDomain &domain) {
-            return laplacian_crs_sym(domain.element_type,
-                                     domain.block->n_elements(),
-                                     mesh->n_nodes(),
-                                     domain.block->elements()->data(),
-                                     mesh->points()->data(),
-                                     rowptr,
-                                     colidx,
-                                     diag_values,
-                                     off_diag_values);
+            const real_t    k = domain_diffusion(domain);
+            const ptrdiff_t n = mesh->n_nodes();
+            return add_scaled(k, n, diag_values, [&](real_t *const diag) {
+                return add_scaled(k, rowptr[n], off_diag_values, [&](real_t *const off_diag) {
+                    return laplacian_crs_sym(domain.element_type,
+                                             domain.block->n_elements(),
+                                             n,
+                                             domain.block->elements()->data(),
+                                             mesh->points()->data(),
+                                             rowptr,
+                                             colidx,
+                                             diag,
+                                             off_diag);
+                });
+            });
         });
     }
 
@@ -398,28 +397,14 @@ namespace sfem {
         const ptrdiff_t n = mesh->n_nodes();
 
         return impl_->iterate([&](const OpDomain &domain) {
-            const real_t k = domain_diffusion(domain);
-            if (k == real_t(1)) {
+            return add_scaled(domain_diffusion(domain), n, values, [&](real_t *const out) {
                 return laplacian_diag(domain.element_type,
                                       domain.block->n_elements(),
                                       n,
                                       domain.block->elements()->data(),
                                       mesh->points()->data(),
-                                      values);
-            }
-
-            real_t   *tmp = (real_t *)calloc((size_t)n, sizeof(real_t));
-            const int err = laplacian_diag(domain.element_type,
-                                           domain.block->n_elements(),
-                                           n,
-                                           domain.block->elements()->data(),
-                                           mesh->points()->data(),
-                                           tmp);
-            for (ptrdiff_t i = 0; i < n; ++i) {
-                values[i] += k * tmp[i];
-            }
-            free(tmp);
-            return err;
+                                      out);
+            });
         });
     }
 

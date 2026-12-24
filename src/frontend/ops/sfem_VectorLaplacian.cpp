@@ -227,19 +227,19 @@ namespace sfem {
 
         if (space->has_semi_structured_mesh() && is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<VectorLaplacian>(space);
-            ret->initialize({});
+            ret->initialize(impl_->domains->block_names());
             return ret;
         }
 
         if (impl_->space->has_semi_structured_mesh() && is_semistructured_type(impl_->space->element_type()) &&
             !is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<VectorLaplacian>(space);
-            ret->initialize({});
+            ret->initialize(impl_->domains->block_names());
             return ret;
         }
 
         auto ret              = std::make_shared<VectorLaplacian>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
+        ret->impl_->domains   = impl_->domains->derefine(space, impl_->domains->block_names());
         return ret;
     }
 

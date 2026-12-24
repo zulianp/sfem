@@ -34,6 +34,8 @@ namespace sfem {
         real_t                          density{1};
         //! The blocks whose density is their own.
         std::map<std::string, real_t>   block_density;
+        //! The blocks the potential covers, empty for all.
+        std::vector<std::string>        block_names;
         bool                            consistent_mass{false};
         //! The consistent mass, each block's density set to alpha times its own: its action and its
         //! matrix are the potential's Hessian as they stand.
@@ -111,6 +113,8 @@ namespace sfem {
 
     int InertiaPotential::initialize(const std::vector<std::string> &block_names) {
         SFEM_TRACE_SCOPE("InertiaPotential::initialize");
+
+        impl_->block_names = block_names;
 
         const ptrdiff_t ndofs = impl_->space->n_dofs();
 
@@ -451,6 +455,7 @@ namespace sfem {
         ret->impl_->alpha   = impl_->alpha;
         ret->impl_->density = impl_->density;
         ret->impl_->block_density   = impl_->block_density;
+        ret->impl_->block_names     = impl_->block_names;
         ret->impl_->consistent_mass = impl_->consistent_mass;
         ret->impl_->consistent      = impl_->consistent;
         return ret;
@@ -462,7 +467,7 @@ namespace sfem {
         for (const auto &block : impl_->block_density) ret->set_density(block.first, block.second);
         ret->set_consistent_mass(impl_->consistent_mass);
         ret->set_alpha(impl_->alpha);
-        if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+        if (ret->initialize(impl_->block_names) != SFEM_SUCCESS) return nullptr;
         return ret;
     }
 
