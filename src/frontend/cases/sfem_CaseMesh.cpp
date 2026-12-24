@@ -77,7 +77,7 @@ namespace sfem {
         const auto reorder = read_string(node, "reorder", "none");
         if (reorder != "none") {
             // Sidesets and nodesets read from files name the numbering on disk: reorder only
-            // meshes whose sets are given by selectors here.
+            // meshes whose sets are given by selectors here (refused below and in keeps_file_numbers).
             smesh::SFC sfc(reorder);
             reordered = true;
             if (sfc.reorder(*mesh) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -121,7 +121,16 @@ namespace sfem {
             }
 
             if (has(s, "file")) {
-                lookup.named[name] = {Sideset::create_from_file(comm, smesh::Path(config.resolve(read_string(s, "file", ""))))};
+                if (reordered) {
+                    fprintf(stderr,
+                            "mesh: the file of sideset %s names its faces by the elements' numbers in the mesh file, which "
+                            "mesh.reorder does not keep; use a plane\n",
+                            name.c_str());
+                    return SFEM_FAILURE;
+                }
+                auto sideset = read_sideset(mesh, config.resolve(read_string(s, "file", "")));
+                if (!sideset) return SFEM_FAILURE;
+                lookup.named[name] = {sideset};
             } else if (has(s, "plane")) {
                 auto       plane = s["plane"];
                 const int  axis  = axis_of(read_string(plane, "axis", ""));
@@ -213,10 +222,17 @@ namespace sfem {
         return fs;
     }
 
-    bool CaseMesh::keeps_node_lists(const ryml::ConstNodeRef &conditions) const {
+    bool CaseMesh::keeps_file_numbers(const ryml::ConstNodeRef &conditions) const {
         if (!reordered && !(refined && selected_blocks)) return true;
         for (auto c : conditions.children()) {
-            if (read_string(c, "type", "") == "sideset") continue;
+            const auto type = read_string(c, "type", "");
+            if (type == "sideset" || type == "pressure") {
+                if (!reordered || read_string(c, "format", "") == "name") continue;
+                fprintf(stderr,
+                        "mesh: a condition's own sideset names its faces by the elements' numbers in the mesh file, which "
+                        "mesh.reorder does not keep; use a plane of mesh.sidesets\n");
+                return false;
+            }
             fprintf(stderr,
                     "mesh: a list of nodes names them by their numbers in the mesh file, which %s does not keep; use a "
                     "sideset\n",

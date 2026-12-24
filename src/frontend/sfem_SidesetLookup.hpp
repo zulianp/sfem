@@ -6,10 +6,20 @@
 #include <string>
 #include <vector>
 
+#include "sfem_defs.hpp"
+#include "smesh_mesh.hpp"
 #include "smesh_path.hpp"
 #include "smesh_sideset.hpp"
 
 namespace sfem {
+
+    /// The sideset in the folder `path`, written for the file `mesh` was read from, as `mesh` numbers it: its
+    /// block where only some were read (mesh.blocks), each face on the rank that has its element. Null on a
+    /// failure.
+    inline std::shared_ptr<smesh::Sideset> read_sideset(const std::shared_ptr<smesh::Mesh> &mesh, const std::string &path) {
+        auto ret = std::make_shared<smesh::Sideset>();
+        return ret->read_and_redistibute(mesh, smesh::Path(path)) == SFEM_SUCCESS ? ret : nullptr;
+    }
 
     /// What a configuration's boundary conditions refer to outside themselves: sidesets by the
     /// names the configuration gave them, and the directory its relative paths are read against.

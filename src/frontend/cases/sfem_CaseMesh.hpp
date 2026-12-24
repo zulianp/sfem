@@ -45,10 +45,11 @@ namespace sfem {
         /// A space of `n_components` values per node, packed as the case says; null on a failure.
         std::shared_ptr<FunctionSpace> create_space(const int n_components) const;
 
-        /// Whether the conditions' lists of nodes still name the nodes they did in the mesh file.
-        /// What makes a new mesh does not keep those numbers; refined whole, a mesh keeps its nodes
-        /// first and in order.
-        bool keeps_node_lists(const ryml::ConstNodeRef &conditions) const;
+        /// Whether the nodes and the elements the conditions name by number, in lists and sidesets of their
+        /// own, are still those of the mesh file. What makes a new mesh does not keep the numbers of the
+        /// nodes, mesh.reorder those of the elements either; refined whole, a mesh keeps its nodes first and
+        /// in order.
+        bool keeps_file_numbers(const ryml::ConstNodeRef &conditions) const;
 
         /// The `blocks: [{name, <key>}]` of `node`, called `path` in the messages: the blocks whose
         /// value is not the common one.

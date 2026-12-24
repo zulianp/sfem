@@ -526,7 +526,8 @@ namespace sfem {
             } else if (is_file) {
                 std::string path;
                 c["path"].load(&path);
-                sidesets = {Sideset::create_from_file(space->mesh()->comm(), smesh::Path(lookup.resolve(path)))};
+                sidesets = {read_sideset(space->mesh(), lookup.resolve(path))};
+                if (!sidesets[0]) return nullptr;
             } else if (is_expr) {
                 if (!c["parent"].is_seq() || !c["lfi"].is_seq() || c["parent"].num_children() != c["lfi"].num_children()) {
                     item.fail("parent and lfi must be lists of the same length");

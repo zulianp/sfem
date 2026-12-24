@@ -192,6 +192,7 @@ namespace sfem {
             if (has(loads, "neumann")) {
                 auto list = config.conditions(loads["neumann"], "neumann_conditions");
                 if (!list.readable()) return SFEM_FAILURE;
+                if (!keeps_file_numbers(list)) return SFEM_FAILURE;
                 auto neumann = NeumannConditions::create_from_yaml(fs, list, lookup);
                 if (!neumann) return SFEM_FAILURE;
                 // Every condition's own profile, times the loads' common one. On the device the
@@ -212,7 +213,7 @@ namespace sfem {
             if (has(root, "dirichlet_conditions")) {
                 auto list = config.conditions(root["dirichlet_conditions"], "dirichlet_conditions");
                 if (!list.readable()) return SFEM_FAILURE;
-                if (!keeps_node_lists(list)) return SFEM_FAILURE;
+                if (!keeps_file_numbers(list)) return SFEM_FAILURE;
                 auto dirichlet = DirichletConditions::create_from_yaml(fs, list, lookup);
                 if (!dirichlet) return SFEM_FAILURE;
 #ifdef SFEM_ENABLE_CUDA

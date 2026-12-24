@@ -96,7 +96,7 @@ namespace sfem {
 
             if (has(loads, "neumann")) {
                 auto list = config.conditions(loads["neumann"], "neumann_conditions");
-                if (!list.readable() || !steady(list, "loads.neumann")) return SFEM_FAILURE;
+                if (!list.readable() || !steady(list, "loads.neumann") || !keeps_file_numbers(list)) return SFEM_FAILURE;
                 auto neumann = NeumannConditions::create_from_yaml(fs, list, lookup);
                 if (!neumann) return SFEM_FAILURE;
                 std::shared_ptr<Op> flux = neumann;
@@ -112,7 +112,7 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
             auto list = config.conditions(root["dirichlet_conditions"], "dirichlet_conditions");
-            if (!list.readable() || !steady(list, "dirichlet_conditions") || !keeps_node_lists(list)) return SFEM_FAILURE;
+            if (!list.readable() || !steady(list, "dirichlet_conditions") || !keeps_file_numbers(list)) return SFEM_FAILURE;
             auto dirichlet = DirichletConditions::create_from_yaml(fs, list, lookup);
             if (!dirichlet) return SFEM_FAILURE;
 #ifdef SFEM_ENABLE_CUDA

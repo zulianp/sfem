@@ -4,6 +4,7 @@
 // per block, the written output, and the cases that are refused. On the host and the device.
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -215,6 +216,60 @@ int test_flux() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The column in two blocks, lower and upper, written to a file with its sidesets: read whole, and the
+// upper block alone, whose sideset then has another block number than in the file. A sideset names its faces by
+// the elements' numbers in the file, so mesh.reorder refuses it.
+int test_file_sidesets() {
+    auto comm  = sfem::Communicator::world();
+    int  token = int(std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
+    comm->broadcast(&token, 1, 0);
+    const auto dir = std::filesystem::temp_directory_path() / ("sfem_file_sidesets_" + space + "_" + std::to_string(token));
+    if (root()) {
+        std::filesystem::create_directories(dir);
+        auto mesh  = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 4, 4, 0, 0, 0, 1, 1, 2);
+        auto upper = mesh->select_elements([](const geom_t, const geom_t, const geom_t z) { return z > 1; });
+        SFEM_TEST_ASSERT(upper.size() == 1 && mesh->split_block(upper[0].second, "upper") == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(mesh->write(smesh::Path(dir.string()) / "column") == SFEM_SUCCESS);
+        for (const bool top : {false, true}) {
+            auto sides = sfem::Sideset::create_from_selector(
+                    mesh, [=](const geom_t, const geom_t, const geom_t z) { return top ? z > 2 - 1e-5 : z < 1e-5; });
+            int written = 0;
+            for (const auto &s : sides) {
+                if (!s->size()) continue;
+                SFEM_TEST_ASSERT(mesh->block(s->block_id())->name() == "upper" ? top : !top);
+                SFEM_TEST_ASSERT(s->write(smesh::Path(dir.string()) / (top ? "top" : "bottom")) == SFEM_SUCCESS);
+                ++written;
+            }
+            SFEM_TEST_ASSERT(written == 1);
+        }
+    }
+    comm->barrier();
+    const std::string d     = dir.string();
+    const std::string whole = "mesh={path: " + d + "/column, sidesets: [{name: bottom, file: " + d + "/bottom}, {name: top, file: " + d + "/top}]}";
+    const std::string part  = "mesh={path: " + d + "/column, blocks: [upper], sidesets: [{name: bottom, plane: {axis: z, at: min}}, {name: top, file: " +
+                             d + "/top}]}";
+    const std::string own   = "loads.neumann=[{type: sideset, format: file, path: " + d + "/top, value: 3, component: 0}]";
+    const auto        exact = [](const real_t z0) { return [z0](real_t, real_t, real_t z) { return 5 + 0.75 * (z - z0); }; };
+    const double      e[4]  = {error(COLUMN, {whole}, exact(0)),
+                               error(COLUMN, {whole, own}, exact(0)),
+                               error(COLUMN, {part}, exact(1)),
+                               error(COLUMN, {part, own}, exact(1))};
+    if (root()) printf("%s errors: whole %g %g, upper block %g %g\n", space.c_str(), e[0], e[1], e[2], e[3]);
+    for (const double error : e) SFEM_TEST_ASSERT(error >= 0 && error < 1e-6);
+
+    if (!distributed()) {  // a failed set-up ends the job there
+        SFEM_TEST_ASSERT(assemble(COLUMN, {whole, "mesh.reorder=hilbert3"}) == nullptr);
+        const std::string planes = "mesh={path: " + d + "/column, reorder: hilbert3, sidesets: [{name: bottom, plane: {axis: z, at: min}}, "
+                                   "{name: top, plane: {axis: z, at: max}}]}";
+        const double reordered = error(COLUMN, {planes}, exact(0));
+        SFEM_TEST_ASSERT(reordered >= 0 && reordered < 1e-6);
+        SFEM_TEST_ASSERT(assemble(COLUMN, {planes, own}) == nullptr);
+    }
+    comm->barrier();
+    if (root()) std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_blocks() {
     // The same value in both blocks is the uniform problem.
     const Overrides board{box(8), "mesh.box.checkerboard=true"};
@@ -310,6 +365,7 @@ int main(int argc, char *argv[]) {
         SFEM_RUN_TEST(test_formats);
         SFEM_RUN_TEST(test_multigrid);
         SFEM_RUN_TEST(test_flux);
+        SFEM_RUN_TEST(test_file_sidesets);
         SFEM_RUN_TEST(test_blocks);
         SFEM_RUN_TEST(test_output);
         SFEM_RUN_TEST(test_refused);

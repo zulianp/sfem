@@ -43,7 +43,7 @@ in the subtrees marked *passed through* below, which their own readers interpret
 | `box.type` | `HEX8`, `TET4` | `HEX8` | Its elements. |
 | `box.checkerboard` | bool | `false` | HEX8 cells that alternate between two blocks, `white` and `black`; `n` is even. |
 | `box.min`, `box.max` | `[x, y, z]` | `[0, 0, 0]`, `[1, 1, 1]` | The box's corners. |
-| `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve, before the sidesets are read. |
+| `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve. The numbers of the mesh file are lost: sidesets are planes then, and lists of nodes or sidesets from files are refused. |
 | `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `refine`; one rank only. |
 | `refine` | int | `0` | Semi-structured refinement level; one rank only. |
 | `basis` | `micro`, `high_order` | `micro` | On a refined mesh: trilinear micro elements, or one Lagrange element of the level per macro element. |
@@ -51,7 +51,8 @@ in the subtrees marked *passed through* below, which their own readers interpret
 | `renumber` | bool | `true` | Packing renumbers the nodes; `false` keeps the numbering of the file, for results compared node by node with it (refused if packing would have to move nodes). |
 | `sidesets` | list | | Named boundaries for conditions, constraints and the obstacle; see below. |
 
-Each entry of `sidesets` has a **required** `name` and either a `file` (a sideset folder) or a
+Each entry of `sidesets` has a **required** `name` and either a `file` (a sideset folder of the mesh in
+`path`; with `blocks`, of one of the blocks read) or a
 `plane`. An empty sideset is an error.
 
 | Key | Type | Default | Meaning |
