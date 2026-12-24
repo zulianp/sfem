@@ -171,12 +171,45 @@ namespace sfem {
                    (sfem::is_semistructured_type(et) && smesh::is_hex_ss_family(et));
         }
 
-        // A semi-structured hex domain without the affine approximation: `initialize` caches the
+        // A hex domain without the affine approximation: `initialize` caches the
         // macro Jacobians only for it, and the apply then takes the macro element's Jacobian at
         // every quadrature point -- so must its diagonals.
-        bool isoparametric_sshex8(const OpDomain &domain) {
-            return !domain.user_data && sfem::is_semistructured_type(domain.element_type) &&
-                   smesh::is_hex_ss_family(domain.element_type);
+        bool isoparametric_hex(const OpDomain &domain) {
+            return !domain.user_data &&
+                   (domain.element_type == smesh::HEX8 ||
+                    (sfem::is_semistructured_type(domain.element_type) && smesh::is_hex_ss_family(domain.element_type)));
+        }
+
+        /// What the isoparametric diagonals take of a hex domain: its level and its elements' nodes in
+        /// lattice order. A plain HEX8 is one micro element.
+        struct HexLattice {
+            int     level;
+            idx_t **elements;
+            idx_t  *hex8[8];
+
+            explicit HexLattice(const OpDomain &domain) : level(1), elements(domain.block->elements()->data()) {
+                if (sfem::is_semistructured_type(domain.element_type)) {
+                    level = smesh::semistructured_level(domain.element_type);
+                    return;
+                }
+                static const int corner[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+                for (int i = 0; i < 8; ++i) hex8[i] = elements[corner[i]];
+                elements = hex8;
+            }
+            HexLattice(const HexLattice &)            = delete;
+            HexLattice &operator=(const HexLattice &) = delete;
+        };
+
+        /// The hand-written matrices take one Jacobian per element, which is not the product of an
+        /// isoparametric domain.
+        bool refuses_isoparametric_matrix(const OpDomain &domain, const char *const what) {
+            if (!isoparametric_hex(domain)) return false;
+            fprintf(stderr,
+                    "LinearElasticity: the %s assembly of %s takes one Jacobian per element; without ASSUME_AFFINE use "
+                    "GeneratedLinearElasticity\n",
+                    what,
+                    smesh::type_to_string(domain.element_type));
+            return true;
         }
 
         ElementRange domain_element_range(const smesh::Mesh &mesh, const OpDomain &domain, const ElementScope scope) {
@@ -534,6 +567,8 @@ namespace sfem {
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
 
+            if (refuses_isoparametric_matrix(domain, "CRS")) return SFEM_FAILURE;
+
             return linear_elasticity_crs_aos(element_type,
                                              block->n_elements(),
                                              mesh->n_nodes(),
@@ -561,6 +596,8 @@ namespace sfem {
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
+
+            if (refuses_isoparametric_matrix(domain, "BSR")) return SFEM_FAILURE;
 
             return linear_elasticity_bsr(element_type,
                                          block->n_elements(),
@@ -591,6 +628,8 @@ namespace sfem {
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
+
+            if (refuses_isoparametric_matrix(domain, "symmetric BSR")) return SFEM_FAILURE;
 
             return linear_elasticity_bcrs_sym(element_type,
                                               block->n_elements(),
@@ -641,11 +680,12 @@ namespace sfem {
                                                                     values);
             }
 
-            if (isoparametric_sshex8(domain)) {
-                return sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(element_type),
+            if (isoparametric_hex(domain)) {
+                const HexLattice hex(domain);
+                return sshex8_linear_elasticity_block_diag_sym(hex.level,
                                                                block->n_elements(),
                                                                mesh->n_nodes(),
-                                                               block->elements()->data(),
+                                                               hex.elements,
                                                                mesh->points()->data(),
                                                                mu,
                                                                lambda,
@@ -692,11 +732,12 @@ namespace sfem {
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
 
-            if (isoparametric_sshex8(domain)) {
-                return sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(element_type),
+            if (isoparametric_hex(domain)) {
+                const HexLattice hex(domain);
+                return sshex8_linear_elasticity_block_diag_sym(hex.level,
                                                                block->n_elements(),
                                                                mesh->n_nodes(),
-                                                               block->elements()->data(),
+                                                               hex.elements,
                                                                mesh->points()->data(),
                                                                mu,
                                                                lambda,
@@ -731,11 +772,12 @@ namespace sfem {
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
 
-            if (isoparametric_sshex8(domain)) {
-                return sshex8_linear_elasticity_diag(smesh::semistructured_level(element_type),
+            if (isoparametric_hex(domain)) {
+                const HexLattice hex(domain);
+                return sshex8_linear_elasticity_diag(hex.level,
                                                      block->n_elements(),
                                                      mesh->n_nodes(),
-                                                     block->elements()->data(),
+                                                     hex.elements,
                                                      mesh->points()->data(),
                                                      mu,
                                                      lambda,
