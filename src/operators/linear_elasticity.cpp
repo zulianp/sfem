@@ -17,10 +17,6 @@
 #include <mpi.h>
 #include <stdio.h>
 
-int linear_elasticity_is_opt(smesh::ElemType element_type) {
-    return element_type == smesh::HEX8 || (sfem::is_semistructured_type(element_type) && smesh::is_hex_ss_family(element_type));
-}
-
 static int linear_elasticity_ss_not_implemented(const char *const fn, const smesh::ElemType element_type) {
     if (smesh::is_wedge_ss_family(element_type)) {
         SFEM_ERROR(
@@ -160,18 +156,6 @@ int linear_elasticity_assemble_value_aos(const smesh::ElemType             eleme
     }
 
     return SFEM_FAILURE;
-}
-
-int linear_elasticity_assemble_gradient_aos(const smesh::ElemType             element_type,
-                                            const ptrdiff_t                   nelements,
-                                            const ptrdiff_t                   nnodes,
-                                            idx_t **const SFEM_RESTRICT       elements,
-                                            geom_t **const SFEM_RESTRICT      points,
-                                            const real_t                      mu,
-                                            const real_t                      lambda,
-                                            const real_t *const SFEM_RESTRICT u,
-                                            real_t *const SFEM_RESTRICT       values) {
-    return linear_elasticity_apply_aos(element_type, nelements, nnodes, elements, points, mu, lambda, u, values);
 }
 
 int linear_elasticity_crs_aos(const smesh::ElemType              element_type,

@@ -120,7 +120,6 @@ namespace sfem {
                         const ElementScope  scope) override;
 
         int report(const real_t *const) override;
-        std::shared_ptr<Op> clone() const override;
 
         /**
          * Per-block diffusion coefficient. Use var_name `"k"` (default 1). Copied through

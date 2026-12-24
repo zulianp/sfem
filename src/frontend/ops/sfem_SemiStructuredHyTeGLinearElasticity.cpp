@@ -299,12 +299,6 @@ namespace sfem {
 
     int SemiStructuredHyTeGLinearElasticity::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> SemiStructuredHyTeGLinearElasticity::clone() const {
-        auto ret = std::make_shared<SemiStructuredHyTeGLinearElasticity>(space);
-        *ret     = *this;
-        return ret;
-    }
-
     void SemiStructuredHyTeGLinearElasticity::set_value_in_block(const std::string &block_name,
                                                                  const std::string &var_name,
                                                                  const real_t       value) {

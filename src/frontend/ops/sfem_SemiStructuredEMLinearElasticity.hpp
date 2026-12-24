@@ -65,8 +65,6 @@ namespace sfem {
         int                        value(const real_t *x, real_t *const out) override;
         int                        report(const real_t *const x) override;
 
-        std::shared_ptr<Op> clone() const override;
-
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override;
     };
 }  // namespace sfem

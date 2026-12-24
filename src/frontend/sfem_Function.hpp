@@ -286,8 +286,6 @@ namespace sfem {
         std::shared_ptr<Output> output();
         ExecutionSpace          execution_space() const;
 
-        std::shared_ptr<Operator<real_t>> linear_op_variant(const std::vector<std::pair<std::string, int>> &opts);
-
         double flops() const;
         double flops_value() const;
         double flops_gradient() const;

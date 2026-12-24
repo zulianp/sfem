@@ -345,12 +345,6 @@ namespace sfem {
 
     int SemiStructuredEMLinearElasticity::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> SemiStructuredEMLinearElasticity::clone() const {
-        auto ret = std::make_shared<SemiStructuredEMLinearElasticity>(space);
-        *ret     = *this;
-        return ret;
-    }
-
     void SemiStructuredEMLinearElasticity::set_value_in_block(const std::string &block_name,
                                                               const std::string &var_name,
                                                               const real_t       value) {

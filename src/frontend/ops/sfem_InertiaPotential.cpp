@@ -448,20 +448,6 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    std::shared_ptr<Op> InertiaPotential::clone() const {
-        auto ret            = std::make_shared<InertiaPotential>(impl_->space, impl_->es);
-        ret->impl_->mass    = impl_->mass;
-        ret->impl_->u_hat   = impl_->u_hat;
-        ret->impl_->alpha   = impl_->alpha;
-        ret->impl_->density = impl_->density;
-        ret->impl_->block_density   = impl_->block_density;
-        ret->impl_->block_names     = impl_->block_names;
-        ret->impl_->consistent_mass = impl_->consistent_mass;
-        ret->impl_->consistent      = impl_->consistent;
-        if (impl_->scaled) ret->impl_->scaled = create_buffer<real_t>(impl_->scaled->size(), impl_->es);
-        return ret;
-    }
-
     std::shared_ptr<Op> InertiaPotential::derefine(const std::shared_ptr<FunctionSpace> &space) {
         auto ret = std::make_shared<InertiaPotential>(space, impl_->es);
         ret->set_density(impl_->density);

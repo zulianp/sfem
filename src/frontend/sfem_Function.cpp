@@ -864,37 +864,6 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    std::shared_ptr<Operator<real_t>> Function::linear_op_variant(const std::vector<std::pair<std::string, int>> &options) {
-        std::vector<std::shared_ptr<Op>> cloned_ops;
-
-        for (auto &op : impl_->ops) {
-            auto c = op->clone();
-
-            for (auto p : options) {
-                c->set_option(p.first, p.second);
-            }
-
-            cloned_ops.push_back(c);
-        }
-
-        return sfem::make_op<real_t>(
-                this->space()->n_dofs(),
-                this->space()->n_dofs(),
-                [=](const real_t *const x, real_t *const y) {
-                    for (auto op : cloned_ops) {
-                        if (op->apply(nullptr, x, y) != SFEM_SUCCESS) {
-                            std::cerr << "Failed apply in op: " << op->name() << "\n";
-                            assert(false);
-                        }
-                    }
-
-                    if (impl_->handle_constraints) {
-                        copy_constrained_dofs(x, y);
-                    }
-                },
-                this->execution_space());
-    }
-
     /// The one operator that moves with the state, or null when the count is
     /// anything but one.
     ///

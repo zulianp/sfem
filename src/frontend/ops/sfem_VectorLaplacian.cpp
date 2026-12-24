@@ -323,12 +323,6 @@ namespace sfem {
 
     int VectorLaplacian::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> VectorLaplacian::clone() const {
-        auto ret              = std::make_shared<VectorLaplacian>(impl_->space);
-        ret->impl_->domains = impl_->domains;
-        return ret;
-    }
-
     void VectorLaplacian::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
     }

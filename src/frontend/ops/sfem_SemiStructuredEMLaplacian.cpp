@@ -266,10 +266,4 @@ namespace sfem {
 
     int SemiStructuredEMLaplacian::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> SemiStructuredEMLaplacian::clone() const {
-        auto ret = std::make_shared<SemiStructuredEMLaplacian>(space);
-        *ret     = *this;
-        return ret;
-    }
-
 }  // namespace sfem

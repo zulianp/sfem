@@ -492,12 +492,6 @@ namespace sfem {
         return ret;
     }
 
-    std::shared_ptr<Op> NeoHookeanOgden::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        auto ret = std::make_shared<NeoHookeanOgden>(impl_->space);
-        return ret;
-    }
-
     NeoHookeanOgden::~NeoHookeanOgden() = default;
 
     void NeoHookeanOgden::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {

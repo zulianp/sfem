@@ -40,6 +40,5 @@ public:
     geom_t **points{nullptr};
     int level{0};
     int value(const real_t *x, real_t *const out) override;
-    std::shared_ptr<Op> clone() const override;
 };
 } // namespace sfem 

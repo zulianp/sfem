@@ -1060,11 +1060,6 @@ namespace sfem {
 
     int PackedLaplacian::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> PackedLaplacian::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        return nullptr;
-    }
-
     void PackedLaplacian::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
         if (var_name != "k") return;

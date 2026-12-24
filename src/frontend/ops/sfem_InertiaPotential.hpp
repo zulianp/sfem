@@ -76,7 +76,6 @@ namespace sfem {
                         const real_t *const steps,
                         real_t *const       out) override;
 
-        std::shared_ptr<Op> clone() const override;
         /// The same potential on a coarser space: its densities, mass kind and alpha, the mass
         /// rediscretised there. No predictor (a coarse level applies and assembles only).
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> &space) override;

@@ -11,19 +11,12 @@ extern "C" {
 #endif
 
 int sstet4_nxe(int level);
-int sstet4_txe(int level);
 
 int sstet4_laplacian_apply(const int                             level,
                            const ptrdiff_t                       nelements,
                            const jacobian_t *const SFEM_RESTRICT fff,
                            const real_t *const SFEM_RESTRICT     u,
                            real_t *const SFEM_RESTRICT           values);
-
-int sstet4_laplacian_apply_elementwise(const int                             level,
-                                       const ptrdiff_t                       nelements,
-                                       const jacobian_t *const SFEM_RESTRICT fff,
-                                       const real_t *const SFEM_RESTRICT     u,
-                                       real_t *const SFEM_RESTRICT           values);
 
 typedef struct sstet4_laplacian_stencil sstet4_laplacian_stencil_t;
 

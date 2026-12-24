@@ -172,16 +172,6 @@ int laplacian_apply_team(smesh::ElemType                   element_type,
     return laplacian_apply_dispatch<true>(element_type, nelements, nnodes, elements, points, u, values);
 }
 
-int laplacian_assemble_gradient(smesh::ElemType                   element_type,
-                                const ptrdiff_t                   nelements,
-                                const ptrdiff_t                   nnodes,
-                                idx_t **const SFEM_RESTRICT       elements,
-                                geom_t **const SFEM_RESTRICT      points,
-                                const real_t *const SFEM_RESTRICT u,
-                                real_t *const SFEM_RESTRICT       values) {
-    return laplacian_apply(element_type, nelements, nnodes, elements, points, u, values);
-}
-
 int laplacian_crs(smesh::ElemType                    element_type,
                   const ptrdiff_t                    nelements,
                   const ptrdiff_t                    nnodes,

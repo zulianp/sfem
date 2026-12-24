@@ -134,31 +134,6 @@ void stokes_mini_assemble_hessian_soa(const smesh::ElemType element_type,
 //     }
 // }
 
-void stokes_mini_assemble_gradient_aos(const smesh::ElemType element_type,
-                                             const ptrdiff_t nelements,
-                                             const ptrdiff_t nnodes,
-                                             idx_t **const SFEM_RESTRICT elems,
-                                             geom_t **const SFEM_RESTRICT xyz,
-                                             const real_t mu,
-                                             const real_t *const SFEM_RESTRICT u,
-                                             real_t *const SFEM_RESTRICT values) {
-    switch (element_type) {
-        case smesh::TRI3: {
-            tri3_stokes_mini_assemble_gradient_aos(
-                nelements, nnodes, elems, xyz, mu, u, values);
-            break;
-        }
-        case smesh::TET4: {
-            tet4_stokes_mini_assemble_gradient_aos(
-                nelements, nnodes, elems, xyz, mu, u, values);
-            break;
-        }
-        default: {
-            SFEM_ERROR("IMPLEMENT ME!\n");
-        }
-    }
-}
-
 void stokes_mini_assemble_hessian_aos(const smesh::ElemType element_type,
                                       const ptrdiff_t nelements,
                                       const ptrdiff_t nnodes,
@@ -177,29 +152,6 @@ void stokes_mini_assemble_hessian_aos(const smesh::ElemType element_type,
         case smesh::TET4: {
             tet4_stokes_mini_assemble_hessian_aos(
                 nelements, nnodes, elems, xyz, mu, rowptr, colidx, values);
-            break;
-        }
-        default: {
-            SFEM_ERROR("IMPLEMENT ME!\n");
-        }
-    }
-}
-
-void stokes_mini_apply_aos(const smesh::ElemType element_type,
-                                 const ptrdiff_t nelements,
-                                 const ptrdiff_t nnodes,
-                                 idx_t **const SFEM_RESTRICT elems,
-                                 geom_t **const SFEM_RESTRICT xyz,
-                                 const real_t mu,
-                                 const real_t *const SFEM_RESTRICT u,
-                                 real_t *const SFEM_RESTRICT values) {
-    switch (element_type) {
-        case smesh::TRI3: {
-            tri3_stokes_mini_apply_aos(nelements, nnodes, elems, xyz, mu, u, values);
-            break;
-        }
-        case smesh::TET4: {
-            tet4_stokes_mini_apply_aos(nelements, nnodes, elems, xyz, mu, u, values);
             break;
         }
         default: {

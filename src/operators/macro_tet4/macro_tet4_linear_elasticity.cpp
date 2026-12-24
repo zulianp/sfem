@@ -231,81 +231,6 @@ int macro_tet4_linear_elasticity_apply(const ptrdiff_t nelements,
 }
 
 
-int macro_tet4_linear_elasticity_apply_opt(
-        const ptrdiff_t nelements,
-        idx_t **const SFEM_RESTRICT elements,
-        const jacobian_t *const SFEM_RESTRICT g_jacobian_adjugate,
-        const jacobian_t *const SFEM_RESTRICT g_jacobian_determinant,
-        const real_t mu,
-        const real_t lambda,
-        const ptrdiff_t u_stride,
-        const real_t *const SFEM_RESTRICT g_ux,
-        const real_t *const SFEM_RESTRICT g_uy,
-        const real_t *const SFEM_RESTRICT g_uz,
-        const ptrdiff_t out_stride,
-        real_t *const SFEM_RESTRICT g_outx,
-        real_t *const SFEM_RESTRICT g_outy,
-        real_t *const SFEM_RESTRICT g_outz) {
-    {
-#pragma omp parallel for
-        for (ptrdiff_t i = 0; i < nelements; ++i) {
-            idx_t ev[10];
-            scalar_t ux[10];
-            scalar_t uy[10];
-            scalar_t uz[10];
-            accumulator_t outx[10] = {0};
-            accumulator_t outy[10] = {0};
-            accumulator_t outz[10] = {0};
-
-            const scalar_t jacobian_determinant = g_jacobian_determinant[i];
-            scalar_t jacobian_adjugate[9];
-            for (int k = 0; k < 9; k++) {
-                jacobian_adjugate[k] = g_jacobian_adjugate[i * 9 + k];
-            }
-
-            // #pragma unroll(10)
-            for (int v = 0; v < 10; ++v) {
-                ev[v] = elements[v][i];
-            }
-
-            for (int v = 0; v < 10; ++v) {
-                const ptrdiff_t idx = ev[v] * u_stride;
-                ux[v] = g_ux[idx];
-                uy[v] = g_uy[idx];
-                uz[v] = g_uz[idx];
-            }
-
-            macro_tet4_local_apply_adj(jacobian_adjugate,
-                                       jacobian_determinant,
-                                       mu,
-                                       lambda,
-                                       ux,
-                                       uy,
-                                       uz,
-                                       outx,
-                                       outy,
-                                       outz);
-
-            for (int v = 0; v < 10; v++) {
-#pragma omp atomic update
-                g_outx[ev[v] * out_stride] += outx[v];
-            }
-
-            for (int v = 0; v < 10; v++) {
-#pragma omp atomic update
-                g_outy[ev[v] * out_stride] += outy[v];
-            }
-
-            for (int v = 0; v < 10; v++) {
-#pragma omp atomic update
-                g_outz[ev[v] * out_stride] += outz[v];
-            }
-        }
-    }
-
-    return 0;
-}
-
 static SFEM_INLINE void macro_tet4_local_diag_adj(const scalar_t *const SFEM_RESTRICT
                                                           jacobian_adjugate,
                                                   const scalar_t jacobian_determinant,
@@ -419,57 +344,6 @@ int macro_tet4_linear_elasticity_diag(const ptrdiff_t nelements,
             g_outz[ev[v] * out_stride] += outz[v];
         }
     }
-    return 0;
-}
-
-int macro_tet4_linear_elasticity_diag_opt(const ptrdiff_t nelements,
-                                          idx_t **const SFEM_RESTRICT elements,
-                                          const jacobian_t *const SFEM_RESTRICT g_jacobian_adjugate,
-                                          const jacobian_t *const SFEM_RESTRICT
-                                                  g_jacobian_determinant,
-                                          const real_t mu,
-                                          const real_t lambda,
-                                          const ptrdiff_t out_stride,
-                                          real_t *const SFEM_RESTRICT g_outx,
-                                          real_t *const SFEM_RESTRICT g_outy,
-                                          real_t *const SFEM_RESTRICT g_outz) {
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[10];
-        accumulator_t outx[10] = {0};
-        accumulator_t outy[10] = {0};
-        accumulator_t outz[10] = {0};
-
-        const scalar_t jacobian_determinant = g_jacobian_determinant[i];
-        scalar_t jacobian_adjugate[9];
-        for (int k = 0; k < 9; k++) {
-            jacobian_adjugate[k] = g_jacobian_adjugate[i * 9 + k];
-        }
-
-        // #pragma unroll(10)
-        for (int v = 0; v < 10; ++v) {
-            ev[v] = elements[v][i];
-        }
-
-        macro_tet4_local_diag_adj(
-                jacobian_adjugate, jacobian_determinant, mu, lambda, outx, outy, outz);
-
-        for (int v = 0; v < 10; v++) {
-#pragma omp atomic update
-            g_outx[ev[v] * out_stride] += outx[v];
-        }
-
-        for (int v = 0; v < 10; v++) {
-#pragma omp atomic update
-            g_outy[ev[v] * out_stride] += outy[v];
-        }
-
-        for (int v = 0; v < 10; v++) {
-#pragma omp atomic update
-            g_outz[ev[v] * out_stride] += outz[v];
-        }
-    }
-
     return 0;
 }
 

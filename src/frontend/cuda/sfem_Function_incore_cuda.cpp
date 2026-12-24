@@ -929,14 +929,6 @@ namespace sfem {
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
 
-        std::shared_ptr<Op> clone() const override {
-            auto ret       = std::make_shared<GPULaplacian>(space);
-            ret->domains   = domains;
-            ret->real_type = real_type;
-            ret->stream    = stream;
-            return ret;
-        }
-
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
             if (!domains) return;
             domains->set_value_in_block(block_name, var_name, value);
@@ -1352,15 +1344,6 @@ namespace sfem {
 
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
-
-        std::shared_ptr<Op> clone() const override {
-            auto ret                      = std::make_shared<GPULinearElasticity>(space);
-            ret->domains                  = domains;
-            ret->real_type                = real_type;
-            ret->stream                   = stream;
-            ret->use_affine_approximation = use_affine_approximation;
-            return ret;
-        }
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
             if (domains) {
@@ -1829,16 +1812,6 @@ namespace sfem {
         inline bool is_linear() const override { return true; }
         ptrdiff_t   n_dofs_domain() const override { return space->n_dofs(); }
         ptrdiff_t   n_dofs_image() const override { return space->n_dofs(); }
-
-        std::shared_ptr<Op> clone() const override {
-            auto ret                = std::make_shared<GPUEMMultiVectorWarpOp>(space);
-            ret->real_type          = real_type;
-            ret->blocks             = blocks;
-            ret->domains            = domains;
-            ret->cartesian_ordering = cartesian_ordering;
-            ret->stream             = stream;
-            return ret;
-        }
     };
 
     class GPUEMVectorWarpOp : public GPUQuadraticOp {
@@ -2051,15 +2024,6 @@ namespace sfem {
         inline bool is_linear() const override { return true; }
         ptrdiff_t   n_dofs_domain() const override { return space->n_dofs(); }
         ptrdiff_t   n_dofs_image() const override { return space->n_dofs(); }
-
-        std::shared_ptr<Op> clone() const override {
-            auto ret               = std::make_shared<GPUEMVectorWarpOp>(space);
-            ret->real_type         = real_type;
-            ret->blocks            = blocks;
-            ret->linear_elasticity = linear_elasticity;
-            ret->stream            = stream;
-            return ret;
-        }
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override {
             linear_elasticity->set_value_in_block(block_name, var_name, value);

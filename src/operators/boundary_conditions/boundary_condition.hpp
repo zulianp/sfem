@@ -21,8 +21,6 @@ typedef struct {
     real_t *values;
 } boundary_condition_t;
 
-void boundary_condition_init(boundary_condition_t *const bc);
-
 void boundary_condition_create(boundary_condition_t *const bc,
                                const ptrdiff_t local_size,
                                const ptrdiff_t global_size,
@@ -37,29 +35,6 @@ void boundary_condition_create(boundary_condition_t *const bc,
 //                                            const boundary_condition_t *const cond,
 //                                            const int block_size,
 //                                            real_t *g);
-
-void apply_dirichlet_condition_vec(const int n_conditions,
-                                   const boundary_condition_t *const cond,
-                                   const int block_size,
-                                   real_t *const x);
-
-void apply_zero_dirichlet_condition_vec(const int n_conditions,
-                                        const boundary_condition_t *const cond,
-                                        const int block_size,
-                                        real_t *const x);
-
-void copy_at_dirichlet_nodes_vec(const int n_conditions,
-                                 const boundary_condition_t *const cond,
-                                 const int block_size,
-                                 const real_t *const in,
-                                 real_t *const out);
-
-void apply_dirichlet_condition_to_hessian_crs_vec(const int n_conditions,
-                                                  const boundary_condition_t *const cond,
-                                                  const int block_size,
-                                                  const count_t *const rowptr,
-                                                  const idx_t *const colidx,
-                                                  real_t *const values);
 
 void destroy_conditions(const int n_conditions, boundary_condition_t *cond);
 

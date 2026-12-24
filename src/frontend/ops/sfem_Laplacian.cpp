@@ -476,12 +476,6 @@ namespace sfem {
 
     int Laplacian::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> Laplacian::clone() const {
-        auto ret            = std::make_shared<Laplacian>(impl_->space);
-        ret->impl_->domains = impl_->domains;
-        return ret;
-    }
-
     void Laplacian::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
     }

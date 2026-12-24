@@ -183,38 +183,6 @@ int hex8_neohookean_ogden_active_strain_partial_assembly_apply(const ptrdiff_t  
                                                                real_t *const SFEM_RESTRICT                outy,
                                                                real_t *const SFEM_RESTRICT                outz);
 
-int hex8_neohookean_ogden_active_strain_partial_assembly_diag(const ptrdiff_t                   nelements,
-                                                              const ptrdiff_t                   stride,
-                                                              idx_t **const SFEM_RESTRICT       elements,
-                                                              geom_t **const SFEM_RESTRICT      points,
-                                                              const real_t                      mu,
-                                                              const real_t                      lambda,
-                                                              const ptrdiff_t                   Fa_stride,
-                                                              const real_t **const              Fa,
-                                                              const ptrdiff_t                   u_stride,
-                                                              const real_t *const SFEM_RESTRICT ux,
-                                                              const real_t *const SFEM_RESTRICT uy,
-                                                              const real_t *const SFEM_RESTRICT uz,
-                                                              const ptrdiff_t                   out_stride,
-                                                              real_t *const SFEM_RESTRICT       outx,
-                                                              real_t *const SFEM_RESTRICT       outy,
-                                                              real_t *const SFEM_RESTRICT       outz);
-
-int hex8_neohookean_ogden_active_strain_compressed_partial_assembly_apply(const ptrdiff_t             nelements,
-                                                                          const ptrdiff_t             stride,
-                                                                          idx_t **const SFEM_RESTRICT elements,
-                                                                          const compressed_t *const SFEM_RESTRICT
-                                                                                                               partial_assembly,
-                                                                          const scaling_t *const SFEM_RESTRICT scaling,
-                                                                          const ptrdiff_t                      h_stride,
-                                                                          const real_t *const SFEM_RESTRICT    hx,
-                                                                          const real_t *const SFEM_RESTRICT    hy,
-                                                                          const real_t *const SFEM_RESTRICT    hz,
-                                                                          const ptrdiff_t                      out_stride,
-                                                                          real_t *const SFEM_RESTRICT          outx,
-                                                                          real_t *const SFEM_RESTRICT          outy,
-                                                                          real_t *const SFEM_RESTRICT          outz);
-
 int hex8_neohookean_ogden_active_strain_elasticity_diag(const ptrdiff_t                   nelements,
                                                         const ptrdiff_t                   stride,
                                                         const ptrdiff_t                   nnodes,

@@ -508,16 +508,6 @@ namespace sfem {
                                         const real_t /*value*/) {}
 
         /**
-         * @brief Create a clone of this operator
-         * @return Shared pointer to the cloned operator, or nullptr if not supported
-         *
-         * This method allows operators to be cloned for use in different contexts.
-         * The default implementation returns nullptr, indicating that cloning is not supported.
-         * Derived classes should override this method if they support cloning.
-         */
-        virtual std::shared_ptr<Op> clone() const { return nullptr; }
-
-        /**
          * @brief Create a level-of-refinement (LOR) version of this operator
          * @param space Function space for the LOR operator
          * @return Shared pointer to the LOR operator, or nullptr if not supported
@@ -613,7 +603,6 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
         int value(const real_t * /*x*/, real_t *const /*out*/, const ElementScope) override { return SFEM_SUCCESS; }
-        std::shared_ptr<Op> clone() const override { return std::make_shared<NoOp>(); }
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> & /*space*/) override { return std::make_shared<NoOp>(); }
         bool                is_no_op() const override { return true; }
         ptrdiff_t           n_dofs_domain() const override { return -1; };

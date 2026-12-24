@@ -408,11 +408,6 @@ namespace sfem {
 
     int MooneyRivlinActiveStrainPacked::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> MooneyRivlinActiveStrainPacked::clone() const {
-        SFEM_ERROR("MooneyRivlinActiveStrainPacked::clone not implemented\n");
-        return nullptr;
-    }
-
     void MooneyRivlinActiveStrainPacked::set_value_in_block(const std::string &block_name,
                                                                const std::string &var_name,
                                                                const real_t       value) {

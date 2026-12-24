@@ -28,8 +28,6 @@ int sstet4_nxe(int level) {
     return num_nodes;
 }
 
-int sstet4_txe(int level) { return (int)pow(level, 3); }
-
 static SFEM_INLINE void sstet4_sub_fff_0(const scalar_t                        L,
                                          const jacobian_t *const SFEM_RESTRICT fff,
                                          scalar_t *const SFEM_RESTRICT         sub_fff) {
@@ -675,158 +673,6 @@ static void sstet4_laplacian_stencil_free_members(sstet4_laplacian_stencil *cons
     stencil->weights         = nullptr;
 }
 
-template <typename F>
-static SFEM_INLINE void sstet4_for_each_microtet_fff(const int                             level,
-                                                     const jacobian_t *const SFEM_RESTRICT macro_fff,
-                                                     F &&                                 f) {
-    int      ev[4];
-    scalar_t fff[6];
-
-    if (level == 1) {
-        sstet4_sub_fff_0(1, macro_fff, fff);
-        ev[0] = smesh::sstet4_lidx(1, 0, 0, 0);
-        ev[1] = smesh::sstet4_lidx(1, 1, 0, 0);
-        ev[2] = smesh::sstet4_lidx(1, 0, 1, 0);
-        ev[3] = smesh::sstet4_lidx(1, 0, 0, 1);
-        f(ev, fff);
-        return;
-    }
-
-    const int n = level + 1;
-
-    {
-        sstet4_sub_fff_0(level, macro_fff, fff);
-
-        int p = 0;
-        for (int i = 0; i < n - 1; i++) {
-            const int layer_items = (n - i + 1) * (n - i) / 2;
-            for (int j = 0; j < n - i - 1; j++) {
-                for (int k = 0; k < n - i - j - 1; k++) {
-                    ev[0] = p;
-                    ev[1] = p + 1;
-                    ev[2] = p + n - i - j;
-                    ev[3] = p + layer_items - j;
-                    f(ev, fff);
-                    p++;
-                }
-                p++;
-            }
-            p++;
-        }
-    }
-
-    {
-        sstet4_sub_fff_1(level, macro_fff, fff);
-
-        int p = 0;
-        for (int i = 0; i < n - 1; i++) {
-            const int layer_items = (n - i) * (n - i - 1) / 2;
-            for (int j = 0; j < n - i - 1; j++) {
-                p++;
-                for (int k = 1; k < n - i - j - 1; k++) {
-                    ev[0] = p;
-                    ev[1] = p + layer_items + n - i - j - 1;
-                    ev[2] = p + layer_items + n - i - j;
-                    ev[3] = p + layer_items + n - i - j - 1 + n - i - j - 1;
-                    f(ev, fff);
-                    p++;
-                }
-                p++;
-            }
-            p++;
-        }
-    }
-
-    {
-        sstet4_sub_fff_2(level, macro_fff, fff);
-
-        int p = 0;
-        for (int i = 0; i < n - 1; i++) {
-            const int layer_items = (n - i) * (n - i - 1) / 2;
-            for (int j = 0; j < n - i - 1; j++) {
-                p++;
-                for (int k = 1; k < n - i - j - 1; k++) {
-                    ev[0] = p;
-                    ev[1] = p + n - i - j;
-                    ev[2] = p + layer_items + n - i - j - 1 + n - i - j - 1;
-                    ev[3] = p + layer_items + n - i - j;
-                    f(ev, fff);
-                    p++;
-                }
-                p++;
-            }
-            p++;
-        }
-    }
-
-    {
-        sstet4_sub_fff_3(level, macro_fff, fff);
-
-        int p = 0;
-        for (int i = 0; i < n - 1; i++) {
-            const int layer_items = (n - i) * (n - i - 1) / 2;
-            for (int j = 0; j < n - i - 1; j++) {
-                p++;
-                for (int k = 1; k < n - i - j - 1; k++) {
-                    ev[0] = p;
-                    ev[1] = p + n - i - j - 1;
-                    ev[2] = p + layer_items + n - i - j - 1;
-                    ev[3] = p + layer_items + n - i - j - 1 + n - i - j - 1;
-                    f(ev, fff);
-                    p++;
-                }
-                p++;
-            }
-            p++;
-        }
-    }
-
-    {
-        sstet4_sub_fff_4(level, macro_fff, fff);
-
-        int p = 0;
-        for (int i = 1; i < n - 1; i++) {
-            p += n - i + 1;
-            const int layer_items = (n - i) * (n - i - 1) / 2;
-            for (int j = 0; j < n - i - 1; j++) {
-                p++;
-                for (int k = 1; k < n - i - j - 1; k++) {
-                    ev[0] = p;
-                    ev[1] = p + layer_items + n - i;
-                    ev[2] = p + layer_items + n - i - j + n - i;
-                    ev[3] = p + layer_items + n - i - j + n - i - 1;
-                    f(ev, fff);
-                    p++;
-                }
-                p++;
-            }
-            p++;
-        }
-    }
-
-    {
-        sstet4_sub_fff_5(level, macro_fff, fff);
-
-        int p = 0;
-        for (int i = 0; i < n - 1; i++) {
-            const int layer_items = (n - i) * (n - i - 1) / 2;
-            for (int j = 0; j < n - i - 1; j++) {
-                p++;
-                for (int k = 1; k < n - i - j - 1; k++) {
-                    ev[0] = p;
-                    ev[1] = p + n - i - j - 1;
-                    ev[2] = p + layer_items + n - i - j - 1 + n - i - j - 1;
-                    ev[3] = p + n - i - j;
-                    f(ev, fff);
-                    p++;
-                }
-                p++;
-            }
-            p++;
-        }
-    }
-}
-
 int sstet4_laplacian_apply_points_team(const int                         level,
                                        const ptrdiff_t                   nelements,
                                        idx_t **const SFEM_RESTRICT       elements,
@@ -911,39 +757,6 @@ int sstet4_laplacian_diag_points(const int                    level,
             for (int d = 0; d < 4; ++d) {
 #pragma omp atomic update
                 values[gv[d]] += v[d];
-            }
-        });
-    }
-
-    return SFEM_SUCCESS;
-}
-
-int sstet4_laplacian_apply_elementwise(const int                             level,
-                                       const ptrdiff_t                       nelements,
-                                       const jacobian_t *const SFEM_RESTRICT g_fff,
-                                       const real_t *const SFEM_RESTRICT     u,
-                                       real_t *const SFEM_RESTRICT           values) {
-    const int nxe = sstet4_nxe(level);
-
-#pragma omp parallel for schedule(static)
-    for (ptrdiff_t e = 0; e < nelements; ++e) {
-        const real_t *const element_u      = &u[e * nxe];
-        real_t *const       element_vector = &values[e * nxe];
-
-        sstet4_for_each_microtet_fff(level, &g_fff[e * 6], [&](const int *const ev, const scalar_t *const fff) {
-            accumulator_t v[4];
-            tet4_laplacian_apply_fff(fff,
-                                     element_u[ev[0]],
-                                     element_u[ev[1]],
-                                     element_u[ev[2]],
-                                     element_u[ev[3]],
-                                     &v[0],
-                                     &v[1],
-                                     &v[2],
-                                     &v[3]);
-
-            for (int d = 0; d < 4; ++d) {
-                element_vector[ev[d]] += v[d];
             }
         });
     }

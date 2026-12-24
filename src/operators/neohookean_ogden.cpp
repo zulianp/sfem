@@ -14,19 +14,6 @@
 // Structure of arrays
 //////////////////////////
 
-int neohookean_ogden_value_soa(const smesh::ElemType          /*element_type*/,
-                               const ptrdiff_t              /*nelements*/,
-                               const ptrdiff_t              /*nnodes*/,
-                               idx_t **const SFEM_RESTRICT  /*elements*/,
-                               geom_t **const SFEM_RESTRICT /*points*/,
-                               const real_t                 /*mu*/,
-                               const real_t                 /*lambda*/,
-                               real_t **const SFEM_RESTRICT /*u*/,
-                               real_t *const SFEM_RESTRICT  /*value*/) {
-    SFEM_ERROR("IMPLEMENT ME");
-    return SFEM_FAILURE;
-}
-
 int neohookean_ogden_gradient_soa(const smesh::ElemType          element_type,
                                   const ptrdiff_t              nelements,
                                   const ptrdiff_t              nnodes,
@@ -87,36 +74,9 @@ int neohookean_ogden_apply_soa(const smesh::ElemType          element_type,
     return SFEM_FAILURE;
 }
 
-int neohookean_ogden_hessian_soa(const smesh::ElemType                /*element_type*/,
-                                 const ptrdiff_t                    /*nelements*/,
-                                 const ptrdiff_t                    /*nnodes*/,
-                                 idx_t **const SFEM_RESTRICT        /*elements*/,
-                                 geom_t **const SFEM_RESTRICT       /*points*/,
-                                 const real_t                       /*mu*/,
-                                 const real_t                       /*lambda*/,
-                                 const count_t *const SFEM_RESTRICT /*rowptr*/,
-                                 const idx_t *const SFEM_RESTRICT   /*colidx*/,
-                                 real_t **const SFEM_RESTRICT       /*values*/) {
-    SFEM_ERROR("IMPLEMENT ME");
-    return SFEM_FAILURE;
-}
-
 //////////////////////////
 // Array of structures
 //////////////////////////
-
-int neohookean_ogden_value_aos(const smesh::ElemType               /*element_type*/,
-                               const ptrdiff_t                   /*nelements*/,
-                               const ptrdiff_t                   /*nnodes*/,
-                               idx_t **const SFEM_RESTRICT       /*elements*/,
-                               geom_t **const SFEM_RESTRICT      /*points*/,
-                               const real_t                      /*mu*/,
-                               const real_t                      /*lambda*/,
-                               const real_t *const SFEM_RESTRICT /*u*/,
-                               real_t *const SFEM_RESTRICT       /*value*/) {
-    SFEM_ERROR("IMPLEMENT ME");
-    return SFEM_FAILURE;
-}
 
 template <bool TEAM>
 static int neohookean_ogden_apply_aos_dispatch(const smesh::ElemType               element_type,

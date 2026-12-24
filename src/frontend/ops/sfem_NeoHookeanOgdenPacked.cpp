@@ -1256,11 +1256,6 @@ namespace sfem {
 
     int NeoHookeanOgdenPacked::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> NeoHookeanOgdenPacked::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        return nullptr;
-    }
-
     void NeoHookeanOgdenPacked::set_value_in_block(const std::string &block_name,
                                                    const std::string &var_name,
                                                    const real_t       value) {

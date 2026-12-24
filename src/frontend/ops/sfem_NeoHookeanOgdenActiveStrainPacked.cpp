@@ -450,11 +450,6 @@ namespace sfem {
 
     int NeoHookeanOgdenActiveStrainPacked::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> NeoHookeanOgdenActiveStrainPacked::clone() const {
-        SFEM_ERROR("NeoHookeanOgdenActiveStrainPacked::clone not implemented\n");
-        return nullptr;
-    }
-
     void NeoHookeanOgdenActiveStrainPacked::set_value_in_block(const std::string &block_name,
                                                                const std::string &var_name,
                                                                const real_t       value) {

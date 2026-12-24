@@ -880,13 +880,6 @@ namespace sfem {
 
     int LinearElasticity::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> LinearElasticity::clone() const {
-        auto ret                             = std::make_shared<LinearElasticity>(impl_->space);
-        ret->impl_->domains                  = impl_->domains;
-        ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
-        return ret;
-    }
-
     void LinearElasticity::set_option(const std::string &name, bool val) {
         if (name == "ASSUME_AFFINE") {
             impl_->use_affine_approximation = val;

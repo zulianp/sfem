@@ -181,11 +181,6 @@ namespace sfem {
 
     int Mass::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> Mass::clone() const {
-        SFEM_ERROR("Not implemented");
-        return nullptr;
-    }
-
     void Mass::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
     }

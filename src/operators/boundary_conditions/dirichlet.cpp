@@ -60,14 +60,6 @@ void        constraint_nodes_to_values(const ptrdiff_t             n_dirichlet_n
     }
 }
 
-void constraint_nodes_copy(const ptrdiff_t n_dirichlet_nodes, const idx_t *dirichlet_nodes, const real_t *source, real_t *dest) {
-#pragma omp parallel for
-    for (ptrdiff_t node = 0; node < n_dirichlet_nodes; ++node) {
-        idx_t i = dirichlet_nodes[node];
-        dest[i] = source[i];
-    }
-}
-
 void        crs_constraint_nodes_to_identity(const ptrdiff_t n_dirichlet_nodes,
                                              const idx_t    *dirichlet_nodes,
                                              const real_t    diag_value,

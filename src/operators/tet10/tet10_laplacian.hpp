@@ -53,9 +53,4 @@ int tet10_laplacian_apply_opt(const ptrdiff_t nelements,
                              const real_t *const SFEM_RESTRICT u,
                              real_t *const SFEM_RESTRICT values);
 
-int tet10_laplacian_diag_opt(const ptrdiff_t nelements,
-                            idx_t **const SFEM_RESTRICT elements,
-                            const jacobian_t *const SFEM_RESTRICT fff,
-                            real_t *const SFEM_RESTRICT diag);
-
 #endif  // TET10_LAPLACIAN_H

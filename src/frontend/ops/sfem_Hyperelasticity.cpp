@@ -904,12 +904,6 @@ namespace sfem {
         return nullptr;
     }
 
-    std::shared_ptr<Op> Hyperelasticity::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        auto ret = std::make_shared<Hyperelasticity>(impl_->space);
-        return ret;
-    }
-
     Hyperelasticity::~Hyperelasticity() = default;
 
     void Hyperelasticity::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
