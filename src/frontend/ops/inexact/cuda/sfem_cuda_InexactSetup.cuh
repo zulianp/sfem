@@ -530,7 +530,7 @@ namespace sfem {
                 const unsigned blocks = (unsigned)((a.nelements + epb - 1) / epb);
                 setup_kernel<M, Sink, PROJECT><<<blocks, epb * NQ, shared, stream>>>(a, t, sink);
                 check(cudaGetLastError(), "set-up launch");
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
             }
 
             template <class M, class Sink>

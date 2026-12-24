@@ -8,6 +8,7 @@
 #include <time.h>
 
 #include "sfem_base.hpp"
+#include "sfem_cuda_base.hpp"
 #include "sfem_cuda_math.cuh"
 
 // #define real_t double
@@ -432,6 +433,7 @@ launch_kernels_tet4_resample_field_CUDA_unified(const int         mpi_size,     
 
                                                                      data_device,
                                                                      weighted_field_device_g);
+        SFEM_CHECK_LAUNCH(nullptr);
 
         cudaDeviceSynchronize();
         cudaError_t error = cudaGetLastError();
@@ -456,6 +458,7 @@ launch_kernels_tet4_resample_field_CUDA_unified(const int         mpi_size,     
                                                                  elems_device,              //
                                                                  xyz_device,                //
                                                                  mass_vector);              //
+            SFEM_CHECK_LAUNCH(nullptr);
 
             // tet4_assemble_lumped_mass(mesh->nelements,  //
             //                           mesh->nnodes,     //
@@ -477,6 +480,7 @@ launch_kernels_tet4_resample_field_CUDA_unified(const int         mpi_size,     
                                            threadPerBlock>>>(mesh->nnodes,               //
                                                              weighted_field_device_g,    //
                                                              mass_vector);               //
+            SFEM_CHECK_LAUNCH(nullptr);
         }
 
     }  // end if bool_assemble_dual_mass_vector == 1
@@ -583,6 +587,7 @@ tet4_resample_field_local_CUDA(const ptrdiff_t                    nelements,   /
 
                                                                      data_device,
                                                                      weighted_field_device);
+    SFEM_CHECK_LAUNCH(nullptr);
 
     // Stop the timer
     cudaEventRecord(stop);
@@ -807,6 +812,7 @@ tet4_resample_field_local_reduce_CUDA(const int                          mpi_siz
 
                                                                      data_device,
                                                                      weighted_field_device);
+        SFEM_CHECK_LAUNCH(nullptr);
 
         cudaDeviceSynchronize();
 

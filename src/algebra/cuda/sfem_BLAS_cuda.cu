@@ -313,7 +313,7 @@ public:
 
         CHECK_CUDA(cudaMemsetAsync(result, 0, sizeof(T), stream));
         tdot<<<n_blocks, kernel_block_size, 0, stream>>>(n, l, r, result);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     /// l . r on the host: the device result through the thread's reduction scratch.
@@ -332,7 +332,7 @@ public:
         assert(x != y);
 
         taxpby<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x, (T)1, y);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     static void axpby(const ptrdiff_t n, const T alpha, const T *const x, const T beta, T *const y, cudaStream_t stream) {
@@ -342,7 +342,7 @@ public:
         assert(x != y);
 
         taxpby<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x, beta, y);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     static void zaxpby(const ptrdiff_t n, const T alpha, const T *const x, const T beta, const T *const y, T *const z, cudaStream_t stream) {
@@ -354,7 +354,7 @@ public:
         assert(z != y);
 
         tzaxpby<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x, beta, y, z);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     static void scal(const ptrdiff_t n, const T alpha, T *const x, cudaStream_t stream) {
@@ -362,7 +362,7 @@ public:
         ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
         tscal<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     static void nrm2(const ptrdiff_t n, const T *const x, T *const result, cudaStream_t stream) {
@@ -386,6 +386,7 @@ static void tvalues(const ptrdiff_t n, const T value, T *const x, cudaStream_t s
     ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
     tvalues_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, value, x);
+    SFEM_CHECK_LAUNCH(stream);
 }
 
 template <typename T>
@@ -405,7 +406,7 @@ static void txypaz(const ptrdiff_t n, const T *const x, const T *const y, const 
     assert(z != y); 
 
     txypaz_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, x, y, alpha, z);
-    SFEM_DEBUG_SYNCHRONIZE(stream);
+    SFEM_CHECK_LAUNCH(stream);
 }
 
 template <typename T>
@@ -421,7 +422,7 @@ static void reciprocal(const ptrdiff_t n, const T alpha, T *const x, cudaStream_
     ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
     reciprocal_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x);
-    SFEM_DEBUG_SYNCHRONIZE(stream);
+    SFEM_CHECK_LAUNCH(stream);
 }
 
 extern real_t *d_allocate(const std::size_t n) {
@@ -489,12 +490,12 @@ extern real_t d_nrm2(const ptrdiff_t n, const real_t *const x) {
     return ret;
 }
 
-extern void d_memset(void *ptr, int value, const std::size_t n) { cudaMemset(ptr, value, n); }
+extern void d_memset(void *ptr, int value, const std::size_t n) { SFEM_CUDA_CHECK(cudaMemset(ptr, value, n)); }
 
 extern void *d_buffer_alloc(const size_t n) {
     void *ptr = nullptr;
-    cudaMalloc((void **)&ptr, n);
-    cudaMemset(ptr, 0, n);
+    SFEM_CUDA_CHECK(cudaMalloc((void **)&ptr, n));
+    SFEM_CUDA_CHECK(cudaMemset(ptr, 0, n));
 
     SFEM_DEBUG_SYNCHRONIZE(nullptr);
     return ptr;
@@ -504,7 +505,7 @@ extern void d_memcpy(const ptrdiff_t n, const void *const src, void *const dest)
     assert(sfem::is_ptr_device(src));
     assert(sfem::is_ptr_device(dest));
 
-    cudaMemcpy(dest, src, n, cudaMemcpyDeviceToDevice);
+    SFEM_CUDA_CHECK(cudaMemcpy(dest, src, n, cudaMemcpyDeviceToDevice));
 }
 
 extern void d_buffer_destroy(void *a) {
@@ -513,11 +514,11 @@ extern void d_buffer_destroy(void *a) {
 }
 
 extern void copy_device_to_host(const std::size_t n, const void *const d, void *h) {
-    cudaMemcpy(h, d, n, cudaMemcpyDeviceToHost);
+    SFEM_CUDA_CHECK(cudaMemcpy(h, d, n, cudaMemcpyDeviceToHost));
 }
 
 extern void copy_host_to_device(const std::size_t n, const void *const h, void *d) {
-    cudaMemcpy(d, h, n, cudaMemcpyHostToDevice);
+    SFEM_CUDA_CHECK(cudaMemcpy(d, h, n, cudaMemcpyHostToDevice));
 }
 
 template <typename T>
@@ -534,7 +535,7 @@ extern void d_ediv(const ptrdiff_t n, const real_t *const l, const real_t *const
 
     tdiv<<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(n, l, r, result);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
+    SFEM_CHECK_LAUNCH(stream);
 }
 
 namespace sfem {
@@ -736,8 +737,7 @@ namespace sfem {
         ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
         sbv_mult3_kernel<T><<<kernel_n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(n_blocks, idx, dd, s, x, y);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     template int sbv_mult3<float>(const ptrdiff_t,

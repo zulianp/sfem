@@ -199,8 +199,7 @@ int cu_affine_hex8_linear_elasticity_apply_tpl(const ptrdiff_t                  
                                                                                                         outy,
                                                                                                         outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_linear_elasticity_apply(const ptrdiff_t                 nelements,
@@ -394,8 +393,7 @@ int cu_affine_hex8_linear_elasticity_bsr_tpl(const ptrdiff_t                    
     cu_affine_hex8_linear_elasticity_bsr_kernel<T><<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, jacobian_stride, jacobian_adjugate, jacobian_determinant, mu, lambda, rowptr, colidx, values);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_linear_elasticity_bsr(const ptrdiff_t                    nelements,
@@ -576,8 +574,7 @@ int cu_affine_hex8_linear_elasticity_block_diag_sym_tpl(const ptrdiff_t         
                                                                 out4,
                                                                 out5);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_linear_elasticity_block_diag_sym(const ptrdiff_t                 nelements,
@@ -734,8 +731,7 @@ static int cu_affine_hex8_linear_elasticity_diag_tpl(const ptrdiff_t            
                                                                                                        outy,
                                                                                                        outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_linear_elasticity_diag(const ptrdiff_t                 nelements,

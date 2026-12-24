@@ -246,7 +246,7 @@ namespace sfem {
             case 4: status = launch_group_size<4>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
             default: return SFEM_FAILURE;
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return status;
     }
 
@@ -270,8 +270,7 @@ namespace sfem {
         const ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (rows + kernel_block_size - 1) / kernel_block_size);
         bsr_spmv_kernel<R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
                 block_rows, block_size, rows_begin, rows_end, colidx, values, scale_output, x, y);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     template <typename R, typename C, typename TStorage, typename T>
@@ -359,8 +358,7 @@ namespace sfem {
         const ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (block_rows + kernel_block_size - 1) / kernel_block_size);
         bsr_shift_diagonal_kernel<R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
                 block_rows, block_size, rowptr, colidx, factor, reference, values);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     template <typename R, typename C, typename TStorage, typename T>
@@ -378,8 +376,7 @@ namespace sfem {
         bsr_extract_diagonal_kernel<R, C, TStorage, T>
                 <<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(block_rows, block_size, rowptr, colidx, values, out);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     template <typename R, typename C, typename TStorage, typename T>
@@ -397,8 +394,7 @@ namespace sfem {
         bsr_extract_block_diagonal_sym_kernel<R, C, TStorage, T>
                 <<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(block_rows, block_size, rowptr, colidx, values, out);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     // The tangent's values in real_t or, assembled in single precision, in float; the vectors in

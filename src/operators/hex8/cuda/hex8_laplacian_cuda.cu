@@ -122,9 +122,7 @@ static int cu_affine_hex8_laplacian_apply_tiled_tpl(const ptrdiff_t             
     cu_affine_hex8_laplacian_apply_tiled_kernel<T, block_size>
             <<<n_blocks, block_size, shmem_size, (cudaStream_t)stream>>>(nelements, elements, fff_stride, fff, x, y);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 template <typename real_t>
@@ -190,9 +188,7 @@ static int cu_affine_hex8_laplacian_apply_tpl(const ptrdiff_t                   
     cu_affine_hex8_laplacian_apply_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, fff_stride, fff, x, y);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_laplacian_apply(const ptrdiff_t                 nelements,
@@ -319,9 +315,7 @@ static int cu_affine_hex8_laplacian_apply_taylor_tpl(const ptrdiff_t            
     cu_affine_hex8_laplacian_apply_taylor_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, fff_stride, fff, x, y);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_laplacian_taylor_apply(const ptrdiff_t                 nelements,
@@ -436,9 +430,7 @@ static int cu_affine_hex8_laplacian_crs_sym_tpl(const ptrdiff_t                 
     cu_affine_hex8_laplacian_crs_sym_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, fff_stride, fff, rowptr, colidx, diag, offdiag);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_laplacian_crs_sym(const ptrdiff_t                    nelements,
@@ -545,8 +537,7 @@ static int cu_affine_hex8_laplacian_diag_tpl(const ptrdiff_t                    
     cu_affine_hex8_laplacian_diag_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, fff_stride, fff, diag);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_hex8_laplacian_diag(const ptrdiff_t                 nelements,

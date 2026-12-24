@@ -1290,8 +1290,7 @@ int cu_affine_sshex8_linear_elasticity_apply_local_mem_tpl(const ptrdiff_t      
                                                                                   outy,
                                                                                   outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 template <typename T, int LEVEL>
@@ -1341,8 +1340,7 @@ int cu_affine_sshex8_linear_elasticity_apply_local_mem_original_tpl(const ptrdif
                                                                 outy,
                                                                 outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 template <typename T, int LEVEL>
@@ -1385,8 +1383,7 @@ int cu_affine_sshex8_linear_elasticity_apply_shared_mem_segmented_tpl(const ptrd
                                                                 outy,
                                                                 outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 #if !defined(SFEM_ENABLE_HIP)  // mma PTX: NVIDIA tensor cores only
@@ -1430,8 +1427,7 @@ int cu_affine_sshex8_linear_elasticity_apply_tensor_product_tpl(const ptrdiff_t 
                                                                 outz);
 
     SFEM_CUDA_CHECK(cudaPeekAtLastError());
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 #endif  // !SFEM_ENABLE_HIP
 
@@ -1483,8 +1479,7 @@ int cu_affine_sshex8_linear_elasticity_apply_tensor_product_opt_tpl(
                                                                 outz);
 
     SFEM_CUDA_CHECK(cudaPeekAtLastError());
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 #endif  // !SFEM_ENABLE_HIP
 
@@ -1715,8 +1710,7 @@ int cu_affine_sshex8_linear_elasticity_apply_level8_mfma_tpl(const ptrdiff_t    
                                                                       jacobian_determinant, mu, lambda, u_stride, ux, uy, uz,
                                                                       out_stride, outx, outy, outz);
         SFEM_CUDA_CHECK(cudaPeekAtLastError());
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 }
 
@@ -1976,8 +1970,7 @@ int cu_affine_sshex8_linear_elasticity_apply_level4_mfma_tpl(const ptrdiff_t    
                 break;
         }
         SFEM_CUDA_CHECK(cudaPeekAtLastError());
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 }
 #endif  // SFEM_ENABLE_HIP
@@ -2028,8 +2021,7 @@ int cu_affine_sshex8_linear_elasticity_apply_level8_gather_tpl(const ptrdiff_t  
                                                                 outz);
 
     SFEM_CUDA_CHECK(cudaPeekAtLastError());
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 template <typename T, int LEVEL>
@@ -2183,8 +2175,7 @@ int cu_affine_sshex8_linear_elasticity_apply_warp_tpl(const ptrdiff_t           
                                                                 outy,
                                                                 outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 #define my_kernel cu_affine_sshex8_linear_elasticity_apply_warp_tpl
@@ -2707,8 +2698,7 @@ static int cu_affine_sshex8_linear_elasticity_diag_tpl(const int                
                                                                                                          outy,
                                                                                                          outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_sshex8_linear_elasticity_diag(const int                       level,
@@ -2932,8 +2922,7 @@ int cu_affine_sshex8_linear_elasticity_block_diag_sym_tpl(const int             
                                                                 out4,
                                                                 out5);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_sshex8_linear_elasticity_block_diag_sym(const int                       level,
@@ -3289,8 +3278,7 @@ extern int cu_sshex8_linear_elasticity_apply(const int                         l
                         (T *)outx,
                         (T *)outy,
                         (T *)outz);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     });
 }
 
@@ -3326,8 +3314,7 @@ static int cu_sshex8_isoparametric_block_diag(const int                         
                         (T *)out[3],
                         (T *)out[4],
                         (T *)out[5]);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     });
 }
 

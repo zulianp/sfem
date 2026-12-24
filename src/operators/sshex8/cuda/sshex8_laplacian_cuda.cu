@@ -160,8 +160,7 @@ static int cu_affine_sshex8_laplacian_apply_tpl(const int                       
     cu_affine_sshex8_laplacian_apply_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             level, nelements, elements, fff_stride, fff, x, y);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_affine_sshex8_laplacian_apply(const int                       level,

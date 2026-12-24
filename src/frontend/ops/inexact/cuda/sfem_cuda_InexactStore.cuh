@@ -857,7 +857,7 @@ namespace sfem {
                                 <<<grid(nelements, THREADS), THREADS, 0, stream_>>>(a, codes_view_, h, out);
                     }
                     check(cudaGetLastError(), "point store apply");
-                    SFEM_DEBUG_SYNCHRONIZE(stream_);
+                    SFEM_CHECK_LAUNCH(stream_);
                 }
 
                 void diagonal(const ptrdiff_t nelements, const idx_t *const *const elements, const ptrdiff_t stride, real_t *const diag) const override {
@@ -868,7 +868,7 @@ namespace sfem {
                     if (nelements == 0) return;
                     diagonal_points_kernel<M, Codes><<<grid(nelements, THREADS), THREADS, 0, stream_>>>(a, codes_view_, tables_.view(), diag);
                     check(cudaGetLastError(), "point store diagonal");
-                    SFEM_DEBUG_SYNCHRONIZE(stream_);
+                    SFEM_CHECK_LAUNCH(stream_);
                 }
 
                 std::size_t bytes() const override { return codes_.bytes() + scales_.bytes() + means_.bytes(); }
@@ -937,7 +937,7 @@ namespace sfem {
                                 <<<grid(nelements, THREADS), THREADS, 0, stream_>>>(a, view_, h, out);
                     }
                     check(cudaGetLastError(), "element matrices apply");
-                    SFEM_DEBUG_SYNCHRONIZE(stream_);
+                    SFEM_CHECK_LAUNCH(stream_);
                 }
 
                 void diagonal(const ptrdiff_t nelements, const idx_t *const *const elements, const ptrdiff_t stride, real_t *const diag) const override {
@@ -948,7 +948,7 @@ namespace sfem {
                     if (nelements == 0) return;
                     diagonal_matrices_kernel<M, Codes><<<grid(nelements, THREADS), THREADS, 0, stream_>>>(a, view_, tables_.view(), diag);
                     check(cudaGetLastError(), "element matrices diagonal");
-                    SFEM_DEBUG_SYNCHRONIZE(stream_);
+                    SFEM_CHECK_LAUNCH(stream_);
                 }
 
                 std::size_t bytes() const override { return codes_.bytes() + scales_.bytes() + factors_.bytes(); }

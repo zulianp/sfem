@@ -13,6 +13,8 @@
 
 #include "smesh_semistructured.hpp"
 
+#include <cuda_runtime.h>
+
 using namespace sfem;
 
 namespace {
@@ -232,6 +234,34 @@ int test_ss_gpu_linear_elasticity_isoparametric_vs_host() {
     return compare_host_device("isoparametric diagonal blocks", blocks_h, blocks_d, tol);
 }
 
+// A kernel that did not start leaves an error behind: the product that launched it fails, and only that one.  (A debug
+// build ends the job instead.)
+int test_failed_launch_fails_the_product() {
+#ifdef NDEBUG
+    auto                               hex    = Mesh::create_hex8_cube(Communicator::self(), 2, 2, 2);
+    auto                               tet    = Mesh::create_tet4_cube(Communicator::self(), 2, 2, 2);
+    std::vector<std::shared_ptr<Mesh>> meshes = {hex, tet, smesh::promote_to(smesh::TET10, tet)};
+    // The levels have kernels of their own: 2, 4 and 16, and the Laplacian at 3 the general one.
+    for (const int level : {2, 3, 4, 16}) meshes.push_back(smesh::to_semistructured(level, hex, true, false));
+    for (const auto &mesh : meshes) {
+        for (const char *const name : {"Laplacian", "LinearElasticity"}) {
+            if (mesh == meshes[4] && name[1] == 'i') continue;
+            auto fs = FunctionSpace::create(mesh, name[1] == 'a' ? 1 : 3);
+            auto op = create_op(fs, name, EXECUTION_SPACE_DEVICE);
+            SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
+            auto x = create_buffer<real_t>(fs->n_dofs(), EXECUTION_SPACE_DEVICE);
+            auto y = create_buffer<real_t>(fs->n_dofs(), EXECUTION_SPACE_DEVICE);
+            SFEM_TEST_ASSERT(op->apply(nullptr, x->data(), y->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(cudaSetDevice(1 << 20) != cudaSuccess);
+            printf("%s, %s: a failure is expected\n", name, type_to_string(mesh->element_type(0)));
+            SFEM_TEST_ASSERT(op->apply(nullptr, x->data(), y->data()) != SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(op->apply(nullptr, x->data(), y->data()) == SFEM_SUCCESS);
+        }
+    }
+#endif
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_checkerboard_ss_gpu_laplacian_vs_host);
@@ -239,6 +269,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_ss_gpu_em_linear_elasticity_vs_linear_elasticity);
     SFEM_RUN_TEST(test_ss_gpu_linear_elasticity_isoparametric_vs_host);
     SFEM_RUN_TEST(test_ss_gpu_linear_elasticity_levels_vs_host);
+    SFEM_RUN_TEST(test_failed_launch_fails_the_product);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

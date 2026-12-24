@@ -67,7 +67,7 @@ static int cu_tet10_laplacian_apply_tpl(const ptrdiff_t                         
     cu_tet10_laplacian_apply_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, fff_stride, fff, x, y);
 
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_tet10_laplacian_apply(const ptrdiff_t                  nelements,

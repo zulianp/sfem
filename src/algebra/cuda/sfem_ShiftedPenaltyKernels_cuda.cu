@@ -120,7 +120,7 @@ namespace sfem {
         SFEM_CUDA_CHECK(cudaMemsetAsync(device_value, 0, sizeof(T), stream));
 
         sq_norm_ramp_p_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, x, ub, device_value);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         SFEM_CUDA_CHECK(cudaMemcpyAsync(scratch.host, device_value, sizeof(T), cudaMemcpyDeviceToHost, stream));
         SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -158,7 +158,7 @@ namespace sfem {
         SFEM_CUDA_CHECK(cudaMemsetAsync(device_value, 0, sizeof(T), stream));
 
         sq_norm_ramp_m_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, x, lb, device_value);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         SFEM_CUDA_CHECK(cudaMemcpyAsync(scratch.host, device_value, sizeof(T), cudaMemcpyDeviceToHost, stream));
         SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -199,7 +199,7 @@ namespace sfem {
 
         ramp_p_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, penalty_param, weights, x, ub, lagr_ub, out);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     /////
@@ -234,7 +234,7 @@ namespace sfem {
 
         ramp_m_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, penalty_param, weights, x, lb, lagr_lb, out);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     /////
@@ -267,7 +267,7 @@ namespace sfem {
 
         update_lagr_p_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, penalty_param, weights, x, ub, lagr_ub);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     /////
@@ -300,7 +300,7 @@ namespace sfem {
 
         update_lagr_m_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, penalty_param, weights, x, lb, lagr_lb);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     template <typename T>
@@ -356,7 +356,7 @@ namespace sfem {
             calc_J_pen_p_kernel<<<n_blocks, kernel_block_size, 0, stream>>>(n, x, penalty_param, weights, ub, lagr_ub, result);
         }
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     template <typename T, bool UPPER>
@@ -397,7 +397,7 @@ namespace sfem {
 
         sq_norm_kkt_kernel<T, UPPER>
                 <<<n_blocks, kernel_block_size, 0, stream>>>(n, penalty_param, weights, x, bound, lagr, device_value);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         SFEM_CUDA_CHECK(cudaMemcpyAsync(scratch.host, device_value, sizeof(T), cudaMemcpyDeviceToHost, stream));
         SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
@@ -433,7 +433,7 @@ namespace sfem {
 
         scale_blocks_kernel<<<n_cuda_blocks, kernel_block_size, 0, stream>>>(n_blocks, block_size, scale, blocks, out);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     template <typename T>

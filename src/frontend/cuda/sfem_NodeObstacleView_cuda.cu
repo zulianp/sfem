@@ -183,23 +183,23 @@ namespace sfem {
 
     void d_node_obstacle_frames(const NodeObstacleView &c, const int dir) {
         frames_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, dir);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_to_frame(const NodeObstacleView &c, const real_t *const s, const real_t *const in, real_t *const out) {
         to_frame_kernel<<<blocks_for(c.n_nodes), block_size, 0, (cudaStream_t)c.stream>>>(c, s, in, out);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_from_frame(const NodeObstacleView &c, const real_t *const s, const real_t *const in, real_t *const out) {
         from_frame_kernel<<<blocks_for(c.n_nodes), block_size, 0, (cudaStream_t)c.stream>>>(c, s, in, out);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_upper_bound(const NodeObstacleView &c, const ptrdiff_t ndofs, const real_t unbounded, real_t *const ub) {
         fill_kernel<<<blocks_for(ndofs), block_size, 0, (cudaStream_t)c.stream>>>(ndofs, unbounded, ub);
         upper_bound_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, ub);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_scaling(const NodeObstacleView &c,
@@ -210,7 +210,7 @@ namespace sfem {
                                  real_t *const           scaled_bound) {
         if (c.size > 0) node_mean_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, inverse_scale);
         scaling_kernel<<<blocks_for(ndofs), block_size, 0, (cudaStream_t)c.stream>>>(ndofs, ub, inverse_scale, scale, scaled_bound);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_offset_gap(const ptrdiff_t      size,
@@ -223,7 +223,7 @@ namespace sfem {
                                     void *const          stream) {
         offset_gap_kernel<<<blocks_for(size), block_size, 0, (cudaStream_t)stream>>>(
                 size, shift, cutoff, release, p0, gap, normals[0], normals[1], normals[2]);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_node_obstacle_kkt(const NodeObstacleView &c,
@@ -232,7 +232,7 @@ namespace sfem {
                              real_t *const             complementarity,
                              real_t *const             penetration) {
         kkt_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, k, projected, complementarity, penetration);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_curvature_bsr(const NodeObstacleView &c,
@@ -247,8 +247,7 @@ namespace sfem {
         with_tangent_values(values_type, values, [&](auto *const v) {
             curvature_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(
                     c, r, k, curvature, sign, rowptr, colidx, v);
-            SFEM_DEBUG_SYNCHRONIZE(c.stream);
-            return SFEM_SUCCESS;
+            return sfem::launch_status(c.stream, __func__);
         });
     }
 
@@ -258,12 +257,12 @@ namespace sfem {
                                           const int               curvature,
                                           real_t *const           blocks) {
         curvature_blocks_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, r, k, curvature, blocks);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_apply_blocks(const NodeObstacleView &c, const real_t *const blocks, const real_t *const in, real_t *const out) {
         apply_blocks_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, blocks, in, out);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_extra(const NodeObstacleView &c,
@@ -273,27 +272,27 @@ namespace sfem {
                                const real_t *const     in,
                                real_t *const           out) {
         extra_kernel<<<blocks_for(c.n_nodes), block_size, 0, (cudaStream_t)c.stream>>>(c, blocks, shift, reference, in, out);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_blocks_diagonal(const NodeObstacleView &c, const real_t *const blocks, real_t *const d) {
         blocks_diagonal_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, blocks, d);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_reaction(const NodeObstacleView &c, real_t *const out) {
         reaction_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, out);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_gap_field(const NodeObstacleView &c, real_t *const out) {
         gap_field_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, out);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     void d_node_obstacle_project_velocity(const NodeObstacleView &c, real_t *const v, const real_t dt) {
         project_velocity_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, v, dt);
-        SFEM_DEBUG_SYNCHRONIZE(c.stream);
+        SFEM_CHECK_LAUNCH(c.stream);
     }
 
     real_t d_max_or_zero(const ptrdiff_t n, const real_t *const x, void *const stream) { return d_max(n, x, real_t(0), stream); }

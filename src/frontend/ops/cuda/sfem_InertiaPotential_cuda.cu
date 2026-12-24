@@ -93,8 +93,7 @@ namespace sfem {
         inertia_potential_crs_diagonal<<<grid_for(ndofs, block), block, 0, (cudaStream_t)stream>>>(
                 ndofs, rowptr, colidx, mass, alpha, values);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     int cu_inertia_potential_hessian_bsr(const ptrdiff_t            n_nodes,
@@ -112,8 +111,7 @@ namespace sfem {
         return with_tangent_values(values_type, values, [&](auto *const v) {
             inertia_potential_bsr_diagonal<<<grid_for(n_nodes, block), block, 0, (cudaStream_t)stream>>>(
                     n_nodes, block_size, rowptr, colidx, mass, alpha, v);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
-            return SFEM_SUCCESS;
+            return sfem::launch_status(stream, __func__);
         });
     }
 
@@ -129,8 +127,7 @@ namespace sfem {
         inertia_potential_block_diag_sym<<<grid_for(n_nodes, block), block, 0, (cudaStream_t)stream>>>(
                 n_nodes, block_size, mass, alpha, values);
 
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
 }  // namespace sfem

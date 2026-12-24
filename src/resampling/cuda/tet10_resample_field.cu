@@ -8,6 +8,7 @@
 
 
 #include "sfem_defs.hpp"
+#include "sfem_cuda_base.hpp"
 #include "mesh_utils.hpp"
 #include "smesh_mesh.hpp"
 
@@ -95,6 +96,7 @@ launch_kernels_hex8_to_tet10_resample_field_local_CUDA(const int                
                                              delta[2],
                                              data_device,
                                              g_device);
+            SFEM_CHECK_LAUNCH(nullptr);
 
     // Synchronize device
     cudaDeviceSynchronize();
@@ -103,11 +105,13 @@ launch_kernels_hex8_to_tet10_resample_field_local_CUDA(const int                
         // Launch isoparametric_tet10_assemble_dual_mass_vector_kernel
         isoparametric_tet10_assemble_dual_mass_vector_kernel<<<numBlocks, threadsPerBlock>>>(
                 0, nelements, nnodes, elems_device, xyz_device, mass_vector);
+        SFEM_CHECK_LAUNCH(nullptr);
 
         // Synchronize device
         cudaDeviceSynchronize();
 
         compute_g_kernel_v2<<<(nnodes / threadsPerBlock) + 1, threadsPerBlock>>>(nnodes, mass_vector, g_device);
+        SFEM_CHECK_LAUNCH(nullptr);
 
         // Synchronize device
         cudaDeviceSynchronize();
@@ -187,6 +191,7 @@ launch_kernels_hex8_to_tet10_resample_field_local_CUDA_unified(               //
                                              delta[2],
                                              data_device,
                                              g_device);
+            SFEM_CHECK_LAUNCH(nullptr);
 
     // Synchronize device
     cudaDeviceSynchronize();
@@ -203,6 +208,7 @@ launch_kernels_hex8_to_tet10_resample_field_local_CUDA_unified(               //
                                                                                       elems_device,  //
                                                                                       xyz_device,    //
                                                                                       mass_vector);  //
+            SFEM_CHECK_LAUNCH(nullptr);
 
             // Synchronize device
             cudaDeviceSynchronize();
@@ -226,6 +232,7 @@ launch_kernels_hex8_to_tet10_resample_field_local_CUDA_unified(               //
                                   threadsPerBlock>>>(nnodes,       //
                                                      mass_vector,  //
                                                      g_device);    //
+            SFEM_CHECK_LAUNCH(nullptr);
 
             // Synchronize device
             cudaDeviceSynchronize();

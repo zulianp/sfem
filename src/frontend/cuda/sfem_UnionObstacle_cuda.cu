@@ -50,7 +50,7 @@ namespace sfem {
 
     void d_union_obstacle_reset(const ptrdiff_t n, idx_t *const which, void *const stream) {
         reset_kernel<<<blocks_for(n), block_size, 0, (cudaStream_t)stream>>>(n, which);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_union_obstacle_select(const ptrdiff_t      n,
@@ -64,7 +64,7 @@ namespace sfem {
         const Rows3 rk = {{nk[0], nk[1], nk[2]}};
         const Rows3 rn = {{normals[0], normals[1], normals[2]}};
         select_kernel<<<blocks_for(n), block_size, 0, (cudaStream_t)stream>>>(n, k, gk, rk, g, rn, which);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_union_obstacle_select_curvature(const ptrdiff_t      n,
@@ -79,7 +79,7 @@ namespace sfem {
             rc.r[c] = curvature[c];
         }
         select_curvature_kernel<<<blocks_for(n), block_size, 0, (cudaStream_t)stream>>>(n, k, which, rk, rc);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
 }  // namespace sfem

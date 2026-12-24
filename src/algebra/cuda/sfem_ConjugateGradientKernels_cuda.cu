@@ -126,7 +126,7 @@ namespace sfem {
 
             SFEM_CUDA_CHECK(cudaMemsetAsync(scratch.device, 0, sizeof(T), stream));
             update_x_r_and_rtr_kernel<<<n_blocks, block_size, 0, stream>>>(n, alpha, p, Ap, x, r, scratch.device);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
 
             // One scalar D2H only — required for host-side CG control (beta / convergence).
             SFEM_CUDA_CHECK(cudaMemcpyAsync(scratch.host, scratch.device, sizeof(T), cudaMemcpyDeviceToHost, stream));
@@ -146,7 +146,7 @@ namespace sfem {
             ptrdiff_t n_blocks;
             cg_launch_params(n, block_size, n_blocks);
             update_x_r_kernel<<<n_blocks, block_size, 0, stream>>>(n, alpha, p, Ap, x, r);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
             // No device↔host scalar traffic.
         }
 
@@ -156,7 +156,7 @@ namespace sfem {
             ptrdiff_t n_blocks;
             cg_launch_params(n, block_size, n_blocks);
             update_p_kernel<<<n_blocks, block_size, 0, stream>>>(n, beta, z, p);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
             // No device↔host scalar traffic.
         }
 
