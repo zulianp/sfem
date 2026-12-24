@@ -125,6 +125,49 @@ The framework imports none of these. Its `fields`, `linear_elasticity`, `navier_
 - [x] `spmg_stats.csv` (repo root): tracked runtime output, written to `./spmg_stats.csv` by default (`algebra/sfem_ShiftedPenaltyMultigrid.hpp:1152`).
 - [x] `docs/partial_assembly.aux`: tracked LaTeX build product of `docs/partial_assembly.tex`.
 
+## Functions without a caller (audit of 2026-12-24)
+
+Evidence verified on branch `audit-tests`: outside comments, the name appears only in its definition and its header, across src, drivers, python, spikes, benchmark, tests, workflows. 68 functions; paths are below `src/`.
+
+- [ ] `operators/neohookean_ogden.cpp` (3 of 20 functions): `neohookean_ogden_value_soa`, `neohookean_ogden_hessian_soa`, `neohookean_ogden_value_aos`.
+- [ ] `operators/sshex8/sshex8_interpolate.cpp` (6 of 6 functions): `sshex8_hierarchical_restriction`, `sshex8_hierarchical_prolongation`, `sshex8_element_node_incidence_count`, `sshex8_prolongate`, `print_stuff`, `sshex8_restrict`. The whole file goes with its header.
+- [ ] `operators/boundary_conditions/boundary_condition.cpp` (5 of 7 functions): `boundary_condition_init`, `apply_dirichlet_condition_vec`, `apply_zero_dirichlet_condition_vec`, `copy_at_dirichlet_nodes_vec`, `apply_dirichlet_condition_to_hessian_crs_vec`.
+- [ ] `operators/linear_elasticity.cpp` (2 of 21 functions): `linear_elasticity_is_opt`, `linear_elasticity_assemble_gradient_aos`.
+- [ ] `operators/stencil/sshex8_stencil_element_matrix_apply.cpp` (5 of 14 functions): `sshex8_linear_elasticity_category_stencils_to_tensor_coeffs`, `sshex8_linear_elasticity_element_matrix_to_tensor_coeffs`, `sshex8_stencil_element_matrix_apply3_hyteg`, `sshex8_stencil_element_matrix_apply3_hyteg_tensor`, `sshex8_stencil_eleme`.
+- [ ] `pizzastack/grid.cpp` (5 of 8 functions): `gridz_create`, `gridz_synchronize_field`, `gridz_read_field`, `gridz_write_field`, `gridz_z_ownership_ranges`.
+- [ ] `operators/navier_stokes/navier_stokes.cpp` (4 of 8 functions): `navier_stokes_assemble_value_aos`, `navier_stokes_assemble_gradient_aos`, `navier_stokes_assemble_hessian_aos`, `navier_stokes_apply_aos`.
+- [ ] `operators/sshex8/sshex8_laplacian.cpp` (3 of 12 functions): `print_matrix`, `affine_sshex8_laplacian_stencil_apply`, `affine_sshex8_laplacian_substructuring_inner_fff`.
+- [ ] `operators/hex8/hex8_neohookean_ogden_active_strain.cpp` (2 of 13 functions): `hex8_neohookean_ogden_active_strain_compressed_partial_assembly_apply`, `hex8_neohookean_ogden_active_strain_partial_assembly_diag`.
+- [ ] `operators/laplacian.cpp` (1 of 11 functions): `laplacian_assemble_gradient`.
+- [ ] `operators/macro_tet4/macro_tet4_laplacian.cpp` (2 of 8 functions): `macro_tet4_laplacian_crs_opt`, `macro_tet4_laplacian_diag_opt`.
+- [ ] `operators/macro_tet4/macro_tet4_linear_elasticity.cpp` (2 of 6 functions): `macro_tet4_linear_elasticity_apply_opt`, `macro_tet4_linear_elasticity_diag_opt`.
+- [ ] `operators/macro_tri3/macro_tri3_laplacian.cpp` (2 of 8 functions): `macro_tri3_laplacian_crs_opt`, `macro_tri3_laplacian_diag_opt`.
+- [ ] `operators/sshex8/sshex8_linear_elasticity.cpp` (1 of 14 functions): `affine_sshex8_elasticity_crs_sym`.
+- [ ] `operators/sstet4/sstet4_laplacian.cpp` (2 of 21 functions): `sstet4_txe`, `sstet4_laplacian_apply_elementwise`.
+- [ ] `operators/stokes_mini.cpp` (2 of 6 functions): `stokes_mini_assemble_gradient_aos`, `stokes_mini_apply_aos`.
+- [ ] `operators/tet10/tet10_linear_elasticity.cpp` (2 of 6 functions): `tet10_linear_elasticity_apply_opt`, `tet10_linear_elasticity_diag_opt`.
+- [ ] `amg/smoother.cpp` (1 of 2 functions): `l1_smoother`.
+- [ ] `operators/beam2/beam2_mass.cpp` (1 of 5 functions): `beam2_assemble_mass`.
+- [ ] `operators/boundary_conditions/dirichlet.cpp` (1 of 14 functions): `constraint_nodes_copy`.
+- [ ] `operators/hex8/hex8_linear_elasticity.cpp` (1 of 13 functions): `affine_hex8_linear_elasticity_apply`.
+- [ ] `operators/spectral_hex/spectral_hex_laplacian.cpp` (1 of 1 functions): `classical_lapl`. The whole file goes with its header.
+- [ ] `operators/tet10/tet10_laplacian.cpp` (1 of 8 functions): `tet10_laplacian_diag_opt`.
+- [ ] `operators/tet4/tet4_laplacian.cpp` (1 of 8 functions): `tet4_laplacian_diag_opt`.
+- [ ] `operators/tet4/tet4_neohookean_ogden.cpp` (1 of 12 functions): `tet4_neohookean_ogden_hessian`.
+- [ ] `operators/tri3/tri3_laplacian.cpp` (1 of 8 functions): `tri3_laplacian_diag_opt`.
+- [ ] `operators/tri6/tri6_laplacian.cpp` (1 of 8 functions): `tri6_laplacian_diag_opt`.
+- [ ] The `_team` entry points (9), which only the OpenMP team work would call: `operators/neohookean_ogden.cpp`: `neohookean_ogden_apply_aos_team`, `neohookean_ogden_partial_assembly_apply_team`, `neohookean_ogden_compressed_partial_assembly_apply_team`; `operators/linear_elasticity.cpp`: `linear_elasticity_apply_aos_team`, `linear_elasticity_apply_adjugate_aos_team`, `linear_elasticity_apply_adjugate_soa_team`; `operators/laplacian.cpp`: `laplacian_apply_team`; `operators/mass.cpp`: `apply_mass_team`; `operators/vector_laplacian.cpp`: `vector_laplacian_apply_team`.
+
+## Device kernels that give wrong results (audit of 2026-12-24, CU-13)
+
+No default selects them. Each is reached only through its environment variable, and the default kernel of the same operator is right on the same case. Ticking removes the kernel and its variable.
+
+- [ ] `SFEM_AFFINE_HEX8_TILED=1`: Laplacian HEX8, tiled (relative error 1.8 on a regular grid).
+- [ ] `SFEM_ENABLE_TAYLOR_EXPANSION=1`: Laplacian HEX8 from a Taylor expansion (0.093 on a sheared mesh).
+- [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=0` and `=1`: elasticity on level 8, segmented (0.040 on a sheared mesh with lambda != mu).
+- [ ] `SFEM_HEX8_LINEAR_ELASTICITY_LEVEL8_KERNEL=2`: elasticity on level 8, by warps; its launch fails.
+- [ ] `SFEM_AFFINE_HEX8_ELEMENTAL_MATRIX_WARP=1`: em:Laplacian HEX8, by warps; it drops the last `nelements % 8` elements.
+
 ## Checked, still used (not for removal)
 
 - `drivers/assemble.exe.cpp` is run by `benchmark/initialize.sh:83,150` and `gpu_test/test_assemble.sh:36`.
