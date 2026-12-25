@@ -77,12 +77,12 @@ quarter as high; `u` is 0 on two of its faces, with a source and fluxes on two o
 | Elements | Solver | Cube, level 2 | 4 | 8 | 16 | Flat, level 2 | 4 | 8 | 16 |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|
 | HEX8 | CG, `jacobi` | 31 | 61 | 120 | 240 | 76 | 158 | 320 | 643 |
-| HEX8 | `multigrid` | 5 | 5 | 5 | 5 | 8 | 10 | 11 | 11 |
-| HEX8 | `multigrid`, `smoother: jacobi` | 5 | 5 | 6 | 6 | 30 | 35 | 37 | 37 |
+| HEX8 | `multigrid` | 5 | 5 | 5 | 5 | 9 | 11 | 11 | 12 |
+| HEX8 | `multigrid`, `smoother: jacobi` | 5 | 5 | 6 | 6 | 31 | 37 | 38 | 39 |
 | HEX8 | CG, `multigrid` | 3 | 3 | 3 | 3 | 5 | 6 | 6 | 6 |
 | TET4 | CG, `jacobi` | 71 | 149 | 318 | 685 | 112 | 243 | 524 | 1124 |
-| TET4 | `multigrid` | 6 | 7 | 8 | 11 | 9 | 17 | 24 | 32 |
-| TET4 | `multigrid`, `smoother: jacobi` | 8 | 10 | 14 | 21 | 27 | 41 | 53 | 71 |
+| TET4 | `multigrid` | 6 | 7 | 8 | 11 | 9 | 18 | 24 | 33 |
+| TET4 | `multigrid`, `smoother: jacobi` | 9 | 11 | 14 | 21 | 28 | 42 | 55 | 73 |
 | TET4 | CG, `multigrid` | 4 | 4 | 5 | 6 | 6 | 8 | 10 | 12 |
 
 On tetrahedra the cycles grow with the level: their micro elements get flatter. CG with a multigrid cycle is

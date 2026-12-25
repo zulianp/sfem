@@ -680,6 +680,9 @@ if(SFEM_ENABLE_TESTING)
                     NAME sfem_NewmarkStartTest_np${np}
                     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_NewmarkStartTest>)
                 set_tests_properties(sfem_NewmarkStartTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
+            # On 7 ranks some nodes have an owner without an element at them.
+            foreach(np 2 4 7)
                 add_test(
                     NAME sfem_PoissonCaseTest_np${np}
                     COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_PoissonCaseTest>)

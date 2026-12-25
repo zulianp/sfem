@@ -87,6 +87,14 @@ namespace sfem {
             options.multigrid.coarse_format   = read_string(mg, "coarse_format", options.multigrid.coarse_format);
             const auto cycle                  = read_string(mg, "cycle", options.multigrid.cycle == 2 ? "W" : "V");
             options.multigrid.cycle           = cycle == "V" ? 1 : cycle == "W" ? 2 : 0;
+            // A case can hold them for the runs that select multigrid.
+            if (mg.readable() && options.type != "multigrid" && options.preconditioner != "multigrid" &&
+                log_enabled(LOG_SETUP, LOG_NORMAL) && Communicator::world()->rank() == 0) {
+                log_printf(LOG_SETUP,
+                           LOG_NORMAL,
+                           LOG_SUMMARY,
+                           "solver.linear.multigrid is not used: neither type nor preconditioner is multigrid");
+            }
         }
         if (has(ln, "inexact")) options.inexact = inexact_options_from_yaml(ln["inexact"]);
         // Format SELL's values (SELLTangent): the bsr store's encodings.

@@ -60,7 +60,8 @@ namespace sfem {
         /// SFEM_SUCCESS where a cycle saw the residual below atol, or below rtol times that of the x it
         /// started from, or where no tolerance is set (both 0: max_it cycles were asked for) and the
         /// residuals stayed finite. The residual is tested in each cycle, before its coarse correction,
-        /// and not after the last one. With a tolerance, STALLED cycles that do not lower it are the end.
+        /// and not after the last one. With a tolerance it ends where STALLED cycles do not get a hundredth below
+        /// the STALLED before them; the first may raise the residual, which on thin domains they do.
         int apply(const T* const rhs, T* const x) override {
             SFEM_TRACE_SCOPE("Multigrid::apply");
 
@@ -277,8 +278,8 @@ namespace sfem {
             T   norm0{1};
             T   previous{1};
             T   target{0};    // the tolerance
-            T   lowest{0};
-            int stalled{0};   // cycles since the lowest
+            T   lowest{0};    // of the present STALLED cycles
+            T   lowest_before{0};  // of those before them
         };
         static constexpr int STALLED = 10;
 
@@ -498,12 +499,21 @@ namespace sfem {
                             return CYCLE_CONVERGED;
                         }
                         if (!std::isfinite(norm_residual)) return CYCLE_FAILURE;
-                        if (s.target > 0 && k == 0) {
-                            if (s.it == 0 || norm_residual < s.lowest) {
-                                s.lowest  = norm_residual;
-                                s.stalled = 0;
-                            } else if (++s.stalled == STALLED) {
-                                return CYCLE_FAILURE;
+                        if (s.target > 0 && k == 0 && s.it > 0) {
+                            const int i = (s.it - 1) % STALLED;
+                            s.lowest    = i == 0 ? norm_residual : std::min(s.lowest, norm_residual);
+                            if (i == STALLED - 1) {
+                                if (s.it > STALLED && !(s.lowest < T(0.99) * s.lowest_before)) {
+                                    if (e.leader() && verbose_rank0()) {
+                                        fprintf(stderr,
+                                                "Multigrid: stalled after %d cycles at the residual %g, the tolerance is %g\n",
+                                                s.it,
+                                                (double)norm_residual,
+                                                (double)s.target);
+                                    }
+                                    return CYCLE_FAILURE;
+                                }
+                                s.lowest_before = s.lowest;
                             }
                         }
                     }

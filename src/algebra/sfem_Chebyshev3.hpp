@@ -184,6 +184,16 @@ namespace sfem {
             return init(random_vector->data());
         }
 
+        /// With the largest eigenvalue known, instead of an estimate.
+        int init_with_max_eigen_value(const T lambda) {
+            const ptrdiff_t n         = span_.size(this->rows());
+            auto            blas_impl = blas;
+            p_                        = Buffer<T>::own(n, blas->allocate(n), [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
+            temp_                     = Buffer<T>::own(n, blas->allocate(n), [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
+            eig_max                   = std::isfinite(lambda) && lambda > 0 ? lambda : T(0);
+            return eig_max > 0 ? SFEM_SUCCESS : SFEM_FAILURE;
+        }
+
         /// SFEM_FAILURE, with apply failing until an init succeeds, when the estimate is not finite
         /// (every rank's: its norms are summed over the ranks).
         int init(const T* const guess_eigenvector) {

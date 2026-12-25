@@ -4,9 +4,9 @@
 
 #include "sfem_Chebyshev3.hpp"
 #include "sfem_Function.hpp"
+#include "sfem_LanczosMaxEigenValue.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
-#include "sfem_PowerMethod.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_SolverExec.hpp"
 #include "sfem_Stationary.hpp"
@@ -26,7 +26,7 @@ namespace sfem {
 
     namespace {
         /// Fixed pseudo-random signs, a vector with every frequency: the same estimates at every run.
-        SharedBuffer<real_t> power_start(const ptrdiff_t n, const ptrdiff_t size, const ExecutionSpace es) {
+        SharedBuffer<real_t> lanczos_start(const ptrdiff_t n, const ptrdiff_t size, const ExecutionSpace es) {
             auto start = create_host_buffer<real_t>(size);
             for (ptrdiff_t i = 0; i < n; ++i) start->data()[i] = ((uint32_t)i * 2654435761u) >> 31 ? 1 : -1;
 #ifdef SFEM_ENABLE_CUDA
@@ -35,36 +35,28 @@ namespace sfem {
             return start;
         }
 
-        /// Power iterations, and a tenth more for what so few leave out.
-        constexpr int    POWER_ITERATIONS = 14;
-        constexpr real_t POWER_MARGIN     = 1.1;
+        /// Lanczos steps, and a tenth more for what so few leave out.
+        constexpr int    LANCZOS_STEPS = 14;
+        constexpr double EIGEN_MARGIN  = 1.1;
 
-        /// The largest eigenvalue of D^-1 A.
-        real_t largest_eigenvalue(Operator<real_t> &A, Operator<real_t> &D_inv, const ExecutionSpace es) {
+        /// An estimate from above of the largest eigenvalue of D^-1 A without the constrained rows, the identity's.
+        real_t largest_eigenvalue(Function &f, Operator<real_t> &A, Operator<real_t> &D_inv, const ExecutionSpace es) {
             SFEM_TRACE_SCOPE("largest_eigenvalue");
-            const auto      span = SolveSpan<real_t>::of(A);
-            const ptrdiff_t n    = A.rows();
-            const ptrdiff_t size = span.size(n);
-
-            auto start = power_start(n, size, es);
-            auto next  = create_buffer<real_t>(size, es);
-            auto Ax    = create_buffer<real_t>(size, es);
-            auto blas  = sfem::blas<real_t>(es);
-
-            PowerMethod<real_t> power;
-            power.norm2      = [&](const ptrdiff_t m, const real_t *const x) { return std::sqrt(span.sum(blas->dot(m, x, x))); };
-            power.scal       = [&](const ptrdiff_t m, const real_t alpha, real_t *const x) { blas->scal(m, alpha, x); };
-            power.zeros      = [&](const size_t m, real_t *const x) { blas->zeros(m, x); };
-            const auto apply = [&](const real_t *const x, real_t *const y) {
-                blas->zeros(size, Ax->data());
-                A.apply(x, Ax->data());
-                D_inv.apply(Ax->data(), y);
-            };
-            const real_t lambda = power.max_eigen_value(apply, POWER_ITERATIONS, 0, n, start->data(), next->data());
-            if (!(lambda > 0) || !std::isfinite(lambda)) {
-                SFEM_ERROR("create_gmg_default_smoothers_and_solver: the largest eigenvalue of D^-1 A is %g\n", (double)lambda);
+            const auto      span  = SolveSpan<real_t>::of(A);
+            const ptrdiff_t n     = A.rows();
+            auto            start = lanczos_start(n, std::max(span.size(n), f.space()->n_dofs()), es);
+            auto            blas  = sfem::blas<real_t>(es);
+            f.set_value_to_constrained_dofs(0, start->data());
+            BlasExec<real_t> e(*blas, n, span.allocation, span.ranks());
+            if (!(e.dot(start->data(), start->data()) > 0)) return 1;  // every dof is constrained
+            const auto ritz = lanczos_max_eigen_value(e, A, D_inv, LANCZOS_STEPS, start->data());
+            if (!(ritz.value > 0)) {
+                SFEM_ERROR(
+                        "create_gmg_default_smoothers_and_solver: no largest eigenvalue of D^-1 A (%g): is the diagonal positive "
+                        "(inverted elements, an indefinite tangent)?\n",
+                        ritz.value);
             }
-            return POWER_MARGIN * lambda;
+            return std::max(EIGEN_MARGIN * ritz.value, ritz.value + ritz.residual);
         }
 
         std::shared_ptr<MatrixFreeLinearSolver<real_t>> create_chebyshev(Function                                &f,
@@ -72,17 +64,13 @@ namespace sfem {
                                                                          const std::shared_ptr<Operator<real_t>> &D_inv,
                                                                          const int                                steps,
                                                                          const ExecutionSpace                     es) {
-            auto cheb                 = create_cheb3<real_t>(op, es);
-            cheb->verbose             = false;
-            cheb->eigen_solver_max_it = POWER_ITERATIONS;
-            cheb->eigen_solver_tol    = 0;
-            cheb->scale_eig_max       = POWER_MARGIN;
+            auto cheb     = create_cheb3<real_t>(op, es);
+            cheb->verbose = false;
             cheb->set_max_it(steps);
             cheb->set_preconditioner_op(D_inv);
-            // The constrained rows are the identity, whose 1 is not of the spectrum to smooth.
-            auto start = power_start(op->rows(), f.space()->n_dofs(), es);
-            f.set_value_to_constrained_dofs(0, start->data());
-            if (cheb->init(start->data()) != SFEM_SUCCESS) SFEM_ERROR("create_gmg_default_smoothers_and_solver: no Chebyshev bounds\n");
+            if (cheb->init_with_max_eigen_value(largest_eigenvalue(f, *op, *D_inv, es)) != SFEM_SUCCESS) {
+                SFEM_ERROR("create_gmg_default_smoothers_and_solver: no Chebyshev bounds\n");
+            }
             return cheb;
         }
     }  // namespace
@@ -209,10 +197,10 @@ namespace sfem {
         // lambda_max depends on the elements: 1.5 on cubes, above 2 (where an undamped sweep amplifies)
         // once they are thinner than 2 : 1 or where hexahedra meet tetrahedra.
         const real_t given_omega = smesh::Env::read("SFEM_MG_JACOBI_RELAXATION", real_t(0));
-        auto         damp        = [&](auto &jacobi, const std::shared_ptr<Operator<real_t>> &op) {
+        auto         damp        = [&](auto &jacobi, Function &f, const std::shared_ptr<Operator<real_t>> &op) {
             jacobi.set_relaxation_parameter(1);
             if (type == GMGSmoother::CHEBYSHEV) return;  // it has its own bounds
-            jacobi.set_relaxation_parameter(given_omega > 0 ? given_omega : 4 / (3 * largest_eigenvalue(*op, jacobi, es)));
+            jacobi.set_relaxation_parameter(given_omega > 0 ? given_omega : 4 / (3 * largest_eigenvalue(f, *op, jacobi, es)));
         };
 
         auto create_jacobi = [&](const std::shared_ptr<Function>         &f,
@@ -223,7 +211,7 @@ namespace sfem {
                 f->set_value_to_constrained_dofs(1, diag->data());
 
                 auto jacobi = sfem::create_shiftable_jacobi(diag, es);
-                damp(*jacobi, op);
+                damp(*jacobi, *f, op);
                 return jacobi;
             } else {
                 auto fs   = f->space();
@@ -237,11 +225,11 @@ namespace sfem {
                 if (enable_mixed_precision) {
                     auto temp =
                             sfem::create_mixed_precision_shiftable_block_sym_jacobi<real_t, float>(block_size, diag, mask, es);
-                    damp(*temp, op);
+                    damp(*temp, *f, op);
                     jacobi = temp;
                 } else {
                     auto temp = sfem::create_shiftable_block_sym_jacobi(block_size, diag, mask, es);
-                    damp(*temp, op);
+                    damp(*temp, *f, op);
                     jacobi = temp;
                 }
 

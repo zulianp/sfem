@@ -251,16 +251,23 @@ namespace sfem {
         }
 
         int check_multigrid() const {
+            if (f->space()->has_semi_structured_mesh() && f->is_linear()) return SFEM_SUCCESS;
+            fprintf(stderr,
+                    "UnconstrainedStep: %s multigrid needs a semi-structured mesh and a linear problem\n",
+                    cycles_alone() ? "type" : "preconditioner");
+            return SFEM_FAILURE;
+        }
+
+        /// The keys of `multigrid`, whether they are used or not: a mistake in them is one.
+        int check_multigrid_options() const {
             const auto       &mg    = options.multigrid;
-            const char *const wrong = !f->space()->has_semi_structured_mesh() || !f->is_linear()
-                                              ? "a semi-structured mesh and a linear problem"
-                                      : mg.smoother != "jacobi" && mg.smoother != "chebyshev" ? "smoother jacobi or chebyshev"
-                                      : mg.smoothing_steps < 1                                ? "smoothing_steps of 1 or more"
-                                      : mg.cycle != 1 && mg.cycle != 2                        ? "cycle V or W"
+            const char *const wrong = mg.smoother != "jacobi" && mg.smoother != "chebyshev" ? "smoother jacobi or chebyshev"
+                                      : mg.smoothing_steps < 1                              ? "smoothing_steps of 1 or more"
+                                      : mg.cycle != 1 && mg.cycle != 2                      ? "cycle V or W"
                                       : mg.coarse_format == op_type::INEXACT ? "a coarse_format that is not linearised"
-                                                                                              : nullptr;
+                                                                             : nullptr;
             if (!wrong) return known_format(mg.coarse_format) ? SFEM_SUCCESS : SFEM_FAILURE;
-            fprintf(stderr, "UnconstrainedStep: %s multigrid needs %s\n", cycles_alone() ? "type" : "preconditioner", wrong);
+            fprintf(stderr, "UnconstrainedStep: the options of multigrid need %s\n", wrong);
             return SFEM_FAILURE;
         }
 
@@ -391,7 +398,7 @@ namespace sfem {
         impl.state                              = create_buffer<real_t>(impl.ndofs, es);
         impl.rhs                                = create_buffer<real_t>(impl.ndofs, es);
 
-        if (!known_format(options.format)) return nullptr;
+        if (!known_format(options.format) || impl.check_multigrid_options() != SFEM_SUCCESS) return nullptr;
 
         if (options.type == "cholmod") {
 #ifdef SFEM_ENABLE_CHOLMOD

@@ -100,8 +100,9 @@ namespace sfem {
             return mesh_is_mpi(mesh) ? block->n_elements_owned() : block->n_elements();
         }
 
-        // Every owned fine node is incident to an owned macro (Restrict dual). Assignment
-        // interpolant must not scatter_add: neighbor writes of the same node can disagree
+        // An owned fine node inside an edge or a face can have all its macros on other ranks: the
+        // prolongation assigns over the aura's elements too, which hold every macro of an owned node.
+        // Assignment interpolant must not scatter_add: neighbor writes of the same node can disagree
         // when coarse ghosts are incomplete, and averaging then corrupts the owner value.
         // The coarse vector's ghost and aura entries are gathered first, on a distributed mesh.
 
@@ -431,8 +432,8 @@ namespace sfem {
                                             for (size_t b = 0; b < to_ssm.n_blocks(); ++b) {
                                                 auto            from_b  = from_m.block(b);
                                                 auto            to_b    = to_ssm.block(b);
-                                                const ptrdiff_t ne_from = transfer_nelements(from_space->mesh(), from_b);
-                                                const ptrdiff_t ne_to   = transfer_nelements(to_space->mesh(), to_b);
+                                                const ptrdiff_t ne_from = from_b->n_elements();
+                                                const ptrdiff_t ne_to   = to_b->n_elements();
                                                 const ptrdiff_t ne      = ne_from < ne_to ? ne_from : ne_to;
                                                 if (ne == 0) {
                                                     continue;
@@ -458,7 +459,7 @@ namespace sfem {
                                         const int level = smesh::semistructured_level(ssm);
                                         for (size_t b = 0; b < ssm.n_blocks(); ++b) {
                                             auto            to_b = ssm.block(b);
-                                            const ptrdiff_t ne   = transfer_nelements(to_space->mesh(), to_b);
+                                            const ptrdiff_t ne   = to_b->n_elements();
                                             if (ne == 0) {
                                                 continue;
                                             }
@@ -496,8 +497,8 @@ namespace sfem {
                                     for (size_t b = 0; b < from_ssm.n_blocks(); ++b) {
                                         auto            from_b  = from_ssm.block(b);
                                         auto            to_b    = to_ssm.block(b);
-                                        const ptrdiff_t ne_from = transfer_nelements(from_space->mesh(), from_b);
-                                        const ptrdiff_t ne_to   = transfer_nelements(to_space->mesh(), to_b);
+                                        const ptrdiff_t ne_from = from_b->n_elements();
+                                        const ptrdiff_t ne_to   = to_b->n_elements();
                                         const ptrdiff_t ne      = ne_from < ne_to ? ne_from : ne_to;
                                         if (ne == 0) {
                                             continue;
@@ -542,7 +543,7 @@ namespace sfem {
                                 smesh::hierarchical_prolongation_team(
                                         from_space->element_type(),
                                         to_space->element_type(),
-                                        transfer_nelements(to_space->mesh(), to_space->mesh()->block(0)),
+                                        to_space->mesh()->block(0)->n_elements(),
                                         to_space->mesh()->elements(0)->data(),
                                         from_space->block_size(),
                                         from,

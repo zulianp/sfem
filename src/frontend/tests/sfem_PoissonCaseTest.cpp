@@ -18,6 +18,7 @@
 #include "sfem_GeometricMultigrid.hpp"
 #include "sfem_Poisson.hpp"
 #include "sfem_PoissonCase.hpp"
+#include "sfem_Transfer.hpp"
 #include "sfem_test.hpp"
 
 namespace {
@@ -291,6 +292,21 @@ int test_multigrid_solver() {
         SFEM_TEST_ASSERT(cycles[2] <= cycles[1] + grow && cycles[2] < 25);
     }
 
+    // Every node of the coarsest level is constrained.
+    if (!distributed()) {
+        const Overrides one{"mesh.box={n: [1, 1, 1]}", "mesh.semistructured_level=8"};
+        const double    reference = square_error(one);
+        for (const char *const smoother : {"chebyshev", "jacobi"}) {
+            Overrides o = one;
+            o.insert(o.end(), solver.begin(), solver.end());
+            o.push_back(std::string("solver.linear.multigrid.smoother=") + smoother);
+            int          cycles = 0;
+            const double e      = square_error(o, &cycles);
+            printf("%s one macro element, %s: %d cycles\n", space.c_str(), smoother, cycles);
+            SFEM_TEST_ASSERT(e > 0 && std::abs(e - reference) < 1e-5 * reference && cycles < 25);
+        }
+    }
+
     // The coarsest level is the mesh before its refinement.
     for (const char *const type : {"HEX8", "TET4"}) {
         const std::string box = std::string("mesh.box={type: ") + type + ", n: [4, 2, 4]}";
@@ -321,6 +337,59 @@ int test_multigrid_solver() {
         o.push_back("solver.linear.type=multigrid");
         SFEM_TEST_ASSERT(assemble(SQUARE, o) == nullptr);
     }
+    return SFEM_TEST_SUCCESS;
+}
+
+// Every owned node of the finer level gets the constant of the coarser one, on several ranks also a node inside an
+// edge or a face whose elements are all of other ranks: on 7 ranks there are such.
+int test_prolongation_of_constants() {
+    const auto space_of = [](const std::string &type) -> std::shared_ptr<sfem::FunctionSpace> {
+        auto p = assemble(SQUARE, {"mesh.box={type: " + type + ", n: [4, 2, 4]}", "mesh.semistructured_level=4"});
+        return p ? p->function()->space() : nullptr;
+    };
+    for (const std::string type : {"HEX8", "TET4"}) {
+        auto fine = space_of(type);
+        SFEM_TEST_ASSERT(fine != nullptr);
+        for (const int level : {2, 1}) {
+            auto coarse = fine->derefine(level);
+            auto P      = sfem::create_hierarchical_prolongation(coarse, fine, sfem::EXECUTION_SPACE_HOST);
+            auto x = sfem::create_host_buffer<real_t>(coarse->n_dofs()), y = sfem::create_host_buffer<real_t>(fine->n_dofs());
+            std::fill(x->data(), x->data() + coarse->n_dofs(), real_t(1));
+            SFEM_TEST_ASSERT(P->apply(x->data(), y->data()) == SFEM_SUCCESS);
+            ptrdiff_t wrong = 0;
+            for (ptrdiff_t i = 0; i < fine->n_dofs_owned(); ++i) wrong += !(std::abs(y->data()[i] - 1) < 1e-6);
+            wrong = fine->mesh()->comm()->sum(wrong);
+            if (root()) printf("%s level %d to 4: %td nodes without the constant\n", type.c_str(), level, wrong);
+            SFEM_TEST_ASSERT(wrong == 0);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A thin box held at one edge: the first cycles raise the residual, the others lower it steadily. And a tolerance
+// below the rounding: the cycles end when they no longer lower the residual.
+int test_multigrid_stall() {
+    const Overrides thin{"mesh.box={n: [4, 4, 4], max: [0.05, 1, 1]}",
+                         "mesh.semistructured_level=4",
+                         "mesh.sidesets=[{name: z0, plane: {axis: z, at: min}}]",
+                         "loads={source: {value: 1}}",
+                         "dirichlet_conditions=[{type: sideset, format: name, name: z0, value: 0, component: 0}]",
+                         "solver.linear={type: multigrid, rtol: 1e-2, max_it: 1000, multigrid: {smoother: jacobi}}"};
+    auto            p = assemble(SQUARE, thin);
+    SFEM_TEST_ASSERT(p != nullptr);
+    const int status = p->run();
+    if (root())
+        printf("%s thin box: %d cycles, relative residual %.1e\n", space.c_str(), p->iterations(), p->relative_residual());
+    SFEM_TEST_ASSERT(status == SFEM_SUCCESS && p->iterations() > 20);
+
+    p = assemble(SQUARE, {"mesh.semistructured_level=4", "solver.linear={type: multigrid, max_it: 2000, rtol: 1e-30, atol: 0}"});
+    SFEM_TEST_ASSERT(p && p->run() != SFEM_SUCCESS);
+    if (root())
+        printf("%s beyond the rounding: %d cycles, relative residual %.1e\n",
+               space.c_str(),
+               p->iterations(),
+               p->relative_residual());
+    SFEM_TEST_ASSERT(p->iterations() < 200 && p->relative_residual() < 1e-10);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -527,6 +596,10 @@ int test_refused() {
     SFEM_TEST_ASSERT(assemble(COLUMN,
                               {"loads.neumann=[{type: sideset, format: name, name: top, value: 3, component: 0, profile: "
                                "{type: linear}}]"}) == nullptr);
+    // A mistake in the options of the multigrid, also where they are not used.
+    for (const char *const wrong : {"smoother=ilu", "cycle=F", "smoothing_steps=-3", "coarse_format=MFF"}) {
+        SFEM_TEST_ASSERT(assemble(SQUARE, {std::string("solver.linear.multigrid.") + wrong}) == nullptr);
+    }
     // The status of a solve that has not converged.
     auto p = assemble(SQUARE, {"solver.linear.max_it=2"});
     SFEM_TEST_ASSERT(p && p->run() != SFEM_SUCCESS && p->relative_residual() > 1e-10);
@@ -557,6 +630,8 @@ int main(int argc, char *argv[]) {
         SFEM_RUN_TEST(test_operators);
         SFEM_RUN_TEST(test_multigrid);
         SFEM_RUN_TEST(test_multigrid_solver);
+        SFEM_RUN_TEST(test_prolongation_of_constants);
+        SFEM_RUN_TEST(test_multigrid_stall);
         SFEM_RUN_TEST(test_flux);
         SFEM_RUN_TEST(test_file_sidesets);
         SFEM_RUN_TEST(test_blocks);

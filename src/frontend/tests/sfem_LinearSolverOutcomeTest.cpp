@@ -4,14 +4,17 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <functional>
 #include <limits>
+#include <numeric>
 #include <random>
 #include <vector>
 
 #include "sfem_API.hpp"
 #include "sfem_Chebyshev3.hpp"
+#include "sfem_LanczosMaxEigenValue.hpp"
 #include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
 #include "sfem_Multigrid.hpp"
 #include "sfem_PowerMethod.hpp"
@@ -226,6 +229,73 @@ int test_power_method_scale() {
         // The same iterates, but for the rounding of the scaled entries.
         SFEM_TEST_ASSERT(std::abs(products - first) <= 2);
     }
+    return SFEM_TEST_SUCCESS;
+}
+
+// 14 Lanczos steps: the end of a spectrum, and an eigenvalue above it that belongs to one unknown of many, as a
+// distorted element's does. As many products of the power method do not see that one.
+int test_lanczos_max_eigen_value() {
+    const auto estimate =
+            [](const std::shared_ptr<sfem::Operator<real_t>> &A, const std::shared_ptr<sfem::Operator<real_t>> &D_inv, V start) {
+                auto                   blas = sfem::blas<real_t>(H);
+                sfem::BlasExec<real_t> e(*blas, start.size());
+                return sfem::lanczos_max_eigen_value(e, *A, *D_inv, 14, start.data());
+            };
+    const auto signs = [](const ptrdiff_t n) {
+        V v(n);
+        for (ptrdiff_t i = 0; i < n; ++i) v[i] = (uint32_t(i) * 2654435761u) >> 31 ? 1 : -1;
+        return v;
+    };
+    const auto jacobi = [](const V &diag) {
+        auto j = sfem::create_shiftable_jacobi(buffer(diag), H);
+        j->set_relaxation_parameter(1);
+        return j;
+    };
+    {
+        // S L S with its Jacobi has the eigenvalues of L / 2. On 9 unknowns they are exact.
+        for (const ptrdiff_t n : {9, 200}) {
+            V A = laplacian(n), diag(n);
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                const real_t s = std::pow(real_t(10), real_t(i % 4));
+                diag[i]        = 2 * s * s;
+                for (ptrdiff_t j = 0; j < n; ++j) A[i * n + j] *= s * std::pow(real_t(10), real_t(j % 4));
+            }
+            const double exact = 2 * std::pow(std::cos(M_PI / 2 / (n + 1)), 2);
+            const auto   ritz  = estimate(dense(A, n), jacobi(diag), signs(n));
+            printf("  %td unknowns: Ritz value / exact %.6f, residual %.1e\n", n, ritz.value / exact, ritz.residual);
+            SFEM_TEST_ASSERT(ritz.value < exact * (1 + 1e-5) && ritz.value > (n == 9 ? 1 - 1e-5 : 0.97) * exact);
+        }
+    }
+    {
+        const ptrdiff_t n = 1000000;
+        V               diag(n);
+        for (ptrdiff_t i = 0; i < n; ++i) diag[i] = real_t(i + 1) / n;
+        diag[n / 3]      = 1.25;
+        const auto apply = [&diag](const real_t *const x, real_t *const y) {
+            for (ptrdiff_t i = 0; i < ptrdiff_t(diag.size()); ++i) y[i] += diag[i] * x[i];
+        };
+        const auto   ritz   = estimate(sfem::make_op<real_t>(n, n, apply, H), jacobi(V(n, 1)), signs(n));
+        const double lambda = std::max(1.1 * ritz.value, ritz.value + ritz.residual);
+
+        sfem::PowerMethod<real_t> power;
+        power.norm2 = [](const ptrdiff_t m, const real_t *const x) {
+            return std::sqrt(std::inner_product(x, x + m, x, real_t(0)));
+        };
+        power.scal = [](const ptrdiff_t m, const real_t a, real_t *const x) {
+            for (ptrdiff_t i = 0; i < m; ++i) x[i] *= a;
+        };
+        power.zeros         = [](const size_t m, real_t *const x) { std::fill(x, x + m, real_t(0)); };
+        V            x      = signs(n), work(n);
+        const double before = 1.1 * power.max_eigen_value(apply, 14, 0, n, x.data(), work.data());
+        printf("  1 of %td unknowns at 1.25, the others below 1: bound %.4f, with the power method %.4f\n", n, lambda, before);
+        SFEM_TEST_ASSERT(lambda >= 1.25 && lambda < 1.5);
+        SFEM_TEST_ASSERT(before < 1.25);
+    }
+    // D is not positive definite; a product is not finite.
+    SFEM_TEST_ASSERT(estimate(dense(laplacian(9), 9), jacobi(V(9, -2)), signs(9)).value == 0);
+    V bad          = laplacian(9);
+    bad[4 * 9 + 4] = std::numeric_limits<real_t>::quiet_NaN();
+    SFEM_TEST_ASSERT(estimate(dense(bad, 9), jacobi(V(9, 2)), signs(9)).value == 0);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -530,6 +600,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_mprgp_box);
     SFEM_RUN_TEST(test_power_method_scale);
+    SFEM_RUN_TEST(test_lanczos_max_eigen_value);
     SFEM_RUN_TEST(test_chebyshev_preconditioned);
     SFEM_RUN_TEST(test_not_finite_stops);
     SFEM_RUN_TEST(test_cg_exact_preconditioner);
