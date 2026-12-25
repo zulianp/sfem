@@ -195,23 +195,38 @@ namespace sfem {
             cg_block_add(acc, &s[slot]);
         }
 
-        // The loop's stop: |r|_M below atol or rtol relative to the first, or max_it iterations. The
-        // iteration count is that of the steps taken, the one before the loop included.
-        // rtz = rtz_new here, after its last reader, and rtz_new zeroed for the next r.z.
+        // The loop's stop: |r|_M below atol or rtol relative to the first (1), or max_it iterations (2). The
+        // iteration count is that of the steps taken, the one before the loop included. A step with
+        // r.z < 0, no norm: 4, the host's loop goes on from it (CGDeviceRunResult::rtz).
         template <typename T>
-        __global__ void run_decide_kernel(T* const SFEM_RESTRICT s, const T rtz0, const T atol, const T rtol, const int max_it) {
-            if (s[RUN_STOP] != T(0)) return;
-            const T rtz     = s[RUN_RTZ_NEW];
-            s[RUN_RTZ]      = rtz;
-            s[RUN_RTZ_NEW]  = T(0);
+        __device__ inline void run_decide(T* const SFEM_RESTRICT s,
+                                          const T                rtz,
+                                          const T                rtz0,
+                                          const T                atol,
+                                          const T                rtol,
+                                          const int              max_it) {
+            s[RUN_RTZ] = rtz;
+            s[RUN_ITER] += T(1);
+            if (rtz < T(0)) {
+                s[RUN_STOP] = T(4);
+                return;
+            }
             const T anorm = sqrt(rtz);
             const T rnorm = anorm / sqrt(rtz0);
-            s[RUN_ITER] += T(1);
             if (anorm < atol || rnorm < rtol) {
                 s[RUN_STOP] = T(1);
                 return;
             }
             if (s[RUN_ITER] >= T(max_it)) s[RUN_STOP] = T(2);
+        }
+
+        // rtz = rtz_new here, after its last reader, and rtz_new zeroed for the next r.z.
+        template <typename T>
+        __global__ void run_decide_kernel(T* const SFEM_RESTRICT s, const T rtz0, const T atol, const T rtol, const int max_it) {
+            if (s[RUN_STOP] != T(0)) return;
+            const T rtz    = s[RUN_RTZ_NEW];
+            s[RUN_RTZ_NEW] = T(0);
+            run_decide(s, rtz, rtz0, atol, rtol, max_it);
         }
 
 #if SFEM_CG_RUN_WHILE
@@ -338,17 +353,9 @@ namespace sfem {
         __global__ void run_decide_next_kernel(T* const SFEM_RESTRICT s, const T rtz0, const T atol, const T rtol, const int max_it) {
             if (s[RUN_STOP] != T(0)) return;
             const T rtz     = s[RUN_RTZ_NEW];
-            s[RUN_RTZ]      = rtz;
             s[RUN_RTZ_NEW]  = s[RUN_RTZ_NEXT];
             s[RUN_RTZ_NEXT] = T(0);
-            const T anorm = sqrt(rtz);
-            const T rnorm = anorm / sqrt(rtz0);
-            s[RUN_ITER] += T(1);
-            if (anorm < atol || rnorm < rtol) {
-                s[RUN_STOP] = T(1);
-                return;
-            }
-            if (s[RUN_ITER] >= T(max_it)) s[RUN_STOP] = T(2);
+            run_decide(s, rtz, rtz0, atol, rtol, max_it);
         }
 
         // The run's scalars on the device and its stop read back, kept for the thread's later runs.
@@ -408,7 +415,7 @@ namespace sfem {
 #endif
 
         template <typename T>
-        static CGDeviceRunResult run_precond(const CGDeviceRun<T>& run) {
+        static CGDeviceRunResult<T> run_precond(const CGDeviceRun<T>& run) {
             SFEM_TRACE_SCOPE("ConjugateGradient::device_run");
             RunScalars<T>& scalars = device_thread_scratch<RunScalars<T>>();
             if (!scalars.device) {
@@ -484,11 +491,16 @@ namespace sfem {
             SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
 
             auto result_of = [&]() {
-                CGDeviceRunResult result;
+                CGDeviceRunResult<T> result;
                 result.ran                = true;
                 result.iterations         = int(scalars.host[0]);
                 result.converged          = scalars.host[1] == T(1);
                 result.negative_curvature = scalars.host[1] == T(3);
+                if (scalars.host[1] == T(4)) {
+                    SFEM_CUDA_CHECK(cudaMemcpyAsync(scalars.host, s + RUN_RTZ, sizeof(T), cudaMemcpyDeviceToHost, stream));
+                    SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
+                    result.rtz = scalars.host[0];
+                }
                 return result;
             };
 

@@ -40,11 +40,15 @@ namespace sfem {
     };
 
     /// How a run ended. `ran` false: it could not be taken there, and nothing was done.
+    template <typename T>
     struct CGDeviceRunResult {
         bool ran{false};
         int  iterations{0};
         bool converged{false};
         bool negative_curvature{false};  ///< stopped at a direction of non-positive curvature
+        /// Negative: stopped after the first step whose r.z, this, is (M is not positive definite), x, r and p as
+        /// that step left them. Else 0.
+        T rtz{0};
     };
 
     /// Backend strategy for fused CG vector updates (OpenMP / CUDA).
@@ -72,7 +76,7 @@ namespace sfem {
         std::function<void(const ptrdiff_t n, const T beta, const T* const z, T* const p)> update_p;
 
         /// A backend's own run of the preconditioned loop (CGDeviceRun); empty where it has none.
-        std::function<CGDeviceRunResult(const CGDeviceRun<T>& run)> run_precond;
+        std::function<CGDeviceRunResult<T>(const CGDeviceRun<T>& run)> run_precond;
 
         bool good() const {
             assert(update_x_r_and_rtr);

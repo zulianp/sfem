@@ -477,6 +477,17 @@ namespace sfem {
                 return SFEM_SUCCESS;
             }
 
+            // |r|_M = sqrt(r.z), for an M that is positive definite. With a symmetric one that is not, each step is still
+            // the minimum of A's energy over the directions so far: the solve goes on, measured by |r| from the first
+            // r.z < 0 on.
+            bool       by_r      = rtz0 < 0;
+            const auto converged = [&](const int step, const T alpha, const T rtr) {
+                const T anorm = sqrt(by_r ? rtr : rtz);
+                const T rnorm = anorm / (by_r ? r_norm0 : sqrt(rtz0));
+                say(e, step, anorm, rnorm, alpha);
+                return anorm < atol || rnorm < rtol;
+            };
+
             {
                 const T ptAp = e.dot(p, Ap);
                 if (!std::isfinite(rtz) || !std::isfinite(ptAp)) return SFEM_FAILURE;
@@ -493,6 +504,8 @@ namespace sfem {
                 x_r(e, n, alpha, p, Ap, x, r, false);
             }
 
+            int it = 1;  // the step above
+
             if constexpr (std::is_same_v<E, BlasExec<T>>) {
                 // The backend's run of the loop below (device builds, SFEM_CG_DEVICE_RUN): where nothing
                 // reads an iteration on the host (no monitor, interceptor or curvature stop), the sums
@@ -504,7 +517,7 @@ namespace sfem {
                 // the run's own (CGDeviceRun::stop_on_negative_curvature).
                 auto shiftable = shiftable_preconditioner();
                 if (impl.run_precond && use_fusion() && max_it > 1 && shiftable && !verbose && !interceptor &&
-                    !e.across_ranks()) {
+                    !e.across_ranks() && !by_r) {
                     CGDeviceRun<T> run;
                     run.n            = n;
                     run.x            = x;
@@ -531,27 +544,31 @@ namespace sfem {
                             run.m_blocks_bytes = bytes;
                         }
                     }
-                    const CGDeviceRunResult ran = impl.run_precond(run);
+                    const CGDeviceRunResult<T> ran = impl.run_precond(run);
                     if (ran.ran) {
                         iterations_ = ran.iterations;
                         if (ran.negative_curvature) {
                             negative_curvature_ = true;
                             return SFEM_SUCCESS;
                         }
-                        return ran.converged ? SFEM_SUCCESS : SFEM_FAILURE;
+                        if (!(ran.rtz < 0)) return ran.converged ? SFEM_SUCCESS : SFEM_FAILURE;
+                        // It stopped after the first step with r.z < 0: the loop below goes on from there.
+                        it   = ran.iterations;
+                        rtz  = ran.rtz;
+                        by_r = true;
+                        if (converged(it, 0, e.dot(r, r))) return SFEM_SUCCESS;
                     }
                 }
             }
 
             int info = SFEM_FAILURE;
-            int it   = 1;  // the step above
             for (; it < max_it; it++) {
                 e.apply(M, r, z, apply_overwrites_output);
 
                 const T rtz_new = e.dot(r, z);
-                // Converged in M's norm: the next direction is zero, and the step along it 0 / 0.
+                // Converged in M's norm, if it has one: the next direction is zero, and the step along it 0 / 0.
                 if (rtz_new == 0) {
-                    info = SFEM_SUCCESS;
+                    info = by_r ? SFEM_FAILURE : SFEM_SUCCESS;
                     break;
                 }
                 if (!std::isfinite(rtz_new)) break;
@@ -574,13 +591,10 @@ namespace sfem {
                 if (ptAp == 0) break;
                 const T alpha = rtz / ptAp;
 
-                x_r(e, n, alpha, p, Ap, x, r, false);
+                by_r        = by_r || rtz < 0;
+                const T rtr = x_r(e, n, alpha, p, Ap, x, r, by_r);
 
-                auto anorm = sqrt(rtz);
-                auto rnorm = anorm / sqrt(rtz0);
-
-                say(e, it + 1, anorm, rnorm, alpha);
-                if (anorm < atol || rnorm < rtol) {
+                if (converged(it + 1, alpha, rtr)) {
                     ++it;
                     info = SFEM_SUCCESS;
                     break;
