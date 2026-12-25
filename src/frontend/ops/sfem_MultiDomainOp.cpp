@@ -190,7 +190,8 @@ namespace sfem {
             }
             const int corner[4] = {node(0, 0, 0), node(level, 0, 0), node(0, level, 0), node(0, 0, level)};
 
-            double off = 0, extent = 0;
+            // A coordinate is as precise as it is large, each direction's for itself: a layer can be thin.
+            double off[3] = {0}, extent[3] = {0};
 #pragma omp parallel for reduction(max : off, extent) schedule(static)
             for (ptrdiff_t e = 0; e < nelements; ++e) {
                 for (int d = 0; d < 3; ++d) {
@@ -200,12 +201,13 @@ namespace sfem {
                         const double x = points[d][elements[i][e]];
                         const double affine =
                                 p[0] + (at[0][i] * (p[1] - p[0]) + at[1][i] * (p[2] - p[0]) + at[2][i] * (p[3] - p[0])) / level;
-                        off    = std::max(off, std::abs(x - affine));
-                        extent = std::max(extent, std::abs(x));
+                        off[d]    = std::max(off[d], std::abs(x - affine));
+                        extent[d] = std::max(extent[d], std::abs(x));
                     }
                 }
             }
-            return off <= 8 * double(std::numeric_limits<smesh::geom_t>::epsilon()) * extent;
+            const double tol = 8 * double(std::numeric_limits<smesh::geom_t>::epsilon());
+            return off[0] <= tol * extent[0] && off[1] <= tol * extent[1] && off[2] <= tol * extent[2];
         }
 
         smesh::block_idx_t block_id_of(const smesh::Mesh &mesh, const smesh::Mesh::Block &block) {

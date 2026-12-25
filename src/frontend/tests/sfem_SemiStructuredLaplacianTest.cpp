@@ -231,6 +231,14 @@ int test_affine() {
         auto p = mesh->points()->data();
         for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) p[2][i] += geom_t(0.05 * p[0][i] * p[0][i]);
         SFEM_TEST_ASSERT(!affine_macro_elements(*mesh));
+
+        // A layer of a millionth of its width: its heights are precise to theirs, not to the width.
+        auto layer = smesh::to_semistructured(4, macro_mesh(type), true, false);
+        auto q     = layer->points()->data();
+        for (ptrdiff_t i = 0; i < layer->n_nodes(); ++i) q[2][i] *= geom_t(1e-6);
+        SFEM_TEST_ASSERT(affine_macro_elements(*layer));
+        for (ptrdiff_t i = 0; i < layer->n_nodes(); ++i) q[2][i] += geom_t(0.05e-6 * q[0][i] * q[0][i]);
+        SFEM_TEST_ASSERT(!affine_macro_elements(*layer));
     }
     return SFEM_TEST_SUCCESS;
 }
