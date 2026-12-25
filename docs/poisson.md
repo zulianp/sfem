@@ -49,11 +49,12 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 | `dirichlet_conditions` | **required** | They fix the solution's constant. |
 | `solver.linear.format` | `MF` | An assembled format (`CRS`, `SELL`, `DIA`, ...) runs on one rank and on the host; on the device only `CRS`, in a build with `SFEM_ENABLE_CUSPARSE`. |
 | `solver.linear.rtol` | `1e-8` | On the residual, relative to that of the prescribed values alone. CG stops on `sqrt(r . z)`, `z` the preconditioned residual; where the residual is not there yet, it goes on with what is left. |
-| `solver.linear.max_it` | `10000` | |
+| `solver.linear.max_it` | `10000` | Of the whole solve, also where CG goes on. |
 | `output.path` | none | `<path>/mesh` and `<path>/out/u.000000000.float64`: on a semi-structured mesh its micro elements; on several ranks one mesh and one field, written by all. |
 
 The run prints the elements, dofs, iterations, the relative residual, and the times of the set-up and
-the solve. It fails where the solver stops short of its tolerance; the output is written all the same.
+the solve. It fails where the residual stays above `rtol`; the output is written all the same. Where rounding
+keeps the residual above a tight `rtol`, 1e-6 is enough: the coordinates are in single precision.
 
 A semi-structured mesh (`mesh.semistructured_level`) is not a refined one: its elements are those of
 `mesh.box` or `mesh.path`, HEX8 or TET4, each with a lattice of nodes, and the operator works on them as

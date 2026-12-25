@@ -417,6 +417,43 @@ int test_residual_tolerance() {
             SFEM_TEST_ASSERT(status == SFEM_SUCCESS && p->relative_residual() <= 1e-8);
         }
     }
+    // Loose tolerances: the first solve may leave the residual as large as it was.
+    const std::string z0    = "mesh.sidesets=[{name: z0, plane: {axis: z, at: min}}]";
+    const std::string fixed = "dirichlet_conditions=[{type: sideset, format: name, name: z0, value: 0, component: 0}]";
+    for (const double rtol : {0.5, 0.1, 1e-2, 1e-3}) {
+        const auto given = "rtol: " + std::to_string(rtol) + "}";
+        for (const std::string type : {"HEX8", "TET4"}) {
+            auto p = assemble(SQUARE,
+                              {"mesh.box={type: " + type + ", n: [4, 4, 4], max: [0.02, 1, 1]}",
+                               "mesh.semistructured_level=4",
+                               z0,
+                               fixed,
+                               "solver.linear={type: cg, preconditioner: multigrid, " + given});
+            SFEM_TEST_ASSERT(p && p->run() == SFEM_SUCCESS && p->relative_residual() <= rtol);
+        }
+        auto p = assemble(SQUARE,
+                          {"mesh.box={type: HEX8, checkerboard: true, n: [4, 4, 4]}",
+                           "mesh.semistructured_level=4",
+                           z0,
+                           fixed,
+                           "material={blocks: [{name: white, kappa: 1}, {name: black, kappa: 1e6}]}",
+                           "solver.linear={type: cg, preconditioner: jacobi, " + given});
+        SFEM_TEST_ASSERT(p && p->run() == SFEM_SUCCESS && p->relative_residual() <= rtol);
+    }
+    // max_it is that of all solves together.
+    for (const int max_it : {44, 60}) {
+        auto p = assemble(
+                SQUARE,
+                {"mesh.box={type: HEX8, n: [4, 4, 4], max: [0.02, 1, 1]}",
+                 "mesh.semistructured_level=4",
+                 z0,
+                 fixed,
+                 "solver.linear={type: cg, preconditioner: multigrid, rtol: 1e-8, max_it: " + std::to_string(max_it) + "}"});
+        SFEM_TEST_ASSERT(p != nullptr);
+        const int  status  = p->run();
+        const bool reached = p->relative_residual() <= 1e-8;
+        SFEM_TEST_ASSERT(p->iterations() <= max_it && (status == SFEM_SUCCESS) == reached);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -636,6 +673,8 @@ int test_refused() {
     // Misspelt keys, and what has no meaning here.
     SFEM_TEST_ASSERT(sfem::PoissonCase::parse(SQUARE, "", {"loads.sources.value=1"}) == nullptr);
     SFEM_TEST_ASSERT(sfem::PoissonCase::parse(SQUARE, "", {"regime=dynamic"}) == nullptr);
+    SFEM_TEST_ASSERT(sfem::PoissonCase::parse(SQUARE, "", {"material={kapa: 2}"}) == nullptr);
+    SFEM_TEST_ASSERT(sfem::PoissonCase::parse(SQUARE, "", {"material={kappa: 1, blocks: [{name: white, kapa: 2}]}"}) == nullptr);
     if (distributed()) return SFEM_TEST_SUCCESS;  // a failed set-up ends the job there
     SFEM_TEST_ASSERT(assemble("mesh: {box: {n: [2, 2, 2]}}", {}) == nullptr);
     SFEM_TEST_ASSERT(assemble(SQUARE, {"mesh.box.type=PYRAMID5"}) == nullptr);

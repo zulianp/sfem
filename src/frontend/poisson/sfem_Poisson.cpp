@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <limits>
 #include <map>
 #include <string>
 
@@ -212,9 +213,12 @@ namespace sfem {
         const int    max_it = impl.step->options().max_it;
         int          status = SFEM_SUCCESS;
         impl.iterations     = 0;
+        // An assembled matrix and the gradient read the geometry (geom_t) in different ways: they agree to its precision.
+        const real_t precision = 1e-6;
         // CG stops on sqrt(r . M^-1 r), where |r| can be well above the tolerance (flat elements, multigrid): then it
-        // solves for what is left, as long as that gets smaller.
-        for (real_t before = 1;; before = impl.relative_residual) {
+        // solves for what is left. |r| may not follow at first (coefficients that jump): then it aims lower.
+        real_t aim = 1;
+        for (real_t before = std::numeric_limits<real_t>::max();; before = impl.relative_residual) {
             blas->zeros(n, du->data());
             status = impl.step->solve(u, r->data(), du->data());
             impl.iterations += impl.step->iterations();
@@ -223,17 +227,24 @@ namespace sfem {
             if (residual() != SFEM_SUCCESS) return SFEM_FAILURE;
             const real_t r1        = impl.step->measure(u, r->data()).value;
             impl.relative_residual = r0 > 0 ? r1 / r0 : r1;
-            if (status != SFEM_SUCCESS || impl.relative_residual <= rtol || !(impl.relative_residual < before / 2) ||
-                impl.iterations >= max_it)
-                break;
-            impl.step->set_rtol(rtol / (2 * impl.relative_residual));
+            if (status != SFEM_SUCCESS || impl.relative_residual <= rtol || impl.iterations >= max_it) break;
+            if (!(impl.relative_residual < before / 2)) {
+                if (impl.relative_residual <= precision || aim < 1e-6) break;
+                aim /= 10;
+            }
+            impl.step->set_rtol(aim * rtol / (2 * impl.relative_residual));
+            impl.step->set_max_it(max_it - impl.iterations);
         }
         impl.step->set_rtol(rtol);
+        impl.step->set_max_it(max_it);
         const double solved = smesh::time_seconds();
 
-        // The equation's own residual, not the one the solver carried. An assembled matrix and the
-        // gradient read the geometry (geom_t) in different ways: they agree to its precision.
-        if (!(impl.relative_residual <= std::max(10 * rtol, real_t(1e-6)))) status = SFEM_FAILURE;
+        // The equation's own residual, not the one the solver carried.
+        if (impl.relative_residual <= rtol) {
+            status = SFEM_SUCCESS;
+        } else if (!(impl.relative_residual <= precision) || impl.iterations >= max_it) {
+            status = SFEM_FAILURE;
+        }
 
         // Over the ranks, the owned elements and dofs.
         const bool      distributed = comm->size() > 1;

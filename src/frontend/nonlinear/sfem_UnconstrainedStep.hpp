@@ -90,6 +90,8 @@ namespace sfem {
         /// Solve to `rtol` rather than the inexact tolerance, as a linear problem is solved by one
         /// step.
         void set_rtol(const real_t rtol);
+        /// Of the next solves, from linearize on.
+        void set_max_it(const int max_it);
 
         const LinearSolverOptions &options() const;
 

@@ -678,6 +678,12 @@ namespace sfem {
         if (auto bcgs = std::dynamic_pointer_cast<BiCGStab<real_t>>(impl_->solver)) bcgs->set_rtol(rtol);
     }
 
+    void UnconstrainedStep::set_max_it(const int max_it) {
+        impl_->options.max_it = max_it;
+        if (impl_->cycles_alone() && impl_->multigrid) impl_->multigrid->set_max_it(max_it);
+        if (impl_->solver) impl_->solver->set_max_it(max_it);
+    }
+
     const LinearSolverOptions &UnconstrainedStep::options() const { return impl_->options; }
 
 }  // namespace sfem
