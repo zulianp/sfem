@@ -42,7 +42,7 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 |---|---|---|
 | `material.type` | by the mesh | An operator of a scalar field. On a semi-structured mesh `Laplacian`, which works on the macro elements, where these are affine and `format` is `MF`; else `GeneratedLaplace`. |
 | `material.kappa` | `1` | The coefficient. |
-| `material.blocks` | | `[{name, kappa}]`: the coefficient per block. Every block of the mesh is listed; one without `kappa` takes `material.kappa`. |
+| `material.blocks` | | `[{name, kappa}]`: the coefficient per block. The others take `material.kappa`, which has to be given then. |
 | `loads.source.value` | `0` | `s`, constant. |
 | `loads.source.blocks` | | `[{name, value}]`: the source of single blocks; the others keep `loads.source.value`. |
 | `loads.neumann[].value` | | The flux `kappa du/dn` into the domain. |

@@ -19,9 +19,9 @@ namespace sfem {
     ///   sidesets:
     ///     - {name: bottom, plane: {axis: z, at: min}}
     ///     - {name: top, plane: {axis: z, at: max}}
-    /// material:                              # with blocks, every block of the mesh is listed; `type` names
-    ///   kappa: 1                             # the operator of a scalar field, by default that of the mesh
-    ///   blocks: [{name: white}, {name: black, kappa: 10}]
+    /// material:                              # `type` names the operator of a scalar field, by default that of
+    ///   kappa: 1                             # the mesh; kappa is also that of the blocks without their own
+    ///   blocks: [{name: black, kappa: 10}]
     /// loads:
     ///   source: {value: 1, blocks: [{name: white, value: 0}]}    # s, constant in each block
     ///   neumann:                             # the flux into the domain; or {file: neumann.yaml}

@@ -3,6 +3,7 @@
 #ifdef SFEM_ENABLE_RYAML
 
 #include <algorithm>
+#include <cctype>
 #include <cmath>
 #include <cstdio>
 #include <string>
@@ -264,6 +265,60 @@ namespace sfem {
             values[name] = read<real_t>(entry, key, 1);
         }
         return SFEM_SUCCESS;
+    }
+
+    ryml::ConstNodeRef CaseMesh::material_of_every_block(const ryml::ConstNodeRef &material, ryml::Tree &completed) const {
+        if (!has(material, "blocks")) return material;
+        if (!material["blocks"].is_seq()) {
+            fprintf(stderr, "mesh: material.blocks is a list of {name, <parameters>}\n");
+            return {};
+        }
+
+        // Parameters: what is neither a name nor an option of the operator.
+        const auto gives_values = [](const ryml::ConstNodeRef &node) {
+            for (auto entry : node.children()) {
+                const auto  k = entry.key();
+                std::string key(k.str, k.len);
+                std::transform(key.begin(), key.end(), key.begin(), [](const unsigned char c) { return std::tolower(c); });
+                if (key != "name" && key != "type" && key != "blocks" && key.find("assume_affine") == std::string::npos)
+                    return true;
+            }
+            return false;
+        };
+
+        for (auto entry : material["blocks"].children()) {
+            const auto name = read_string(entry, "name", "");
+            if (mesh->find_block(name)) continue;
+            fprintf(stderr, "mesh: material.blocks needs the names of blocks of the mesh (got \"%s\")\n", name.c_str());
+            return {};
+        }
+
+        completed.clear();
+        completed.set_map(completed.root_id());
+        completed.merge_with(material.tree(), material.id(), completed.root_id());
+        const auto blocks         = completed.find_child(completed.root_id(), "blocks");
+        const bool default_values = gives_values(material);
+        for (const auto &block : mesh->blocks()) {
+            bool listed = false, own_values = false;
+            for (auto entry : material["blocks"].children()) {
+                if (read_string(entry, "name", "") != block->name()) continue;
+                listed     = true;
+                own_values = own_values || gives_values(entry);
+            }
+            if (!own_values && !default_values) {
+                fprintf(stderr,
+                        "mesh: material.blocks gives no values for the block \"%s\", and material none by default\n",
+                        block->name().c_str());
+                return {};
+            }
+            if (listed) continue;
+            const auto entry = completed.append_child(blocks);
+            completed.set_map(entry);
+            const auto name = completed.append_child(entry);
+            completed.set_key(name, "name");
+            completed.set_val(name, completed.to_arena(ryml::to_csubstr(block->name())));
+        }
+        return completed.crootref();
     }
 
     int CaseMesh::read_serial_mesh(const CaseFile &config, std::shared_ptr<Mesh> &serial) const {

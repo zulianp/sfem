@@ -84,8 +84,8 @@ For the generated materials:
 - `young_modulus` and `poisson_ratio` (0 <= nu < 0.5) can replace `mu` and `lmbda` for linear
   elasticity, the Neo-Hookean and the Kelvin-Voigt materials, which then have them at small strain
   (mixing the two pairs is an error);
-- `blocks: [{name: B, <parameters>}]` overrides parameters per block, and restricts the operator to
-  the listed blocks;
+- `blocks: [{name: B, <parameters>}]` overrides parameters per block. A block that is left out, or listed
+  without parameters, takes those of `material`: they have to be given then;
 - `assume_affine: true` (and `objective_assume_affine`, `gradient_assume_affine`,
   `hessian_action_assume_affine`, `apply_assume_affine`) selects the affine-element kernels.
 

@@ -562,10 +562,22 @@ int test_blocks() {
     SFEM_TEST_ASSERT(comm->max(diff) < 1e-8);
     SFEM_TEST_ASSERT(comm->max(away) > 1e-3);  // not the uniform problem's
 
+    // A block left out has the coefficient of the material.
+    Overrides left_out            = twice;
+    left_out[left_out.size() - 2] = "material={kappa: 1, blocks: [{name: white, kappa: 2}]}";
+    auto c                        = assemble(SQUARE, left_out);
+    SFEM_TEST_ASSERT(c && c->run() == SFEM_SUCCESS);
+    auto uc = on_host(*c);
+    diff    = 0;
+    for (ptrdiff_t i = 0; i < n; ++i) diff = std::max(diff, (double)std::abs(ua->data()[i] - uc->data()[i]));
+    SFEM_TEST_ASSERT(comm->max(diff) < 1e-10);
+
     if (distributed()) return SFEM_TEST_SUCCESS;  // a failed set-up ends the job there
-    SFEM_TEST_ASSERT(assemble(SQUARE,
-                              {"mesh.box.checkerboard=true",
-                               "material={blocks: [{name: white, kappa: 2}]}"}) == nullptr);
+    for (const char *const wrong : {"material={blocks: [{name: white, kappa: 2}]}",
+                                    "material={type: GeneratedLaplace, blocks: [{name: white, kappa: 2}, {name: black}]}",
+                                    "material={kappa: 1, blocks: [{name: red, kappa: 2}]}"}) {
+        SFEM_TEST_ASSERT(assemble(SQUARE, {"mesh.box.checkerboard=true", wrong}) == nullptr);
+    }
     SFEM_TEST_ASSERT(assemble(SQUARE, {"loads.source={value: 1, blocks: [{name: red, value: 2}]}"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }

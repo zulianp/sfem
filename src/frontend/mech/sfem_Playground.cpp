@@ -159,7 +159,10 @@ namespace sfem {
                 fprintf(stderr, "Playground: the case needs a material\n");
                 return SFEM_FAILURE;
             }
-            material = create_op_from_yaml(fs, root["material"], es);
+            ryml::Tree completed;
+            const auto every_block = material_of_every_block(root["material"], completed);
+            if (!every_block.readable()) return SFEM_FAILURE;
+            material = create_op_from_yaml(fs, every_block, es);
             if (!material) {
                 fprintf(stderr, "Playground: unable to create the material\n");
                 return SFEM_FAILURE;

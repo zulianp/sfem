@@ -395,6 +395,52 @@ solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
     return SFEM_TEST_SUCCESS;
 }
 
+// A block that material.blocks leaves out, or lists by its name only, has the values of the material: a stretched
+// cube of a soft and a stiff half. Without such values the case is refused.
+int test_material_of_every_block() {
+    auto cube   = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 4, 4, 0, 0, 0, 1, 1, 1);
+    auto picked = cube->select_elements([](const geom_t x, const geom_t, const geom_t) { return x < 0.5; });
+    SFEM_TEST_ASSERT(picked.size() == 1);
+    SFEM_TEST_ASSERT(cube->split_block(picked[0].second, "near") == SFEM_SUCCESS);
+    const std::string other = cube->block(cube->block(0)->name() == "near" ? 1 : 0)->name();
+    const auto        dir   = (std::filesystem::temp_directory_path() /
+                               ("sfem_material_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                                      .string();
+    std::filesystem::create_directories(dir);
+    SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
+    const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube,
+  sidesets: [{name: bottom, plane: {axis: z, at: min}}, {name: top, plane: {axis: z, at: max}}]}
+material: {type: GeneratedLinearElasticity}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: bottom, component: [0, 1, 2], value: [0, 0, 0]}
+  - {type: sideset, format: name, name: top, component: 2, value: 0.1}
+regime: steady
+solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
+)";
+    const std::string type = "material={type: GeneratedLinearElasticity, ", near = "{name: near, mu: 10, lmbda: 20}";
+    const auto        solve = [&](const std::string &material) -> sfem::SharedBuffer<real_t> {
+        auto pg = assemble(yaml.c_str(), {type + material});
+        return pg && pg->run() == SFEM_SUCCESS ? pg->solution() : nullptr;
+    };
+    auto listed  = solve("blocks: [" + near + ", {name: " + other + ", mu: 1, lmbda: 2}]}");
+    auto uniform = solve("mu: 1, lmbda: 2}");
+    SFEM_TEST_ASSERT(listed != nullptr && uniform != nullptr);
+    const auto difference = [&](const sfem::SharedBuffer<real_t> &u) {
+        double d = 0;
+        for (size_t i = 0; i < listed->size(); ++i) d = std::max(d, std::abs(double(u->data()[i] - listed->data()[i])));
+        return d;
+    };
+    SFEM_TEST_ASSERT(difference(uniform) > 1e-4);
+    for (const std::string &rest : {std::string(), ", {name: " + other + "}"}) {
+        auto u = solve("mu: 1, lmbda: 2, blocks: [" + near + rest + "]}");
+        SFEM_TEST_ASSERT(u != nullptr && difference(u) < 1e-10);
+        SFEM_TEST_ASSERT(assemble(yaml.c_str(), {type + "assume_affine: true, blocks: [" + near + rest + "]}"}) == nullptr);
+    }
+    SFEM_TEST_ASSERT(assemble(yaml.c_str(), {type + "mu: 1, lmbda: 2, blocks: [{name: nowhere, mu: 2}]}"}) == nullptr);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // A plane restricted to a block: the bottom face of a cube split at x = 0.5 is cut by both blocks,
 // and a Dirichlet value on the plane within block "near" holds only that half. A block the mesh
 // lacks is refused.
@@ -1585,6 +1631,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_tet4_packed_matches_plain);
     SFEM_RUN_TEST(test_plane_within_block);
     SFEM_RUN_TEST(test_density_per_block);
+    SFEM_RUN_TEST(test_material_of_every_block);
     SFEM_RUN_TEST(test_tabulated_beside_case);
     SFEM_RUN_TEST(test_named_probes);
 #ifdef SFEM_ENABLE_CUDA

@@ -51,22 +51,6 @@ namespace sfem {
             return true;
         }
 
-        /// An operator with `blocks` acts on those alone: one left out would have no equation.
-        bool covers_every_block(const ryml::ConstNodeRef &material) const {
-            if (!has(material, "blocks")) return true;
-            for (const auto &block : mesh->blocks()) {
-                bool listed = false;
-                for (auto entry : material["blocks"].children())
-                    listed = listed || read_string(entry, "name", "") == block->name();
-                if (listed) continue;
-                fprintf(stderr,
-                        "Poisson: material.blocks lists the blocks the operator acts on, and misses \"%s\"\n",
-                        block->name().c_str());
-                return false;
-            }
-            return true;
-        }
-
         /// The operator of a material without a type. A semi-structured mesh has one of its own, over the macro
         /// elements, each with one metric: it needs them affine. GeneratedLaplace takes the others by their micro
         /// elements, and assembles, as an assembled matrix is that of the micro elements.
@@ -86,10 +70,12 @@ namespace sfem {
 
             std::shared_ptr<Op> op;
             if (has(root, "material")) {
-                if (!covers_every_block(root["material"])) return SFEM_FAILURE;
+                ryml::Tree completed;
+                const auto every_block = material_of_every_block(root["material"], completed);
+                if (!every_block.readable()) return SFEM_FAILURE;
                 const auto name = read_string(root["material"], "type", default_operator(config));
                 op              = create_op(fs, name.c_str(), es);
-                if (op) op = op->create_from_yaml(fs, root["material"]);
+                if (op) op = op->create_from_yaml(fs, every_block);
             } else {
                 op = create_op(fs, default_operator(config), es);
                 if (op && op->initialize() != SFEM_SUCCESS) op = nullptr;

@@ -61,6 +61,12 @@ namespace sfem {
                               const char *const              key,
                               std::map<std::string, real_t> &values) const;
 
+        /// The case's `material` with every block of the mesh in its `blocks`: an operator acts on those alone. A
+        /// block left out, or listed by its name only, takes the values of `material` itself, which has to give
+        /// some then. The node is of `completed`, or `material` where that has no `blocks`; not readable on a
+        /// failure.
+        ryml::ConstNodeRef material_of_every_block(const ryml::ConstNodeRef &material, ryml::Tree &completed) const;
+
         /// The mesh file read by rank 0 on its own (null on the other ranks): what a distributed run's
         /// output is written on, as a serial run writes it (FieldExport::gather_to).
         int read_serial_mesh(const CaseFile &config, std::shared_ptr<Mesh> &serial) const;
