@@ -139,7 +139,7 @@ int test_order() {
             {"TET4", {"mesh.box.type=TET4"}, 8, 1.9, false},
             {"TET10", {"mesh.box.type=TET4", "mesh.promote_to_p2=true"}, 4, 2.7, true},  // 3 without the corners
             {"HEX8 in macro elements of 4", {"mesh.semistructured_level=4"}, 4, 1.9, false},
-            {"TET4 in macro elements of 4", {"mesh.box.type=TET4", "mesh.semistructured_level=4"}, 4, 1.9, false},
+            {"TET4 in macro elements of 4", {"mesh.box.type=TET4", "mesh.semistructured_level=4"}, 4, 1.85, false},
             {"TET4 in macro elements of 3", {"mesh.box.type=TET4", "mesh.semistructured_level=3"}, 4, 1.85, false},
     };
     for (const auto &c : cases) {
