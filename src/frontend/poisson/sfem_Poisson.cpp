@@ -39,6 +39,7 @@ namespace sfem {
         std::shared_ptr<FieldExport>       output;
         SharedBuffer<real_t>               u;
         real_t                             relative_residual{0};
+        int                                iterations{0};
 
         /// The conditions of a problem without time: one that follows a load profile is refused.
         bool steady(const ryml::ConstNodeRef &conditions, const char *const what) const {
@@ -221,18 +222,32 @@ namespace sfem {
         const real_t r0 = impl.step->measure(u, r->data()).value;
         if (impl.step->linearize(u, r->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
         const double set_up = smesh::time_seconds();
-        blas->zeros(n, du->data());
-        int status = impl.step->solve(u, r->data(), du->data());
-        if (impl.fs->synchronize(du->data(), impl.f->execution_space()) != SFEM_SUCCESS) return SFEM_FAILURE;
-        blas->axpy(n, 1, du->data(), u);
+        const real_t rtol   = impl.step->options().rtol;
+        const int    max_it = impl.step->options().max_it;
+        int          status = SFEM_SUCCESS;
+        impl.iterations     = 0;
+        // CG stops on sqrt(r . M^-1 r), where |r| can be well above the tolerance (flat elements, multigrid): then it
+        // solves for what is left, as long as that gets smaller.
+        for (real_t before = 1;; before = impl.relative_residual) {
+            blas->zeros(n, du->data());
+            status = impl.step->solve(u, r->data(), du->data());
+            impl.iterations += impl.step->iterations();
+            if (impl.fs->synchronize(du->data(), impl.f->execution_space()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            blas->axpy(n, 1, du->data(), u);
+            if (residual() != SFEM_SUCCESS) return SFEM_FAILURE;
+            const real_t r1        = impl.step->measure(u, r->data()).value;
+            impl.relative_residual = r0 > 0 ? r1 / r0 : r1;
+            if (status != SFEM_SUCCESS || impl.relative_residual <= rtol || !(impl.relative_residual < before / 2) ||
+                impl.iterations >= max_it)
+                break;
+            impl.step->set_rtol(rtol / (2 * impl.relative_residual));
+        }
+        impl.step->set_rtol(rtol);
         const double solved = smesh::time_seconds();
 
-        if (residual() != SFEM_SUCCESS) return SFEM_FAILURE;
-        const real_t r1        = impl.step->measure(u, r->data()).value;
-        impl.relative_residual = r0 > 0 ? r1 / r0 : r1;
         // The equation's own residual, not the one the solver carried. An assembled matrix and the
         // gradient read the geometry (geom_t) in different ways: they agree to its precision.
-        if (impl.relative_residual > std::max(10 * impl.step->options().rtol, real_t(1e-6))) status = SFEM_FAILURE;
+        if (!(impl.relative_residual <= std::max(10 * rtol, real_t(1e-6)))) status = SFEM_FAILURE;
 
         // Over the ranks, the owned elements and dofs.
         const bool      distributed = comm->size() > 1;
@@ -251,7 +266,7 @@ namespace sfem {
                        options.format.c_str(),
                        options.type.c_str(),
                        options.preconditioner.c_str(),
-                       impl.step->iterations(),
+                       impl.iterations,
                        (double)impl.relative_residual,
                        set_up - start,
                        solved - set_up,
@@ -270,7 +285,7 @@ namespace sfem {
     std::shared_ptr<Function> Poisson::function() const { return impl_->f; }
     std::shared_ptr<Op>       Poisson::material() const { return impl_->material; }
     SharedBuffer<real_t>      Poisson::solution() const { return impl_->u; }
-    int                       Poisson::iterations() const { return impl_->step->iterations(); }
+    int                       Poisson::iterations() const { return impl_->iterations; }
     real_t                    Poisson::relative_residual() const { return impl_->relative_residual; }
 
 }  // namespace sfem

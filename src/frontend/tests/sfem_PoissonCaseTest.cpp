@@ -393,6 +393,33 @@ int test_multigrid_stall() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The tolerance is that of the residual, whatever the solver stops on: CG with multigrid ends on flat elements where
+// sqrt(r . z) has it and the residual is a hundred times larger.
+int test_residual_tolerance() {
+    for (const std::string type : {"HEX8", "TET4"}) {
+        for (const char *const linear : {"{type: cg, preconditioner: multigrid}", "{type: cg, preconditioner: jacobi}"}) {
+            auto p = assemble(SQUARE,
+                              {"mesh.box={type: " + type + ", n: [4, 4, 4], max: [0.02, 1, 1]}",
+                               "mesh.semistructured_level=4",
+                               "mesh.sidesets=[{name: z0, plane: {axis: z, at: min}}]",
+                               "dirichlet_conditions=[{type: sideset, format: name, name: z0, value: 0, component: 0}]",
+                               std::string("solver.linear=") + linear});
+            SFEM_TEST_ASSERT(p != nullptr);
+            const int status = p->run();
+            if (root()) {
+                printf("%s %s %s: %d iterations, relative residual %.1e\n",
+                       space.c_str(),
+                       type.c_str(),
+                       linear,
+                       p->iterations(),
+                       p->relative_residual());
+            }
+            SFEM_TEST_ASSERT(status == SFEM_SUCCESS && p->relative_residual() <= 1e-8);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // kappa du/dz = 3 at the top: u = 5 + 3 z / 4, which the elements represent.
 int test_flux() {
     for (const char *const type : {"HEX8", "TET4"}) {
@@ -632,6 +659,7 @@ int main(int argc, char *argv[]) {
         SFEM_RUN_TEST(test_multigrid_solver);
         SFEM_RUN_TEST(test_prolongation_of_constants);
         SFEM_RUN_TEST(test_multigrid_stall);
+        SFEM_RUN_TEST(test_residual_tolerance);
         SFEM_RUN_TEST(test_flux);
         SFEM_RUN_TEST(test_file_sidesets);
         SFEM_RUN_TEST(test_blocks);
