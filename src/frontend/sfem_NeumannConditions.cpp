@@ -1186,7 +1186,7 @@ namespace sfem {
         nc->impl_->conditions = conditions;
 
         std::map<  //
-                std::shared_ptr<Sideset>,
+                std::vector<std::shared_ptr<Sideset>>,
                 std::pair<smesh::ElemType, std::shared_ptr<Buffer<idx_t *>>>>
                 sideset_to_surface;
 
@@ -1200,7 +1200,7 @@ namespace sfem {
                 ptrdiff_t n_sides = 0;
                 for (const auto &s : c.sidesets) n_sides += s->size();
 
-                auto it = sideset_to_surface.find(c.sidesets[0]);
+                auto it = sideset_to_surface.find(c.sidesets);
                 if (it == sideset_to_surface.end()) {
                     auto                                              mesh_for_surface = space->mesh();
                     std::pair<smesh::ElemType, SharedBuffer<idx_t *>> surface{smesh::INVALID, nullptr};
@@ -1216,9 +1216,9 @@ namespace sfem {
                         SFEM_ERROR("NeumannConditions: no surface from the %td faces of a condition\n", n_sides);
                         return nullptr;
                     }
-                    c.element_type                    = surface.first;
-                    c.surface                         = surface.second;
-                    sideset_to_surface[c.sidesets[0]] = surface;
+                    c.element_type                 = surface.first;
+                    c.surface                      = surface.second;
+                    sideset_to_surface[c.sidesets] = surface;
                 } else {
                     c.element_type = it->second.first;
                     c.surface      = it->second.second;
