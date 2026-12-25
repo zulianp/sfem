@@ -80,10 +80,10 @@ quarter as high; `u` is 0 on two of its faces, with a source and fluxes on two o
 | HEX8 | `multigrid` | 5 | 5 | 5 | 5 | 9 | 11 | 11 | 12 |
 | HEX8 | `multigrid`, `smoother: jacobi` | 5 | 5 | 6 | 6 | 31 | 37 | 38 | 39 |
 | HEX8 | CG, `multigrid` | 3 | 3 | 3 | 3 | 5 | 6 | 6 | 6 |
-| TET4 | CG, `jacobi` | 71 | 153 | 327 | 707 | 112 | 252 | 550 | 1170 |
-| TET4 | `multigrid` | 6 | 7 | 8 | 11 | 9 | 18 | 24 | 33 |
-| TET4 | `multigrid`, `smoother: jacobi` | 9 | 11 | 14 | 21 | 28 | 42 | 55 | 73 |
-| TET4 | CG, `multigrid` | 4 | 4 | 5 | 6 | 6 | 8 | 10 | 12 |
+| TET4 | CG, `jacobi` | 67 | 138 | 284 | 571 | 110 | 245 | 513 | 1058 |
+| TET4 | `multigrid` | 6 | 6 | 7 | 7 | 10 | 18 | 22 | 29 |
+| TET4 | `multigrid`, `smoother: jacobi` | 8 | 10 | 10 | 11 | 29 | 44 | 52 | 63 |
+| TET4 | CG, `multigrid` | 4 | 4 | 4 | 4 | 6 | 8 | 10 | 11 |
 
 Choose macro elements close to cubes, with `mesh.box.n` or in the mesh of `path`: their lattice has the same
 number of cells in every direction, so its elements are as flat as they are. The smoother hardly reduces what
@@ -97,6 +97,9 @@ A box of 1 x 1 and thickness `t` with 4 x 4 x 4 HEX8 of level 4, fixed on a narr
 
 The last box with `n: [1, 16, 16]` (21,125 dofs, not 4,913) takes 8 cycles, or 4 iterations of CG.
 
-On tetrahedra the cycles grow with the level: their micro elements get flatter. CG with a multigrid cycle is
-then the better choice. The levels end at the elements of the mesh itself, which CG solves:
-`mesh.box.n` or the mesh in `path` should be coarse, and `semistructured_level` a power of two.
+On flat tetrahedra the cycles grow with the level. CG with a multigrid cycle is then the better choice. The
+micro elements of a tetrahedron are the least flat when the diagonal between the middles of its edges 0-2 and 1-3
+is the shortest of the three: those of `mesh.box` are numbered so, a mesh from `path` is taken as it is.
+
+The levels end at the elements of the mesh itself, which CG solves: `mesh.box.n` or the mesh in `path` should be
+coarse, and `semistructured_level` a power of two.
