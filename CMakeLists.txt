@@ -632,6 +632,17 @@ if(SFEM_ENABLE_TESTING)
         set_tests_properties(sfem_ParallelSSGMGTest PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
         list(APPEND SFEM_TARGETS sfem_ParallelSSGMGTest)
 
+        # Loads, contact surfaces, conditions and files on the boundary, against one rank's.
+        add_executable(sfem_ParallelBoundaryTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelBoundaryTest.cpp)
+        target_link_libraries(sfem_ParallelBoundaryTest PRIVATE sfem)
+        foreach(np 2 4)
+            add_test(
+                NAME sfem_ParallelBoundaryTest_np${np}
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelBoundaryTest>)
+            set_tests_properties(sfem_ParallelBoundaryTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+        endforeach()
+        list(APPEND SFEM_TARGETS sfem_ParallelBoundaryTest)
+
         if(SFEM_ENABLE_CUDA)
             add_executable(sfem_ParallelExchangeStreamTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelExchangeStreamTest.cpp)
             target_link_libraries(sfem_ParallelExchangeStreamTest PRIVATE sfem)

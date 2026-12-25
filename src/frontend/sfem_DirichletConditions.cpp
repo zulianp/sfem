@@ -85,10 +85,14 @@ namespace sfem {
                mesh->distributed()->node_mapping();
     }
 
+    // The values at the fine nodes that are coarse ones too, if given, go into coarse_values, in the order of the
+    // nodeset returned.
     static SharedBuffer<idx_t> coarse_nodeset_from_fine_nodeset(const std::shared_ptr<FunctionSpace> &fine_space,
                                                                 const std::shared_ptr<FunctionSpace> &coarse_space,
                                                                 const SharedBuffer<idx_t>            &fine_nodeset,
-                                                                const idx_t                           max_coarse_idx) {
+                                                                const idx_t                           max_coarse_idx,
+                                                                const SharedBuffer<real_t>           &fine_values,
+                                                                SharedBuffer<real_t>                 &coarse_values) {
         if (!fine_nodeset || fine_nodeset->size() == 0) {
             return create_host_buffer<idx_t>(0);
         }
@@ -100,6 +104,11 @@ namespace sfem {
             idx_t    *idx = nullptr;
             smesh::hierarchical_create_coarse_indices<idx_t>(
                     max_coarse_idx, fine_nodeset->size(), fine_nodeset->data(), &n, &idx);
+            if (fine_values) {
+                coarse_values = create_host_buffer<real_t>(n);
+                smesh::hierarchical_collect_coarse_values<idx_t>(
+                        max_coarse_idx, fine_nodeset->size(), fine_nodeset->data(), fine_values->data(), coarse_values->data());
+            }
             return manage_host_buffer<idx_t>(n, idx);
         }
 
@@ -114,7 +123,8 @@ namespace sfem {
             gid_to_coarse.emplace(cmap[j], static_cast<idx_t>(j));
         }
 
-        std::vector<idx_t> out;
+        // The coarse nodes, each with its place in the fine nodeset.
+        std::vector<std::pair<idx_t, ptrdiff_t>> out;
         out.reserve(static_cast<size_t>(fine_nodeset->size()));
         auto fns = fine_nodeset->data();
         for (ptrdiff_t k = 0; k < static_cast<ptrdiff_t>(fine_nodeset->size()); ++k) {
@@ -124,15 +134,19 @@ namespace sfem {
             }
             auto it = gid_to_coarse.find(fmap[fl]);
             if (it != gid_to_coarse.end()) {
-                out.push_back(it->second);
+                out.emplace_back(it->second, k);
             }
         }
         std::sort(out.begin(), out.end());
-        out.erase(std::unique(out.begin(), out.end()), out.end());
+        const auto same_node = [](const auto &a, const auto &b) { return a.first == b.first; };
+        out.erase(std::unique(out.begin(), out.end(), same_node), out.end());
 
-        auto buf = create_host_buffer<idx_t>(static_cast<ptrdiff_t>(out.size()));
-        if (!out.empty()) {
-            std::memcpy(buf->data(), out.data(), out.size() * sizeof(idx_t));
+        const ptrdiff_t n   = static_cast<ptrdiff_t>(out.size());
+        auto            buf = create_host_buffer<idx_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) buf->data()[i] = out[i].first;
+        if (fine_values) {
+            coarse_values = create_host_buffer<real_t>(n);
+            for (ptrdiff_t i = 0; i < n; ++i) coarse_values->data()[i] = fine_values->data()[out[i].second];
         }
         return buf;
     }
@@ -252,26 +266,18 @@ namespace sfem {
             cdc.component = conds[i].component;
             cdc.value     = as_zero ? 0 : conds[i].value;
 
-            const bool mpi = mesh_is_mpi_distributed(impl_->space->mesh()) &&
-                             mesh_is_mpi_distributed(coarse_space->mesh());
-
             // Intermediate SS levels (e.g. PROTEUS_HEX125) are still semistructured. Recreating
             // the nodeset from sidesets calls LocalSideTable, which has no HEX-SS face tables.
             // Hierarchical / GID filtering of the fine nodeset is valid on serial and MPI.
             if (n_coarse_nodes <= 0) {
                 cdc.nodeset = create_host_buffer<idx_t>(0);
             } else {
-                cdc.nodeset = coarse_nodeset_from_fine_nodeset(
-                        impl_->space, coarse_space, conds[i].nodeset, max_coarse_idx);
-
-                if (!as_zero && conds[i].values && !mpi) {
-                    cdc.values = create_host_buffer<real_t>(static_cast<ptrdiff_t>(cdc.nodeset->size()));
-                    smesh::hierarchical_collect_coarse_values<idx_t>(max_coarse_idx,
-                                                                     conds[i].nodeset->size(),
-                                                                     conds[i].nodeset->data(),
-                                                                     conds[i].values->data(),
-                                                                     cdc.values->data());
-                }
+                cdc.nodeset = coarse_nodeset_from_fine_nodeset(impl_->space,
+                                                               coarse_space,
+                                                               conds[i].nodeset,
+                                                               max_coarse_idx,
+                                                               as_zero ? nullptr : conds[i].values,
+                                                               cdc.values);
             }
 
             coarse->impl_->conditions.push_back(cdc);

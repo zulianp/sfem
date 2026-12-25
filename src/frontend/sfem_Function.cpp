@@ -83,8 +83,6 @@ namespace sfem {
         std::shared_ptr<FunctionSpace> space;
         bool                           AoS_to_SoA{false};
         smesh::Path                    output_dir{smesh::Path(".")};
-        std::string                    file_format{"%s/%s.%s"};
-        std::string                    time_dependent_file_format{"%s/%s.%09d.%s"};
         size_t                         export_counter{0};
         // write_time_step: the time of the last number, and what has it
         real_t                         export_time{0};
@@ -118,31 +116,7 @@ namespace sfem {
 
     int Output::write(const char *name, const real_t *const x) {
         SFEM_TRACE_SCOPE("Output::write");
-
-        smesh::create_directory(impl_->output_dir.c_str());
-
-        const int block_size = impl_->space->block_size();
-        if (impl_->AoS_to_SoA && block_size > 1) {
-            ptrdiff_t n_blocks = impl_->space->n_dofs() / block_size;
-
-            auto buff = create_host_buffer<real_t>(n_blocks);
-            auto bb   = buff->data();
-
-            for (int b = 0; b < block_size; b++) {
-                for (ptrdiff_t i = 0; i < n_blocks; i++) {
-                    bb[i] = x[i * block_size + b];
-                }
-
-                char b_name[1024];
-                snprintf(b_name, sizeof(b_name), "%s.%d", name, b);
-                impl_->smesh_output->write_nodal(b_name, smesh::TypeToEnum<real_t>::value(), bb, 1);
-            }
-
-        } else {
-            impl_->smesh_output->write_nodal(name, smesh::TypeToEnum<real_t>::value(), x, impl_->space->block_size());
-        }
-
-        return SFEM_SUCCESS;
+        return write_field(name, x, "");
     }
 
     void Output::log_time(const real_t t) {
@@ -201,52 +175,43 @@ namespace sfem {
     }
 
     int Output::write_numbered(const char *name, const real_t *const x, const size_t index) {
-        auto      space      = impl_->space;
-        const int block_size = space->block_size();
+        char number[32];
+        snprintf(number, sizeof(number), ".%09zu", index);
+        return write_field(name, x, number);
+    }
+
+    int Output::write_field(const char *name, const real_t *const x, const std::string &suffix) {
+        auto       space      = impl_->space;
+        auto       comm       = space->mesh()->comm();
+        const int  block_size = space->block_size();
+        const bool split      = impl_->AoS_to_SoA && block_size > 1;
+        const auto type       = smesh::TypeToEnum<real_t>::value();
+
+        // On several ranks one file, in the numbering of the mesh file.
+        const bool ranks = comm->size() > 1 && space->mesh()->is_distributed();
+        if (ranks && block_size > 1 && !split) {
+            fprintf(stderr, "Output: on several ranks the %d components of %s need enable_AoS_to_SoA\n", block_size, name);
+            return SFEM_FAILURE;
+        }
+
+        auto file = [&](const std::string &field, const real_t *const values, const ptrdiff_t n) {
+            if (ranks) return impl_->smesh_output->write_nodal(field, type, values, 1);
+            return Buffer<real_t>::wrap(n, const_cast<real_t *>(values))
+                    ->to_file(impl_->output_dir / (field + "." + smesh::str(type)));
+        };
 
         smesh::create_directory(impl_->output_dir.c_str());
+        if (!split) return file(name + suffix, x, space->n_dofs()) == SMESH_SUCCESS ? SFEM_SUCCESS : SFEM_FAILURE;
 
-        char path[2048];
-
-        if (impl_->AoS_to_SoA && block_size > 1) {
-            ptrdiff_t n_blocks = space->n_dofs() / block_size;
-
-            auto buff = create_host_buffer<real_t>(n_blocks);
-            auto bb   = buff->data();
-
-            for (int b = 0; b < block_size; b++) {
-                for (ptrdiff_t i = 0; i < n_blocks; i++) {
-                    bb[i] = x[i * block_size + b];
-                }
-
-                char b_name[1024];
-                snprintf(b_name, sizeof(b_name), "%s.%d", name, b);
-                snprintf(path,
-                         sizeof(path),
-                         impl_->time_dependent_file_format.c_str(),
-                         impl_->output_dir.c_str(),
-                         b_name,
-                         (int)index,
-                         smesh::str(smesh::TypeToEnum<real_t>::value()).c_str());
-
-                if (buff->to_file(smesh::Path(path))) {
-                    return SFEM_FAILURE;
-                }
+        const ptrdiff_t n_blocks  = space->n_dofs() / block_size;
+        auto            component = create_host_buffer<real_t>(n_blocks);
+        auto            c         = component->data();
+        for (int b = 0; b < block_size; b++) {
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < n_blocks; i++) {
+                c[i] = x[i * block_size + b];
             }
-
-        } else {
-            snprintf(path,
-                     sizeof(path),
-                     impl_->time_dependent_file_format.c_str(),
-                     impl_->output_dir.c_str(),
-                     name,
-                     (int)index,
-                     smesh::str(smesh::TypeToEnum<real_t>::value()).c_str());
-
-            auto out = Buffer<real_t>::wrap(space->n_dofs(), const_cast<real_t *>(x));
-            if (out->to_file(smesh::Path(path))) {
-                return SFEM_FAILURE;
-            }
+            if (file(name + ("." + std::to_string(b)) + suffix, c, n_blocks) != SMESH_SUCCESS) return SFEM_FAILURE;
         }
 
         return SFEM_SUCCESS;

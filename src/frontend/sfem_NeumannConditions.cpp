@@ -14,6 +14,10 @@
 #include "smesh_mesh.hpp"
 #include "smesh_sideset.hpp"
 
+#ifdef SMESH_ENABLE_MPI
+#include "smesh_distributed_base.hpp"
+#endif
+
 #include "integrate_values.hpp"
 
 #include <sys/stat.h>
@@ -25,6 +29,8 @@
 #include <map>
 #include <memory>
 #include <sstream>
+#include <tuple>
+#include <unordered_map>
 #include <vector>
 
 #include "smesh_glob.hpp"
@@ -86,9 +92,29 @@ namespace sfem {
         return left < lenrow && row[left] == target ? left : -1;
     }
 
-    static bool is_supported_pressure_surface(const smesh::ElemType element_type) {
-        return element_type == smesh::EDGE2 || element_type == smesh::EDGESHELL2 || element_type == smesh::TRI3 ||
-               element_type == smesh::QUAD4;
+    static bool on_several_ranks(const Mesh &mesh) { return mesh.is_distributed() && mesh_is_distributed(mesh); }
+
+    /// The faces of `c` on this rank, which can be none (then it can have no surface).
+    static ptrdiff_t n_faces(const NeumannConditions::Condition &c) { return c.surface ? c.surface->extent(1) : 0; }
+
+    /// Those of its sidesets: each face is one rank's.
+    static ptrdiff_t n_own_faces(const NeumannConditions::Condition &c) { return c.n_own_faces < 0 ? n_faces(c) : c.n_own_faces; }
+
+    /// Whether the follower pressure of `c` is implemented: on edges in 2D, on triangles and quadrilaterals in 3D.
+    static bool pressure_is_supported(const FunctionSpace &space, const NeumannConditions::Condition &c) {
+        const int  dim  = space.mesh()->spatial_dimension();
+        const auto type = c.element_type;
+        if (space.block_size() == dim && (n_faces(c) == 0 || (dim == 3 && (type == smesh::TRI3 || type == smesh::QUAD4)) ||
+                                          (dim == 2 && (type == smesh::EDGE2 || type == smesh::EDGESHELL2)))) {
+            return true;
+        }
+        SFEM_ERROR(
+                "A follower pressure needs EDGE2 surfaces in 2D, TRI3 or QUAD4 in 3D, and a displacement: not %s, %d components "
+                "in %dD\n",
+                smesh::type_to_string(type),
+                space.block_size(),
+                dim);
+        return false;
     }
 
     static SFEM_INLINE void cross3(const real_t a[3], const real_t b[3], real_t out[3]) {
@@ -279,7 +305,7 @@ namespace sfem {
                              geom_t **const                      points,
                              const real_t                        scale,
                              real_t *const                       out) {
-        const ptrdiff_t n = c.surface ? c.surface->extent(1) : 0;
+        const ptrdiff_t n = n_faces(c);
         if (n == 0) return SFEM_SUCCESS;
 
         const int       nxs     = smesh::elem_num_nodes(c.element_type);
@@ -309,8 +335,10 @@ namespace sfem {
     public:
         std::shared_ptr<FunctionSpace> space;
         std::vector<struct Condition>  conditions;
-        /// The mesh's points, taken by team_prepare for the follower pressures' team product.
+        /// Of the mesh, taken by team_prepare for the follower pressures' team product.
         geom_t **points{nullptr};
+        int      dim{0};
+        bool     distributed{false};
         ~Impl() {}
     };
 
@@ -360,8 +388,7 @@ namespace sfem {
                 fprintf(stderr, "NeumannConditions: component %d of %d\n", c.component, block_size);
                 return false;
             }
-            // A rank without any of the faces has no surface.
-            const ptrdiff_t n = c.surface ? c.surface->extent(1) : 0;
+            const ptrdiff_t n = n_own_faces(c);
             if (c.values && ptrdiff_t(c.values->size()) != n) {
                 SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
                 return false;
@@ -720,17 +747,14 @@ namespace sfem {
 
         for (const auto &c : impl_->conditions) {
             if (!c.follower_pressure) continue;
-            if (!is_supported_pressure_surface(c.element_type)) {
-                SFEM_ERROR("Follower pressure does not support surface element type %s\n", smesh::type_to_string(c.element_type));
-                return SFEM_FAILURE;
-            }
+            if (!pressure_is_supported(*space, c)) return SFEM_FAILURE;
 
-            const ptrdiff_t n = c.surface->extent(1);
+            const ptrdiff_t n = n_faces(c);
             int             missing_entry{0};
 
             if (dim == 3) {
-                if (!x || (c.element_type != smesh::TRI3 && c.element_type != smesh::QUAD4)) {
-                    SFEM_ERROR("Three-dimensional follower pressure requires a current state and TRI3 or QUAD4 surfaces\n");
+                if (!x) {
+                    SFEM_ERROR("Three-dimensional follower pressure requires a current state\n");
                     return SFEM_FAILURE;
                 }
 
@@ -743,11 +767,6 @@ namespace sfem {
                     });
                 }
             } else {
-                if (c.element_type != smesh::EDGE2 && c.element_type != smesh::EDGESHELL2) {
-                    SFEM_ERROR("Two-dimensional follower pressure requires EDGE2 surfaces\n");
-                    return SFEM_FAILURE;
-                }
-
                 const real_t q = c.value * real_t(0.5);
 
 #pragma omp parallel for reduction(| : missing_entry)
@@ -814,7 +833,7 @@ namespace sfem {
         if (space->has_semi_structured_mesh()) {
             points = space->mesh()->points();
         }
-        const bool distributed = mesh->is_distributed() && mesh->comm()->size() > 1;
+        const bool distributed = on_several_ranks(*mesh);
 
         int err = 0;
         for (auto &c : impl_->conditions) {
@@ -829,19 +848,15 @@ namespace sfem {
             }
             if (c.follower_pressure) {
                 const int dim = mesh->spatial_dimension();
-                if (!x || space->block_size() != dim || !is_supported_pressure_surface(c.element_type)) {
-                    SFEM_ERROR("Follower pressure requires a current state and a supported oriented surface\n");
+                if (!x) {
+                    SFEM_ERROR("Follower pressure requires a current state\n");
                     return SFEM_FAILURE;
                 }
+                if (!pressure_is_supported(*space, c)) return SFEM_FAILURE;
 
-                const ptrdiff_t n = c.surface->extent(1);
+                const ptrdiff_t n = n_faces(c);
 
                 if (dim == 3) {
-                    if (c.element_type != smesh::TRI3 && c.element_type != smesh::QUAD4) {
-                        SFEM_ERROR("Three-dimensional follower pressure requires TRI3 or QUAD4 surfaces\n");
-                        return SFEM_FAILURE;
-                    }
-
                     const real_t q = c.value / real_t(6);
 #pragma omp parallel for
                     for (ptrdiff_t e = 0; e < n; ++e) {
@@ -850,11 +865,6 @@ namespace sfem {
                         });
                     }
                     continue;
-                }
-
-                if (dim != 2 || (c.element_type != smesh::EDGE2 && c.element_type != smesh::EDGESHELL2)) {
-                    SFEM_ERROR("Two-dimensional follower pressure requires EDGE2 surfaces\n");
-                    return SFEM_FAILURE;
                 }
 
                 const geom_t *const px = points->data()[0];
@@ -890,27 +900,14 @@ namespace sfem {
 
     // The follower pressures' surfaces: their types against the space, before any region.
     int NeumannConditions::team_prepare() {
-        auto      space = impl_->space;
-        const int dim   = space->mesh()->spatial_dimension();
         for (const auto &c : impl_->conditions) {
-            if (!c.follower_pressure) continue;
-            if (space->block_size() != dim || !is_supported_pressure_surface(c.element_type)) {
-                SFEM_ERROR("Follower pressure apply requires the current state and a supported oriented surface\n");
-                return SFEM_FAILURE;
-            }
-
-            if (dim == 3 && c.element_type != smesh::TRI3 && c.element_type != smesh::QUAD4) {
-                SFEM_ERROR("Three-dimensional follower pressure requires TRI3 or QUAD4 surfaces\n");
-                return SFEM_FAILURE;
-            }
-
-            if (dim != 3 && (dim != 2 || (c.element_type != smesh::EDGE2 && c.element_type != smesh::EDGESHELL2))) {
-                SFEM_ERROR("Two-dimensional follower pressure requires EDGE2 surfaces\n");
-                return SFEM_FAILURE;
-            }
+            if (c.follower_pressure && !pressure_is_supported(*impl_->space, c)) return SFEM_FAILURE;
         }
 
-        impl_->points = space->mesh()->points()->data();
+        auto mesh          = impl_->space->mesh();
+        impl_->points      = mesh->points()->data();
+        impl_->dim         = mesh->spatial_dimension();
+        impl_->distributed = on_several_ranks(*mesh);
         return SFEM_SUCCESS;
     }
 
@@ -926,8 +923,7 @@ namespace sfem {
         return op_team_region(*this, impl_->space->n_dofs(), [&](const Team &) { return apply_follower_pressure(x, h, out); });
     }
 
-    // Surfaces on one rank: OWNED_NOT_SHARED is every surface element, SHARED_AND_AURA none.
-    bool NeumannConditions::team_supported() const { return !mesh_is_distributed(*impl_->space->mesh()); }
+    bool NeumannConditions::team_supported() const { return true; }
 
     int NeumannConditions::team_apply(const Team &team,
                                       const real_t *const x,
@@ -935,18 +931,20 @@ namespace sfem {
                                       real_t *const       out,
                                       const ElementScope  scope) {
         (void)team;
-        if (scope == ElementScope::SHARED_AND_AURA || is_linear()) return SFEM_SUCCESS;
+        // On one rank every face is OWNED_NOT_SHARED. Of several, all wait for the ghosts: the faces are few.
+        const auto other = impl_->distributed ? ElementScope::OWNED_NOT_SHARED : ElementScope::SHARED_AND_AURA;
+        if (scope == other || is_linear()) return SFEM_SUCCESS;
         if (!x) return SFEM_FAILURE;
         return apply_follower_pressure(x, h, out);
     }
 
     int NeumannConditions::apply_follower_pressure(const real_t *const x, const real_t *const h, real_t *const out) {
         const geom_t *const *const points = impl_->points;
-        const int                  dim    = impl_->space->mesh()->spatial_dimension();
+        const int                  dim    = impl_->dim;
         for (const auto &c : impl_->conditions) {
             if (!c.follower_pressure) continue;
 
-            const ptrdiff_t n = c.surface->extent(1);
+            const ptrdiff_t n = n_faces(c);
 
             if (dim == 3) {
                 const real_t q = c.value / real_t(6);
@@ -995,19 +993,16 @@ namespace sfem {
         for (const auto &c : impl_->conditions) {
             if (c.follower_pressure) {
                 const int dim = mesh->spatial_dimension();
-                if (!x || space->block_size() != dim || !is_supported_pressure_surface(c.element_type)) {
-                    SFEM_ERROR("Follower pressure value requires a current state and a supported oriented surface\n");
+                if (!x) {
+                    SFEM_ERROR("Follower pressure value requires a current state\n");
                     return SFEM_FAILURE;
                 }
+                if (!pressure_is_supported(*space, c)) return SFEM_FAILURE;
+
+                const ptrdiff_t n = n_own_faces(c);
 
                 if (dim == 3) {
-                    if (c.element_type != smesh::TRI3 && c.element_type != smesh::QUAD4) {
-                        SFEM_ERROR("Three-dimensional follower pressure requires TRI3 or QUAD4 surfaces\n");
-                        return SFEM_FAILURE;
-                    }
-
-                    const ptrdiff_t n             = c.surface->extent(1);
-                    real_t          volume_change = 0;
+                    real_t volume_change = 0;
 #pragma omp parallel for reduction(+ : volume_change)
                     for (ptrdiff_t e = 0; e < n; ++e) {
                         each_triangle(c, e, [&](const idx_t i0, const idx_t i1, const idx_t i2) {
@@ -1019,14 +1014,8 @@ namespace sfem {
                     continue;
                 }
 
-                if (dim != 2 || (c.element_type != smesh::EDGE2 && c.element_type != smesh::EDGESHELL2)) {
-                    SFEM_ERROR("Two-dimensional follower pressure requires EDGE2 surfaces\n");
-                    return SFEM_FAILURE;
-                }
-
                 const geom_t *const px              = points->data()[0];
                 const geom_t *const py              = points->data()[1];
-                const ptrdiff_t     n               = c.surface->extent(1);
                 real_t              pressure_energy = 0;
 
 #pragma omp parallel for reduction(+ : pressure_energy)
@@ -1087,14 +1076,11 @@ namespace sfem {
         int                  err = SFEM_SUCCESS;
         for (const auto &c : impl_->conditions) {
             if (c.follower_pressure) {
-                const int dim = mesh->spatial_dimension();
-                if (!x || space->block_size() != dim || !is_supported_pressure_surface(c.element_type) ||
-                    (dim == 2 && c.element_type != smesh::EDGE2 && c.element_type != smesh::EDGESHELL2) ||
-                    (dim == 3 && c.element_type != smesh::TRI3 && c.element_type != smesh::QUAD4)) {
-                    SFEM_ERROR("Follower pressure value_steps requires a supported oriented surface\n");
+                if (!x) {
+                    SFEM_ERROR("Follower pressure value_steps requires a current state\n");
                     return SFEM_FAILURE;
                 }
-
+                if (!pressure_is_supported(*space, c)) return SFEM_FAILURE;
                 continue;
             }
 
@@ -1141,7 +1127,7 @@ namespace sfem {
             for (const auto &c : impl_->conditions) {
                 if (!c.follower_pressure) continue;
 
-                const ptrdiff_t n = c.surface->extent(1);
+                const ptrdiff_t n = n_own_faces(c);
 
                 if (mesh->spatial_dimension() == 3) {
                     real_t volume_change = 0;
@@ -1180,50 +1166,156 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    /// The faces of `sidesets` on this rank and their element type, on a semi-structured mesh those of the macro
+    /// elements. Without a face there can be no surface.
+    static std::pair<smesh::ElemType, SharedBuffer<idx_t *>> surface_of(const FunctionSpace                         &space,
+                                                                        const std::vector<std::shared_ptr<Sideset>> &sidesets) {
+        ptrdiff_t n_sides = 0;
+        for (const auto &s : sidesets) n_sides += s->size();
+
+        std::pair<smesh::ElemType, SharedBuffer<idx_t *>> surface{smesh::INVALID, nullptr};
+        if (!space.has_semi_structured_mesh()) {
+            surface = smesh::create_surface_from_sidesets(space.mesh(), sidesets);
+        } else if (n_sides > 0) {
+            surface       = macro_sides(space.mesh(), sidesets);
+            surface.first = surface.first == smesh::HEX8   ? smesh::QUADSHELL4
+                            : surface.first == smesh::TET4 ? smesh::TRISHELL3
+                                                           : smesh::EDGESHELL2;
+        }
+        if (n_sides > 0 && (!surface.second || ptrdiff_t(surface.second->extent(1)) != n_sides)) {
+            SFEM_ERROR("NeumannConditions: no surface from the %td faces of a condition\n", n_sides);
+        }
+        return surface;
+    }
+
+    /// The faces of `sidesets` that other ranks have and that reach a node owned here, by the aura's elements they
+    /// are of; `surface` has the nodes of this rank's faces. Collective.
+    static std::vector<std::shared_ptr<Sideset>> sidesets_of_the_aura(const std::shared_ptr<Mesh>                 &mesh,
+                                                                      const std::vector<std::shared_ptr<Sideset>> &sidesets,
+                                                                      const SharedBuffer<idx_t *>                 &surface) {
+        std::vector<std::shared_ptr<Sideset>> ret;
+#ifdef SMESH_ENABLE_MPI
+        const int        size  = mesh->comm()->size();
+        const int        rank  = mesh->comm()->rank();
+        const int *const owner = mesh->distributed()->node_owner()->data();
+
+        // For each rank its faces, by block, element in the whole mesh, and face of it.
+        static constexpr int                         width = 3;
+        std::vector<std::vector<smesh::large_idx_t>> faces(size);
+        std::vector<ptrdiff_t>                       sent_to(size, -1);  // the last face a rank was sent
+        ptrdiff_t                                    face = 0;
+        for (const auto &s : sidesets) {
+            if (s->size() == 0) continue;
+            const smesh::large_idx_t *const elements = mesh->block(s->block_id())->element_mapping()->data();
+            for (ptrdiff_t i = 0; i < s->size(); ++i, ++face) {
+                for (size_t v = 0; v < surface->extent(0); ++v) {
+                    const int to = owner[surface->data()[v][face]];
+                    if (to == rank || sent_to[to] == face) continue;
+                    sent_to[to] = face;
+                    faces[to].insert(faces[to].end(),
+                                     {smesh::large_idx_t(s->block_id()),
+                                      elements[s->parent()->data()[i]],
+                                      smesh::large_idx_t(s->lfi()->data()[i])});
+                }
+            }
+        }
+
+        std::vector<int>                n_send(size), n_recv(size), send_at(size + 1, 0), recv_at(size + 1, 0);
+        std::vector<smesh::large_idx_t> send;
+        for (int r = 0; r < size; ++r) {
+            n_send[r] = int(faces[r].size());
+            send.insert(send.end(), faces[r].begin(), faces[r].end());
+            send_at[r + 1] = send_at[r] + n_send[r];
+        }
+        const auto type = smesh::mpi_type<smesh::large_idx_t>();
+        SMESH_MPI_CATCH(MPI_Alltoall(n_send.data(), 1, MPI_INT, n_recv.data(), 1, MPI_INT, mesh->comm()->get()));
+        for (int r = 0; r < size; ++r) recv_at[r + 1] = recv_at[r] + n_recv[r];
+        std::vector<smesh::large_idx_t> recv(recv_at[size]);
+        SMESH_MPI_CATCH(MPI_Alltoallv(send.data(),
+                                      n_send.data(),
+                                      send_at.data(),
+                                      type,
+                                      recv.data(),
+                                      n_recv.data(),
+                                      recv_at.data(),
+                                      type,
+                                      mesh->comm()->get()));
+
+        const ptrdiff_t n_received = ptrdiff_t(recv.size()) / width;
+        for (size_t b = 0; b < mesh->n_blocks(); ++b) {
+            ptrdiff_t n = 0;
+            for (ptrdiff_t i = 0; i < n_received; ++i) n += recv[i * width] == smesh::large_idx_t(b);
+            if (n == 0) continue;
+
+            auto                                                  block = mesh->block(b);
+            auto                                                  aura  = block->aura_element_mapping();
+            std::unordered_map<smesh::large_idx_t, element_idx_t> local;
+            for (size_t k = 0; aura && k < aura->size(); ++k) {
+                local[aura->data()[k]] = element_idx_t(block->n_elements_owned() + ptrdiff_t(k));
+            }
+
+            auto parent = create_host_buffer<element_idx_t>(n);
+            auto lfi    = create_host_buffer<int16_t>(n);
+            n           = 0;
+            for (ptrdiff_t i = 0; i < n_received; ++i) {
+                if (recv[i * width] != smesh::large_idx_t(b)) continue;
+                const auto element = local.find(recv[i * width + 1]);
+                if (element == local.end()) {
+                    SFEM_ERROR("NeumannConditions: element %lld of a loaded face is not in the aura\n",
+                               (long long)recv[i * width + 1]);
+                    return ret;
+                }
+                parent->data()[n] = element->second;
+                lfi->data()[n++]  = int16_t(recv[i * width + 2]);
+            }
+            ret.push_back(Sideset::create(mesh->comm(), parent, lfi, smesh::block_idx_t(b)));
+        }
+#else
+        SFEM_UNUSED(mesh);
+        SFEM_UNUSED(sidesets);
+        SFEM_UNUSED(surface);
+#endif
+        return ret;
+    }
+
     std::shared_ptr<NeumannConditions> NeumannConditions::create(const std::shared_ptr<FunctionSpace> &space,
                                                                  const std::vector<struct Condition>  &conditions) {
         auto nc               = std::make_unique<NeumannConditions>(space);
         nc->impl_->conditions = conditions;
 
-        std::map<  //
-                std::vector<std::shared_ptr<Sideset>>,
-                std::pair<smesh::ElemType, std::shared_ptr<Buffer<idx_t *>>>>
-                sideset_to_surface;
+        std::map<std::vector<std::shared_ptr<Sideset>>, std::pair<smesh::ElemType, SharedBuffer<idx_t *>>> sideset_to_surface;
 
-        const bool refined = space->has_semi_structured_mesh();
+        const bool refined     = space->has_semi_structured_mesh();
+        const bool distributed = on_several_ranks(*space->mesh());
         for (auto &c : nc->impl_->conditions) {
-            if (!c.surface) {
+            // The faces of the aura come through the sidesets: every rank refuses a surface without them.
+            if (distributed && c.follower_pressure && space->mesh()->comm()->max(int(c.surface && c.n_own_faces < 0))) {
+                fprintf(stderr,
+                        "NeumannConditions: on a distributed mesh a follower pressure needs its sidesets, not a surface\n");
+                return nullptr;
+            }
+            if (!c.surface && c.n_own_faces < 0) {
                 if (refined && space->semi_structured_basis() != FunctionSpace::SemiStructuredBasis::MICRO) {
                     fprintf(stderr, "NeumannConditions: on a refined mesh the loads need the micro basis\n");
                     return nullptr;
                 }
-                ptrdiff_t n_sides = 0;
-                for (const auto &s : c.sidesets) n_sides += s->size();
 
                 auto it = sideset_to_surface.find(c.sidesets);
                 if (it == sideset_to_surface.end()) {
-                    auto                                              mesh_for_surface = space->mesh();
-                    std::pair<smesh::ElemType, SharedBuffer<idx_t *>> surface{smesh::INVALID, nullptr};
-                    if (!refined) {
-                        surface = smesh::create_surface_from_sidesets(mesh_for_surface, c.sidesets);
-                    } else if (n_sides > 0) {
-                        surface       = macro_sides(mesh_for_surface, c.sidesets);
-                        surface.first = surface.first == smesh::HEX8   ? smesh::QUADSHELL4
-                                        : surface.first == smesh::TET4 ? smesh::TRISHELL3
-                                                                       : smesh::EDGESHELL2;
-                    }
-                    if (n_sides > 0 && !surface.second) {
-                        SFEM_ERROR("NeumannConditions: no surface from the %td faces of a condition\n", n_sides);
-                        return nullptr;
-                    }
-                    c.element_type                 = surface.first;
-                    c.surface                      = surface.second;
-                    sideset_to_surface[c.sidesets] = surface;
-                } else {
-                    c.element_type = it->second.first;
-                    c.surface      = it->second.second;
+                    it = sideset_to_surface.emplace(c.sidesets, surface_of(*space, c.sidesets)).first;
                 }
-                c.level = refined ? smesh::semistructured_level(*space->mesh()) : 0;
+                c.element_type = it->second.first;
+                c.surface      = it->second.second;
+                c.level        = refined ? smesh::semistructured_level(*space->mesh()) : 0;
+
+                if (distributed && c.follower_pressure) {
+                    c.n_own_faces = n_faces(c);
+                    auto aura     = sidesets_of_the_aura(space->mesh(), c.sidesets, c.surface);
+                    if (!aura.empty()) {
+                        aura.insert(aura.begin(), c.sidesets.begin(), c.sidesets.end());
+                        std::tie(c.element_type, c.surface) = surface_of(*space, aura);
+                    }
+                }
             }
             if (c.follower_pressure && space->mesh()->spatial_dimension() == 3) {
                 if (c.element_type == smesh::TRISHELL3) {
