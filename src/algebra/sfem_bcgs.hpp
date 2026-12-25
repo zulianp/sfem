@@ -99,7 +99,6 @@ namespace sfem {
         // that stopped on max_it reports a floor, not a result, and treating it as a result
         // silently inflates any speedup measured against it.
         bool has_diverged() const { return diverged_; }
-        bool hit_max_it() const { return iterations_ >= max_it; }
 
         void monitor(const int iter, const T residual, const T residual0) {
             if (!verbose || !span_.root()) return;
@@ -226,7 +225,7 @@ namespace sfem {
                 const T s_norm = sqrt(sts);
 
                 if (converged(s_norm, r_norm0)) {
-                    say(e, it, s_norm, r_norm0);
+                    say(e, ++it, s_norm, r_norm0);
                     e.copy(h, x);
                     info = SFEM_SUCCESS;
                     break;
@@ -268,8 +267,9 @@ namespace sfem {
                     break;
                 }
 
-                say(e, it, r_norm, r_norm0);
+                say(e, it + 1, r_norm, r_norm0);
                 if (converged(r_norm, r_norm0)) {
+                    ++it;
                     info = SFEM_SUCCESS;
                     break;
                 }
@@ -342,7 +342,7 @@ namespace sfem {
                 }
 
                 if (converged(s_norm, r_norm0)) {
-                    say(e, it, s_norm, r_norm0);
+                    say(e, ++it, s_norm, r_norm0);
                     e.copy(h, x);
                     info = SFEM_SUCCESS;
                     break;
@@ -389,8 +389,9 @@ namespace sfem {
                     break;
                 }
 
-                say(e, it, r_norm, r_norm0);
+                say(e, it + 1, r_norm, r_norm0);
                 if (converged(r_norm, r_norm0)) {
+                    ++it;
                     info = SFEM_SUCCESS;
                     break;
                 }

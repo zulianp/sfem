@@ -433,6 +433,7 @@ namespace sfem {
 
                 say(e, it + 1, r_norm, r_norm / r_norm0, alpha);
                 if (r_norm < atol || rtr_new == 0 || r_norm / r_norm0 < rtol) {
+                    ++it;
                     info = SFEM_SUCCESS;
                     break;
                 }
@@ -462,7 +463,7 @@ namespace sfem {
                 return SFEM_SUCCESS;
             }
             // Every sum below is every rank's: a value that is not finite ends the solve on all of them.
-            if (!std::isfinite(rtr0)) return SFEM_FAILURE;
+            if (!std::isfinite(rtr0) || max_it <= 0) return SFEM_FAILURE;
 
             e.apply(M, r, z, apply_overwrites_output);
             e.copy(z, p);
@@ -498,11 +499,12 @@ namespace sfem {
                 // are this rank's, and M is a Jacobi-type preconditioner (ShiftableOperator), whose
                 // apply is kernels alone: the run captures it into a graph, where a preconditioner that
                 // waits on the stream (an inner solve's dot read on the host) would fail the capture
-                // inside its own error check. Fusion off (the separate-BLAS baseline) and max_it <= 0
+                // inside its own error check. Fusion off (the separate-BLAS baseline) and max_it <= 1
                 // (the loop below then takes no iteration) keep the host's loop. The curvature stop is
                 // the run's own (CGDeviceRun::stop_on_negative_curvature).
                 auto shiftable = shiftable_preconditioner();
-                if (impl.run_precond && use_fusion() && max_it > 0 && shiftable && !verbose && !interceptor && !e.across_ranks()) {
+                if (impl.run_precond && use_fusion() && max_it > 1 && shiftable && !verbose && !interceptor &&
+                    !e.across_ranks()) {
                     CGDeviceRun<T> run;
                     run.n            = n;
                     run.x            = x;
@@ -542,7 +544,7 @@ namespace sfem {
             }
 
             int info = SFEM_FAILURE;
-            int it   = 0;
+            int it   = 1;  // the step above
             for (; it < max_it; it++) {
                 e.apply(M, r, z, apply_overwrites_output);
 
@@ -579,6 +581,7 @@ namespace sfem {
 
                 say(e, it + 1, anorm, rnorm, alpha);
                 if (anorm < atol || rnorm < rtol) {
+                    ++it;
                     info = SFEM_SUCCESS;
                     break;
                 }

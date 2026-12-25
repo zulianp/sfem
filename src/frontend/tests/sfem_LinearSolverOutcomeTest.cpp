@@ -413,6 +413,51 @@ int test_cg_exact_preconditioner() {
     return SFEM_TEST_SUCCESS;
 }
 
+// iterations() is the number of steps taken, at most max_it: CG makes one product a step and one for
+// the first residual, BiCGStab two a step, one where it stops half way.
+int test_iterations_are_the_steps() {
+    const ptrdiff_t n = 40;
+    V               A = laplacian(n), d(n), b(n);
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        A[i * n + i] += 0.1 * (i % 5);
+        d[i] = A[i * n + i];
+        b[i] = 1 + std::sin(real_t(i));
+    }
+    const auto jacobi = sfem::create_shiftable_jacobi(buffer(d), H);
+    const auto run    = [&](const char *name, auto solver, const int &products, const int per_step) {
+        solver->verbose = false;
+        solver->set_rtol(1e-8);
+        solver->set_atol(1e-14);
+        for (const int max_it : {1000, 5, 1, 0}) {
+            solver->set_max_it(max_it);
+            V         x(n, 0);
+            const int before = products;
+            const int status = solver->apply(b.data(), x.data());
+            const int steps = solver->iterations(), spent = products - before - 1;
+            printf("  %s, max_it %d: %d iterations, %d products after the first residual\n", name, max_it, steps, spent);
+            SFEM_TEST_ASSERT((status == SFEM_SUCCESS) == (max_it == 1000));
+            SFEM_TEST_ASSERT(max_it == 1000 ? steps > 5 && steps < max_it : steps == max_it);
+            SFEM_TEST_ASSERT(spent == per_step * steps || (max_it == 1000 && per_step == 2 && spent == per_step * steps - 1));
+        }
+        // Nothing to do, after a solve.
+        V x(n, 0);
+        SFEM_TEST_ASSERT(solver->apply(V(n, 0).data(), x.data()) == SFEM_SUCCESS && solver->iterations() == 0);
+        return SFEM_TEST_SUCCESS;
+    };
+    for (const bool preconditioned : {false, true}) {
+        int  products = 0;
+        auto cg       = sfem::create_cg<real_t>(dense(A, n, &products), H);
+        auto bcgs     = sfem::create_bcgs<real_t>(dense(A, n, &products), H);
+        if (preconditioned) {
+            cg->set_preconditioner_op(jacobi);
+            bcgs->set_preconditioner_op(jacobi);
+        }
+        SFEM_TEST_ASSERT(run(preconditioned ? "CG, Jacobi" : "CG", cg, products, 1) == SFEM_TEST_SUCCESS);
+        SFEM_TEST_ASSERT(run(preconditioned ? "BiCGStab, Jacobi" : "BiCGStab", bcgs, products, 2) == SFEM_TEST_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // The multipliers stay from one solve to the next: a load that lets go of the bound must not leave
 // a reaction across the open gap.
 int test_shifted_penalty_reused() {
@@ -604,6 +649,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_chebyshev_preconditioned);
     SFEM_RUN_TEST(test_not_finite_stops);
     SFEM_RUN_TEST(test_cg_exact_preconditioner);
+    SFEM_RUN_TEST(test_iterations_are_the_steps);
     SFEM_RUN_TEST(test_shifted_penalty_reused);
     SFEM_RUN_TEST(test_operator_replaced);
     SFEM_RUN_TEST(test_block_jacobi_shift_replaced);

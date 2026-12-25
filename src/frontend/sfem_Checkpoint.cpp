@@ -46,7 +46,8 @@ namespace sfem {
             uint32_t real_bytes;
             uint32_t reserved0;
             int64_t  header_bytes;
-            int64_t  reserved[2];
+            uint64_t hash;  ///< of the header with this at 0; 0 in files from before it was written
+            int64_t  reserved;
         };
         static_assert(sizeof(FileHeader) == 64, "FileHeader");
 
@@ -95,6 +96,11 @@ namespace sfem {
             for (; i < bytes; ++i) r = (r ^ p[i]) * P1;
             for (int l = 0; l < 4; ++l) r = (r ^ h[l]) * P2, r ^= r >> 31;
             return r;
+        }
+
+        uint64_t header_hash(FileHeader header) {
+            header.hash = 0;
+            return hash_bytes(&header, sizeof(header));
         }
 
         void device_to_host_bytes(const void *const d, void *const h, const size_t bytes) {
@@ -336,6 +342,7 @@ namespace sfem {
         header.t            = double(impl.t);
         header.real_bytes   = uint32_t(sizeof(real_t));
         header.header_bytes = header_bytes;
+        header.hash         = header_hash(header);
 
         // The pieces in file order, from `start`: rank 0's header first.
         std::vector<smesh::FileSlice> slices;
@@ -469,6 +476,9 @@ namespace sfem {
         if (impl.pf->read_at(0, &header, sizeof(header)) != SMESH_SUCCESS || memcmp(header.magic, MAGIC, sizeof(MAGIC)) != 0 ||
             header.version != VERSION) {
             if (comm->rank() == 0) fprintf(stderr, "Checkpoint: %s is not a checkpoint of this version\n", name);
+            err = 1;
+        } else if (header.hash != 0 && header.hash != header_hash(header)) {
+            if (comm->rank() == 0) fprintf(stderr, "Checkpoint: the header of %s is damaged\n", name);
             err = 1;
         } else if (int(header.n_ranks) != comm->size()) {
             if (comm->rank() == 0) {

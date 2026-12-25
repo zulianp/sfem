@@ -172,6 +172,38 @@ int test_quad4_follower_pressure() {
     return verify_derivatives(op, space);
 }
 
+// Two conditions whose lists start with the same sideset, in both orders: each has its own faces.
+int test_shared_first_sideset() {
+    auto       mesh  = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 2, 2, 0, 0, 0, 1, 1, 1);
+    auto       space = sfem::FunctionSpace::create(mesh, 3);
+    const auto plane = [&](const geom_t at) {
+        return sfem::Sideset::create_from_selector(
+                mesh, [at](const geom_t x, const geom_t, const geom_t) { return std::abs(x - at) < 1e-5; })[0];
+    };
+    const auto left = plane(0), right = plane(1);
+
+    sfem::NeumannConditions::Condition one, both;
+    one.sidesets   = {left};
+    one.component  = 0;
+    one.value      = 1;
+    both.sidesets  = {left, right};
+    both.component = 1;
+    both.value     = 1;
+    for (const bool one_first : {true, false}) {
+        using List     = std::vector<sfem::NeumannConditions::Condition>;
+        auto   op      = sfem::NeumannConditions::create(space, one_first ? List{one, both} : List{both, one});
+        auto   x       = sfem::create_host_buffer<real_t>(space->n_dofs());
+        auto   g       = sfem::create_host_buffer<real_t>(space->n_dofs());
+        real_t load[3] = {0, 0, 0};
+        SFEM_TEST_ASSERT(op->gradient(x->data(), g->data()) == SFEM_SUCCESS);
+        for (ptrdiff_t i = 0; i < space->n_dofs(); ++i) load[i % 3] += g->data()[i];
+        SFEM_TEST_APPROXEQ(load[0], -1, 1e-6);
+        SFEM_TEST_APPROXEQ(load[1], -2, 1e-6);
+        SFEM_TEST_APPROXEQ(load[2], 0, 1e-12);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // On a refined mesh the loads are those of the mesh of its micro elements, node by node: a traction and a
 // pressure on two sides that meet. A value per face counts for the macro element's face.
 int test_refined_mesh() {
@@ -306,6 +338,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_tri3_follower_pressure);
     SFEM_RUN_TEST(test_quad4_follower_pressure);
+    SFEM_RUN_TEST(test_shared_first_sideset);
     SFEM_RUN_TEST(test_refined_mesh);
 #ifdef SFEM_ENABLE_RYAML
     SFEM_RUN_TEST(test_tri3_yaml_follower_pressure);

@@ -113,7 +113,7 @@ namespace sfem {
         SFEM_DEBUG_SYNCHRONIZE(stream);
 
         int       kernel_block_size = SFEM_WARP_SIZE * SFEM_N_WARPS_PER_BLOCK;
-        ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
+        ptrdiff_t n_blocks          = reduction_blocks(n, kernel_block_size);
 
         const auto scratch      = reduction_scratch<T>(1);
         T* const   device_value = scratch.device;
@@ -151,7 +151,7 @@ namespace sfem {
         SFEM_DEBUG_SYNCHRONIZE(stream);
 
         int       kernel_block_size = SFEM_WARP_SIZE * SFEM_N_WARPS_PER_BLOCK;
-        ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
+        ptrdiff_t n_blocks          = reduction_blocks(n, kernel_block_size);
 
         const auto scratch      = reduction_scratch<T>(1);
         T* const   device_value = scratch.device;
@@ -389,7 +389,7 @@ namespace sfem {
         SFEM_DEBUG_SYNCHRONIZE(stream);
 
         int       kernel_block_size = SFEM_WARP_SIZE * SFEM_N_WARPS_PER_BLOCK;
-        ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
+        ptrdiff_t n_blocks          = reduction_blocks(n, kernel_block_size);
 
         const auto scratch      = reduction_scratch<T>(1);
         T* const   device_value = scratch.device;

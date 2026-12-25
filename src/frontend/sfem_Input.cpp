@@ -2,14 +2,16 @@
 
 #include "sfem_base.hpp"
 
-#include <cassert>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <map>
 #include <sstream>
+#include <type_traits>
 #include <vector>
 
 #include <mpi.h>
@@ -57,47 +59,42 @@ namespace sfem {
             }
         };
 
+        // What is no value of the type is refused: the callers keep their default only where a key is missing.
         static int convert(const std::string &str, std::string &value) {
             value = str;
             return SFEM_SUCCESS;
         }
 
-        static int convert(const std::string &str, int &value) {
-            value = atoi(str.c_str());
+        template <typename V>
+        static std::enable_if_t<std::is_integral_v<V>, int> convert(const std::string &str, V &value) {
+            char *end         = nullptr;
+            errno             = 0;
+            const long long v = strtoll(str.c_str(), &end, 10);
+            if (str.empty() || *end || errno || v < (long long)std::numeric_limits<V>::min() ||
+                v > (long long)std::numeric_limits<V>::max()) {
+                return SFEM_FAILURE;
+            }
+            value = V(v);
             return SFEM_SUCCESS;
         }
 
-         static unsigned int convert(const std::string &str, unsigned int &value) {
-            // FIXME
-            value = atoi(str.c_str());
+        template <typename V>
+        static std::enable_if_t<std::is_floating_point_v<V>, int> convert(const std::string &str, V &value) {
+            char        *end = nullptr;
+            const double v   = strtod(str.c_str(), &end);
+            if (str.empty() || *end) return SFEM_FAILURE;
+            value = V(v);
             return SFEM_SUCCESS;
         }
-
-#ifdef _WIN32
-     static ptrdiff_t convert(const std::string &str, ptrdiff_t &value) {
-            value = atoll(str.c_str());
-            return SFEM_SUCCESS;
-        }
-#endif
 
         static int convert(const std::string &str, bool &value) {
-            value = str == "true" || atoi(str.c_str());
-            return SFEM_SUCCESS;
-        }
-
-        static long convert(const std::string &str, long &value) {
-            value = atol(str.c_str());
-            return SFEM_SUCCESS;
-        }
-
-
-        static float convert(const std::string &str, float &value) {
-            value = atof(str.c_str());
-            return SFEM_SUCCESS;
-        }
-
-        static double convert(const std::string &str, double &value) {
-            value = atof(str.c_str());
+            long long v = 0;
+            if (str == "true" || str == "True" || str == "TRUE") {
+                v = 1;
+            } else if (str != "false" && str != "False" && str != "FALSE" && convert(str, v) != SFEM_SUCCESS) {
+                return SFEM_FAILURE;
+            }
+            value = v != 0;
             return SFEM_SUCCESS;
         }
 
@@ -106,7 +103,26 @@ namespace sfem {
         }
 
         static void error_invalid_format(const std::string &str) {
-            SFEM_ERROR("[Error] YAMLNoIndent: Unable to convert required key \"%s\"!\n", str.c_str());
+            SFEM_ERROR("[Error] YAMLNoIndent: Unable to convert key \"%s\"!\n", str.c_str());
+        }
+
+        template <typename V>
+        static int read(const std::string &key, const std::shared_ptr<Node> &entry, V &value) {
+            auto node = std::dynamic_pointer_cast<StringNode>(entry);
+            if (!node) {
+                error_invalid_format(key);
+                return SFEM_FAILURE;
+            }
+            if (convert(node->value, value) != SFEM_SUCCESS) {
+                SFEM_ERROR("[Error] YAMLNoIndent: %s: \"%s\" is no %s\n",
+                           key.c_str(),
+                           node->value.c_str(),
+                           std::is_same_v<V, bool> ? "bool (true, false)"
+                           : std::is_integral_v<V> ? "integer"
+                                                   : "number");
+                return SFEM_FAILURE;
+            }
+            return SFEM_SUCCESS;
         }
 
         template <typename V>
@@ -114,13 +130,7 @@ namespace sfem {
             auto iter = kv.find(key);
             if (iter == kv.end()) return 0;
 
-            auto node = std::dynamic_pointer_cast<StringNode>(iter->second);
-            if (!node) {
-                error_invalid_format(key);
-                return SFEM_FAILURE;
-            }
-
-            return convert(node->value, value);
+            return read(key, iter->second, value);
         }
 
         template <typename V>
@@ -130,13 +140,7 @@ namespace sfem {
                 error_not_found(key);
             }
 
-            auto node = std::dynamic_pointer_cast<StringNode>(iter->second);
-            if (!node) {
-                error_invalid_format(key);
-                return SFEM_FAILURE;
-            }
-
-            return convert(node->value, value);
+            return read(key, iter->second, value);
         }
 
         template <typename V>
@@ -209,111 +213,70 @@ namespace sfem {
         return parse(ss);
     }
 
-#ifdef _WIN32
-   static char *strsep(char **stringp, const char *delim) {
-        char *start = *stringp;
-        char *p;
-
-        p = (start != NULL) ? strpbrk(start, delim) : NULL;
-
-        if (p == NULL) {
-            *stringp = NULL;
-        } else {
-            *p       = '\0';
-            *stringp = p + 1;
+    // Up to a comment: a # at the start or after a space, outside quotes.
+    static std::string without_comment(const std::string &line) {
+        char quote = 0;
+        for (size_t i = 0; i < line.size(); ++i) {
+            const char c = line[i];
+            if (quote) {
+                if (c == quote) quote = 0;
+            } else if ((c == '"' || c == '\'') && (i == 0 || strchr(" \t:", line[i - 1]))) {
+                quote = c;
+            } else if (c == '#' && (i == 0 || line[i - 1] == ' ' || line[i - 1] == '\t')) {
+                return line.substr(0, i);
+            }
         }
-
-        return start;
+        return line;
     }
-#endif
 
-    static int parse_key_and_value(const std::string &line, std::string &key, std::string &value) {
-        char *token, *string, *tofree;
-        tofree = string = strdup(line.c_str());
-        assert(string != NULL);
-
-        token = strsep(&string, ":");
-        assert(token);
-        key   = token;
-        key   = trim(key);
-        token = strsep(&string, ":");
-
-        int comp = 1;
-        if (!token) {
-            value = "";
-        } else {
-            value = token;
-            value = trim(value);
-            comp++;
+    // The value is what follows the first colon, without its quotes; false without a colon.
+    static bool parse_key_and_value(const std::string &line, std::string &key, std::string &value) {
+        const size_t colon = line.find(':');
+        key                = line.substr(0, colon);
+        value              = colon == std::string::npos ? "" : line.substr(colon + 1);
+        trim(key);
+        trim(value);
+        if (value.size() > 1 && (value[0] == '"' || value[0] == '\'') && value.back() == value[0]) {
+            value = value.substr(1, value.size() - 2);
         }
-
-        free(tofree);
-        return comp;
+        return colon != std::string::npos;
     }
 
     int YAMLNoIndent::parse(std::istream &input) {
-        std::string key;
-        std::string value;
+        std::string                    line, key, value, last;
+        std::shared_ptr<Impl::MapNode> list;  // of the key `last`
 
-        while (input.good()) {
-            std::string line;
-            std::getline(input, line, '\n');
-            line = trim(line);
-            if (line.empty()) continue;
-            if (line[0] == '#') continue;
+        while (std::getline(input, line, '\n')) {
+            line = without_comment(line);
+            trim(line);
+            if (line.empty() || line == "---" || line == "...") continue;
 
-            const int ncomp = parse_key_and_value(line, key, value);
-            if (ncomp == 1) {
-                // Assuming relational array of - key: val
-
-                if (impl_->debug) printf("Reading list %s\n", key.c_str());
-
-                auto map_node  = std::make_shared<Impl::MapNode>();
-                impl_->kv[key] = map_node;
-
-                bool in_list = false;
-                do {
-                    std::getline(input, line, '\n');
-                    line = trim(line);
-                    if (line.empty() || line[0] == '#') continue;
-
-                    // Check for malformed input
-                    if (!in_list) {
-                        assert(line[0] == '-');
-                        if (line[0] != '-') {
-                            SFEM_ERROR("Malfofmed YAML file at key %s (expected value or list)\nline: %s",
-                                       key.c_str(),
-                                       line.c_str());
-                        }
-
-                        in_list = true;
+            if (line[0] == '-') {
+                if (!list) {
+                    auto it   = impl_->kv.find(last);
+                    auto node = it == impl_->kv.end() ? nullptr : std::dynamic_pointer_cast<Impl::StringNode>(it->second);
+                    if (!node || !node->value.empty()) {
+                        SFEM_ERROR("Malformed YAML file (a list without a key)\nline: %s\n", line.c_str());
+                        return SFEM_FAILURE;
                     }
-
-                    if (line[0] == '-') {
-                        int ncomp = parse_key_and_value(line.substr(1, line.size() - 1), key, value);
-                        assert(ncomp == 2);
-                        if (ncomp < 2) {
-                            SFEM_ERROR("Malfofmed YAML file at key (expected value)%s\n", key.c_str());
-                        }
-
-                        map_node->values[key] = value;
-                    } else {
-                        in_list = false;
-
-                        if (impl_->debug) printf("Exited list and encouted %s: %s\n", key.c_str(), value.c_str());
-                        auto node      = std::make_shared<Impl::StringNode>();
-                        node->value    = value;
-                        impl_->kv[key] = node;
-                    }
-
-                } while (in_list);
-
-            } else {
-                if (impl_->debug) printf("%s: %s\n", key.c_str(), value.c_str());
-                auto node      = std::make_shared<Impl::StringNode>();
-                node->value    = value;
-                impl_->kv[key] = node;
+                    list       = std::make_shared<Impl::MapNode>();
+                    it->second = list;
+                }
+                parse_key_and_value(line.substr(1), key, value);
+                list->values[key] = value;
+                continue;
             }
+
+            if (!parse_key_and_value(line, key, value)) {
+                SFEM_ERROR("Malformed YAML file (expected key: value)\nline: %s\n", line.c_str());
+                return SFEM_FAILURE;
+            }
+            if (impl_->debug) printf("%s: %s\n", key.c_str(), value.c_str());
+            auto node      = std::make_shared<Impl::StringNode>();
+            node->value    = value;
+            impl_->kv[key] = node;
+            last           = key;
+            list           = nullptr;
         }
 
         return SFEM_SUCCESS;
