@@ -295,21 +295,7 @@ public:
     /// l . r into the device word *result, ordered on the stream, not waited for.
     static void dot(const ptrdiff_t n, const T *const l, const T *const r, T *const result, cudaStream_t stream) {
         int       kernel_block_size = 128;
-        ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
-        // Each block adds its sum to the one word, and the blocks' atomics on one address serialise:
-        // a few blocks per compute unit (SM), the kernel's loop striding over the rest
-        // (SFEM_DOT_BLOCKS_PER_UNIT, 0 for no cap). MI300A, the coarse level's 307 k dofs: 12.2 us
-        // against 42.5; GH200, MaMAL 136 M's fine-level dots: 344 us against 1121.
-        static const ptrdiff_t max_blocks = [] {
-            int SFEM_DOT_BLOCKS_PER_UNIT = 4;
-            SFEM_READ_ENV(SFEM_DOT_BLOCKS_PER_UNIT, atoi);
-            if (SFEM_DOT_BLOCKS_PER_UNIT <= 0) return PTRDIFF_MAX;
-            int device = 0, units = 0;
-            cudaGetDevice(&device);
-            cudaDeviceGetAttribute(&units, cudaDevAttrMultiProcessorCount, device);
-            return ptrdiff_t(SFEM_DOT_BLOCKS_PER_UNIT) * std::max(1, units);
-        }();
-        n_blocks = std::min(n_blocks, max_blocks);
+        ptrdiff_t n_blocks          = sfem::reduction_blocks(n, kernel_block_size);
 
         CHECK_CUDA(cudaMemsetAsync(result, 0, sizeof(T), stream));
         tdot<<<n_blocks, kernel_block_size, 0, stream>>>(n, l, r, result);

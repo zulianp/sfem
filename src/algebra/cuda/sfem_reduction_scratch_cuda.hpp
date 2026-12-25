@@ -3,12 +3,31 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstdint>
+#include <cstdlib>
 #include <utility>
 
 #include "sfem_cuda_base.hpp"
 #include "sfem_device_thread_scratch.hpp"
 
 namespace sfem {
+
+    /// The blocks of a reduction over n entries. Each block adds its sum to the one word, and the
+    /// blocks' atomics on one address serialise: a few blocks per compute unit (SM), the kernel's loop
+    /// striding over the rest (SFEM_DOT_BLOCKS_PER_UNIT, 0 for no cap). MI300A, the coarse level's
+    /// 307 k dofs: 12.2 us against 42.5; GH200, MaMAL 136 M's fine-level dots: 344 us against 1121.
+    inline std::ptrdiff_t reduction_blocks(const std::ptrdiff_t n, const int block_size) {
+        static const std::ptrdiff_t max_blocks = [] {
+            int SFEM_DOT_BLOCKS_PER_UNIT = 4;
+            SFEM_READ_ENV(SFEM_DOT_BLOCKS_PER_UNIT, atoi);
+            if (SFEM_DOT_BLOCKS_PER_UNIT <= 0) return PTRDIFF_MAX;
+            int device = 0, units = 0;
+            cudaGetDevice(&device);
+            cudaDeviceGetAttribute(&units, cudaDevAttrMultiProcessorCount, device);
+            return std::ptrdiff_t(SFEM_DOT_BLOCKS_PER_UNIT) * std::max(1, units);
+        }();
+        return std::min(max_blocks, std::max(std::ptrdiff_t(1), (n + block_size - 1) / block_size));
+    }
 
     /// Where a device reduction leaves its partial results and reads them back: a device array and
     /// a pinned host array of T.
