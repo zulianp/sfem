@@ -247,7 +247,8 @@ namespace sfem {
         with_tangent_values(values_type, values, [&](auto *const v) {
             curvature_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(
                     c, r, k, curvature, sign, rowptr, colidx, v);
-            return sfem::launch_status(c.stream, __func__);
+            SFEM_CHECK_LAUNCH(c.stream);
+            return SFEM_SUCCESS;
         });
     }
 

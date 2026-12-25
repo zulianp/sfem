@@ -270,7 +270,8 @@ namespace sfem {
         const ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (rows + kernel_block_size - 1) / kernel_block_size);
         bsr_spmv_kernel<R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
                 block_rows, block_size, rows_begin, rows_end, colidx, values, scale_output, x, y);
-        return sfem::launch_status(stream, __func__);
+        SFEM_CHECK_LAUNCH(stream);
+        return SFEM_SUCCESS;
     }
 
     template <typename R, typename C, typename TStorage, typename T>

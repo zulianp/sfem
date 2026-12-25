@@ -91,9 +91,9 @@ typedef unsigned int       cuuint32_t;
 
 #define cudaStreamCaptureStatus hipStreamCaptureStatus
 #define cudaStreamCaptureStatusNone hipStreamCaptureStatusNone
+#define cudaErrorStreamCaptureImplicit hipErrorStreamCaptureImplicit
 #if !defined(__HIP_PLATFORM_SPIRV__)
 #define cudaStreamIsCapturing hipStreamIsCapturing
-#define cudaErrorStreamCaptureImplicit hipErrorStreamCaptureImplicit
 #define cudaStreamBeginCapture hipStreamBeginCapture
 #define cudaStreamEndCapture hipStreamEndCapture
 #endif

@@ -78,7 +78,8 @@ static int cu_sstet4_prolongate_tpl(const ptrdiff_t  nelements,
     SFEM_DEBUG_SYNCHRONIZE(stream);
     cu_sstet4_prolongate_kernel<T><<<transfer_grid(nelements, fine_nxe), THREADS_PER_BLOCK, 0, (cudaStream_t)stream>>>(
             nelements, fine_nxe, coarse_nodes, weights, coarse_elements, fine_elements, block_size, coarse, fine);
-    return sfem::launch_status(stream, __func__);
+    SFEM_CHECK_LAUNCH(stream);
+    return SFEM_SUCCESS;
 }
 
 template <typename T>
@@ -97,7 +98,8 @@ static int cu_sstet4_restrict_tpl(const ptrdiff_t       nelements,
     SFEM_DEBUG_SYNCHRONIZE(stream);
     cu_sstet4_restrict_kernel<T><<<transfer_grid(nelements, fine_nxe), THREADS_PER_BLOCK, 0, (cudaStream_t)stream>>>(
             nelements, fine_nxe, coarse_nodes, weights, coarse_elements, fine_elements, incidence, block_size, fine, coarse);
-    return sfem::launch_status(stream, __func__);
+    SFEM_CHECK_LAUNCH(stream);
+    return SFEM_SUCCESS;
 }
 
 #define SSTET4_TRANSFER_DISPATCH(CALL)                                                                \
