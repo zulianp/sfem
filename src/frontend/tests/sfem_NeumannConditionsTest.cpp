@@ -198,7 +198,9 @@ int test_refined_mesh() {
                 c.follower_pressure = pressure;
                 auto op             = sfem::NeumannConditions::create(space, {c});
                 SFEM_TEST_ASSERT(op != nullptr);
-                SFEM_TEST_EQ(op->conditions()[0].surface->extent(1), (size_t)(2 * n * n * level * level * (type == smesh::HEX8 ? 1 : 2)));
+                // The macro elements' faces, not a list of their micro elements'.
+                SFEM_TEST_EQ(op->conditions()[0].surface->extent(1),
+                             (size_t)(2 * n * n * (k ? 1 : level * level) * (type == smesh::HEX8 ? 1 : 2)));
                 std::vector<real_t> x(space->n_dofs(), 0), g(space->n_dofs(), 0);
                 SFEM_TEST_ASSERT(op->gradient(x.data(), g.data()) == SFEM_SUCCESS);
                 loads[k].assign(3 * (n * level + 1) * (n * level + 1) * (n * level + 1), 0);

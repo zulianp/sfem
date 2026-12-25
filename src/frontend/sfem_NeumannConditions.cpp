@@ -243,6 +243,67 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    /// f(l) for each face of a micro element on one face of `c.surface`, l the rows of its nodes there; without
+    /// a level the face itself.
+    template <typename F>
+    static SFEM_INLINE void each_micro_face(const NeumannConditions::Condition &c, F &&f) {
+        static constexpr int itself[6] = {0, 1, 2, 3, 4, 5};
+        if (c.level > 0) {
+            each_micro_side(c.element_type, c.level, f);
+        } else {
+            f(itself);
+        }
+    }
+
+    /// f(i, j, k) for the triangles of face e of `c.surface`: a quadrilateral is two, along its diagonal.
+    template <typename F>
+    static SFEM_INLINE void each_triangle(const NeumannConditions::Condition &c, const ptrdiff_t e, F &&f) {
+        const idx_t *const *const nodes = c.surface->data();
+        const bool                quad  = c.element_type == smesh::QUAD4;
+        each_micro_face(c, [&](const int *const l) {
+            f(nodes[l[0]][e], nodes[l[1]][e], nodes[l[2]][e]);
+            if (quad) f(nodes[l[0]][e], nodes[l[2]][e], nodes[l[3]][e]);
+        });
+    }
+
+    /// f(i, j) for the edges of face e of `c.surface`, in 2D.
+    template <typename F>
+    static SFEM_INLINE void each_edge(const NeumannConditions::Condition &c, const ptrdiff_t e, F &&f) {
+        const idx_t *const *const nodes = c.surface->data();
+        each_micro_face(c, [&](const int *const l) { f(nodes[l[0]][e], nodes[l[1]][e]); });
+    }
+
+    /// out += scale * the dead load of `c` at value 1. A rank can hold none of the faces (no surface).
+    static int add_dead_load(const NeumannConditions::Condition &c,
+                             const FunctionSpace                &space,
+                             geom_t **const                      points,
+                             const real_t                        scale,
+                             real_t *const                       out) {
+        const ptrdiff_t n = c.surface ? c.surface->extent(1) : 0;
+        if (n == 0) return SFEM_SUCCESS;
+
+        const int       nxs     = smesh::elem_num_nodes(c.element_type);
+        const ptrdiff_t n_nodes = space.mesh()->n_nodes();
+        int             err     = SFEM_SUCCESS;
+        each_micro_face(c, [&](const int *const l) {
+            idx_t *nodes[6];
+            for (int v = 0; v < nxs; ++v) nodes[v] = c.surface->data()[l[v]];
+            err |= c.values ? integrate_values(c.element_type,
+                                               n,
+                                               n_nodes,
+                                               nodes,
+                                               points,
+                                               scale,
+                                               c.values->data(),
+                                               space.block_size(),
+                                               c.component,
+                                               out)
+                            : integrate_value(
+                                      c.element_type, n, n_nodes, nodes, points, scale, space.block_size(), c.component, out);
+        });
+        return err;
+    }
+
     class NeumannConditions::Impl {
     public:
         std::shared_ptr<FunctionSpace> space;
@@ -672,21 +733,13 @@ namespace sfem {
                     return SFEM_FAILURE;
                 }
 
-                const idx_t *const node0 = c.surface->data()[0];
-                const idx_t *const node1 = c.surface->data()[1];
-                const idx_t *const node2 = c.surface->data()[2];
-                const idx_t *const node3 = c.element_type == smesh::QUAD4 ? c.surface->data()[3] : nullptr;
-                const real_t       q     = c.value / real_t(6);
+                const real_t q = c.value / real_t(6);
 #pragma omp parallel for reduction(| : missing_entry)
                 for (ptrdiff_t e = 0; e < n; ++e) {
-                    missing_entry |=
-                            pressure_triangle_hessian(
-                                    node0[e], node1[e], node2[e], points->data(), x, rowptr, colidx, q, values) != SFEM_SUCCESS;
-                    if (node3) {
-                        missing_entry |= pressure_triangle_hessian(
-                                                 node0[e], node2[e], node3[e], points->data(), x, rowptr, colidx, q, values) !=
+                    each_triangle(c, e, [&](const idx_t i0, const idx_t i1, const idx_t i2) {
+                        missing_entry |= pressure_triangle_hessian(i0, i1, i2, points->data(), x, rowptr, colidx, q, values) !=
                                          SFEM_SUCCESS;
-                    }
+                    });
                 }
             } else {
                 if (c.element_type != smesh::EDGE2 && c.element_type != smesh::EDGESHELL2) {
@@ -694,34 +747,31 @@ namespace sfem {
                     return SFEM_FAILURE;
                 }
 
-                const idx_t *const node0 = c.surface->data()[0];
-                const idx_t *const node1 = c.surface->data()[1];
-                const real_t       q     = c.value * real_t(0.5);
+                const real_t q = c.value * real_t(0.5);
 
 #pragma omp parallel for reduction(| : missing_entry)
                 for (ptrdiff_t e = 0; e < n; ++e) {
-                    const idx_t i = node0[e];
-                    const idx_t j = node1[e];
+                    each_edge(c, e, [&](const idx_t i, const idx_t j) {
+                        const count_t i_begin = rowptr[i];
+                        const count_t j_begin = rowptr[j];
+                        const count_t ij      = neumann_find_col(j, &colidx[i_begin], rowptr[i + 1] - i_begin);
+                        const count_t ji      = neumann_find_col(i, &colidx[j_begin], rowptr[j + 1] - j_begin);
+                        if (ij < 0 || ji < 0) {
+                            missing_entry = 1;
+                            return;
+                        }
 
-                    const count_t i_begin = rowptr[i];
-                    const count_t j_begin = rowptr[j];
-                    const count_t ij      = neumann_find_col(j, &colidx[i_begin], rowptr[i + 1] - i_begin);
-                    const count_t ji      = neumann_find_col(i, &colidx[j_begin], rowptr[j + 1] - j_begin);
-                    if (ij < 0 || ji < 0) {
-                        missing_entry = 1;
-                        continue;
-                    }
-
-                    real_t *const block_ij = &values[(i_begin + ij) * 4];
-                    real_t *const block_ji = &values[(j_begin + ji) * 4];
+                        real_t *const block_ij = &values[(i_begin + ij) * 4];
+                        real_t *const block_ji = &values[(j_begin + ji) * 4];
 #pragma omp atomic update
-                    block_ij[1] += q;
+                        block_ij[1] += q;
 #pragma omp atomic update
-                    block_ij[2] -= q;
+                        block_ij[2] -= q;
 #pragma omp atomic update
-                    block_ji[1] -= q;
+                        block_ji[1] -= q;
 #pragma omp atomic update
-                    block_ji[2] += q;
+                        block_ji[2] += q;
+                    });
                 }
             }
 
@@ -743,28 +793,8 @@ namespace sfem {
         const ptrdiff_t ndofs = space.n_dofs();
         auto            load  = create_host_buffer<real_t>(ndofs);
         std::memset(load->data(), 0, sizeof(real_t) * static_cast<size_t>(ndofs));
-        // A rank can hold none of the faces (no surface): it adds nothing, but takes part in the
-        // exchange.
-        const bool faces = c.surface && c.surface->extent(1) > 0;
-        int err = !faces ? SFEM_SUCCESS : c.values ? integrate_values(c.element_type,
-                                              c.surface->extent(1),
-                                              mesh->n_nodes(),
-                                              c.surface->data(),
-                                              points,
-                                              -1,
-                                              c.values->data(),
-                                              space.block_size(),
-                                              c.component,
-                                              load->data())
-                           : integrate_value(c.element_type,
-                                             c.surface->extent(1),
-                                             mesh->n_nodes(),
-                                             c.surface->data(),
-                                             points,
-                                             -1,
-                                             space.block_size(),
-                                             c.component,
-                                             load->data());
+        // Without any of the faces a rank adds nothing, but takes part in the exchange.
+        const int err = add_dead_load(c, space, points, -1, load->data());
         if (err != SFEM_SUCCESS || space.add_to_owners(load->data()) != SFEM_SUCCESS) {
             SFEM_ERROR("NeumannConditions: unable to complete a load on its owned nodes\n");
             return SFEM_FAILURE;
@@ -803,9 +833,7 @@ namespace sfem {
                     return SFEM_FAILURE;
                 }
 
-                const idx_t *const node0 = c.surface->data()[0];
-                const idx_t *const node1 = c.surface->data()[1];
-                const ptrdiff_t    n     = c.surface->extent(1);
+                const ptrdiff_t n = c.surface->extent(1);
 
                 if (dim == 3) {
                     if (c.element_type != smesh::TRI3 && c.element_type != smesh::QUAD4) {
@@ -813,13 +841,12 @@ namespace sfem {
                         return SFEM_FAILURE;
                     }
 
-                    const idx_t *const node2 = c.surface->data()[2];
-                    const idx_t *const node3 = c.element_type == smesh::QUAD4 ? c.surface->data()[3] : nullptr;
-                    const real_t       q     = c.value / real_t(6);
+                    const real_t q = c.value / real_t(6);
 #pragma omp parallel for
                     for (ptrdiff_t e = 0; e < n; ++e) {
-                        pressure_triangle_gradient(node0[e], node1[e], node2[e], points->data(), x, q, out);
-                        if (node3) pressure_triangle_gradient(node0[e], node2[e], node3[e], points->data(), x, q, out);
+                        each_triangle(c, e, [&](const idx_t i0, const idx_t i1, const idx_t i2) {
+                            pressure_triangle_gradient(i0, i1, i2, points->data(), x, q, out);
+                        });
                     }
                     continue;
                 }
@@ -835,45 +862,25 @@ namespace sfem {
 
 #pragma omp parallel for
                 for (ptrdiff_t e = 0; e < n; ++e) {
-                    const idx_t  i  = node0[e];
-                    const idx_t  j  = node1[e];
-                    const real_t xi = px[i] + x[2 * i];
-                    const real_t yi = py[i] + x[2 * i + 1];
-                    const real_t xj = px[j] + x[2 * j];
-                    const real_t yj = py[j] + x[2 * j + 1];
+                    each_edge(c, e, [&](const idx_t i, const idx_t j) {
+                        const real_t xi = px[i] + x[2 * i];
+                        const real_t yi = py[i] + x[2 * i + 1];
+                        const real_t xj = px[j] + x[2 * j];
+                        const real_t yj = py[j] + x[2 * j + 1];
 
 #pragma omp atomic update
-                    out[2 * i] += q * yj;
+                        out[2 * i] += q * yj;
 #pragma omp atomic update
-                    out[2 * i + 1] -= q * xj;
+                        out[2 * i + 1] -= q * xj;
 #pragma omp atomic update
-                    out[2 * j] -= q * yi;
+                        out[2 * j] -= q * yi;
 #pragma omp atomic update
-                    out[2 * j + 1] += q * xi;
+                        out[2 * j + 1] += q * xi;
+                    });
                 }
-            } else if (c.values) {
-                err |= integrate_values(c.element_type,
-                                        c.surface->extent(1),
-                                        mesh->n_nodes(),
-                                        c.surface->data(),
-                                        points->data(),
-                                        // Use negative sign since we are on LHS
-                                        -c.value,
-                                        c.values->data(),
-                                        space->block_size(),
-                                        c.component,
-                                        out);
             } else {
-                err |= integrate_value(c.element_type,
-                                       c.surface->extent(1),
-                                       mesh->n_nodes(),
-                                       c.surface->data(),
-                                       points->data(),
-                                       // Use negative sign since we are on LHS
-                                       -c.value,
-                                       space->block_size(),
-                                       c.component,
-                                       out);
+                // Use negative sign since we are on LHS
+                err |= add_dead_load(c, *space, points->data(), -c.value, out);
             }
         }
 
@@ -938,18 +945,15 @@ namespace sfem {
         for (const auto &c : impl_->conditions) {
             if (!c.follower_pressure) continue;
 
-            const idx_t *const node0 = c.surface->data()[0];
-            const idx_t *const node1 = c.surface->data()[1];
-            const ptrdiff_t    n     = c.surface->extent(1);
+            const ptrdiff_t n = c.surface->extent(1);
 
             if (dim == 3) {
-                const idx_t *const node2 = c.surface->data()[2];
-                const idx_t *const node3 = c.element_type == smesh::QUAD4 ? c.surface->data()[3] : nullptr;
-                const real_t       q     = c.value / real_t(6);
+                const real_t q = c.value / real_t(6);
 #pragma omp for
                 for (ptrdiff_t e = 0; e < n; ++e) {
-                    pressure_triangle_apply(node0[e], node1[e], node2[e], points, x, h, q, out);
-                    if (node3) pressure_triangle_apply(node0[e], node2[e], node3[e], points, x, h, q, out);
+                    each_triangle(c, e, [&](const idx_t i0, const idx_t i1, const idx_t i2) {
+                        pressure_triangle_apply(i0, i1, i2, points, x, h, q, out);
+                    });
                 }
                 continue;
             }
@@ -958,17 +962,16 @@ namespace sfem {
 
 #pragma omp for
             for (ptrdiff_t e = 0; e < n; ++e) {
-                const idx_t i = node0[e];
-                const idx_t j = node1[e];
-
+                each_edge(c, e, [&](const idx_t i, const idx_t j) {
 #pragma omp atomic update
-                out[2 * i] += q * h[2 * j + 1];
+                    out[2 * i] += q * h[2 * j + 1];
 #pragma omp atomic update
-                out[2 * i + 1] -= q * h[2 * j];
+                    out[2 * i + 1] -= q * h[2 * j];
 #pragma omp atomic update
-                out[2 * j] -= q * h[2 * i + 1];
+                    out[2 * j] -= q * h[2 * i + 1];
 #pragma omp atomic update
-                out[2 * j + 1] += q * h[2 * i];
+                    out[2 * j + 1] += q * h[2 * i];
+                });
             }
         }
 
@@ -1002,20 +1005,14 @@ namespace sfem {
                         return SFEM_FAILURE;
                     }
 
-                    const idx_t *const node0         = c.surface->data()[0];
-                    const idx_t *const node1         = c.surface->data()[1];
-                    const idx_t *const node2         = c.surface->data()[2];
-                    const idx_t *const node3         = c.element_type == smesh::QUAD4 ? c.surface->data()[3] : nullptr;
-                    const ptrdiff_t    n             = c.surface->extent(1);
-                    real_t             volume_change = 0;
+                    const ptrdiff_t n             = c.surface->extent(1);
+                    real_t          volume_change = 0;
 #pragma omp parallel for reduction(+ : volume_change)
                     for (ptrdiff_t e = 0; e < n; ++e) {
-                        volume_change += pressure_triangle_volume(node0[e], node1[e], node2[e], points->data(), x);
-                        volume_change -= pressure_triangle_volume(node0[e], node1[e], node2[e], points->data(), nullptr);
-                        if (node3) {
-                            volume_change += pressure_triangle_volume(node0[e], node2[e], node3[e], points->data(), x);
-                            volume_change -= pressure_triangle_volume(node0[e], node2[e], node3[e], points->data(), nullptr);
-                        }
+                        each_triangle(c, e, [&](const idx_t i0, const idx_t i1, const idx_t i2) {
+                            volume_change += pressure_triangle_volume(i0, i1, i2, points->data(), x);
+                            volume_change -= pressure_triangle_volume(i0, i1, i2, points->data(), nullptr);
+                        });
                     }
                     acc += c.value * volume_change;
                     continue;
@@ -1026,8 +1023,6 @@ namespace sfem {
                     return SFEM_FAILURE;
                 }
 
-                const idx_t *const  node0           = c.surface->data()[0];
-                const idx_t *const  node1           = c.surface->data()[1];
                 const geom_t *const px              = points->data()[0];
                 const geom_t *const py              = points->data()[1];
                 const ptrdiff_t     n               = c.surface->extent(1);
@@ -1035,33 +1030,16 @@ namespace sfem {
 
 #pragma omp parallel for reduction(+ : pressure_energy)
                 for (ptrdiff_t e = 0; e < n; ++e) {
-                    const idx_t  i  = node0[e];
-                    const idx_t  j  = node1[e];
-                    const real_t xi = px[i] + x[2 * i];
-                    const real_t yi = py[i] + x[2 * i + 1];
-                    const real_t xj = px[j] + x[2 * j];
-                    const real_t yj = py[j] + x[2 * j + 1];
-                    pressure_energy += xi * yj - xj * yi - (px[i] * py[j] - px[j] * py[i]);
+                    each_edge(c, e, [&](const idx_t i, const idx_t j) {
+                        const real_t xi = px[i] + x[2 * i];
+                        const real_t yi = py[i] + x[2 * i + 1];
+                        const real_t xj = px[j] + x[2 * j];
+                        const real_t yj = py[j] + x[2 * j + 1];
+                        pressure_energy += xi * yj - xj * yi - (px[i] * py[j] - px[j] * py[i]);
+                    });
                 }
 
                 acc += c.value * real_t(0.5) * pressure_energy;
-            } else if (c.values) {
-                if (!temp) {
-                    temp = create_host_buffer<real_t>(space->n_dofs());
-                    if (!temp) return SFEM_FAILURE;
-                    std::memset(temp->data(), 0, sizeof(real_t) * static_cast<size_t>(space->n_dofs()));
-                }
-
-                err |= integrate_values(c.element_type,
-                                        c.surface->extent(1),
-                                        mesh->n_nodes(),
-                                        c.surface->data(),
-                                        points->data(),
-                                        -c.value,
-                                        c.values->data(),
-                                        space->block_size(),
-                                        c.component,
-                                        temp->data());
             } else {
                 if (!temp) {
                     temp = create_host_buffer<real_t>(space->n_dofs());
@@ -1069,15 +1047,7 @@ namespace sfem {
                     std::memset(temp->data(), 0, sizeof(real_t) * static_cast<size_t>(space->n_dofs()));
                 }
 
-                err |= integrate_value(c.element_type,
-                                       c.surface->extent(1),
-                                       mesh->n_nodes(),
-                                       c.surface->data(),
-                                       points->data(),
-                                       -c.value,
-                                       space->block_size(),
-                                       c.component,
-                                       temp->data());
+                err |= add_dead_load(c, *space, points->data(), -c.value, temp->data());
             }
         }
 
@@ -1133,28 +1103,7 @@ namespace sfem {
                 std::memset(dead_load->data(), 0, sizeof(real_t) * static_cast<size_t>(ndofs));
             }
 
-            if (c.values) {
-                err |= integrate_values(c.element_type,
-                                        c.surface->extent(1),
-                                        mesh->n_nodes(),
-                                        c.surface->data(),
-                                        points->data(),
-                                        -c.value,
-                                        c.values->data(),
-                                        space->block_size(),
-                                        c.component,
-                                        dead_load->data());
-            } else {
-                err |= integrate_value(c.element_type,
-                                       c.surface->extent(1),
-                                       mesh->n_nodes(),
-                                       c.surface->data(),
-                                       points->data(),
-                                       -c.value,
-                                       space->block_size(),
-                                       c.component,
-                                       dead_load->data());
-            }
+            err |= add_dead_load(c, *space, points->data(), -c.value, dead_load->data());
         }
 
         if (err != SFEM_SUCCESS) return err;
@@ -1191,23 +1140,16 @@ namespace sfem {
             for (const auto &c : impl_->conditions) {
                 if (!c.follower_pressure) continue;
 
-                const idx_t *const node0 = c.surface->data()[0];
-                const idx_t *const node1 = c.surface->data()[1];
-                const ptrdiff_t    n     = c.surface->extent(1);
+                const ptrdiff_t n = c.surface->extent(1);
 
                 if (mesh->spatial_dimension() == 3) {
-                    const idx_t *const node2         = c.surface->data()[2];
-                    const idx_t *const node3         = c.element_type == smesh::QUAD4 ? c.surface->data()[3] : nullptr;
-                    real_t             volume_change = 0;
+                    real_t volume_change = 0;
 #pragma omp parallel for reduction(+ : volume_change)
                     for (ptrdiff_t e = 0; e < n; ++e) {
-                        volume_change += pressure_triangle_volume_step(node0[e], node1[e], node2[e], points->data(), x, h, step);
-                        volume_change -= pressure_triangle_volume(node0[e], node1[e], node2[e], points->data(), nullptr);
-                        if (node3) {
-                            volume_change +=
-                                    pressure_triangle_volume_step(node0[e], node2[e], node3[e], points->data(), x, h, step);
-                            volume_change -= pressure_triangle_volume(node0[e], node2[e], node3[e], points->data(), nullptr);
-                        }
+                        each_triangle(c, e, [&](const idx_t i0, const idx_t i1, const idx_t i2) {
+                            volume_change += pressure_triangle_volume_step(i0, i1, i2, points->data(), x, h, step);
+                            volume_change -= pressure_triangle_volume(i0, i1, i2, points->data(), nullptr);
+                        });
                     }
                     acc += c.value * volume_change;
                     continue;
@@ -1219,13 +1161,13 @@ namespace sfem {
 
 #pragma omp parallel for reduction(+ : pressure_energy)
                 for (ptrdiff_t e = 0; e < n; ++e) {
-                    const idx_t  i  = node0[e];
-                    const idx_t  j  = node1[e];
-                    const real_t xi = px[i] + x[2 * i] + step * h[2 * i];
-                    const real_t yi = py[i] + x[2 * i + 1] + step * h[2 * i + 1];
-                    const real_t xj = px[j] + x[2 * j] + step * h[2 * j];
-                    const real_t yj = py[j] + x[2 * j + 1] + step * h[2 * j + 1];
-                    pressure_energy += xi * yj - xj * yi - (px[i] * py[j] - px[j] * py[i]);
+                    each_edge(c, e, [&](const idx_t i, const idx_t j) {
+                        const real_t xi = px[i] + x[2 * i] + step * h[2 * i];
+                        const real_t yi = py[i] + x[2 * i + 1] + step * h[2 * i + 1];
+                        const real_t xj = px[j] + x[2 * j] + step * h[2 * j];
+                        const real_t yj = py[j] + x[2 * j + 1] + step * h[2 * j + 1];
+                        pressure_energy += xi * yj - xj * yi - (px[i] * py[j] - px[j] * py[i]);
+                    });
                 }
 
                 acc += c.value * real_t(0.5) * pressure_energy;
@@ -1264,8 +1206,10 @@ namespace sfem {
                     if (!refined) {
                         surface = smesh::create_surface_from_sidesets(mesh_for_surface, c.sidesets);
                     } else if (n_sides > 0) {
-                        const auto macro = macro_sides(mesh_for_surface, c.sidesets);
-                        surface = micro_sides(macro.first, smesh::semistructured_level(*mesh_for_surface), macro.second);
+                        surface       = macro_sides(mesh_for_surface, c.sidesets);
+                        surface.first = surface.first == smesh::HEX8   ? smesh::QUADSHELL4
+                                        : surface.first == smesh::TET4 ? smesh::TRISHELL3
+                                                                       : smesh::EDGESHELL2;
                     }
                     if (n_sides > 0 && !surface.second) {
                         SFEM_ERROR("NeumannConditions: no surface from the %td faces of a condition\n", n_sides);
@@ -1278,13 +1222,7 @@ namespace sfem {
                     c.element_type = it->second.first;
                     c.surface      = it->second.second;
                 }
-                // A value per face of a macro element is that of its micro elements' faces.
-                if (refined && c.values && c.surface && ptrdiff_t(c.values->size()) == n_sides && n_sides > 0) {
-                    const ptrdiff_t per_side = c.surface->extent(1) / n_sides;
-                    auto            values   = create_host_buffer<real_t>(c.surface->extent(1));
-                    for (ptrdiff_t i = 0; i < c.surface->extent(1); ++i) values->data()[i] = c.values->data()[i / per_side];
-                    c.values = values;
-                }
+                c.level = refined ? smesh::semistructured_level(*space->mesh()) : 0;
             }
             if (c.follower_pressure && space->mesh()->spatial_dimension() == 3) {
                 if (c.element_type == smesh::TRISHELL3) {
