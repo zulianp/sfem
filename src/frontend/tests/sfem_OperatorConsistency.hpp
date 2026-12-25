@@ -172,7 +172,18 @@ namespace {
         if (has_history(name)) {
             op->set_field("previous", to_space(Vec(space->n_dofs()), es), 0);
         }
+        // The inertia assembles its lumped mass in initialize; the other operators have no blocks before it.
+        const bool inertia     = name == "InertiaPotential";
+        const auto set_density = [&]() {
+            int b = 0;
+            for (auto &block : space->mesh()->blocks()) {
+                if (!block_names.empty() && block_names[0] != block->name()) continue;
+                op->set_value_in_block(block->name(), "density", b++ ? 6 : 1.5);
+            }
+        };
+        if (inertia) set_density();
         if (op->initialize(block_names) != SFEM_SUCCESS) return nullptr;
+        if (!inertia) set_density();
         int b = 0;
         for (auto &block : space->mesh()->blocks()) {
             if (!block_names.empty() && block_names[0] != block->name()) continue;
@@ -181,6 +192,13 @@ namespace {
             op->set_value_in_block(block->name(), "lmbda", b ? 2 : 3);
             op->set_value_in_block(block->name(), "k", b ? 2 : 5);
             op->set_value_in_block(block->name(), "kappa", b ? 2 : 5);
+            op->set_value_in_block(block->name(), "C10", b ? 4 : 1);
+            op->set_value_in_block(block->name(), "C01", b ? 0.5 : 2);
+            op->set_value_in_block(block->name(), "K", b ? 3 : 7);
+            op->set_value_in_block(block->name(), "c1", b ? 4 : 1);
+            op->set_value_in_block(block->name(), "c2", b ? 0.5 : 2);
+            op->set_value_in_block(block->name(), "eta_s", b ? 0.3 : 0.1);
+            op->set_value_in_block(block->name(), "eta_b", b ? 0.1 : 0.2);
             ++b;
         }
         return op;

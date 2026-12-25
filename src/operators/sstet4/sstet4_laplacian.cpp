@@ -17,7 +17,7 @@
 namespace {
 
     constexpr int MAX_LEVEL = 64;  // its 47905 nodes are below the 2^16 of a column
-    constexpr int MAX_ROW   = 64;  // neighbours of a lattice node, itself among them: 18 at level 16
+    constexpr int MAX_ROW   = 64;  // neighbours of a lattice node, itself among them: at most 15
 
     /// Elements taken at once.
     constexpr int LANES = 8;

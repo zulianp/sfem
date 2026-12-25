@@ -209,7 +209,8 @@ and, for an inclusion, an optional `profile`.
 
 `displacement`, `velocity` and `acceleration`, each `{file: f.raw}` (interleaved, one value per
 component per node) or `{components: [u.0.raw, u.1.raw, u.2.raw]}`. Values are in the mesh file's
-node numbering.
+node numbering. With `semistructured_level` they are in that of the mesh in the output of a run with the same
+`mesh` options: `reorder` and `blocks` change it, and files from a run with others are not recognised.
 
 - `velocity` needs `dynamic` with Newmark or BDF2; `acceleration` Newmark.
 - What is not given, under Newmark: the prescribed nodes start with the velocity and acceleration of
