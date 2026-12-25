@@ -5,6 +5,7 @@
 //   SFEM_OP="{type: ..., ...}"      or as yaml (sfem::create_op_from_yaml), applied at the state x
 //   SFEM_HIGH_ORDER=1               a semi-structured mesh as one high-order element per macro element
 //   SFEM_STATE_SCALE=<s>            the yaml op's state is s x, default 1 (small s: an admissible state)
+//   SFEM_BLOCK_SIZE=3               unknowns per node, 1 for a scalar operator
 //   SFEM_ELEM_TYPE=HEX8             the cube's element type
 //   SFEM_BASE_RESOLUTION=<n>        elements per side, default 8
 //   SFEM_ELEMENT_REFINE_LEVEL=<L>   a semi-structured mesh of level L (> 1), default 0
@@ -34,13 +35,14 @@ int main(int argc, char *argv[]) {
         const int         resolution = smesh::Env::read("SFEM_BASE_RESOLUTION", 8);
         const int         level      = smesh::Env::read("SFEM_ELEMENT_REFINE_LEVEL", 0);
         const int         repeat     = smesh::Env::read("SFEM_REPEAT", 10);
+        const int         block_size = smesh::Env::read("SFEM_BLOCK_SIZE", 3);
         if (repeat < 1) SFEM_ERROR("SFEM_REPEAT=%d: at least one timed apply\n", repeat);
         const auto        es = smesh::execution_space_from_string(smesh::Env::read_string("SFEM_EXECUTION_SPACE", "device").c_str());
 
         auto mesh = sfem::Mesh::create_cube(
                 context.communicator(), static_cast<smesh::ElemType>(type), resolution, resolution, resolution, 0, 0, 0, 1, 1, 1);
         if (level > 1) mesh = smesh::to_semistructured(level, mesh, true, false);
-        auto fs = sfem::FunctionSpace::create(mesh, 3);
+        auto fs = sfem::FunctionSpace::create(mesh, block_size);
         if (smesh::Env::read("SFEM_HIGH_ORDER", 0)) fs->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
         std::shared_ptr<sfem::Op> op;
         if (yaml.empty()) {

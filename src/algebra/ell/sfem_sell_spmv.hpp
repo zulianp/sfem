@@ -167,16 +167,16 @@ namespace sfem {
         }
 
         if(reminder) {
-                // Clean-up loop for the last slice
+            // Clean-up loop for the last slice, padded to the full height like the others
             const ptrdiff_t row_begin = n_slices * SLICE_HEIGHT;
             const ptrdiff_t elems     = slice_ptr[n_slices + 1] - slice_ptr[n_slices];
-            const ptrdiff_t width     = elems / reminder;
+            const ptrdiff_t width     = elems / SLICE_HEIGHT;
             const ptrdiff_t base      = slice_ptr[n_slices];
 
             TOp * const SFEM_RESTRICT acc = &y[row_begin];
 
             for(ptrdiff_t j = 0; j < width; ++j) {
-                const ptrdiff_t col_base = base + j * reminder;
+                const ptrdiff_t               col_base = base + j * SLICE_HEIGHT;
                 const C * const SFEM_RESTRICT colp = &colidx[col_base];
                 const V * const SFEM_RESTRICT valp = &values[col_base];
 

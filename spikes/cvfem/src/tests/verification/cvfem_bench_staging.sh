@@ -96,26 +96,14 @@ ok_ho_rc() {
 # A configuration the driver must still refuse, because no kernel behind it carries the term
 # the flags asked for. A refusal is a feature: the alternative is a row that names a term it
 # did not compute.
-# A REFUSAL THAT THE SUBPAR BUILD LIFTS. Everything quarantined in subpar/ is refused by name
-# in the default build and ACCEPTED under -DCVFEM_ENABLE_SUBPAR=ON, which is the whole point of
-# the flag -- so an unconditional `refused` assertion is wrong in exactly that build. This was
-# invisible for as long as the subpar build did not compile at all; once it did, the PA case
-# below failed for being accepted, which is the correct behaviour there.
-#
-# CVFEM_HAS_SUBPAR is set by CMake from the option, so the script is told which build it is in
-# rather than guessing from the binary.
-refused_unless_subpar() {
-    if [ "${CVFEM_HAS_SUBPAR:-0}" = "1" ]; then
-        desc="$1"; shift
-        if "$BENCH" --n 8 --repeat 1 --warmup 0 --layout atomic "$@" >/dev/null 2>&1; then
-            printf '%-62s OK   accepted (subpar build)\n' "$desc"
-        else
-            printf '%-62s FAIL (refused in a build that enables it)\n' "$desc"
-            FAIL=$((FAIL + 1))
-        fi
-        return
+accepted() {
+    desc="$1"; shift
+    if "$BENCH" --n 8 --repeat 1 --warmup 0 --layout atomic "$@" >/dev/null 2>&1; then
+        printf '%-62s OK   accepted\n' "$desc"
+    else
+        printf '%-62s FAIL (refused)\n' "$desc"
+        FAIL=$((FAIL + 1))
     fi
-    refused "$@"
 }
 refused() {
     desc="$1"; shift
@@ -374,11 +362,9 @@ ho_jac_ok "jac-action + ho, Venkatakrishnan K=5"  --conv-ho 2 --venkat-k 5
 echo
 
 echo "== the partially assembled Jacobian action"
-# Measured and lost -- 17-19% slower than direct evaluation, see subpar/README.md -- so the
-# default build refuses it by name, the way it refuses every other retired kernel.
-# Its correctness is still covered, by cvfem_pa_tangent_test, which calls the kernels
-# directly and so keeps the quarantined path from rotting.
-refused_unless_subpar "PA (quarantined, needs -DCVFEM_ENABLE_SUBPAR=ON)"  --jac-action --layout packed --rhie-chow --partial-assembly
+# Measured slower than direct evaluation by 17-19% (docs/RETIRED_VARIANTS.md), so nothing
+# runs it by default; cvfem_pa_tangent_test checks its result.
+accepted "PA"  --jac-action --layout packed --rhie-chow --partial-assembly
 
 echo "== still refused, and must stay so"
 # Eleven rows stood here. Seven refused a configuration by the NAME of a micro-kernel -- a

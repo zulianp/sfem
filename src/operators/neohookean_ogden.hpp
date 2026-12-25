@@ -14,16 +14,6 @@ extern "C" {
 // Structure of arrays
 //////////////////////////
 
-int neohookean_ogden_value_soa(const smesh::ElemType          element_type,
-                               const ptrdiff_t              nelements,
-                               const ptrdiff_t              nnodes,
-                               idx_t **const SFEM_RESTRICT  elements,
-                               geom_t **const SFEM_RESTRICT points,
-                               const real_t                 mu,
-                               const real_t                 lambda,
-                               real_t **const SFEM_RESTRICT u,
-                               real_t *const SFEM_RESTRICT  value);
-
 int neohookean_ogden_gradient_soa(const smesh::ElemType          element_type,
                                   const ptrdiff_t              nelements,
                                   const ptrdiff_t              nnodes,
@@ -45,30 +35,9 @@ int neohookean_ogden_apply_soa(const smesh::ElemType          element_type,
                                real_t **const SFEM_RESTRICT h,
                                real_t **const SFEM_RESTRICT values);
 
-int neohookean_ogden_hessian_soa(const smesh::ElemType                element_type,
-                                 const ptrdiff_t                    nelements,
-                                 const ptrdiff_t                    nnodes,
-                                 idx_t **const SFEM_RESTRICT        elements,
-                                 geom_t **const SFEM_RESTRICT       points,
-                                 const real_t                       mu,
-                                 const real_t                       lambda,
-                                 const count_t *const SFEM_RESTRICT rowptr,
-                                 const idx_t *const SFEM_RESTRICT   colidx,
-                                 real_t **const SFEM_RESTRICT       values);
-
 //////////////////////////
 // Array of structures
 //////////////////////////
-
-int neohookean_ogden_value_aos(const smesh::ElemType               element_type,
-                               const ptrdiff_t                   nelements,
-                               const ptrdiff_t                   nnodes,
-                               idx_t **const SFEM_RESTRICT       elements,
-                               geom_t **const SFEM_RESTRICT      points,
-                               const real_t                      mu,
-                               const real_t                      lambda,
-                               const real_t *const SFEM_RESTRICT u,
-                               real_t *const SFEM_RESTRICT       value);
 
 int neohookean_ogden_apply_aos(const smesh::ElemType               element_type,
                                const ptrdiff_t                   nelements,
@@ -255,23 +224,6 @@ int neohookean_ogden_bsr(const smesh::ElemType                element_type,
                          const count_t *const SFEM_RESTRICT rowptr,
                          const idx_t *const SFEM_RESTRICT   colidx,
                          real_t *const SFEM_RESTRICT        values);
-
-int neohookean_ogden_bcrs_sym(const smesh::ElemType                element_type,
-                              const ptrdiff_t                    nelements,
-                              const ptrdiff_t                    stride,
-                              idx_t **const SFEM_RESTRICT        elems,
-                              geom_t **const SFEM_RESTRICT       xyz,
-                              const real_t                       mu,
-                              const real_t                       lambda,
-                              const ptrdiff_t                    u_stride,
-                              const real_t *const SFEM_RESTRICT  ux,
-                              const real_t *const SFEM_RESTRICT  uy,
-                              const real_t *const SFEM_RESTRICT  uz,
-                              const count_t *const SFEM_RESTRICT rowptr,
-                              const idx_t *const SFEM_RESTRICT   colidx,
-                              const ptrdiff_t                    block_stride,
-                              real_t **const SFEM_RESTRICT       diag_values,
-                              real_t **const SFEM_RESTRICT       off_diag_values);
 
 #ifdef __cplusplus
 }

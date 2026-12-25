@@ -56,8 +56,10 @@ namespace sfem {
         /// format that quietly skipped the inertia would assemble a tangent
         /// that does not match the residual beside it.
         int hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
+        bool hessian_block_diag_sym_supported() const override { return true; }
 
         int gradient(const real_t *const x, real_t *const out) override;
+        bool gradient_recordable() const override;
         int apply(const real_t *const x, const real_t *const h, real_t *const out) override;
         /// The lumped inertia, row by row, on the host; a consistent mass is a matrix product.
         bool team_supported() const override;
@@ -74,13 +76,14 @@ namespace sfem {
                         const real_t *const steps,
                         real_t *const       out) override;
 
-        std::shared_ptr<Op> clone() const override;
-        /// The same potential on a coarser space: its density, mass kind and alpha, the mass
+        /// The same potential on a coarser space: its densities, mass kind and alpha, the mass
         /// rediscretised there. No predictor (a coarse level applies and assembles only).
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> &space) override;
 
         void set_alpha(real_t alpha);
+        /// Of every block, or of one, before initialize: the lumped mass is assembled there.
         void set_density(real_t density);
+        void set_density(const std::string &block_name, real_t density);
         /// The consistent mass (GeneratedVectorMass) in the potential instead of the lumped one.
         /// Before initialize. `mass()` stays the lumped mass either way, for its other readers.
         void set_consistent_mass(bool consistent);

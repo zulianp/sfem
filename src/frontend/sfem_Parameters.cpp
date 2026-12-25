@@ -21,6 +21,10 @@ namespace sfem {
         impl_->values[var_name] = value;
     }
 
+    void Parameters::set_values(const Parameters &other) {
+        for (const auto &kv : other.impl_->values) impl_->values[kv.first] = kv.second;
+    }
+
     std::shared_ptr<Value> Parameters::find_value(const std::string &var_name) const {
         auto it = impl_->values.find(var_name);
         if (it == impl_->values.end()) {

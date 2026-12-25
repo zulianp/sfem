@@ -110,7 +110,7 @@ CONFIGS=(
     # The `sumfact`-against-`current` pair stood here: two different functions on the atomic
     # sweep, recorded at 887 and 888 MDOF/s, which decided nothing and was never decided at
     # saturation either. One micro-kernel per kernel settles it instead of a measurement, and
-    # `current` is in subpar/.
+    # `current` is gone.
     #
     # --layout store is deliberately ABSENT from every residual and jac_action row above: its
     # branch reads `layout == "packed" || layout == "store"` and calls the packed sweep, so a
@@ -122,12 +122,12 @@ CONFIGS=(
     #
     # They were added here to decide their retirement on fresh evidence rather than on months-
     # old numbers, they lost (0.37x-0.57x of the hand-written action; the residual fastest
-    # nowhere), and they moved to subpar/. The binary now refuses them by name, so leaving
+    # nowhere), and they are gone. The binary refuses their names, so leaving
     # them in the table costs 200 of 875 launches and 40 warning lines per sweep -- and a
     # sweep whose warnings are routine is a sweep whose warnings stop being read.
     #
-    # The measurement that retired them is perf/campaign_generated_arms.csv, and re-running it
-    # needs -DCVFEM_ENABLE_SUBPAR=ON plus these five lines back:
+    # The measurement that retired them is perf/campaign_generated_arms.csv; the kernels are in git at d6460d82f.
+    # The five rows were:
     #
     #   "residual_sympy|residual|packed|"          "residual_sympy|residual|atomic|"
     #   "jac_sympy_action{,_node,_comp,_face,_geom,_geomface}|jac_action|atomic|sympy_action{...}|"
@@ -172,7 +172,7 @@ CONFIGS=(
     "assemble|assemble|store|"
     # The generated assembly arrangements stood here, on both layouts, because their ranking
     # inverted with the layout -- generated won on atomic, hand-written on colored. That is
-    # recorded in subpar/README.md; the surviving kernel is the hand-written one.
+    # recorded in docs/RETIRED_VARIANTS.md; the surviving kernel is the hand-written one.
     # --assemble-diag is the atomic diagonal whatever --layout says, so it appears once.
     "assemble_diag|assemble_diag|atomic|"
 

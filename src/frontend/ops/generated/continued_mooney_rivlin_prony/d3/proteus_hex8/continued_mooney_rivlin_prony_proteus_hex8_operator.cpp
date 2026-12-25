@@ -722,12 +722,10 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_objective_step
         s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         const geom_t *const RSTR coordinate_component = coordinate_components[d];
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
-          const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
-          const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
         }
       }
       const s_t *const u_components[NC] = {ux, uy, uz};
@@ -1828,25 +1826,31 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_gradient_packe
       const ptrdiff_t n_pack_nodes = n_contiguous + n_ghost;
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
           pk_component_out[k] = s_t(0);
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
         }
       }
@@ -2055,25 +2059,31 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_gradient_packe
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const ptrdiff_t ghost_off = ghost_ptr[pack];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
           pk_component_out[k] = s_t(0);
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
         }
       }
@@ -3510,15 +3520,23 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_apply_packed_i
       const ptrdiff_t n_pack_nodes = n_contiguous + n_ghost;
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       const s_t *const h_components[NC] = {hx, hy, hz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
         s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         const s_t *const RSTR h_component = h_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
@@ -3526,13 +3544,11 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_apply_packed_i
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
           pk_h_component[k] = h_component[node * h_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
           pk_h_component[n_contiguous + k] = h_component[node * h_stride];
         }
@@ -3809,15 +3825,23 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_apply_packed_t
       const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];
       const ptrdiff_t ghost_off = ghost_ptr[pack];
       const geom_t *const coordinate_components[ND] = {x, y, z};
+      for (int d = 0; d < ND; ++d) {
+        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
+        const geom_t *const RSTR coordinate_component = coordinate_components[d];
+        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
+          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);
+        }
+        for (ptrdiff_t k = 0; k < n_ghost; ++k) {
+          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);
+        }
+      }
       const s_t *const u_components[NC] = {ux, uy, uz};
       const s_t *const h_components[NC] = {hx, hy, hz};
       s_t *const out_components[NC] = {outx, outy, outz};
       for (int d = 0; d < NC; ++d) {
         s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;
-        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;
         s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;
         s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;
-        const geom_t *const RSTR coordinate_component = coordinate_components[d];
         const s_t *const RSTR u_component = u_components[d];
         const s_t *const RSTR h_component = h_components[d];
         for (ptrdiff_t k = 0; k < n_pack_nodes; ++k) {
@@ -3825,13 +3849,11 @@ static SFEM_INLINE int continued_mooney_rivlin_prony_proteus_hex8_apply_packed_t
         }
         for (ptrdiff_t k = 0; k < n_contiguous; ++k) {
           const idx_t node = owned_nodes_ptr[pack] + k;
-          pk_coordinate[k] = s_t(coordinate_component[node]);
           pk_u_component[k] = u_component[node * u_stride];
           pk_h_component[k] = h_component[node * h_stride];
         }
         for (ptrdiff_t k = 0; k < n_ghost; ++k) {
           const idx_t node = ghosts[k];
-          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);
           pk_u_component[n_contiguous + k] = u_component[node * u_stride];
           pk_h_component[n_contiguous + k] = h_component[node * h_stride];
         }
@@ -4127,6 +4149,29 @@ static SFEM_INLINE void continued_mooney_rivlin_prony_proteus_hex8_hessian_i_mso
   }
 }
 
+template <typename s_t>
+static SFEM_INLINE void continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_block_diag_sym(
+    const idx_t *const RSTR ev,
+    const s_t *const RSTR element_matrix,
+    s_t *const RSTR values) {
+  static constexpr int NC = 3;
+  static constexpr int NS = 8;
+  static constexpr int NDOFS = NC * NS;
+  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
+  for (int i = 0; i < NS; ++i) {
+    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
+    int sym = 0;
+    for (int bi = 0; bi < NC; ++bi) {
+      const int row = bi * NS + i;
+      for (int bj = bi; bj < NC; ++bj) {
+        const int col = bj * NS + i;
+#pragma omp atomic update
+        block[sym++] += element_matrix[row * NDOFS + col];
+      }
+    }
+  }
+}
+
 template <typename s_t, typename v_t, typename g_t, int FORMAT, bool PROJECT = false>
 static int continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -4166,7 +4211,7 @@ static int continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_im
   const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
   const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
 
-  static_assert(FORMAT == 1,
+  static_assert(FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
   auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
     idx_t ev[NS];
@@ -4212,6 +4257,8 @@ static int continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_im
 
     if constexpr (FORMAT == 1) {
       continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_bsr(ev, element_matrix, owned, rowptr, colidx, values);
+    } else if constexpr (FORMAT == 6) {
+      continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   };
   if constexpr (FORMAT == 1) {
@@ -4283,6 +4330,38 @@ extern "C" int continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_i_msoa(
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
 }
 
+extern "C" int continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
+}
+
 extern "C" int continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_psd_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -4335,6 +4414,38 @@ extern "C" int continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_psd_i_msoa
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_bsr_psd_i_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<double, double, geom_t, 6, true>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::continued_mooney_rivlin_prony_proteus_hex8_hessian_i_msoa_assemble_impl<float, float, geom_t, 6, true>(nelements, nnodes, elements, points, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_proteus_hex8_hessian_block_diag_sym_psd_i_msoa", -1, (int)scalar_bytes);
 }
 
 

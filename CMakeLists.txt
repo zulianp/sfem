@@ -95,30 +95,8 @@ set(SFEM_MODULES
     ssmg
 )
 
-if(SFEM_ENABLE_EXPLICIT_VECTORIZATION)
-    list(APPEND SFEM_MODULES operators/tet4/vectorized)
-endif()
-
 if(SFEM_ENABLE_AMG)
     list(APPEND SFEM_MODULES amg)
-endif()
-
-if(WIN32)
-set(SFEM_ENABLE_RESAMPLING OFF)
-endif()
-
-if(SFEM_ENABLE_RESAMPLING)
-    list(APPEND SFEM_MODULES
-        resampling
-        resampling/tet10
-        resampling/hyteg
-        resampling/adjoint
-        resampling/data_structures
-    )
-
-    if(SFEM_ENABLE_CUDA)
-        list(APPEND SFEM_MODULES resampling/cuda)
-    endif()
 endif()
 
 list(APPEND SFEM_MODULES 
@@ -128,7 +106,9 @@ list(APPEND SFEM_MODULES
     frontend/ops/prony
     frontend/ops/inexact
     frontend/nonlinear
+    frontend/cases
     frontend/mech
+    frontend/poisson
 )
 
 if(SFEM_ENABLE_SCCD AND SFEM_ENABLE_SSDF)
@@ -165,8 +145,8 @@ if(SFEM_ENABLE_CUDA)
         operators/cuda
         operators/hex8/cuda
         operators/macro_tet4/cuda
-        operators/spectral_hex/cuda
         operators/sshex8/cuda
+        operators/sstet4/cuda
         operators/tet10/cuda
         operators/tet4/cuda
         ssmg/cuda
@@ -406,8 +386,8 @@ if(NOT SFEM_ENABLE_MINIMAL)
     set(DRIVERS "${C_DRIVERS};${CPP_DRIVERS}")
 
     if(${SFEM_SCALAR_TYPE} STREQUAL "float32")
-        # FIXME these executables need to be fixed when compiling with real_t=float32
-        list (APPEND SFEM_EXCLUDED_EXEC assemble;assemble3;cvfem_assemble;taylor_hood_navier_stokes)
+        # FIXME this executable needs to be fixed when compiling with real_t=float32
+        list (APPEND SFEM_EXCLUDED_EXEC taylor_hood_navier_stokes)
     endif()
 
     if(NOT SFEM_ENABLE_MPI)
@@ -416,8 +396,8 @@ if(NOT SFEM_ENABLE_MINIMAL)
     endif()
 
     if(NOT SFEM_ENABLE_RYAML)
-        # The playground reads its case from YAML.
-        list(APPEND SFEM_EXCLUDED_EXEC "playground")
+        # They read their case from YAML.
+        list(APPEND SFEM_EXCLUDED_EXEC "playground" "poisson")
     endif()
 
     if(NOT (SFEM_ENABLE_SCCD AND SFEM_ENABLE_CHOLMOD))
@@ -425,21 +405,11 @@ if(NOT SFEM_ENABLE_MINIMAL)
         list(APPEND SFEM_EXCLUDED_EXEC "al_twist")
     endif()
 
-    if(SFEM_ENABLE_RESAMPLING)
-        file(GLOB RESAMPLING_C_EXAMPLES CONFIGURE_DEPENDS "drivers/resampling/*.c")
+    if(SFEM_ENABLE_SRESAMPLE AND SFEM_ENABLE_MPI)
+        # They sample an SDF with sresample, and are written against MPI communicators
+        # (Communicator::wrap, distributed reads).
         file(GLOB RESAMPLING_CXX_EXAMPLES CONFIGURE_DEPENDS "drivers/resampling/*.cpp")
-
-        list(APPEND DRIVERS "${RESAMPLING_C_EXAMPLES}")
         list(APPEND DRIVERS "${RESAMPLING_CXX_EXAMPLES}")
-
-        if(NOT SFEM_ENABLE_MPI)
-            # Written against MPI communicators (Communicator::wrap, distributed reads).
-            list(APPEND SFEM_EXCLUDED_EXEC "gap_from_sdf;geometry_aware_gap_from_sdf;grid_to_mesh")
-        endif()
-        if(NOT SFEM_ENABLE_SRESAMPLE)
-            # They sample an SDF with sresample.
-            list(APPEND SFEM_EXCLUDED_EXEC "gap_from_sdf;geometry_aware_gap_from_sdf")
-        endif()
     endif()
 
     if(SFEM_ENABLE_CUDA)
@@ -693,6 +663,31 @@ if(SFEM_ENABLE_TESTING)
                 set_tests_properties(sfem_ParallelCollectivesTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
             endforeach()
             list(APPEND SFEM_TARGETS sfem_ParallelCollectivesTest)
+
+            # Lists of nodes in the numbering of the mesh file, however the mesh was read.
+            add_executable(sfem_ParallelNodeListTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelNodeListTest.cpp)
+            target_link_libraries(sfem_ParallelNodeListTest PRIVATE sfem)
+            foreach(np 1 2 3)
+                add_test(
+                    NAME sfem_ParallelNodeListTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelNodeListTest>)
+                set_tests_properties(sfem_ParallelNodeListTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
+            list(APPEND SFEM_TARGETS sfem_ParallelNodeListTest)
+
+            foreach(np 2 4)
+                add_test(
+                    NAME sfem_NewmarkStartTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_NewmarkStartTest>)
+                set_tests_properties(sfem_NewmarkStartTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
+            # On 7 ranks some nodes have an owner without an element at them.
+            foreach(np 2 4 7)
+                add_test(
+                    NAME sfem_PoissonCaseTest_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_PoissonCaseTest>)
+                set_tests_properties(sfem_PoissonCaseTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
         endif()
 
         # A team prepare that fails on one rank stops the job at once, with the solver's message:

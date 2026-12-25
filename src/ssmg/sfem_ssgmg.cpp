@@ -11,7 +11,17 @@
 
 namespace sfem {
 
-    std::shared_ptr<Multigrid<real_t>> create_ssgmg(const std::shared_ptr<Function> &f, const enum ExecutionSpace es) {
+    SSGMGOptions SSGMGOptions::from_env() {
+        SSGMGOptions ret;
+        ret.smoothing_steps = smesh::Env::read("SFEM_MG_SMOOTHING_STEPS", ret.smoothing_steps);
+        ret.max_it          = smesh::Env::read("SFEM_MG_MAX_IT", ret.max_it);
+        ret.atol            = smesh::Env::read("SFEM_MG_ATOL", ret.atol);
+        return ret;
+    }
+
+    std::shared_ptr<Multigrid<real_t>> create_ssgmg(const std::shared_ptr<Function> &f,
+                                                    const enum ExecutionSpace        es,
+                                                    const SSGMGOptions              &options) {
         SFEM_UNUSED(es);
         SFEM_TRACE_SCOPE("create_ssgmg");
 
@@ -20,11 +30,15 @@ namespace sfem {
             return nullptr;
         }
 
-        const int nlevels          = data->functions.size();
-        const int smoothing_steps  = smesh::Env::read("SFEM_MG_SMOOTHING_STEPS", 5);
-        auto      operators        = sfem::create_gmg_operators(data, op_type::MATRIX_FREE);
-        auto      smoothers_or_solver =
-                sfem::create_gmg_default_smoothers_and_solver(data, operators, smoothing_steps, false);
+        const bool chebyshev = options.smoother == "chebyshev";
+        if (!chebyshev && options.smoother != "jacobi") {
+            SFEM_ERROR("create_ssgmg: unknown smoother \"%s\" (jacobi or chebyshev)\n", options.smoother.c_str());
+        }
+
+        const int nlevels             = data->functions.size();
+        auto      operators           = sfem::create_gmg_operators(data, op_type::MATRIX_FREE, options.coarse_format.c_str());
+        auto      smoothers_or_solver = sfem::create_gmg_default_smoothers_and_solver(
+                data, operators, options.smoothing_steps, false, chebyshev ? GMGSmoother::CHEBYSHEV : GMGSmoother::JACOBI);
 
         auto mg = std::make_shared<Multigrid<real_t>>();
 
@@ -44,9 +58,11 @@ namespace sfem {
             mg->default_init();
         }
 
-        mg->verbose = true;
-        mg->set_max_it(smesh::Env::read("SFEM_MG_MAX_IT", 40));
-        mg->set_atol(smesh::Env::read("SFEM_MG_ATOL", real_t(1e-10)));
+        mg->verbose = options.verbose;
+        mg->set_cycle_type(static_cast<Multigrid<real_t>::CycleType>(options.cycle));
+        mg->set_max_it(options.max_it);
+        mg->set_atol(options.atol);
+        mg->set_rtol(options.rtol);
         return mg;
     }
 

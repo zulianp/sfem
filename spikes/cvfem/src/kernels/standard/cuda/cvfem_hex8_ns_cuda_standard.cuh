@@ -203,14 +203,6 @@ __global__ void cvfem_hex8_assemble_bsr_kernel(
             cvfem_hex8_ns_upwind_sympy_jacobian_add_bsr_slots(rho, mu, adj_e, det[e], ux, uy, uz, es, values);
         else if constexpr (VARIANT == CVFEM_CUDA_JAC_SYMPY_BLOCK)
             cvfem_hex8_ns_upwind_sympy_jacobian_add_bsr_slots_blockwise(rho, mu, adj_e, det[e], ux, uy, uz, es, values);
-#ifdef CVFEM_ENABLE_SUBPAR
-        else if constexpr (VARIANT == CVFEM_CUDA_JAC_SYMPY_ROW)
-            cvfem_hex8_ns_upwind_sympy_jacobian_add_bsr_slots_rowwise(rho, mu, adj_e, det[e], ux, uy, uz, es, values);
-#endif
-#ifdef CVFEM_ENABLE_SUBPAR
-        else
-            cvfem_hex8_ns_upwind_sympy_jacobian_add_bsr_slots_facewise(rho, mu, adj_e, det[e], ux, uy, uz, es, values);
-#endif
         (void)pe;
     }
 }

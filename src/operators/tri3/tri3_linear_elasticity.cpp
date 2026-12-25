@@ -319,17 +319,40 @@ int tri3_linear_elasticity_crs_soa(const ptrdiff_t nelements,
     return SFEM_SUCCESS;
 }
 
+int tri3_linear_elasticity_diag(const ptrdiff_t              nelements,
+                                const ptrdiff_t              nnodes,
+                                idx_t **const SFEM_RESTRICT  elements,
+                                geom_t **const SFEM_RESTRICT points,
+                                const real_t                 mu,
+                                const real_t                 lambda,
+                                const ptrdiff_t              out_stride,
+                                real_t *const                outx,
+                                real_t *const                outy) {
+    SFEM_UNUSED(nnodes);
 
-int tri3_linear_elasticity_diag(const ptrdiff_t /*nelements*/,
-                                const ptrdiff_t /*nnodes*/,
-                                idx_t **const SFEM_RESTRICT /*elements*/,
-                                geom_t **const SFEM_RESTRICT /*points*/,
-                                const real_t /*mu*/,
-                                const real_t /*lambda*/,
-                                const ptrdiff_t /*out_stride*/,
-                                real_t *const /*outx*/,
-                                real_t *const /*outy*/)
-{
-    // TODO
-    return SFEM_FAILURE;
+    const geom_t *const x = points[0];
+    const geom_t *const y = points[1];
+
+#pragma omp parallel for
+    for (ptrdiff_t i = 0; i < nelements; ++i) {
+        idx_t  ev[3];
+        real_t element_matrix[(3 * 2) * (3 * 2)];
+
+        for (int v = 0; v < 3; ++v) {
+            ev[v] = elements[v][i];
+        }
+
+        tri3_linear_elasticity_crs_points(mu, lambda, x[ev[0]], x[ev[1]], x[ev[2]], y[ev[0]], y[ev[1]], y[ev[2]], element_matrix);
+
+        for (int v = 0; v < 3; ++v) {
+            const real_t dx = element_matrix[v * 7];
+            const real_t dy = element_matrix[(3 + v) * 7];
+#pragma omp atomic update
+            outx[ev[v] * out_stride] += dx;
+#pragma omp atomic update
+            outy[ev[v] * out_stride] += dy;
+        }
+    }
+
+    return SFEM_SUCCESS;
 }

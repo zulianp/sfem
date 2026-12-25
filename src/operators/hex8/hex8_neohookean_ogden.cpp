@@ -37,7 +37,8 @@ int hex8_neohookean_ogden_objective(const ptrdiff_t                   nelements,
     static const scalar_t *qx   = line_q2_x;
     static const scalar_t *qw   = line_q2_w;
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[8];
 
@@ -73,10 +74,10 @@ int hex8_neohookean_ogden_objective(const ptrdiff_t                   nelements,
         if (is_element_wise) {
             out[i] = v;
         } else {
-#pragma omp atomic update
-            *out += v;
+            sum += v;
         }
     }
+    if (!is_element_wise) *out += sum;
 
     if (*out != *out) {
         *out = 1e10;
@@ -349,16 +350,13 @@ int hex8_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t              
                            element_uz,
                            F);
 
-                    hex8_S_ikmn_neohookean_add(jacobian_adjugate,
-                                               jacobian_determinant,
-                                               qx[kx],
-                                               qx[ky],
-                                               qx[qz],
-                                               qw[kx] * qw[ky] * qw[qz],
-                                               F,
-                                               mu,
-                                               lambda,
-                                               S_ikmn);
+                    neohookean_ogden_S_ikmn_add(jacobian_adjugate,
+                                                jacobian_determinant,
+                                                qw[kx] * qw[ky] * qw[qz],
+                                                F,
+                                                mu,
+                                                lambda,
+                                                S_ikmn);
                 }
             }
         }
@@ -849,138 +847,3 @@ int hex8_neohookean_ogden_bsr(const ptrdiff_t                    nelements,
     return SFEM_SUCCESS;
 }
 
-int hex8_neohookean_ogden_bcrs_sym(const ptrdiff_t                    nelements,
-                                   const ptrdiff_t                    /*stride*/,
-                                   idx_t **const SFEM_RESTRICT        elements,
-                                   geom_t **const SFEM_RESTRICT       points,
-                                   const real_t                       /*mu*/,
-                                   const real_t                       /*lambda*/,
-                                   const ptrdiff_t                    /*u_stride*/,
-                                   const real_t *const SFEM_RESTRICT  /*ux*/,
-                                   const real_t *const SFEM_RESTRICT  /*uy*/,
-                                   const real_t *const SFEM_RESTRICT  /*uz*/,
-                                   const count_t *const SFEM_RESTRICT rowptr,
-                                   const idx_t *const SFEM_RESTRICT   colidx,
-                                   const ptrdiff_t                    block_stride,
-                                   real_t **const SFEM_RESTRICT       block_diag,
-                                   real_t **const SFEM_RESTRICT       block_offdiag) {
-    const geom_t *const x = points[0];
-    const geom_t *const y = points[1];
-    const geom_t *const z = points[2];
-
-    int SFEM_HEX8_QUADRATURE_ORDER = 2;
-    SFEM_READ_ENV(SFEM_HEX8_QUADRATURE_ORDER, atoi);
-
-    int             n_qp = line_q3_n;
-    const scalar_t *qx   = line_q3_x;
-    if (SFEM_HEX8_QUADRATURE_ORDER == 1) {
-        n_qp = line_q2_n;
-        qx   = line_q2_x;
-    } else if (SFEM_HEX8_QUADRATURE_ORDER == 5) {
-        n_qp = line_q6_n;
-        qx   = line_q6_x;
-    }
-
-#pragma omp parallel
-    {
-#pragma omp for
-        for (ptrdiff_t i = 0; i < nelements; ++i) {
-            idx_t ev[8];
-
-            scalar_t lx[8];
-            scalar_t ly[8];
-            scalar_t lz[8];
-
-            for (int v = 0; v < 8; ++v) {
-                ev[v] = elements[v][i];
-            }
-
-            for (int v = 0; v < 8; v++) {
-                lx[v] = x[ev[v]];
-                ly[v] = y[ev[v]];
-                lz[v] = z[ev[v]];
-            }
-
-            scalar_t jacobian_adjugate[9];
-            scalar_t jacobian_determinant;
-            hex8_adjugate_and_det(lx, ly, lz, 0.5, 0.5, 0.5, jacobian_adjugate, &jacobian_determinant);
-
-            // Assemble the diagonal part of the matrix
-            for (int edof_i = 0; edof_i < 8; edof_i++) {
-                accumulator_t element_matrix[6] = {0, 0, 0, 0, 0, 0};
-                for (int zi = 0; zi < n_qp; zi++) {
-                    for (int yi = 0; yi < n_qp; yi++) {
-                        for (int xi = 0; xi < n_qp; xi++) {
-                            scalar_t test_grad[3];
-                            hex8_ref_shape_grad(edof_i, qx[xi], qx[yi], qx[zi], test_grad);
-                            SFEM_IMPLEMENT_ME();
-                            // TODO: Implement
-                        }
-                    }
-                }
-                // local to global
-                int d_idx = 0;
-                for (int d1 = 0; d1 < 3; d1++) {
-                    for (int d2 = d1; d2 < 3; d2++, d_idx++) {
-                        real_t *values = &block_diag[d_idx][ev[edof_i] * block_stride];
-                        assert(element_matrix[d_idx] == element_matrix[d_idx]);
-#pragma omp atomic update
-                        *values += element_matrix[d_idx];
-                    }
-                }
-            }
-
-            // Assemble the upper-triangular part of the matrix
-            for (int edof_i = 0; edof_i < 8; edof_i++) {
-                // For each row we find the corresponding entries in the off-diag
-                // We select the entries associated with ev[row] < ev[col]
-                const int    lenrow = rowptr[ev[edof_i] + 1] - rowptr[ev[edof_i]];
-                const idx_t *cols   = &colidx[rowptr[ev[edof_i]]];
-                // Find the columns associated with the current row and mask what is not found with
-                // -1
-                int ks[8] = {-1, -1, -1, -1, -1, -1, -1, -1};
-                for (int i = 0; i < lenrow; i++) {
-                    for (int k = 0; k < 8; k++) {
-                        if (cols[i] == ev[k]) {
-                            ks[k] = i;
-                            break;
-                        }
-                    }
-                }
-
-                for (int edof_j = 0; edof_j < 8; edof_j++) {
-                    if (ev[edof_j] > ev[edof_i]) {
-                        assert(ks[edof_j] != -1);
-
-                        accumulator_t element_matrix[6] = {0, 0, 0, 0, 0, 0};
-                        for (int zi = 0; zi < n_qp; zi++) {
-                            for (int yi = 0; yi < n_qp; yi++) {
-                                for (int xi = 0; xi < n_qp; xi++) {
-                                    scalar_t trial_grad[3];
-                                    scalar_t test_grad[3];
-                                    hex8_ref_shape_grad(edof_i, qx[xi], qx[yi], qx[zi], trial_grad);
-                                    hex8_ref_shape_grad(edof_j, qx[xi], qx[yi], qx[zi], test_grad);
-
-                                    SFEM_IMPLEMENT_ME();
-                                    // TODO: Implement
-                                }
-                            }
-                        }
-
-                        // local to global
-                        int d_idx = 0;
-                        for (int d1 = 0; d1 < 3; d1++) {
-                            for (int d2 = d1; d2 < 3; d2++, d_idx++) {
-                                real_t *values = &block_offdiag[d_idx][(rowptr[ev[edof_i]] + ks[edof_j]) * block_stride];
-#pragma omp atomic update
-                                *values += element_matrix[d_idx];
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    return SFEM_SUCCESS;
-}

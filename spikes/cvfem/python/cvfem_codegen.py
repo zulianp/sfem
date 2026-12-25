@@ -12,7 +12,7 @@ What lives here is what is genuinely element-independent: the printer, one param
 CSE emitter that subsumes the seven that existed, the DOF numbering, the sign locals, the
 BSR block selection, and the sub-control-surface flux itself. What deliberately does not
 live here is anything that knows about a particular element -- the SCS and shape-function
-tables, HEX8's isoparametric per-face geometry and its quarantine partitioner, TET4's
+tables, HEX8's isoparametric per-face geometry and its partitioner, TET4's
 SIMD lane machinery. Those stay with their element.
 
 The contract for changing anything in this file is that the emitted headers must come out

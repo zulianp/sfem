@@ -83,7 +83,7 @@ printf '%-22s %-8s %10s %10s %10s %10s %14s %5s\n' arm layout MDOF_s dofs elems 
 #
 # Five arms selected a higher-order micro-kernel through --ho-scalar / --ho-simd. DESIGN.md's
 # second correction leaves one per kernel: the hand-written lane-blocked one won all seven pairs
-# in subpar/jobs/defcor_arms.sbatch, the other two are in subpar/, and the flags went with them.
+# in Grace job 4981920, and the other two are gone with the flags.
 # The paper never read those arms -- its convho macros are the three layouts of each limiter --
 # so what is left is what it consumes.
 for arm in "first_order|atomic|--rhie-chow" \

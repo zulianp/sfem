@@ -61,6 +61,7 @@ namespace sfem {
             conditions.push_back(DirichletConditions::Condition{.sidesets = sidesets, .nodeset = impl.nodeset, .values = impl.u2, .component = axis});
         }
         impl.conditions = DirichletConditions::create(space, conditions);
+        if (!impl.conditions) return nullptr;
         return ret;
     }
 

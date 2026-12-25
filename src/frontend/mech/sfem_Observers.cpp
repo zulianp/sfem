@@ -114,6 +114,7 @@ namespace sfem {
         int                       export_freq{1};
         real_t                    export_dt{0};
         std::shared_ptr<Output>   output;  // null on the ranks that do not write
+        std::string               solution_name{"disp"};
         std::vector<Field>        fields;
         SharedBuffer<real_t>      scratch;
         size_t                    index{0};
@@ -128,6 +129,10 @@ namespace sfem {
         std::vector<ptrdiff_t>        place;
         std::vector<real_t>           all;
         ptrdiff_t                     n_serial_values{0};
+
+        // write_from_every_rank
+        bool                           from_every_rank{false};
+        std::shared_ptr<smesh::Output> files;
 
         // The files are written by a thread of their own, in step order, from host copies of an
         // export's values taken at the step: the solver goes on meanwhile. At most `depth`
@@ -160,12 +165,12 @@ namespace sfem {
             }
         }
 
-        const char *name(const size_t k) const { return k == 0 ? "disp" : fields[k - 1].name.c_str(); }
+        const char *name(const size_t k) const { return k == 0 ? solution_name.c_str() : fields[k - 1].name.c_str(); }
 
         /// What failed in the output. Gathered, rank 0 writes alone and the other ranks cannot be
-        /// told: the whole job stops.
+        /// told: the whole job stops. So it does where every rank writes.
         int failed_to(const char *const what) const {
-            if (gathered) SFEM_ERROR("FieldExport: failed to %s\n", what);
+            if (gathered || from_every_rank) SFEM_ERROR("FieldExport: failed to %s\n", what);
             return SFEM_FAILURE;
         }
 
@@ -243,8 +248,40 @@ namespace sfem {
             }
         }
 
+        int write_files_of_every_rank(const StepRecord &record) {
+            const ExecutionSpace es      = f->execution_space();
+            const int            bs      = f->space()->block_size();
+            const ptrdiff_t      n_dofs  = f->space()->n_dofs();
+            const ptrdiff_t      n_nodes = n_dofs / bs;
+            auto                 values  = create_host_buffer<real_t>(n_nodes);
+            char                 number[32];
+            snprintf(number, sizeof(number), ".%09zu", index);
+
+            int status = SFEM_SUCCESS;
+            for (size_t k = 0; k <= fields.size(); ++k) {
+                // A field a rank could not fill goes as zeros: its peers are writing theirs.
+                if (k > 0 && fields[k - 1].fill(record, scratch->data()) != SFEM_SUCCESS) {
+                    status = SFEM_FAILURE;
+                    sfem::blas<real_t>(es)->zeros(n_dofs, scratch->data());
+                }
+                const auto host = on_host(es, k == 0 ? record.x : scratch->data(), n_dofs);
+                for (int d = 0; d < bs; ++d) {
+#pragma omp parallel for
+                    for (ptrdiff_t i = 0; i < n_nodes; ++i) values->data()[i] = host->data()[i * bs + d];
+                    const std::string file = std::string(name(k)) + (bs > 1 ? "." + std::to_string(d) : "") + number;
+                    if (files->write_nodal(file, smesh::TypeToEnum<real_t>::value(), values->data()) != SFEM_SUCCESS) {
+                        return failed_to("write the output");
+                    }
+                }
+            }
+            if (output) output->log_time(record.t);
+            index++;
+            return status;
+        }
+
         int write(const StepRecord &record) {
             SFEM_TRACE_SCOPE("FieldExport::write");
+            if (from_every_rank) return write_files_of_every_rank(record);
             const ExecutionSpace es = f->execution_space();
             if (output && acquire(staged) != SFEM_SUCCESS) return failed_to("write an earlier export");
 
@@ -291,10 +328,14 @@ namespace sfem {
 
     FieldExport::~FieldExport() = default;
 
+    void FieldExport::set_solution_name(const std::string &name) { impl_->solution_name = name; }
+
     void FieldExport::add_field(const std::string &name, const std::function<int(const StepRecord &, real_t *const)> &fill) {
         if (!impl_->scratch) impl_->scratch = create_buffer<real_t>(impl_->f->space()->n_dofs(), impl_->f->execution_space());
         impl_->fields.push_back({name, fill});
     }
+
+    void FieldExport::write_from_every_rank() { impl_->from_every_rank = true; }
 
     int FieldExport::gather_to(const std::shared_ptr<Mesh> &serial_mesh) {
         auto &impl = *impl_;
@@ -335,11 +376,7 @@ namespace sfem {
             // none, and gets the identity, written with it: the output says which node of the file
             // each is, whatever an earlier run left in the folder.
             const ptrdiff_t n_serial = serial_mesh->n_nodes();
-            if (!serial_mesh->node_mapping()) {
-                auto identity = create_host_buffer<idx_t>(n_serial);
-                for (ptrdiff_t i = 0; i < n_serial; ++i) identity->data()[i] = (idx_t)i;
-                serial_mesh->set_node_mapping(identity);
-            }
+            FunctionSpace::number_nodes_as_in_file(*serial_mesh);
             auto                                      file_ids = serial_mesh->node_mapping();
             std::unordered_map<smesh::large_idx_t, ptrdiff_t> at;
             at.reserve(n_serial);
@@ -384,16 +421,23 @@ namespace sfem {
 
         smesh::create_directory(impl.path);
         if (!restarted) {
-            if (fs->has_semi_structured_mesh()) {
-                smesh::semistructured_export_as_standard(fs->mesh(), impl.path / "mesh");
-            } else {
-                fs->mesh()->write(impl.path / "mesh");
-            }
+            const int written = fs->has_semi_structured_mesh()
+                                        ? smesh::semistructured_export_as_standard(fs->mesh(), impl.path / "mesh")
+                                        : fs->mesh()->write(impl.path / "mesh");
+            if (written != SFEM_SUCCESS) return impl.failed_to("write the mesh");
         }
 
-        impl.output = impl.f->output();
-        impl.output->set_output_dir(impl.path / "out");
-        impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
+        if (impl.from_every_rank) {
+            impl.files = smesh::Output::create(fs->mesh(), impl.path / "out");
+            smesh::create_directory(impl.path / "out");
+        }
+        // Of these ranks, one keeps the times.
+        if (!impl.from_every_rank || fs->mesh()->comm()->rank() == 0) {
+            impl.output = impl.f->output();
+            impl.output->set_output_dir(impl.path / "out");
+            impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
+        }
+        if (restarted && !impl.output) return SFEM_SUCCESS;
         if (restarted) {
             return impl.output->continue_time_log(impl.index) == SFEM_SUCCESS ? SFEM_SUCCESS : impl.failed_to("continue time.txt");
         }
@@ -746,7 +790,7 @@ namespace sfem {
                         const auto &r = relaxations_.relaxation(b, d.group);
                         relaxations_.squared_norms(b, d.group, n_diagonal, record.x, block_.data());
                         for (int k = 0; k < n; ++k) sums_[k] += block_[k];
-                        sums_[n] += static_cast<real_t>(r.n_qp()) * r.n_elements();
+                        sums_[n] += static_cast<real_t>(r.n_qp()) * relaxations_.n_micro_elements(b) * r.n_elements();
                     }
                     if (comm_->size() > 1) comm_->sum(sums_.data(), n + 1, smesh::TypeToEnum<real_t>::value());
                     for (int k = 0; k < n; ++k) values[c++] = sums_[n] > 0 ? std::sqrt(sums_[k] / sums_[n]) : 0;
@@ -880,14 +924,17 @@ namespace sfem {
             std::vector<real_t> times_;
             smesh::Path         dir_;
             ExecutionSpace      es_;
-            std::vector<real_t> values_, mean_;  // [c][q][e], [c][e]
+            std::vector<real_t> values_, mean_;  // [m][c][q][e], [c][e][m]; m the micro element
 
-            // values_ averaged over each element's points into mean_, then written.
-            int write_mean(const smesh::Path &path, const int nc, const int nq, const ptrdiff_t ne) {
-                mean_.assign((size_t)nc * ne, real_t(0));
-                for (int c = 0; c < nc; ++c)
-                    for (int q = 0; q < nq; ++q)
-                        for (ptrdiff_t e = 0; e < ne; ++e) mean_[(size_t)c * ne + e] += values_[((size_t)c * nq + q) * ne + e] / nq;
+            // values_ averaged over the points of each element, or micro element, into mean_, then
+            // written: the micro elements of an element follow each other, as in the mesh exported.
+            int write_mean(const smesh::Path &path, const int nm, const int nc, const int nq, const ptrdiff_t ne) {
+                mean_.assign((size_t)nc * ne * nm, real_t(0));
+                for (int m = 0; m < nm; ++m)
+                    for (int c = 0; c < nc; ++c)
+                        for (int q = 0; q < nq; ++q)
+                            for (ptrdiff_t e = 0; e < ne; ++e)
+                                mean_[((size_t)c * ne + e) * nm + m] += values_[(((size_t)m * nc + c) * nq + q) * ne + e] / nq;
                 return smesh::array_write(path, mean_.data(), (ptrdiff_t)mean_.size());
             }
 
@@ -898,11 +945,13 @@ namespace sfem {
                 for (const auto &block : relaxations_.block_names()) {
                     for (const auto &group : relaxations_.declarations()) {
                         const auto     &r  = relaxations_.relaxation(block, group.group);
-                        const int       nc = r.n_components(), nq = r.n_qp();
-                        const ptrdiff_t ne = r.n_elements(), n = (ptrdiff_t)nc * nq * ne;
+                        const int       nm = relaxations_.n_micro_elements(block);
+                        const int       nc = r.n_components() / nm, nq = r.n_qp();
+                        const ptrdiff_t ne = r.n_elements(), n = (ptrdiff_t)nm * nc * nq * ne;
                         values_.resize(n);
                         copy_to_host(es_, relaxations_.history(block, group.history), n, values_.data());
-                        if (write_mean(dir / (block + "." + group.group + ".Shist.float64"), nc, nq, ne) != SFEM_SUCCESS) return SFEM_FAILURE;
+                        if (write_mean(dir / (block + "." + group.group + ".Shist.float64"), nm, nc, nq, ne) != SFEM_SUCCESS)
+                            return SFEM_FAILURE;
                     }
                 }
                 // Every stored term from one evaluation of the relaxed stresses at x.
@@ -911,10 +960,12 @@ namespace sfem {
                         x, [&](const std::string &block, const std::string &group, const int i, const real_t *const values) {
                             if (status != SFEM_SUCCESS) return;
                             const auto     &r  = relaxations_.relaxation(block, group);
-                            const int       nc = r.n_components(), nq = r.n_qp();
+                            const int       nm = relaxations_.n_micro_elements(block);
+                            const int       nc = r.n_components() / nm, nq = r.n_qp();
                             const ptrdiff_t ne = r.n_elements();
-                            values_.assign(values, values + (ptrdiff_t)nc * nq * ne);
-                            status = write_mean(dir / (block + "." + group + ".H" + std::to_string(i) + ".float64"), nc, nq, ne);
+                            values_.assign(values, values + (ptrdiff_t)nm * nc * nq * ne);
+                            status = write_mean(
+                                    dir / (block + "." + group + ".H" + std::to_string(i) + ".float64"), nm, nc, nq, ne);
                         });
                 return status;
             }

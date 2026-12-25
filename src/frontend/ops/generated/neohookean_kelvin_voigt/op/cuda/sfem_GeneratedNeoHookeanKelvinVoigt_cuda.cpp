@@ -244,17 +244,6 @@ namespace sfem {
     }
 #endif  // SFEM_ENABLE_RYAML
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("GPUGeneratedNeoHookeanKelvinVoigt: mesh block pointer not found in mesh.blocks()\n");
-      return 0;
-    }
-
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_soa;
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_aos;
@@ -298,12 +287,12 @@ namespace sfem {
       const bool needs_jacobian_aos =
           false ||
           false;
-      for (auto &entry : domains.domains()) {
-        if (!requested && !geometry_is_forced_affine(entry.second.element_type)) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(mesh, needed, [&](OpDomain &domain,
+                                                      const std::shared_ptr<smesh::Mesh> &mesh,
+                                                      const smesh::block_idx_t block_id) {
         auto cache = std::make_shared<AffineGeometryCache>();
         cache->jacobian_soa = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, smesh::MEMORY_SPACE_DEVICE, block_id);
@@ -317,9 +306,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-                entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     //! Where this build's kernels read the connectivity from.
@@ -441,11 +430,14 @@ namespace sfem {
       int n_components{0};
       int n_qp{0};
       ptrdiff_t n_elements{0};
+      int n_micro{1};  //!< The micro elements the block is walked as, the values of one after those of the other
     };
     //! The caller-set integration-point fields, by block and then by name.
     std::map<std::string, std::map<std::string, PointField>> point_fields;
-    const real_t *point_field_data(const std::string &block, const std::string &name) const {
-      return point_fields.at(block).at(name).data->data();
+    const real_t *point_field_data(const OpDomain &domain, const std::string &name) const {
+      const PointField &f = point_fields.at(domain.block->name()).at(name);
+      const ptrdiff_t micro = domain.micro_element > 0 ? domain.micro_element : 0;
+      return f.data->data() + micro * f.n_components * f.n_qp * f.n_elements;
     }
     SharedBuffer<real_t> element_values;
     SharedBuffer<real_t> element_ones;
@@ -673,8 +665,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GPUGeneratedNeoHookeanKelvinVoigt::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), EXECUTION_SPACE_DEVICE);
     // Not only what the caller asked for.  An element whose geometry is
     // constant by construction has no isoparametric kernel, so the operator
     // takes the affine route for it either way and needs the cache either way.
@@ -701,7 +693,8 @@ namespace sfem {
     }
     impl_->point_fields.clear();
     for (auto &entry : impl_->domains->domains()) {
-      const int n_qp = point_field_points(entry.second.element_type);
+      const int n_micro = impl_->domains->n_micro_elements(entry.second);
+      const int n_qp = point_field_points(impl_->domains->iterated_type(entry.second));
       const ptrdiff_t n_elements = entry.second.block->n_elements();
       auto &fields = impl_->point_fields[entry.second.block->name()];
       for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {
@@ -709,7 +702,8 @@ namespace sfem {
         f.n_components = declaration.second;
         f.n_qp = n_qp;
         f.n_elements = n_elements;
-        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(declaration.second) * n_qp * n_elements,
+        f.n_micro = n_micro;
+        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(n_micro) * declaration.second * n_qp * n_elements,
                                        EXECUTION_SPACE_DEVICE);
       }
     }
@@ -731,6 +725,11 @@ namespace sfem {
     }
   }
 
+  bool GPUGeneratedNeoHookeanKelvinVoigt::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+
   int GPUGeneratedNeoHookeanKelvinVoigt::point_field(const std::string &name, const std::string &block, PointFields::View &out) {
     auto it = impl_->point_fields.end();
     if (block.empty()) {
@@ -750,6 +749,7 @@ namespace sfem {
     out.n_components = field->second.n_components;
     out.n_qp = field->second.n_qp;
     out.n_elements = field->second.n_elements;
+    out.n_micro_elements = field->second.n_micro;
     return SFEM_SUCCESS;
   }
 
@@ -789,15 +789,15 @@ namespace sfem {
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if ((impl_->gradient_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-          return cu_neohookean_kelvin_voigt_gradient_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, x + 0, x + 1, 2, out + 0, out + 1, stream);
+          return cu_neohookean_kelvin_voigt_gradient_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, x + 0, x + 1, 2, out + 0, out + 1, stream);
         }
-        return cu_neohookean_kelvin_voigt_gradient_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, x + 0, x + 1, 2, out + 0, out + 1, stream);
+        return cu_neohookean_kelvin_voigt_gradient_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, x + 0, x + 1, 2, out + 0, out + 1, stream);
       }
       else if (dim == 3) {
         if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) {
-          return cu_neohookean_kelvin_voigt_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, stream);
+          return cu_neohookean_kelvin_voigt_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, stream);
         }
-        return cu_neohookean_kelvin_voigt_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, stream);
+        return cu_neohookean_kelvin_voigt_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, stream);
       }
       SFEM_ERROR("neohookean_kelvin_voigt gradient does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
@@ -841,15 +841,15 @@ namespace sfem {
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if ((impl_->apply_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-          return cu_neohookean_kelvin_voigt_apply_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, 2, out + 0, out + 1, stream);
+          return cu_neohookean_kelvin_voigt_apply_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, 2, out + 0, out + 1, stream);
         }
-        return cu_neohookean_kelvin_voigt_apply_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, 2, out + 0, out + 1, stream);
+        return cu_neohookean_kelvin_voigt_apply_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, 2, out + 0, out + 1, stream);
       }
       else if (dim == 3) {
         if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
-          return cu_neohookean_kelvin_voigt_apply_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, stream);
+          return cu_neohookean_kelvin_voigt_apply_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, stream);
         }
-        return cu_neohookean_kelvin_voigt_apply_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, stream);
+        return cu_neohookean_kelvin_voigt_apply_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, stream);
       }
       SFEM_ERROR("neohookean_kelvin_voigt apply does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
@@ -934,16 +934,16 @@ namespace sfem {
         const int dim = mesh->spatial_dimension();
         if (dim == 2) {
           if ((impl_->objective_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-            status = cu_neohookean_kelvin_voigt_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_neohookean_kelvin_voigt_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
           } else {
-            status = cu_neohookean_kelvin_voigt_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_neohookean_kelvin_voigt_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
           }
         }
         else if (dim == 3) {
           if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
-            status = cu_neohookean_kelvin_voigt_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_neohookean_kelvin_voigt_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
           } else {
-            status = cu_neohookean_kelvin_voigt_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_neohookean_kelvin_voigt_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
           }
         }
         if (dim != 2 && dim != 3) {
@@ -1046,26 +1046,26 @@ namespace sfem {
       if (dim == 2) {
         if (domain.element_type == smesh::TRI3) {
           if (impl_->project_tangent) {
-            return cu_neohookean_kelvin_voigt_hessian_bsr_psd_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
+            return cu_neohookean_kelvin_voigt_hessian_bsr_psd_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
           }
-          return cu_neohookean_kelvin_voigt_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
         }
         if (impl_->project_tangent) {
-          return cu_neohookean_kelvin_voigt_hessian_bsr_psd_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_bsr_psd_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
         }
-        return cu_neohookean_kelvin_voigt_hessian_bsr_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
+        return cu_neohookean_kelvin_voigt_hessian_bsr_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, rowptr, colidx, values, stream);
       }
       else if (dim == 3) {
         if (domain.element_type == smesh::TET4) {
           if (impl_->project_tangent) {
-            return cu_neohookean_kelvin_voigt_hessian_bsr_psd_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
+            return cu_neohookean_kelvin_voigt_hessian_bsr_psd_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
           }
-          return cu_neohookean_kelvin_voigt_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
         }
         if (impl_->project_tangent) {
-          return cu_neohookean_kelvin_voigt_hessian_bsr_psd_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_bsr_psd_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
         }
-        return cu_neohookean_kelvin_voigt_hessian_bsr_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
+        return cu_neohookean_kelvin_voigt_hessian_bsr_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
       }
       SFEM_ERROR("neohookean_kelvin_voigt hessian_bsr does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
@@ -1109,26 +1109,26 @@ namespace sfem {
       if (dim == 2) {
         if (domain.element_type == smesh::TRI3) {
           if (impl_->project_tangent) {
-            return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
+            return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
           }
-          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
         }
         if (impl_->project_tangent) {
-          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
         }
-        return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
+        return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 2, current + 0, current + 1, values, stream);
       }
       else if (dim == 3) {
         if (domain.element_type == smesh::TET4) {
           if (impl_->project_tangent) {
-            return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
+            return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
           }
-          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
         }
         if (impl_->project_tangent) {
-          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
+          return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_psd_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
         }
-        return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain.block->name(), "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
+        return cu_neohookean_kelvin_voigt_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("eta_b"), domain.parameters->require_real_value("eta_s"), domain.parameters->require_real_value("kv_shift"), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), impl_->point_field_data(domain, "kv_rate_offset"), 3, current + 0, current + 1, current + 2, values, stream);
       }
       SFEM_ERROR("neohookean_kelvin_voigt hessian_block_diag_sym does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
@@ -1174,7 +1174,7 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,
@@ -1255,9 +1255,9 @@ namespace sfem {
 
   std::size_t GPUGeneratedNeoHookeanKelvinVoigt::geometry_bytes() const {
     std::size_t bytes = 0;
-    for (const auto &entry : impl_->domains->domains()) {
-      if (auto cache = std::static_pointer_cast<AffineGeometryCache>(entry.second.user_data)) bytes += cache->bytes();
-    }
+    impl_->domains->each_geometry([&](const std::shared_ptr<void> &cache) {
+      bytes += std::static_pointer_cast<AffineGeometryCache>(cache)->bytes();
+    });
     return bytes;
   }
 

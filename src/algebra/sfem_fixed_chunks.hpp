@@ -2,6 +2,7 @@
 #define SFEM_FIXED_CHUNKS_HPP
 
 #include <cstddef>
+#include <memory>
 
 // The chunks of the deterministic reductions (TeamReduction: OpenMPBLAS's dot, the MPRGP passes):
 // partial sums over chunks fixed by the length, combined in index order.
@@ -40,6 +41,25 @@ namespace sfem {
         const ptrdiff_t q = n / nc, rem = n % nc;
         *b = c * q + (c < rem ? c : rem);
         *e = *b + q + (c < rem ? 1 : 0);
+    }
+
+    // Adds to out[s] the sum of the n entries of x + s * n, for s < k, in one region: the same for any number of
+    // threads. Up to about 1e5 entries the calling thread is faster than a team of 72.
+    template <typename T>
+    void add_chunked_sums(const ptrdiff_t k, const ptrdiff_t n, const T *const x, T *const out) {
+        const ptrdiff_t      chunks = team_chunk_count(n);
+        std::unique_ptr<T[]> part(new T[k * chunks]);
+#pragma omp parallel for schedule(static) if (k * n > 131072)
+        for (ptrdiff_t i = 0; i < k * chunks; ++i) {
+            const T  *entries = x + (i / chunks) * n;
+            ptrdiff_t b, e;
+            blas_chunk_bounds(n, chunks, i % chunks, &b, &e);
+            T sum = 0;
+#pragma omp simd reduction(+ : sum)
+            for (ptrdiff_t j = b; j < e; ++j) sum += entries[j];
+            part[i] = sum;
+        }
+        for (ptrdiff_t i = 0; i < k * chunks; ++i) out[i / chunks] += part[i];
     }
 
 }  // namespace sfem

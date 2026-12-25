@@ -295,8 +295,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GPUGeneratedNeumannGeneral::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), EXECUTION_SPACE_DEVICE);
     seed_material(*impl_->domains);
     return SFEM_SUCCESS;
   }

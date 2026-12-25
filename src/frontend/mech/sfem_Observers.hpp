@@ -32,6 +32,9 @@ namespace sfem {
         /// back, grown).
         void set_export_dt(const real_t dt);
 
+        /// The solution's field, in place of "disp".
+        void set_solution_name(const std::string &name);
+
         /// A field filled at each export, n_dofs entries in the function's execution space.
         void add_field(const std::string &name, const std::function<int(const StepRecord &, real_t *const)> &fill);
 
@@ -41,6 +44,11 @@ namespace sfem {
         /// the serial mesh's carry alike, so the output is the one a serial run writes.
         /// Collective.
         int gather_to(const std::shared_ptr<Mesh> &serial_mesh);
+
+        /// Under MPI, in place of gather_to: the ranks write the function's own mesh, a refined one as its
+        /// micro elements, and their owned values into one file per field, by the nodes' global ids.
+        /// Collective, and done when the export returns.
+        void write_from_every_rank();
 
         /// Writes from a thread of its own (see Impl); the last step and a failed one wait for
         /// the files.

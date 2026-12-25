@@ -923,3 +923,98 @@ extern "C" int cu_modified_mooney_rivlin_tri6_hessian_bsr_i_msoa(
   }
   return sfem::codegen::unsupported_values_dispatch("modified_mooney_rivlin_tri6_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
 }
+
+namespace sfem {
+namespace codegen {
+
+template <typename s_t, typename g_t>
+__global__ void __launch_bounds__(sfem::cooperative::threads<6>(), sfem::cooperative::MIN_BLOCKS) modified_mooney_rivlin_tri6_hessian_i_msoa_block_diag_sym_impl(
+    const ptrdiff_t nelements,
+    idx_t **const RSTR elements,
+    const g_t *const *const RSTR points,
+    const s_t c1,
+    const s_t c2,
+    const s_t kappa,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    s_t *const RSTR values) {
+  static constexpr int NC = 2;
+  static constexpr int ND = 2;
+  static constexpr int NQ = 6;
+  static constexpr int NS = 6;
+  const s_t *const u_components[NC] = {ux, uy};
+  const s_t *const isoparametric_grad_ref_x = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_x();
+  const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
+  const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
+
+  static constexpr int NE = sfem::cooperative::ELEMENTS;
+  __shared__ s_t T[NE][NQ][sfem::cooperative::n_packed<NC * ND>()];
+  __shared__ s_t bcoordinate_data[NE][ND][NS];
+  __shared__ s_t bu_data[NE][NS * NC];
+  __shared__ idx_t ev[NE][NS];
+  const s_t *const grad_ref[ND] = {isoparametric_grad_ref_x, isoparametric_grad_ref_y};
+  const int le = threadIdx.x / NQ;
+  const int q = threadIdx.x % NQ;
+  const ptrdiff_t first = (ptrdiff_t)blockIdx.x * NE;
+  const ptrdiff_t element = first + le;
+  const bool active = element < nelements;
+  if (active) {
+    for (int shape = q; shape < NS; shape += NQ) {
+      const idx_t node = elements[shape][element];
+      ev[le][shape] = node;
+      for (int d = 0; d < ND; ++d) bcoordinate_data[le][d][shape] = s_t(points[d][node]);
+      for (int c = 0; c < NC; ++c) bu_data[le][shape * NC + c] = u_components[c][node * u_stride];
+    }
+  }
+  __syncthreads();
+  if (active) {
+    s_t adj[ND * ND];
+    s_t det;
+    sfem::cooperative::point_geometry<s_t, NS, ND>(bcoordinate_data[le], grad_ref, q, adj, det);
+    modified_mooney_rivlin_d2_simplex_direct_hessian_reference_point_tangent<s_t, NQ, NS>(q, adj, det, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, c1, c2, kappa, bu_data[le], T[le][q]);
+  }
+  __syncthreads();
+  const int count = (int)(nelements - first < NE ? nelements - first : NE);
+  sfem::cooperative::node_blocks_sym<s_t, NS, NQ, NC, ND>(count, T, grad_ref, ev, values);
+}
+
+} // namespace codegen
+} // namespace sfem
+
+extern "C" int cu_modified_mooney_rivlin_tri6_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t c1,
+        const real_t c2,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = sfem::cooperative::threads<6>();
+        const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+        sfem::codegen::modified_mooney_rivlin_tri6_hessian_i_msoa_block_diag_sym_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, points, c1, c2, kappa, u_stride, (const double *)ux, (const double *)uy, (double *)values);
+        return sfem::codegen::launch_status("modified_mooney_rivlin_tri6_hessian_i_msoa_block_diag_sym_impl");
+    }
+    case (int)sizeof(float): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = sfem::cooperative::threads<6>();
+        const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+        sfem::codegen::modified_mooney_rivlin_tri6_hessian_i_msoa_block_diag_sym_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, points, c1, c2, kappa, u_stride, (const float *)ux, (const float *)uy, (float *)values);
+        return sfem::codegen::launch_status("modified_mooney_rivlin_tri6_hessian_i_msoa_block_diag_sym_impl");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("modified_mooney_rivlin_tri6_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
+}

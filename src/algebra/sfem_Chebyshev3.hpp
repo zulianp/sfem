@@ -18,7 +18,8 @@
 #include <omp.h>
 #endif
 
-// 3-term Chebyshev iteration (smoother / polynomial preconditioner)
+// 3-term Chebyshev iteration (smoother / polynomial preconditioner), of A or, with a preconditioner M, of M A:
+// the eigenvalue estimate and its bounds are then those of M A.
 namespace sfem {
 
 
@@ -31,7 +32,7 @@ namespace sfem {
         static std::shared_ptr<Chebyshev3<T>> create(const std::shared_ptr<Operator<T>> &op, const ExecutionSpace es);
         // Operator
         std::function<void(const T* const, T* const)> apply_op;
-        std::function<void(const T* const, T* const)> preconditioner_op;
+        std::shared_ptr<Operator<T>>                  preconditioner_op;
 
         std::shared_ptr<BLAS<T>>        blas;
         std::shared_ptr<PowerMethod<T>> power_method;
@@ -82,13 +83,15 @@ namespace sfem {
         // As a team operator: the operator's rows, ready where the operator is (host).
         Team team() const override { return team_op_->team(); }
         bool team_capable() const override {
-            return team_op_ && team_op_->team_capable() && this->execution_space() == EXECUTION_SPACE_HOST;
+            return team_op_ && team_op_->team_capable() && this->execution_space() == EXECUTION_SPACE_HOST &&
+                   (!preconditioner_op || (team_preconditioner_ && team_preconditioner_->team_capable()));
         }
         int prepare() override {
             team_reduction_buffer(team_sums_, n_dofs);
-            const bool op_ok = !team_op_ || team_op_->prepare() == SFEM_SUCCESS;
+            const bool op_ok             = !team_op_ || team_op_->prepare() == SFEM_SUCCESS;
+            const bool preconditioner_ok = !team_preconditioner_ || team_preconditioner_->prepare() == SFEM_SUCCESS;
             // Not initialised, or its estimate failed (init): no bounds to iterate with.
-            return op_ok && eig_max > 0 ? SFEM_SUCCESS : SFEM_FAILURE;
+            return op_ok && preconditioner_ok && eig_max > 0 ? SFEM_SUCCESS : SFEM_FAILURE;
         }
         void team_apply(const Team& team, const T* const rhs, T* const x) const override {
             team_solve(team, rhs, x, is_initial_guess_zero);
@@ -96,12 +99,15 @@ namespace sfem {
         void team_solve(const Team& team, const T* const rhs, T* const x, const bool zero_guess) const override {
             TeamReduction<T, 1> sums(team_sums_.data(), team_chunk_count(n_dofs), span_.ranks());
             TeamExec<T>         e(team, sums);
-            run(e, *team_op_, rhs, x, p_->data(), temp_->data(), zero_guess);
+            run(e, *team_op_, team_preconditioner_.get(), rhs, x, p_->data(), temp_->data(), zero_guess);
         }
 
-        void set_preconditioner_op(const std::shared_ptr<Operator<T>>&) override { assert(false); }
-
-        void set_preconditioner(std::function<void(const T* const, T* const)>&& in) { preconditioner_op = in; }
+        /// Before init. It adds to its output, as a Jacobi does.
+        void set_preconditioner_op(const std::shared_ptr<Operator<T>>& op) override {
+            preconditioner_op    = op;
+            team_preconditioner_ = std::dynamic_pointer_cast<TeamOperator<T>>(op);
+            eig_max              = 0;
+        }
 
         void default_init() {
             this->blas = OpenMPBLAS<T>::create();
@@ -134,8 +140,24 @@ namespace sfem {
 
         T max_eigen_value(T* const guess_eigenvector, T* const work) {
             assert(power_method);
+            if (!preconditioner_op) {
+                return power_method->max_eigen_value(
+                        apply_op, eigen_solver_max_it, this->eigen_solver_tol, this->rows(), guess_eigenvector, work);
+            }
+            const ptrdiff_t n         = span_.size(this->rows());
+            auto            blas_impl = blas;
+            auto            Ax = Buffer<T>::own(n, blas->allocate(n), [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
             return power_method->max_eigen_value(
-                    apply_op, eigen_solver_max_it, this->eigen_solver_tol, this->rows(), guess_eigenvector, work);
+                    [&](const T* const x, T* const y) {
+                        blas->zeros(n, Ax->data());
+                        apply_op(x, Ax->data());
+                        preconditioner_op->apply(Ax->data(), y);
+                    },
+                    eigen_solver_max_it,
+                    this->eigen_solver_tol,
+                    this->rows(),
+                    guess_eigenvector,
+                    work);
         }
 
         int init_with_ones() {
@@ -160,6 +182,16 @@ namespace sfem {
             }
 
             return init(random_vector->data());
+        }
+
+        /// With the largest eigenvalue known, instead of an estimate.
+        int init_with_max_eigen_value(const T lambda) {
+            const ptrdiff_t n         = span_.size(this->rows());
+            auto            blas_impl = blas;
+            p_                        = Buffer<T>::own(n, blas->allocate(n), [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
+            temp_                     = Buffer<T>::own(n, blas->allocate(n), [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
+            eig_max                   = std::isfinite(lambda) && lambda > 0 ? lambda : T(0);
+            return eig_max > 0 ? SFEM_SUCCESS : SFEM_FAILURE;
         }
 
         /// SFEM_FAILURE, with apply failing until an init succeeds, when the estimate is not finite
@@ -191,7 +223,7 @@ namespace sfem {
             if (!good() || !(eig_max > 0)) return SFEM_FAILURE;
             if (team_capable()) return team_region_apply<T>(*this, b, x);
             BlasExec<T> e(*blas, n_dofs, span_.allocation, span_.ranks());
-            run(e, *op_, b, x, p_->data(), temp_->data(), is_initial_guess_zero);
+            run(e, *op_, preconditioner_op.get(), b, x, p_->data(), temp_->data(), is_initial_guess_zero);
             return 0;
         }
 
@@ -203,6 +235,7 @@ namespace sfem {
     private:
         std::shared_ptr<Operator<T>>     op_;
         std::shared_ptr<TeamOperator<T>> team_op_;
+        std::shared_ptr<TeamOperator<T>> team_preconditioner_;
         SolveSpan<T>                     span_;
         // The executor's sums (Chebyshev takes none; TeamExec is built over them).
         mutable std::vector<T> team_sums_;
@@ -230,9 +263,9 @@ namespace sfem {
         static void step_x(TeamExec<T>& e, const T alpha, const T* const p, T* const x) { e.axpby(-alpha, p, T(1), x); }
 
         /// The iterations, written once for their executor (sfem_SolverExec.hpp); x zero on entry
-        /// with zero_guess.
+        /// with zero_guess, M null without a preconditioner.
         template <class E, class Op>
-        void run(E& e, Op& A, const T* const rhs, T* const x, T* const p, T* const temp, const bool zero_guess) const {
+        void run(E& e, Op& A, Op* const M, const T* const rhs, T* const x, T* const p, T* const temp, const bool zero_guess) const {
             if (max_it <= 0) {
                 if (e.leader()) iterations_ = 0;
                 return;
@@ -248,7 +281,15 @@ namespace sfem {
             T dea   = 0;
 
             // Iteration 0: p = A x - rhs (or p = -rhs if x==0), then x -= alpha p
-            if (zero_guess) {
+            if (M) {
+                if (zero_guess) {
+                    e.scale_into(T(-1), rhs, temp);
+                } else {
+                    e.apply(A, x, temp, apply_overwrites_output);
+                    e.axpby(T(-1), rhs, T(1), temp);
+                }
+                e.apply(*M, temp, p, false);
+            } else if (zero_guess) {
                 e.scale_into(T(-1), rhs, p);
             } else {
                 e.apply(A, x, p, apply_overwrites_output);
@@ -263,7 +304,14 @@ namespace sfem {
                 beta  = (it == 1 ? T(0.5) : T(0.25)) * dea * dea;
                 alpha = T(1) / (eig_avg - (beta / alpha));
                 e.apply(A, x, temp, apply_overwrites_output);
-                update(e, alpha, beta, rhs, temp, p, x);
+                if (M) {
+                    e.axpby(T(-1), rhs, T(1), temp);
+                    e.axpby(T(0), temp, beta, p);
+                    e.apply(*M, temp, p, true);
+                    step_x(e, alpha, p, x);
+                } else {
+                    update(e, alpha, beta, rhs, temp, p, x);
+                }
             }
             if (e.leader()) iterations_ = it;
         }

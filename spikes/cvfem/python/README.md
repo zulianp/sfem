@@ -72,7 +72,7 @@ quietly fits the wrong slope is worse than no report.
 
 | script | writes | consumed by |
 |---|---|---|
-| `synthesize_cvfem_hex8_ns_upwind_sympy.py` | `src/kernels/microkernels/hex8/affine/generated/cvfem_hex8_ns_upwind_sympy_affine.hpp`, `src/kernels/microkernels/hex8/isoparametric/generated/cvfem_hex8_ns_upwind_sympy_isoparam.hpp`, `subpar/cvfem_hex8_ns_upwind_sympy_subpar.hpp` | `src/frontend/staging/cvfem_hex8_best_common.hpp`, `src/frontend/op/cvfem_hex8_ns_core.hpp`, `src/frontend/cuda/cvfem_hex8_ns_cuda.cu` |
+| `synthesize_cvfem_hex8_ns_upwind_sympy.py` | `src/kernels/microkernels/hex8/affine/generated/cvfem_hex8_ns_upwind_sympy_affine.hpp`, `src/kernels/microkernels/hex8/isoparametric/generated/cvfem_hex8_ns_upwind_sympy_isoparam.hpp` | `src/frontend/staging/cvfem_hex8_best_common.hpp`, `src/frontend/op/cvfem_hex8_ns_core.hpp`, `src/frontend/cuda/cvfem_hex8_ns_cuda.cu` |
 | `synthesize_cvfem_tet4_ns_upwind_sympy.py` | `src/upwind/cvfem_tet4_ns_upwind_sympy_kernels.hpp` | `src/upwind/cvfem_tet4_ns_upwind_kernels.hpp` |
 | `gen_mms_case.py` | `src/cases/cvfem_ns_mms_case.hpp` (stdout by default) | `drivers/cvfem_hex8_ns_ssgmg.cpp` |
 
@@ -120,10 +120,10 @@ header was generated and compiled here and builds clean, SIMD paths included; wh
 been checked is whether it moves the object code or the benchmark. So it is a change to a
 measured kernel, and wants a measurement behind it rather than a refactor.
 
-**These generators do not use SFEM's own codegen framework.** `python/codegen/sfem_codegen.py`
-in the parent repository provides direct analogues of most of `cvfem_codegen.py` —
-`SFEMCodePrinter`, `c_gen`, `adjugate3`, `assign_nnz_matrix` — and there is prior CVFEM art
-beside it (`cvfem_tet4_convection.py` and friends). The spike does not use them because it
+**These generators do not use SFEM's own codegen framework.** The older
+`python/codegen/sfem_codegen.py` (in git at `d6460d82f`) had direct analogues of most of
+`cvfem_codegen.py` — `SFEMCodePrinter`, `c_gen`, `adjugate3`, `assign_nnz_matrix`. The spike
+does not use the framework because it
 needs `scalar_t(...)` spellings rather than `real_t`, `SFEM_INLINE SFEM_HOST_DEVICE`
 qualifiers, `CVFEM_ATOMIC_ADD`, and `slots[]*16` BSR addressing, none of which the
 framework's emitters produce. That is a real reason, not an oversight, but it is a

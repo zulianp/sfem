@@ -1171,8 +1171,6 @@ namespace sfem {
         return ret;
     }
 
-    std::shared_ptr<Op> CVFEMNavierStokes::clone() const { return clone_onto(impl_->space); }
-
     real_t CVFEMNavierStokes::dt_for_clone() const {
         return (real_t)(impl_->semi_structured ? impl_->ss.dt : impl_->d.dt);
     }

@@ -21,7 +21,7 @@ namespace sfem {
                                       const VAL *const SFEM_RESTRICT vals,
                                       const TOp *const SFEM_RESTRICT x) {
         TOp                    ret            = 0;
-        static const ptrdiff_t n_blocks       = n / VEC_SIZE;
+        const ptrdiff_t        n_blocks       = n / VEC_SIZE;
         const ptrdiff_t        b_extent       = n_blocks * VEC_SIZE;
         TOp                    buff[VEC_SIZE] = {0};
 
@@ -51,7 +51,7 @@ namespace sfem {
                                              const VAL *const SFEM_RESTRICT vals,
                                              const TOp *const SFEM_RESTRICT x) {
         TOp                    ret            = 0;
-        static const ptrdiff_t n_blocks       = n / VEC_SIZE;
+        const ptrdiff_t        n_blocks       = n / VEC_SIZE;
         const ptrdiff_t        b_extent       = n_blocks * VEC_SIZE;
         TOp                    buff[VEC_SIZE] = {0};
 

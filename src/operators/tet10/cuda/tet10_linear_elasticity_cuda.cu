@@ -610,8 +610,7 @@ static int cu_tet10_linear_elasticity_apply_tpl(const ptrdiff_t                 
                                                                                                outy,
                                                                                                outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_tet10_linear_elasticity_apply(const ptrdiff_t                 nelements,
@@ -815,8 +814,7 @@ static int cu_tet10_linear_elasticity_diag_tpl(const ptrdiff_t                  
                                                                                               diagy,
                                                                                               diagz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_tet10_linear_elasticity_diag(const ptrdiff_t                 nelements,

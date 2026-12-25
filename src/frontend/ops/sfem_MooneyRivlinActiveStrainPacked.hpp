@@ -16,7 +16,7 @@ namespace sfem {
         static std::unique_ptr<Op> create(const std::shared_ptr<FunctionSpace> &space);
 
 #ifdef SFEM_ENABLE_RYAML
-        /// `type: MooneyRivlinActiveStrainPacked` with mu, lambda, lmda; the ones not given keep their defaults.
+        /// `type: MooneyRivlinActiveStrainPacked` with mu, lambda; the ones not given keep their defaults.
         std::shared_ptr<Op> create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                              const ryml::ConstNodeRef             &node) override;
 #endif
@@ -62,7 +62,6 @@ namespace sfem {
                         const real_t *const steps,
                         real_t *const       out) override;
         int report(const real_t *const) override;
-        std::shared_ptr<Op> clone() const override;
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override;
         void override_element_types(const std::vector<smesh::ElemType> &element_types) override;
@@ -72,19 +71,11 @@ namespace sfem {
 
         void set_mu(const real_t mu);
         void set_lambda(const real_t lambda);
-        void set_lmda(const real_t lmda);
 
         int hessian_bsr(const real_t *const  x,
                         const count_t *const rowptr,
                         const idx_t *const   colidx,
                         real_t *const        values) override;
-
-        int hessian_bcrs_sym(const real_t *const  x,
-                             const count_t *const rowptr,
-                             const idx_t *const   colidx,
-                             const ptrdiff_t      block_stride,
-                             real_t **const       diag_values,
-                             real_t **const       off_diag_values) override;
 
     private:
         /// out += H h over every element: by the threads of the caller's region (TEAM) or opening its own.

@@ -179,10 +179,8 @@ find_package(LAPACK REQUIRED)
 target_link_libraries(cvfem_hex8_ns_ssgmg PRIVATE LAPACK::LAPACK)
 
 # T3: the macro-local gather on a semi-structured mesh, against the flat gather on the same
-# mesh. The only target built against BLAS -- the gemm path it measures is the only place
-# it would change a number.
+# mesh.
 target_include_directories(cvfem_sshex8_bench PRIVATE ${CVFEM_SFEM_OPERATORS_INCLUDES})
-cvfem_blas_target(cvfem_sshex8_bench)
 add_test(NAME cvfem_sshex8_agree COMMAND cvfem_sshex8_bench)
 # SFEM_BENCH_PROBE_DIAG=1 checks the block diagonal against the operator itself rather
 # than against the other block-diagonal implementation. It costs one apply per dof, so
@@ -247,21 +245,6 @@ foreach(TEST_SOURCE ${CVFEM_TESTS})
     cvfem_target_defaults(${TEST_NAME})
     add_test(NAME ${TEST_NAME} COMMAND ${TEST_NAME})
 endforeach()
-
-# cvfem_sympy_action_test gates the generated Jacobian-action arrangements, which are
-# quarantined in subpar/ by default, so it exits 77 (ctest's SKIP) unless CVFEM_ENABLE_SUBPAR
-# is on. Declared here rather than beside the option because the glob loop above is what
-# creates the test. Without this the skip would be recorded as a FAILURE, which is the worst
-# of both: a red suite that means nothing, training people to ignore it.
-set_tests_properties(cvfem_sympy_action_test PROPERTIES SKIP_RETURN_CODE 77)
-
-# cvfem_subpar_compiles is the quarantine's own gate: it includes every subpar/ header so that
-# a retired kernel cannot stop compiling unnoticed. Nothing else includes them -- that is the
-# whole reason they rot -- and two of them had, each dating from the commit that made the
-# change it missed. Same SKIP, for the same reason: without the option the headers are not on
-# the include path.
-set_tests_properties(cvfem_subpar_compiles PROPERTIES SKIP_RETURN_CODE 77)
-set_tests_properties(cvfem_subpar_ss_compiles PROPERTIES SKIP_RETURN_CODE 77)
 
 # ------------------------------------------------------------ verification report machinery
 #
@@ -391,12 +374,6 @@ add_test(NAME cvfem_tet4_bench_verify
 add_test(NAME cvfem_bench_staging
          COMMAND ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/verification/cvfem_bench_staging.sh
                  $<TARGET_FILE:cvfem_hex8_ns_upwind_bench>)
-# The script asserts that every quarantined configuration is REFUSED, which is true of the
-# default build and false of this one -- the flag exists to make them reachable. So it is told
-# which build it is in rather than inferring it.
-if(CVFEM_ENABLE_SUBPAR)
-    set_tests_properties(cvfem_bench_staging PROPERTIES ENVIRONMENT CVFEM_HAS_SUBPAR=1)
-endif()
 
 # ------------------------------------------------- the geometry gate, on a NON-AFFINE mesh
 #
@@ -651,7 +628,6 @@ if(CVFEM_ENABLE_CUDA)
             ${CVFEM_INCLUDE_DIRS}
             # The device tests include their own headers by bare name.
             ${CMAKE_CURRENT_SOURCE_DIR}/src/tests/verification)
-        cvfem_subpar_target(${tgt})
         cvfem_trace_target(${tgt})
         target_compile_options(${tgt} PRIVATE
             $<$<COMPILE_LANGUAGE:CXX>:${_cvfem_perf_opts}>

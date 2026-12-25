@@ -230,7 +230,7 @@ using Hex8RhieChowPack = Hex8RhieChowPackT<scalar_t>;
 // loop vectorising, and this is sixty scalars replacing nothing but a few multiplies. Held
 // in a struct it is a 7.7 KB stack object written and read back for every sixteen elements,
 // which is 480 bytes per element of L1 traffic on top of the DRAM stream. Measured both
-// ways; see subpar/README.md.
+// ways; see docs/RETIRED_VARIANTS.md.
 // Eight since the Rhie-Chow coefficient's velocity sensitivity joined the tangent: the five
 // described below, plus k = g * corr * ubar (three components), which the face loop dots with
 // the direction's face-average velocity. See cvfem_hex8_rhie_chow_coeff_du.

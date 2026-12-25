@@ -1,0 +1,13 @@
+# -div(grad u) = 0 on the unit cube, u = -1 below and 1 on top: u = 2 z - 1.
+mesh:
+  box: {type: HEX8, n: [80, 80, 80], min: [0, 0, 0], max: [1, 1, 1]}
+  sidesets:
+    - {name: bottom, plane: {axis: z, at: min}}
+    - {name: top, plane: {axis: z, at: max}}
+material: {kappa: 1}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: bottom, value: -1, component: 0}
+  - {type: sideset, format: name, name: top, value: 1, component: 0}
+solver:
+  linear: {type: cg, format: MF, preconditioner: auto, rtol: 1e-8}
+output: {path: output_poisson}

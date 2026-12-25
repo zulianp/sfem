@@ -88,6 +88,7 @@ namespace sfem {
         void add_constraint(const std::shared_ptr<Constraint> &c);
         void remove_constraint(const std::shared_ptr<Constraint> &c);
         bool has_constraint(const std::shared_ptr<Constraint> &c) const;
+        const std::vector<std::shared_ptr<Constraint>> &constraints() const;
         void clear_constraints();
         void add_dirichlet_conditions(const std::shared_ptr<DirichletConditions> &c);
 
@@ -106,13 +107,6 @@ namespace sfem {
 
         int hessian_dia(const real_t *const x, const int *const diag_offsets, const ptrdiff_t ndiag, real_t *const values);
 
-        int hessian_bcrs_sym(const real_t *const  x,
-                             const count_t *const rowptr,
-                             const idx_t *const   colidx,
-                             const ptrdiff_t      block_stride,
-                             real_t **const       diag_values,
-                             real_t **const       off_diag_values);
-
         int hessian_crs_sym(const real_t *const  x,
                             const count_t *const rowptr,
                             const idx_t *const   colidx,
@@ -122,6 +116,8 @@ namespace sfem {
         int hessian_diag(const real_t *const x, real_t *const values);
 
         int hessian_block_diag_sym(const real_t *const x, real_t *const values);
+        /// Whether every operator with a tangent assembles them (Op::hessian_block_diag_sym_supported).
+        bool hessian_block_diag_sym_supported() const;
 
         int update(const real_t *const x);
 
@@ -179,12 +175,12 @@ namespace sfem {
          * @brief Apply the stored tangent, exactly where an operator has none
          *
          * Takes no state. An operator without a stored tangent is applied
-         * exactly, at the state its own `update` last saw -- which is why this
-         * is only correct when `inexact_update` and `update` are driven from
-         * the same `x`, as a Newton step does.
+         * exactly, at the state the last `inexact_update` took a copy of.
          */
         int inexact_apply(const real_t *const h, real_t *const out);
         int gradient(const real_t *const x, real_t *const out, const ElementScope scope = ElementScope::ALL);
+        /// Whether a CUDA graph can record `gradient` (Op::gradient_recordable), all of it on the default device stream.
+        bool gradient_recordable() const;
         int apply(const real_t *const x,
                   const real_t *const h,
                   real_t *const       out,
@@ -289,8 +285,6 @@ namespace sfem {
 
         std::shared_ptr<Output> output();
         ExecutionSpace          execution_space() const;
-
-        std::shared_ptr<Operator<real_t>> linear_op_variant(const std::vector<std::pair<std::string, int>> &opts);
 
         double flops() const;
         double flops_value() const;

@@ -694,7 +694,7 @@ namespace sfem {
             ////////////////////////////////////////////////////////////////////////////////////
 
             bool enable_coarse_space_preconditioner = true;
-            bool enable_mixed_precision             = smesh::Env::read("SFEM_ENABLE_MIXED_PRECISION", true);
+            bool enable_mixed_precision             = smesh::Env::read("SFEM_MIXED_PRECISION_SMOOTHER", true);
 
             bool collect_energy_norm_correction = true;
             bool coarse_solver_verbose          = smesh::Env::read("SFEM_COARSE_SOLVER_VERBOSE", false);
@@ -771,7 +771,7 @@ namespace sfem {
             // Assembled BSR is serial-only. MPI coarse contact must be matrix-free so the
             // coarse solver is ParallelCG with allocation-sized (owned+ghost) buffers.
             if (fs->mesh()->comm() && fs->mesh()->comm()->size() > 1) {
-                if (coarse_op_type == op_type::BSR || coarse_op_type == op_type::BSR_SYM) {
+                if (coarse_op_type == op_type::BSR) {
                     coarse_op_type = op_type::MATRIX_FREE;
                 }
             }
@@ -805,6 +805,7 @@ namespace sfem {
                 auto fi        = levels[i]->function;
                 auto fsi       = fi->space();
                 auto linear_op = sfem::create_linear_operator(fine_op_type.c_str(), fi, nullptr, es);
+                if (!linear_op) SFEM_ERROR("SSMGC: no operator of format %s\n", fine_op_type.c_str());
                 operators.push_back(linear_op);
 
                 if (block_size == 3) {
@@ -843,6 +844,7 @@ namespace sfem {
 
             auto f_coarse  = levels.back()->function;
             auto linear_op = sfem::create_linear_operator(coarse_op_type.c_str(), f_coarse, nullptr, es);
+            if (!linear_op) SFEM_ERROR("SSMGC: no operator of format %s\n", coarse_op_type.c_str());
             operators.push_back(linear_op);
 
             // Coarse-grid solver: CG, distributed under MPI, on the coarse operator.

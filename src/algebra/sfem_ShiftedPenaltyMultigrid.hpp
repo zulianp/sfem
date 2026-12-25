@@ -1186,6 +1186,12 @@ namespace sfem {
         CycleReturnCode nonlinear_cycle() {
             SFEM_TRACE_SCOPE("ShiftedPenaltyMultigrid::nonlinear_cycle");
 
+            if (n_levels() == 1) {
+                // No coarse space: the smoother's steps are the cycle.
+                nonlinear_smooth();
+                return CYCLE_CONTINUE;
+            }
+
             const int       level        = finest_level();
             auto            mem          = memory_[level];
             auto            smoother     = smoother_[level];
@@ -1263,14 +1269,19 @@ namespace sfem {
                     if (project_coarse_space_correction_ && this->execution_space() == EXECUTION_SPACE_HOST) {
                         assert(!constraints_op_);  // FIXME not supported yet!!!
 
-                        auto            c  = correction->data();
-                        auto            ub = upper_bound_->data();
-                        auto            x  = mem->solution->data();
+                        const T* const  c  = correction->data();
+                        const T* const  lb = lower_bound_ ? lower_bound_->data() : nullptr;
+                        const T* const  ub = upper_bound_ ? upper_bound_->data() : nullptr;
+                        T* const        x  = mem->solution->data();
                         const ptrdiff_t n  = correction->size();
 
+                        // The correction takes no entry past its bound, nor further past it.
 #pragma omp parallel for
                         for (ptrdiff_t i = 0; i < n; i++) {
-                            x[i] = std::min(x[i] + c[i], ub[i] + std::max(T(0), x[i] - ub[i]));
+                            T xi = x[i] + c[i];
+                            if (ub) xi = std::min(xi, ub[i] + std::max(T(0), x[i] - ub[i]));
+                            if (lb) xi = std::max(xi, lb[i] + std::min(T(0), x[i] - lb[i]));
+                            x[i] = xi;
                         }
 
                     } else {
@@ -1496,21 +1507,25 @@ namespace sfem {
 
         void collect_stats(struct Stats s) { stats.push_back(s); }
 
+        // Adds the rows of the present apply to the file of SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, if set; the
+        // solver's first apply starts the file.
         void write_stats() {
-            if (!is_root_rank()) {
+            const char* SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH = nullptr;
+            SFEM_READ_ENV(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, );
+            if (!is_root_rank() || !SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH || stats.empty()) {
+                stats.clear();
                 return;
             }
-            const char* SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH = "./spmg_stats.csv";
-            SFEM_READ_ENV(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, );
 
-            std::ofstream os(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH);
+            std::ofstream os(SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH, stats_started ? std::ios::app : std::ios::trunc);
             if (!os.good()) {
                 fprintf(stderr,
                         "Unable to open file SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH=%s\n",
                         SFEM_SHIFTED_PENALTY_MULTIGRID_STATS_PATH);
             }
 
-            Stats::header(os);
+            if (!stats_started) Stats::header(os);
+            stats_started = true;
 
             real_t prev_norm = stats[0].energy_norm_correction;
             for (auto& s : stats) {
@@ -1520,6 +1535,7 @@ namespace sfem {
             }
 
             os.close();
+            stats.clear();
         }
 
         void monitor(const int iter,
@@ -1618,7 +1634,8 @@ namespace sfem {
         bool enable_shift{true};
 
         int                       debug{0};
-        std::vector<struct Stats> stats;
+        std::vector<struct Stats> stats;                 ///< Of the present apply
+        bool                      stats_started{false};  ///< Whether the file of the statistics has its header
 
         std::shared_ptr<BLAS<T>> blas_;
         ShiftedPenaltyKernels<T>    impl_;

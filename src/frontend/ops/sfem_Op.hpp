@@ -255,28 +255,6 @@ namespace sfem {
         }
 
         /**
-         * @brief Assemble the symmetric Hessian matrix in block CRS format
-         * @param x Current solution vector
-         * @param rowptr Row pointer array for CRS format
-         * @param colidx Column index array for CRS format
-         * @param block_stride Block size (ptrdiff_t)
-         * @param diag_values Diagonal values array (output, real_t**)
-         * @param off_diag_values Off-diagonal values array (output, real_t**)
-         * @return SFEM_SUCCESS on success, SFEM_FAILURE on error
-         *
-         * This method assembles the symmetric Hessian matrix in block CRS format.
-         */
-        virtual int hessian_bcrs_sym(const real_t *const  /*x*/,
-                                     const count_t *const /*rowptr*/,
-                                     const idx_t *const   /*colidx*/,
-                                     const ptrdiff_t      /*block_stride*/,
-                                     real_t **const       /*diag_values*/,
-                                     real_t **const       /*off_diag_values*/) {
-            SFEM_ERROR("hessian_bcrs_sym not implemented for this operator");
-            return SFEM_FAILURE;
-        }
-
-        /**
          * @brief Assemble the block diagonal symmetric Hessian matrix
          * @param x Current solution vector
          * @param values Block diagonal values array (output)
@@ -288,6 +266,9 @@ namespace sfem {
             SFEM_ERROR("hessian_block_diag_sym not implemented for this operator");
             return SFEM_FAILURE;
         }
+
+        /// Whether `hessian_block_diag_sym` assembles the blocks: a block Jacobi of the matrix-free tangent.
+        virtual bool hessian_block_diag_sym_supported() const { return false; }
 
         /**
          * @brief Assemble the block diagonal symmetric Hessian matrix in structure-of-arrays format
@@ -371,6 +352,10 @@ namespace sfem {
          * @return SFEM_SUCCESS on success, SFEM_FAILURE on error
          */
         virtual int gradient(const real_t *const x, real_t *const out) = 0;
+
+        /// Whether `gradient`, after its first call, only launches work on the stream of `execution_context`:
+        /// nothing is waited for, read on the host or allocated, and a CUDA graph can record it.
+        virtual bool gradient_recordable() const { return false; }
 
         /**
          * @brief Apply the operator (matrix-vector product)
@@ -523,16 +508,6 @@ namespace sfem {
                                         const real_t /*value*/) {}
 
         /**
-         * @brief Create a clone of this operator
-         * @return Shared pointer to the cloned operator, or nullptr if not supported
-         *
-         * This method allows operators to be cloned for use in different contexts.
-         * The default implementation returns nullptr, indicating that cloning is not supported.
-         * Derived classes should override this method if they support cloning.
-         */
-        virtual std::shared_ptr<Op> clone() const { return nullptr; }
-
-        /**
          * @brief Create a level-of-refinement (LOR) version of this operator
          * @param space Function space for the LOR operator
          * @return Shared pointer to the LOR operator, or nullptr if not supported
@@ -628,7 +603,6 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
         int value(const real_t * /*x*/, real_t *const /*out*/, const ElementScope) override { return SFEM_SUCCESS; }
-        std::shared_ptr<Op> clone() const override { return std::make_shared<NoOp>(); }
         std::shared_ptr<Op> derefine(const std::shared_ptr<FunctionSpace> & /*space*/) override { return std::make_shared<NoOp>(); }
         bool                is_no_op() const override { return true; }
         ptrdiff_t           n_dofs_domain() const override { return -1; };

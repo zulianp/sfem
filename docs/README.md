@@ -16,6 +16,10 @@ The Playground runs solid mechanics simulations described by a YAML file.
 - [Outputs](playground/outputs.md): fields, history, probes, and viewing results in ParaView.
 - [Parallel and GPU runs](playground/parallel-and-gpu.md): threads, MPI, GPUs, Alps.
 
+## Poisson problems
+
+- [The `poisson` driver](poisson.md): its cases, preconditioners and output.
+
 ## Technical notes
 
 - [Elemental assembly](ELEMENTAL_ASSEMBLE.md): calling a generated operator's element kernels

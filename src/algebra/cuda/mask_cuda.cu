@@ -27,6 +27,5 @@ extern int cu_mask_nodes(const ptrdiff_t                  nnodes,
     ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (nnodes + kernel_block_size - 1) / kernel_block_size);
     cu_mask_nodes_kernel<<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(nnodes, nodes, block_size, component, inout);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }

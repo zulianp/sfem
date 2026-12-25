@@ -10,7 +10,6 @@
 #include "sfem_DIA.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_ParallelMatrixFreeOperator.hpp"
-#include "sfem_bcrs_sym_SpMV.hpp"
 #include "sfem_crs_sym_SpMV.hpp"
 #include "sfem_defs.hpp"
 #include "smesh_env.hpp"
@@ -75,83 +74,6 @@ namespace sfem {
             return compose_constraints_op(
                     f,
                     sfem::h_dia_spmv<real_t, real_t>(graph->n_nodes(), graph->n_nodes(), block_size, offsets, values, (real_t)1));
-        }
-
-        std::shared_ptr<Operator<real_t>> hessian_bcrs_sym(const std::shared_ptr<sfem::Function> &f,
-                                                           const SharedBuffer<real_t>            &x,
-                                                           const sfem::ExecutionSpace             es) {
-            SFEM_UNUSED(es);
-            assert(es == sfem::EXECUTION_SPACE_HOST);
-
-            auto      crs_graph  = f->space()->mesh()->node_to_node_graph_upper_triangular();
-            const int block_size = f->space()->block_size();
-
-            int       nblock_entries = ((block_size + 1) * block_size) / 2;
-            ptrdiff_t block_stride   = 1;
-
-            bool SFEM_BCRS_SYM_USE_AOS = false;
-            SFEM_READ_ENV(SFEM_BCRS_SYM_USE_AOS, atoi);
-
-            int prec = smesh::Env::read("SFEM_ENABLE_MIXED_PRECISION", (int)sizeof(real_t));
-
-            SharedBuffer<real_t *> diag_values;
-            SharedBuffer<real_t *> off_diag_values;
-
-            if (SFEM_BCRS_SYM_USE_AOS) {
-                block_stride    = nblock_entries;
-                off_diag_values = sfem::create_host_buffer_fake_SoA<real_t>(nblock_entries, crs_graph->nnz());
-                diag_values     = sfem::create_host_buffer_fake_SoA<real_t>(nblock_entries, f->space()->n_dofs() / block_size);
-            } else {
-                off_diag_values = sfem::create_host_buffer<real_t>(nblock_entries, crs_graph->nnz());
-                diag_values     = sfem::create_host_buffer<real_t>(nblock_entries, f->space()->n_dofs() / block_size);
-            }
-
-            real_t *x_data = (x) ? x->data() : nullptr;
-            f->hessian_bcrs_sym(x_data,
-                                crs_graph->rowptr()->data(),
-                                crs_graph->colidx()->data(),
-                                block_stride,
-                                diag_values->data(),
-                                off_diag_values->data());
-
-            switch (prec) {
-                case 2:
-                    return compose_constraints_op(
-                            f,
-                            sfem::h_bcrs_sym<count_t, idx_t, half_t, real_t>(crs_graph->n_nodes(),
-                                                                             crs_graph->n_nodes(),
-                                                                             block_size,
-                                                                             crs_graph->rowptr(),
-                                                                             crs_graph->colidx(),
-                                                                             block_stride,
-                                                                             astype<half_t>(diag_values),
-                                                                             astype<half_t>(off_diag_values),
-                                                                             (real_t)1));
-#if !SFEM_REAL_T_IS_FLOAT32
-                case 4:
-                    return compose_constraints_op(f,
-                                                  sfem::h_bcrs_sym<count_t, idx_t, float, real_t>(crs_graph->n_nodes(),
-                                                                                                  crs_graph->n_nodes(),
-                                                                                                  block_size,
-                                                                                                  crs_graph->rowptr(),
-                                                                                                  crs_graph->colidx(),
-                                                                                                  block_stride,
-                                                                                                  astype<float>(diag_values),
-                                                                                                  astype<float>(off_diag_values),
-                                                                                                  (real_t)1));
-#endif
-                default:
-                    return compose_constraints_op(f,
-                                                  sfem::h_bcrs_sym<count_t, idx_t, real_t>(crs_graph->n_nodes(),
-                                                                                           crs_graph->n_nodes(),
-                                                                                           block_size,
-                                                                                           crs_graph->rowptr(),
-                                                                                           crs_graph->colidx(),
-                                                                                           block_stride,
-                                                                                           diag_values,
-                                                                                           off_diag_values,
-                                                                                           (real_t)1));
-            }
         }
 
         std::shared_ptr<Operator<real_t>> hessian_coo_sym(const std::shared_ptr<sfem::Function> &f,
@@ -425,14 +347,15 @@ namespace sfem {
                                                                            const SharedBuffer<real_t>            &x,
                                                                            const sfem::ExecutionSpace             es) {
         SFEM_UNUSED(es);
-        auto crs_graph = f->crs_graph();
+        auto                crs_graph = f->crs_graph();
+        const real_t *const x_data    = (x) ? x->data() : nullptr;
 
 #ifdef SFEM_ENABLE_CUDA
         if (es == sfem::EXECUTION_SPACE_DEVICE) {
             auto d_crs_graph = smesh::to_device(crs_graph);
             auto values      = sfem::create_buffer<real_t>(d_crs_graph->nnz(), es);
 
-            if (f->hessian_crs(x->data(), d_crs_graph->rowptr()->data(), d_crs_graph->colidx()->data(), values->data()) !=
+            if (f->hessian_crs(x_data, d_crs_graph->rowptr()->data(), d_crs_graph->colidx()->data(), values->data()) !=
                 SFEM_SUCCESS) {
                 return nullptr;
             }
@@ -447,7 +370,6 @@ namespace sfem {
 #endif
         auto values = sfem::create_host_buffer<real_t>(crs_graph->nnz());
 
-        const real_t *const x_data = (x) ? x->data() : nullptr;
         if (f->hessian_crs(x_data, crs_graph->rowptr()->data(), crs_graph->colidx()->data(), values->data()) != SFEM_SUCCESS) {
             return nullptr;
         }
@@ -479,6 +401,11 @@ namespace sfem {
         return tangent->op();
     }
 
+    // A product that failed leaves a partial sum no solver can tell from a product.
+    static void require_product(const int status) {
+        if (status != SFEM_SUCCESS) SFEM_ERROR("The product with the stored tangent failed\n");
+    }
+
     std::shared_ptr<sfem::Operator<real_t>> create_linear_operator(const std::string                           &format,
                                                                    const std::shared_ptr<sfem::Function>       &f,
                                                                    const std::shared_ptr<sfem::Buffer<real_t>> &u,
@@ -505,7 +432,7 @@ namespace sfem {
                 return sfem::create_distributed_team_operator(
                         f,
                         [f](const sfem::Team &team, const real_t *const h, real_t *const out, const sfem::ElementScope scope) {
-                            f->team_inexact_apply(team, h, out, scope);
+                            require_product(f->team_inexact_apply(team, h, out, scope));
                         },
                         [f] { return f->team_prepare(); });
             }
@@ -517,12 +444,48 @@ namespace sfem {
                         ndofs,
                         ndofs,
                         false,
-                        [f](const sfem::Team &team, const real_t *const h, real_t *const out) { f->team_inexact_apply(team, h, out); },
+                        [f](const sfem::Team &team, const real_t *const h, real_t *const out) {
+                            require_product(f->team_inexact_apply(team, h, out));
+                        },
                         [f] { return f->team_prepare(); });
             }
             return sfem::make_op<real_t>(
-                    ndofs, ndofs, [f](const real_t *const h, real_t *const out) { f->inexact_apply(h, out); }, es);
+                    ndofs,
+                    ndofs,
+                    [f](const real_t *const h, real_t *const out) { require_product(f->inexact_apply(h, out)); },
+                    es);
         }
+
+        // The other formats assemble the matrix of this rank's elements and exchange nothing: over several
+        // ranks each would solve a problem of its own. The BSR and SELL tangents of a vector problem
+        // (BSRTangent, SELLTangent) answer for themselves.
+        const bool own_tangent = f->space()->block_size() > 1 && (format == op_type::BSR || format == op_type::SELL);
+        if (!own_tangent && f->space()->mesh()->comm()->size() > 1) {
+            if (f->space()->mesh()->comm()->rank() == 0) {
+                fprintf(stderr,
+                        "create_linear_operator: format \"%s\" is assembled on one rank only%s; use MF\n",
+                        format.c_str(),
+                        f->space()->block_size() == 1 ? " for a scalar problem" : "");
+            }
+            return nullptr;
+        }
+
+        // These convert and apply their matrix in host loops.
+        const bool host_only =
+                !own_tangent && (format == op_type::SELL || format == op_type::SPLITCRS || format == op_type::ALIGNEDCRS ||
+                                 format == op_type::SPLITDACRS || format == op_type::DIA || format == op_type::CRS_SYM ||
+                                 format == op_type::COO_SYM);
+        if (es == EXECUTION_SPACE_DEVICE && host_only) {
+            fprintf(stderr, "create_linear_operator: format \"%s\" runs on the host only; use MF or CRS\n", format.c_str());
+            return nullptr;
+        }
+#ifndef SFEM_ENABLE_CUSPARSE
+        if (es == EXECUTION_SPACE_DEVICE && format == op_type::CRS) {
+            fprintf(stderr,
+                    "create_linear_operator: format \"CRS\" on the device needs a build with SFEM_ENABLE_CUSPARSE=ON; use MF\n");
+            return nullptr;
+        }
+#endif
 
         if (f->space()->block_size() == 1) {
             if (format == op_type::CRS_SYM)
@@ -551,8 +514,6 @@ namespace sfem {
                 return assembled_crs(f, u, es);
             } else if (format == op_type::BSR) {
                 return sfem::hessian_bsr(f, u, es);
-            } else if (format == op_type::BSR_SYM) {
-                return sfem::hessian_bcrs_sym(f, u, es);
             } else if (format == op_type::DIA) {
                 return sfem::hessian_dia(f, u, es);
             } else if (format == op_type::SELL) {
@@ -564,7 +525,10 @@ namespace sfem {
             }
         }
 
-        return sfem::hessian_bcrs_sym(f, u, es);
+        fprintf(stderr,
+                "create_linear_operator: no format \"%s\" for a vector problem (MF, INEXACT, BSR, CRS, SELL, DIA)\n",
+                format.c_str());
+        return nullptr;
     }
 
 }  // namespace sfem

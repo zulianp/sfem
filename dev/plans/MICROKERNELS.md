@@ -130,8 +130,8 @@ static SFEM_INLINE SFEM_HOST_DEVICE void hex8_fff(/* ... */);
 | 33 | `sshex8_{nxe,txe,lidx}` sshex8/sshex8.hpp:8/16/18 | sshex8_inline_cuda.hpp:21/29/31; smesh_sshex8.hpp:8/16/21; smesh/…/cuda/smesh_sshex.cuh:21/29/31 | 7/1/7 | A, **4 copies** |
 | 34 | `hex8_sub_adj_0` sshex8.hpp:26 | hex8_inline_cuda.hpp:116; smesh_sshex8.hpp:50 | 17/19 | C, 3 copies (smesh: `template` + `SMESH_HOST_DEVICE`) |
 | 35 | `hex8_sub_fff_0` sshex8/sshex8_laplacian.cpp:19 | sshex8_inline_cuda.hpp:9; smesh_sshex.cuh:9 | | C, 3 copies |
-| 36 | `sstet4_sub_fff_{0..5}` sstet4/sstet4_laplacian.cpp:33,45,64,82,106,124 | sstet4/cuda/sstet4_laplacian_cuda.cu:51,64,84,103,128,147 | | A, except that `L` is `scalar_t` on the host and `int` on the device |
-| 37 | `sstet4_{nxe,txe}` sstet4_laplacian.cpp:15/31 | sstet4_laplacian_cuda.cu:32/48; smesh_sstet4.hpp:24/27 | | B: `floor`, `pow` vs `POW3` |
+| 36 | `sstet4_sub_fff_{0..5}` | | | gone: `sstet4_laplacian_stencil` (sstet4_laplacian.cpp) makes one table for host and device |
+| 37 | `sstet4_{nxe,txe}` | smesh_sstet4.hpp:24/27 | | gone: smesh's only |
 | 38 | `tet4_sub_fff_0` macro_tet4/macro_tet4_inline_cpu.hpp:8 | `cu_macro_tet4_sub_fff_0` macro_tet4/cuda/macro_tet4_inline_cuda.hpp:7 | | C |
 | 39 | `subtet_gather`/`subtet_scatter_add` macro_tet4_linear_elasticity.cpp:26/35 | macro_tet4_linear_elasticity_cuda.cu:196/257 | | D: table loop vs 4 explicit indices |
 | 40 | `quadshell_4_integrate` quadshell4/quadshell4_integrate_values.cpp:8 | cuda/quadshell4_integrate_values_cuda.cu:9 | | A (`scalar_t`→`T`) |

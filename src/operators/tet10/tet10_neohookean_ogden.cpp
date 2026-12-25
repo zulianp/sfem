@@ -73,7 +73,8 @@ int tet10_neohookean_ogden_objective(const ptrdiff_t                   nelements
     static const scalar_t *qz   = tet_qz;
     static const scalar_t *qw   = tet_qw;
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[10];
 
@@ -109,10 +110,10 @@ int tet10_neohookean_ogden_objective(const ptrdiff_t                   nelements
         if (is_element_wise) {
             out[i] = v;
         } else {
-#pragma omp atomic update
-            *out += v;
+            sum += v;
         }
     }
+    if (!is_element_wise) *out += sum;
 
     if (*out != *out) {
         *out = 1e10;
@@ -393,9 +394,8 @@ int tet10_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t             
             scalar_t F[9] = {0};
             tet10_F(jacobian_adjugate, jacobian_determinant, qx[k], qy[k], qz[k], element_ux, element_uy, element_uz, F);
 
-            tet10_S_ikmn_neohookean_ogden_add(
-                jacobian_adjugate, jacobian_determinant, 
-                qx[k], qy[k], qz[k], qw[k], F, mu, lambda, S_ikmn);
+            neohookean_ogden_S_ikmn_add(
+                jacobian_adjugate, jacobian_determinant, (1.0 / 6.0) * qw[k], F, mu, lambda, S_ikmn);
         }
 
         metric_tensor_t *const pai = &partial_assembly[i * TET10_S_IKMN_SIZE];

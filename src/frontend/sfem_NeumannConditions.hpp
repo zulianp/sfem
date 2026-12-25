@@ -32,6 +32,9 @@ namespace sfem {
             smesh::ElemType                       element_type{smesh::INVALID};
             std::vector<std::shared_ptr<Sideset>> sidesets;  /// Maybe empty in certain cases
             SharedBuffer<idx_t *>                 surface;
+            /// On a semi-structured mesh its level: `surface` has the faces of the macro elements, each with all
+            /// its nodes, and `element_type` is of the micro elements' faces on them. Else 0.
+            int                                   level{0};
             SharedBuffer<real_t>                  values;
             SharedBuffer<real_t>                  base_values;
             real_t                                value{0};

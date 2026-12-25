@@ -55,7 +55,7 @@ and parallel and GPU runs; `workflows/` holds example cases.
 
 | Folder | Content |
 |---|---|
-| `src/` | The library: `base`, `algebra`, `mesh`, `operators`, `frontend` (functions, operators, nonlinear solvers, contact, the Playground), `ssmg` and `amg` (multigrid), `resampling`, `solver`, `matrix`, `pizzastack`. Unit tests are in each module's `tests/`. |
+| `src/` | The library: `base`, `algebra`, `mesh`, `operators`, `frontend` (functions, operators, nonlinear solvers, contact, the Playground), `ssmg` and `amg` (multigrid), `solver`, `matrix`, `pizzastack`. Unit tests are in each module's `tests/`. |
 | `drivers/` | Executables, including `drivers/mech/playground.exe.cpp`. |
 | `python/` | The `pysfem` bindings, the `sfem` Python tools, and the code generator. |
 | `workflows/` | Example cases and pipelines. |

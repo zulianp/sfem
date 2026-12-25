@@ -19,7 +19,6 @@ namespace sfem {
         inline constexpr OperatorType ALIGNEDCRS  = "ALIGNEDCRS";
         inline constexpr OperatorType CRS_SYM     = "CRS_SYM";
         inline constexpr OperatorType BSR         = "BSR";
-        inline constexpr OperatorType BSR_SYM     = "BSR_SYM";
         inline constexpr OperatorType DIA         = "DIA";
         inline constexpr OperatorType COO_SYM     = "COO_SYM";
         inline constexpr OperatorType SPLITDACRS  = "SPLITDACRS";

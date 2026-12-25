@@ -39,17 +39,20 @@ in the subtrees marked *passed through* below, which their own readers interpret
 |---|---|---|---|
 | `path` | path | | An SFEM (smesh) raw mesh folder. |
 | `blocks` | list of names | all | With `path`: read only these blocks and their nodes. The written mesh's `node_mapping` gives each node's id in the file. |
-| `box.n` | `[nx, ny, nz]` | `[1, 1, 1]` | A HEX8 box mesh with `n` elements per axis, instead of `path`. |
+| `box.n` | `[nx, ny, nz]` | `[1, 1, 1]` | A box mesh with `n` cells per axis, instead of `path`. |
+| `box.type` | `HEX8`, `TET4` | `HEX8` | Its elements. |
+| `box.checkerboard` | bool | `false` | HEX8 cells that alternate between two blocks, `white` and `black`; `n` is even. |
 | `box.min`, `box.max` | `[x, y, z]` | `[0, 0, 0]`, `[1, 1, 1]` | The box's corners. |
-| `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve, before the sidesets are read. |
-| `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `refine`; one rank only. |
-| `refine` | int | `0` | Semi-structured refinement level; one rank only. |
+| `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve. The nodes keep their numbers in the mesh file, for lists of nodes and `initial_conditions`; the elements do not: sidesets are planes then, and those from files are refused. With `semistructured_level` or `promote_to_p2` lists of nodes are refused too. |
+| `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `semistructured_level`; one rank only. |
+| `semistructured_level` | int | `0` | `L > 0`: a semi-structured mesh, whose elements stay those of the mesh and hold a lattice of `L`³ micro elements each (HEX8 or TET4); the connectivity is that of the macro elements, not of a refined mesh. One rank only (not in [`poisson`](../poisson.md)). |
 | `basis` | `micro`, `high_order` | `micro` | On a refined mesh: trilinear micro elements, or one Lagrange element of the level per macro element. |
-| `packed` | bool | `true` | The packed element layout (faster operators). |
+| `packed` | bool | `true` | The packed element layout (faster operators). Not for `semistructured_level` with the basis `micro`, whose elements have no packs. |
 | `renumber` | bool | `true` | Packing renumbers the nodes; `false` keeps the numbering of the file, for results compared node by node with it (refused if packing would have to move nodes). |
 | `sidesets` | list | | Named boundaries for conditions, constraints and the obstacle; see below. |
 
-Each entry of `sidesets` has a **required** `name` and either a `file` (a sideset folder) or a
+Each entry of `sidesets` has a **required** `name` and either a `file` (a sideset folder of the mesh in
+`path`; with `blocks`, of one of the blocks read) or a
 `plane`. An empty sideset is an error.
 
 | Key | Type | Default | Meaning |
@@ -68,9 +71,10 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 |---|---|
 | `GeneratedLinearElasticity` | `mu` (1), `lmbda` (1) |
 | `GeneratedNeoHookeanOgden` | `mu` (1), `lmbda` (1) |
+| `GeneratedStableNeoHookean` | `mu` (1), `lmbda` (1): mu/2 (F:F - 3) + lmbda/2 (J - 1 - mu/lmbda)^2, finite for flattened and inverted elements; its small-strain Lame parameters are `mu` and `lmbda - mu`. TET4, TET10, HEX8 |
 | `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
 | `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
-| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt` |
+| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt`; its small-strain Lame parameters are `4 mu` and `lmbda - 2 mu` |
 | `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
 | `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
 
@@ -78,9 +82,10 @@ For the generated materials:
 
 - parameters may also sit under `parameters:`;
 - `young_modulus` and `poisson_ratio` (0 <= nu < 0.5) can replace `mu` and `lmbda` for linear
-  elasticity, NeoHookean-Ogden and the Kelvin-Voigt materials (mixing the two pairs is an error);
-- `blocks: [{name: B, <parameters>}]` overrides parameters per block, and restricts the operator to
-  the listed blocks;
+  elasticity, the Neo-Hookean and the Kelvin-Voigt materials, which then have them at small strain
+  (mixing the two pairs is an error);
+- `blocks: [{name: B, <parameters>}]` overrides parameters per block. A block that is left out, or listed
+  without parameters, takes those of `material`: they have to be given then;
 - `assume_affine: true` (and `objective_assume_affine`, `gradient_assume_affine`,
   `hessian_action_assume_affine`, `apply_assume_affine`) selects the affine-element kernels.
 
@@ -100,6 +105,7 @@ material:
       integrator: linear            # or midpoint
       history_storage: full         # full | float32 | float16 | float16_scaled | int16_scaled | int8_scaled
                                     # | float16_md | int8_md (a float mean per group, the deviations coded)
+                                    #   (not on a refined mesh with the micro basis)
                                     # | quant_grid (int32 codes on one power-of-two grid per stored term)
                                     # | quant_block (quant_grid's codes packed per block of 128 elements)
       history_tolerance: 1e-5       # quant_grid, quant_block: rounding error at most this times each term's running max
@@ -126,6 +132,7 @@ stepping.
 |---|---|---|---|
 | `body_force.g` | list, one entry per component | **required** with `body_force` | Acceleration, e.g. `[0, 0, -9.81]`. |
 | `body_force.density` | real | `1` | |
+| `body_force.blocks` | list of `{name, density}` | | The density of single blocks of the mesh; the others keep `body_force.density`. |
 | `neumann` | list, or `{file: f.yaml}` | | Tractions and pressures; passed through. The file form reads the file's `neumann_conditions` key. |
 | `profile` | [profile](#profiles) | constant 1 | Scales every Neumann condition, on top of each condition's own `profile`. |
 
@@ -133,7 +140,8 @@ A `neumann` entry:
 
 - `type: sideset`, or `type: pressure` for a follower pressure with a scalar `value`;
 - `format: name` with `name` (a sideset of `mesh.sidesets`), or `format: file` with `path`;
-- `component` (int or list), `value` (scalar, list, or `{path: values.raw}` for one component);
+- `component` (int or list), `value` (scalar, list, or `{path: values.raw}` for one component: a value per
+  face, on a refined mesh per face of a macro element; not with `mesh.basis: high_order`);
 - an optional `profile`.
 
 ```yaml
@@ -173,7 +181,7 @@ Rigid rotations of a sideset (host only).
 | `center` | `[x, y, z]` | `[0, 0, 0]` | A point on the axis. |
 | `angle` | real | | The angle, times `profile(t)`. Exactly one of `angle` or `control`. |
 | `control.torque` | real, not 0 | **required** with `control` | The angle is found at which the reaction torque is `torque * profile(t)`. At most one rotation may be torque-controlled. |
-| `control.tol`, `control.max_it` | real, int | `1e-6` (relative), `20` | |
+| `control.tol`, `control.max_it` | real, int | `1e-6` (relative to the larger of the target and `torque`), `20` | |
 | `profile` | [profile](#profiles) | constant 1 | |
 | `release` | time | | The constraint is removed from the first step that ends at or after this time. |
 | `hold_axial` | bool | `false` | The face also keeps its position along the axis (otherwise free); a release frees it too. |
@@ -188,21 +196,26 @@ constraints:
 
 Fields handed to the material (`Op::set_field`), each with a **required** `name` and either:
 
-- `file`: a raw `real_t` file with `values_per_element` (default 9) values per element;
-- `inclusion`: an active strain `diag(a, 1, 1)` in a ball, `a(t) = 1 - (1 - a11) profile(t)`,
-  with `a11` (default 0.5), `radius` (default a quarter of the box's smallest side) and `center`
-  (default the box's centre);
+- `file`: a raw `real_t` file with `values_per_element` (default 9) values per element, in the order
+  of the mesh file, block after block (not with `mesh.reorder`);
+- `inclusion`: an active strain `diag(a, 1, 1)` in a ball, `a(t) = 1 - (1 - a11) profile(t) > 0`,
+  with `a11` (default 0.5), `radius` (default a quarter of the box's smallest side), `center`
+  (default the box's centre) and `volume_preserving` (default `false`; `true`:
+  `diag(a, a^-1/2, a^-1/2)`). It is the shape a free element takes without stress;
 
-and an optional `profile`.
+and, for an inclusion, an optional `profile`.
 
 ## initial_conditions
 
 `displacement`, `velocity` and `acceleration`, each `{file: f.raw}` (interleaved, one value per
 component per node) or `{components: [u.0.raw, u.1.raw, u.2.raw]}`. Values are in the mesh file's
-node numbering.
+node numbering. With `semistructured_level` they are in that of the mesh in the output of a run with the same
+`mesh` options: `reorder` and `blocks` change it, and files from a run with others are not recognised.
 
-- `velocity` needs `dynamic` with Newmark or BDF2; `acceleration` Newmark (otherwise the run starts
-  from zero acceleration).
+- `velocity` needs `dynamic` with Newmark or BDF2; `acceleration` Newmark.
+- What is not given, under Newmark: the prescribed nodes start with the velocity and acceleration of
+  their prescribed motion, the others at rest and with the acceleration that balances the forces
+  present at the start. The scheme is then second order from its first step.
 - With a displacement, history-dependent materials start relaxed in that state.
 - Under MPI every rank reads the whole file.
 
@@ -225,6 +238,7 @@ Used when `regime: dynamic`.
 |---|---|---|---|
 | `scheme` | `newmark`, `bdf2`, `backward_euler` | `newmark` | |
 | `density` | real | `1` | |
+| `blocks` | list of `{name, density}` | | The density of single blocks of the mesh; the others keep `density`. |
 | `mass` | `lumped`, `consistent` | `lumped` | `consistent` is refused with `backward_euler` and with contact. |
 | `max_order` | `1`, `2` | `2` | `bdf2` only: `1` makes every step BDF2's startup step, the elastodynamic backward Euler (`backward_euler` is first order without inertia). |
 | `beta`, `gamma` | real | `0.25`, `0.5` | Newmark parameters; `gamma >= 0.5` and `beta >= gamma / 2` are required. `beta = (gamma + 1/2)^2 / 4` damps high frequencies. |
@@ -315,7 +329,7 @@ Its history columns (`output.probes: [{type: contact}]`): `al_outer`, `al_newton
 Where each backend applies:
 
 - `node_sdf`: every regime. In `dynamic`, with Newmark or BDF2.
-- `ssmgc`: `dynamic` with Newmark, one rank, `mesh.refine >= 2` with the `micro` basis, and a
+- `ssmgc`: `dynamic` with Newmark, one rank, `mesh.semistructured_level >= 2` with the `micro` basis, and a
   linear material.
 - `al_self`: `dynamic` with `bdf2` (`max_order: 1` for backward Euler) and the lumped mass, one
   rank, TET4 (triangle skin) or HEX8 (quad skin: vertex-quad, edge-edge, edge-face and face-face pairs on
@@ -361,9 +375,13 @@ contact:
 | `newton.line_search.nonmonotone` | `5` | Where no step of the schedule decreases the merit, Armijo against the largest merit of the step's last this-many iterates (Grippo-Lampariello-Lucidi); every other step is the monotone rule's. `1` is the monotone rule. |
 | `newton.line_search.batched` | `true` | |
 | `newton.line_search.rule` | `armijo` | Or `damped`: `damping` (in (0, 1]) times the step, shortened only past an inverted element. |
-| `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. |
-| `linear.format` | `BSR` | The tangent's format: `MF` (matrix-free), `BSR`, `BSR_SYM`, `CRS`, `CRS_SYM`, `SPLITCRS`, `ALIGNEDCRS`, `DIA`, `COO_SYM`, `SPLITDACRS`, `SELL`, `INEXACT`. `SELL` on a vector problem is the assembled tangent in SELL-C-σ of 3×3 blocks (`linear.sell`), in the difference form: host C = 16, σ = 512 (a symmetric tangent's pairs stored once), device C = 32, σ = 1024; on a scalar problem the scalar SELL-C. |
-| `linear.preconditioner` | `jacobi` | Or `none`. |
+| `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. Or `multigrid`: cycles over the levels of a mesh with `mesh.semistructured_level` (`linear.multigrid`) to `rtol` or `atol`, for a linear problem, with `format: MF` and no preconditioner. |
+| `linear.format` | `BSR` | The tangent's format: `MF` (matrix-free), `BSR`, `CRS`, `CRS_SYM`, `SPLITCRS`, `ALIGNEDCRS`, `DIA`, `COO_SYM`, `SPLITDACRS`, `SELL`, `INEXACT`. `SELL` on a vector problem is the assembled tangent in SELL-C-σ of 3×3 blocks (`linear.sell`), in the difference form: host C = 16, σ = 512 (a symmetric tangent's pairs stored once), device C = 32, σ = 1024; on a scalar problem the scalar SELL-C. |
+| `linear.preconditioner` | `auto` | `auto`: `block_jacobi` for 3 dofs per node, `jacobi` otherwise and where the format is not `BSR` and an operator does not generate its diagonal blocks. `block_jacobi`: the inverses of the 3 × 3 diagonal blocks. `jacobi`: the diagonal. `multigrid`: one cycle over the levels of a mesh with `mesh.semistructured_level` (`linear.multigrid`), for a linear problem. `none`. |
+| `linear.multigrid.smoother` | `chebyshev` | `chebyshev`: the Chebyshev polynomial of the operator with Jacobi as its preconditioner (`block_jacobi` for 3 dofs per node). `jacobi`: these sweeps, damped by the largest eigenvalue estimated on each level. |
+| `linear.multigrid.smoothing_steps` | `5` | Before and after each coarse correction. |
+| `linear.multigrid.cycle` | `V` | Or `W`. |
+| `linear.multigrid.coarse_format` | `MF` | The operator of the coarsest level, the mesh's own elements, which CG solves: a `linear.format` other than `INEXACT`. The finer levels are matrix-free. |
 | `linear.rtol` | `1e-3` (nonlinear), `newton.rtol` (linear) | |
 | `linear.atol` | `1e-16` | |
 | `linear.max_it` | `2000` | |
@@ -484,11 +502,13 @@ Every `profile` (and `loads.profile`, `contact.node_sdf.release`) is a map with 
 
 **Under MPI** (more than one rank):
 
-- `mesh.refine` and `mesh.promote_to_p2` are not available;
+- `mesh.semistructured_level` and `mesh.promote_to_p2` are not available;
 - `contact.backend: ssmgc` is not available;
 - `output.path` needs `mesh.path`, because rank 0 gathers the fields onto the file's mesh;
 - `output.quantities` is not available;
-- `initial_conditions` need the mesh's node ids.
+- `initial_conditions` need the mesh's node ids;
+- without contact, a nonlinear material needs `newton.line_search.enabled: false`: the energy and
+  residual merits are serial.
 
 **On the device** (`execution_space: device`):
 

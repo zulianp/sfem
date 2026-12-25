@@ -39,7 +39,6 @@ namespace sfem {
                         const ElementScope  scope) override;
         int                 value(const real_t *x, real_t *const out) override;
         int                 report(const real_t *const) override;
-        std::shared_ptr<Op> clone() const override;
         ~NeoHookeanOgden() override;
 
         int update(const real_t *const x) override;
@@ -60,13 +59,6 @@ namespace sfem {
                         const count_t *const rowptr,
                         const idx_t *const   colidx,
                         real_t *const        values) override;
-
-        int hessian_bcrs_sym(const real_t *const  x,
-                             const count_t *const rowptr,
-                             const idx_t *const   colidx,
-                             const ptrdiff_t      block_stride,
-                             real_t **const       diag_values,
-                             real_t **const       off_diag_values) override;
 
     private:
         class Impl;

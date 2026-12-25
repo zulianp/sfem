@@ -3,11 +3,11 @@
 Slurm scripts for one Grace socket on Alps (`sbatch jobs/<name>.sbatch` from the spike root; the
 environment comes from `scripts/alps_env.sh`). This folder holds only what is run again: the jobs
 that produce the paper's data, the verification and validation gates, and the two Alps tools
-`docs/README_alps.md` documents. Everything else is in `subpar/jobs/`, with what it measured and
-where its answer is recorded.
+`docs/README_alps.md` documents. The jobs that answered one question are in git at
+`d6460d82f` under `spikes/cvfem/subpar/jobs/`.
 
 **Rule.** A job whose output feeds `wip/paper` gets a row in the first table. A job written to
-answer one question moves to `subpar/jobs/` once its answer is recorded in a perf note, a document
+answer one question is deleted once its answer is recorded in a perf note, a document
 or the code.
 
 ## The paper (`wip/paper`)

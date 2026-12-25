@@ -60,6 +60,12 @@ namespace sfem {
         }
     }
 
+    // The handle launches on the legacy stream unless told otherwise, whose work a graph that captures the
+    // library's stream (CG's device run) does not take.
+    static void sfem_cusparse_set_stream(const ExecutionContext& context) {
+        CHECK_CUSPARSE(cusparseSetStream(cusparse_handle, (cudaStream_t)context.stream()));
+    }
+
     class CRSImpl {
     public:
         cusparseSpMatDescr_t matrix;
@@ -139,6 +145,7 @@ namespace sfem {
         }
 
         ~CRSImpl() {
+            if (!initialized) return;
             CHECK_CUDA(cudaFree(dBuffer));
             CHECK_CUSPARSE(cusparseDestroySpMat(matrix));
             CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
@@ -146,6 +153,7 @@ namespace sfem {
         }
 
         void apply(const real_t* const x, real_t* const y) {
+            sfem_cusparse_set_stream(ExecutionContext::device());
             if (!initialized) {
                 initialize(x, y);
                 initialized = true;
@@ -181,8 +189,8 @@ namespace sfem {
         ret->execution_space_ = EXECUTION_SPACE_DEVICE;
 
         auto impl = std::make_shared<CRSImpl>(rows, cols, rowptr, colidx, values, scale_output);
-        ret->apply_ = [=](const real_t* const x, real_t* const y) {
-            impl->beta = ret->uniform_pre_output_scaling;
+        ret->apply_ = [impl, self = ret.get()](const real_t* const x, real_t* const y) {
+            impl->beta = self->uniform_pre_output_scaling;
             impl->apply(x, y);
         };
         return ret;
@@ -273,6 +281,7 @@ namespace sfem {
         }
 
         ~SymCooSpMVImpl() {
+            if (!initialized) return;
             CHECK_CUSPARSE(cusparseDestroySpMat(matrix));
             CHECK_CUDA(cudaFree(dBuffer));
 
@@ -282,6 +291,7 @@ namespace sfem {
 
         void apply(const real_t* const x, real_t* const y) {
             SFEM_DEBUG_SYNCHRONIZE(nullptr);
+            sfem_cusparse_set_stream(ExecutionContext::device());
             if (!initialized) {
                 initialize(x, y);
                 initialized = true;
@@ -327,18 +337,17 @@ namespace sfem {
         ret->values = values;
         ret->diag_values = diag_values;
         ret->ndofs = ndofs;
-        ret->execution_space_ = EXECUTION_SPACE_DEVICE;
 
-        ret->blas = GPUBLAS<real_t>::create();
+        auto blas = GPUBLAS<real_t>::create();
+        ret->blas = blas;
         auto impl = std::make_shared<SymCooSpMVImpl>(ndofs, rowidx, colidx, values, scale_output);
         ret->apply_ = [=](const real_t* const x, real_t* const y) {
             impl->apply(x, y);
-            ret->blas->xypaz(ndofs, diag_values->data(), x, 1, y);
+            blas->xypaz(ndofs, diag_values->data(), x, 1, y);
         };
         return ret;
     }
 
-#if CUDART_VERSION >= 12000
 #if defined(SFEM_ENABLE_HIP)
     // hipSPARSE has no generic BSR matrix (cusparseCreateBsr): its bsrmv takes the same arrays, row-major
     // blocks and 32-bit indices.
@@ -407,126 +416,6 @@ namespace sfem {
                                      y));
         }
     };
-#else
-    class BSRImpl {
-    public:
-        cusparseSpMatDescr_t matrix;
-        cusparseIndexType_t csrRowOffsetsType{SFEM_CUSPARSE_COMPAT_COUNT_T};
-        cusparseIndexType_t csrColIndType{SFEM_CUSPARSE_IDX_T};
-        cusparseIndexBase_t idxBase{CUSPARSE_INDEX_BASE_ZERO};
-        cudaDataType valueType{SFEM_CUSPARSE_REAL_T};
-        cusparseOperation_t op_type{CUSPARSE_OPERATION_NON_TRANSPOSE};
-
-        cusparseSpMVAlg_t alg{CUSPARSE_SPMV_ALG_DEFAULT};
-
-        cusparseDnVecDescr_t vecX, vecY;
-        size_t bufferSize{0};
-        bool initialized{false};
-        ptrdiff_t block_rows;
-        ptrdiff_t block_cols;
-        int block_size;
-        void* dBuffer{NULL};
-        double alpha{1};
-        double beta{1};
-        cusparseOrder_t order{CUSPARSE_ORDER_ROW};
-
-        std::shared_ptr<Buffer<count_t>> rowptr;
-        std::shared_ptr<Buffer<idx_t>> colidx;
-        std::shared_ptr<Buffer<real_t>> values;
-
-        std::shared_ptr<Buffer<cu_compat_count_t>> rowptr_compat;
-
-        BSRImpl(const ptrdiff_t block_rows, const ptrdiff_t block_cols, const int block_size,
-                    const std::shared_ptr<Buffer<count_t>>& rowptr,
-                    const std::shared_ptr<Buffer<idx_t>>& colidx,
-                    const std::shared_ptr<Buffer<real_t>>& values, const real_t scale_output)
-            : block_rows(block_rows),
-              block_cols(block_cols),
-              block_size(block_size),
-              colidx(colidx),
-              values(values),
-              beta(scale_output) {
-            sfem_cusparse_init();
-            assign_rowptr(rowptr, this->rowptr);
-        }
-
-        static const int needs_conversion = !std::is_same<cu_compat_count_t, count_t>::value;
-
-        void assign_rowptr(const std::shared_ptr<Buffer<count_t>>& in,
-                           std::shared_ptr<Buffer<cu_compat_count_t>>& out) {
-            static_assert(!needs_conversion);
-            out = in;
-        }
-
-        void initialize(const real_t* const x, real_t* const y) {
-            CHECK_CUSPARSE(
-                    cusparseCreateDnVec(&vecX, block_cols * block_size, (void*)x, valueType));
-            CHECK_CUSPARSE(
-                    cusparseCreateDnVec(&vecY, block_rows * block_size, (void*)y, valueType));
-
-            CHECK_CUSPARSE(cusparseCreateBsr(&matrix,
-                                             block_rows,
-                                             block_rows,
-                                             colidx->size(),
-                                             block_size,
-                                             block_size,
-                                             rowptr->data(),
-                                             colidx->data(),
-                                             values->data(),
-                                             csrRowOffsetsType,
-                                             csrColIndType,
-                                             idxBase,
-                                             valueType,
-                                             order));
-
-            CHECK_CUSPARSE(cusparseSpMV_bufferSize(cusparse_handle,
-                                                   op_type,
-                                                   &alpha,
-                                                   matrix,
-                                                   vecX,
-                                                   &beta,
-                                                   vecY,
-                                                   valueType,
-                                                   alg,
-                                                   &bufferSize));
-
-            CHECK_CUDA(cudaMalloc(&dBuffer, bufferSize));
-
-            CHECK_CUDA(cudaPeekAtLastError());
-        }
-
-        ~BSRImpl() {
-            CHECK_CUDA(cudaFree(dBuffer));
-            CHECK_CUSPARSE(cusparseDestroySpMat(matrix));
-            CHECK_CUSPARSE(cusparseDestroyDnVec(vecX));
-            CHECK_CUSPARSE(cusparseDestroyDnVec(vecY));
-        }
-
-        void apply(const real_t* const x, real_t* const y) {
-            SFEM_TRACE_SCOPE("BSR_CUDA::apply");
-
-            if (!initialized) {
-                initialize(x, y);
-                initialized = true;
-            } else {
-                CHECK_CUSPARSE(cusparseDnVecSetValues(vecX, (void*)x));
-                CHECK_CUSPARSE(cusparseDnVecSetValues(vecY, (void*)y));
-            }
-
-            CHECK_CUSPARSE(cusparseSpMV(cusparse_handle,
-                                        op_type,
-                                        &alpha,
-                                        matrix,
-                                        vecX,
-                                        &beta,
-                                        vecY,
-                                        valueType,
-                                        alg,
-                                        dBuffer));
-        }
-    };
-#endif  // SFEM_ENABLE_HIP
-
     std::shared_ptr<BSR<count_t, idx_t, real_t>> d_bsr_spmv(const ptrdiff_t                         block_rows,
                                                             const ptrdiff_t                         block_cols,
                                                             const int                               block_size,
@@ -546,23 +435,14 @@ namespace sfem {
 
         auto impl = std::make_shared<BSRImpl>(
                 block_rows, block_cols, block_size, rowptr, colidx, values, scale_output);
-        ret->apply_ = [=](const real_t* const x, real_t* const y) { impl->apply(x, y); };
+        ret->apply_ = [=](const real_t* const x, real_t* const y) {
+            sfem_cusparse_set_stream(context);
+            impl->apply(x, y);
+        };
         return ret;
     }
 
-#else
-    std::shared_ptr<BSR<count_t, idx_t, real_t>> d_bsr_spmv(const ptrdiff_t                         rows,
-                                                            const ptrdiff_t                         cols,
-                                                            const int                               block_size,
-                                                            const std::shared_ptr<Buffer<count_t>>& rowptr,
-                                                            const std::shared_ptr<Buffer<idx_t>>&   colidx,
-                                                            const std::shared_ptr<Buffer<real_t>>&  values,
-                                                            const real_t                            scale_output,
-                                                            const ExecutionContext&                 context) {
-        assert(false);
-        return nullptr;
-    }
-#endif
+#endif  // SFEM_ENABLE_HIP
 
 }  // namespace sfem
 
@@ -580,7 +460,7 @@ namespace sfem {
         SFEM_UNUSED(colidx);
         SFEM_UNUSED(values);
         SFEM_UNUSED(scale_output);
-        SFEM_ERROR("Not implemented!\n");
+        SFEM_ERROR("The device product of a CRS matrix needs a build with SFEM_ENABLE_CUSPARSE=ON\n");
         return nullptr;
     }
 
@@ -597,11 +477,18 @@ namespace sfem {
         SFEM_UNUSED(values);
         SFEM_UNUSED(diag_values);
         SFEM_UNUSED(scale_output);
-        SFEM_ERROR("Not implemented!\n");
+        SFEM_ERROR("The device product of a COO_SYM matrix needs a build with SFEM_ENABLE_CUSPARSE=ON\n");
         return nullptr;
     }
 
-    // Without cuSPARSE the library's own kernel (sfem_BSR_cuda.cu).
+}  // namespace sfem
+
+#endif
+
+#if !defined(SFEM_ENABLE_CUSPARSE) || !defined(SFEM_ENABLE_HIP)
+
+namespace sfem {
+    // Except with hipSPARSE the library's own kernel (sfem_BSR_cuda.cu): cuSPARSE's generic product refuses BSR.
     std::shared_ptr<BSR<count_t, idx_t, real_t>> d_bsr_spmv(const ptrdiff_t                         rows,
                                                             const ptrdiff_t                         cols,
                                                             const int                               block_size,

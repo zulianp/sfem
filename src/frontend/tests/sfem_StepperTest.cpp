@@ -129,6 +129,7 @@ int test_sequence() {
     SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(same(log,
                           {"set_time(0,0)",
+                           "history.begin(0,0.5)",
                            "initial(0,0)",
                            "set_time(0.5,0)",
                            "scheme.begin(0,0.5)",
@@ -153,6 +154,22 @@ int test_sequence() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A solver set in place of the first takes all the steps, and the first none.
+int test_set_solver() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    Log  first, second;
+
+    sfem::StepperOptions options;
+    options.dt    = real_t(0.5);
+    options.steps = 2;
+    sfem::Stepper stepper(p.f, std::make_shared<RecordingSolver>(first, std::vector<int>{}), options);
+    stepper.set_solver(std::make_shared<RecordingSolver>(second, std::vector<int>{}));
+    SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(first.empty());
+    SFEM_TEST_ASSERT(same(second, {"solve(0,0.5)", "commit", "solve(0.5,0.5)", "commit"}));
+    return SFEM_TEST_SUCCESS;
+}
+
 // A failed attempt is retried with half the step, which opens the step again; the rest of the
 // interval follows, so the run is back at t = 1, and the next step is again of full length.
 int test_cutback() {
@@ -169,7 +186,8 @@ int test_cutback() {
 
     SFEM_TEST_ASSERT(stepper.run(p.x->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(same(log,
-                          {"initial(0,0)",
+                          {"history.begin(0,1)",
+                           "initial(0,0)",
                            "history.begin(1,1)",
                            "solve(0,1)",
                            "failed(1,1)",
@@ -609,6 +627,7 @@ int test_bdf2_carried_state() { return carried_matches_reconstruct<sfem::BDF2Sch
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_sequence);
+    SFEM_RUN_TEST(test_set_solver);
     SFEM_RUN_TEST(test_cutback);
     SFEM_RUN_TEST(test_cutback_returns_to_the_grid);
     SFEM_RUN_TEST(test_cutbacks_leave_no_sliver);

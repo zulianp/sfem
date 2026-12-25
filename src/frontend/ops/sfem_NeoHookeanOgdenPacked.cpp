@@ -20,6 +20,7 @@
 #include "tet10_partial_assembly_neohookean_ogden_inline.hpp"
 #include "tet4_inline_cpu.hpp"
 #include "tet4_laplacian_inline_cpu.hpp"
+#include "tet4_neohookean_ogden_inline_cpu.hpp"
 #include "tet4_partial_assembly_neohookean_inline.hpp"
 
 #include <stddef.h>
@@ -343,17 +344,23 @@ struct Hex8MicroKernelGradient {
 };
 
 struct Tet4MicroKernelGradient {
-    static SFEM_INLINE void apply(const scalar_t *const SFEM_RESTRICT /*lx*/,
-                                  const scalar_t *const SFEM_RESTRICT /*ly*/,
-                                  const scalar_t *const SFEM_RESTRICT /*lz*/,
-                                  const scalar_t                      /*mu*/,
-                                  const scalar_t                      /*lambda*/,
-                                  const scalar_t *const SFEM_RESTRICT /*edispx*/,
-                                  const scalar_t *const SFEM_RESTRICT /*edispy*/,
-                                  const scalar_t *const SFEM_RESTRICT /*edispz*/,
-                                  scalar_t *const SFEM_RESTRICT       /*eoutx*/,
-                                  scalar_t *const SFEM_RESTRICT       /*eouty*/,
-                                  scalar_t *const SFEM_RESTRICT       /*eoutz*/) {}
+    static SFEM_INLINE void apply(const scalar_t *const SFEM_RESTRICT lx,
+                                  const scalar_t *const SFEM_RESTRICT ly,
+                                  const scalar_t *const SFEM_RESTRICT lz,
+                                  const scalar_t                      mu,
+                                  const scalar_t                      lambda,
+                                  const scalar_t *const SFEM_RESTRICT edispx,
+                                  const scalar_t *const SFEM_RESTRICT edispy,
+                                  const scalar_t *const SFEM_RESTRICT edispz,
+                                  scalar_t *const SFEM_RESTRICT       eoutx,
+                                  scalar_t *const SFEM_RESTRICT       eouty,
+                                  scalar_t *const SFEM_RESTRICT       eoutz) {
+        scalar_t adjugate[9];
+        scalar_t determinant = 0;
+        tet4_adjugate_and_det_s(
+                lx[0], lx[1], lx[2], lx[3], ly[0], ly[1], ly[2], ly[3], lz[0], lz[1], lz[2], lz[3], adjugate, &determinant);
+        tet4_neohookean_gradient_adj(adjugate, determinant, mu, lambda, edispx, edispy, edispz, eoutx, eouty, eoutz);
+    }
 };
 
 struct Tet10MicroKernelGradient {
@@ -732,18 +739,20 @@ struct Hex8MicroKernelApply {
     }
 };
 
-// struct Tet4MicroKernelApply {
-//     inline static void apply(const scalar_t *const SFEM_RESTRICT S_ikmn,
-//                              const scalar_t *const SFEM_RESTRICT Wimpn,
-//                              const scalar_t *const SFEM_RESTRICT hx,
-//                              const scalar_t *const SFEM_RESTRICT hy,
-//                              const scalar_t *const SFEM_RESTRICT hz,
-//                              scalar_t *const SFEM_RESTRICT       outx,
-//                              scalar_t *const SFEM_RESTRICT       outy,
-//                              scalar_t *const SFEM_RESTRICT       outz) {
-//         tet4_SdotHdotG(S_ikmn, Wimpn, hx, hy, hz, outx, outy, outz);
-//     }
-// };
+struct Tet4MicroKernelApply {
+    inline static void apply(const scalar_t *const SFEM_RESTRICT S_ikmn,
+                             const scalar_t *const               SFEM_RESTRICT /*Wimpn*/,
+                             const scalar_t *const SFEM_RESTRICT hx,
+                             const scalar_t *const SFEM_RESTRICT hy,
+                             const scalar_t *const SFEM_RESTRICT hz,
+                             scalar_t *const SFEM_RESTRICT       outx,
+                             scalar_t *const SFEM_RESTRICT       outy,
+                             scalar_t *const SFEM_RESTRICT       outz) {
+        scalar_t inc_grad[9];
+        tet4_ref_inc_grad(hx, hy, hz, inc_grad);
+        tet4_apply_S_ikmn(S_ikmn, inc_grad, outx, outy, outz);
+    }
+};
 
 struct Tet10MicroKernelApply {
     inline static void apply(const scalar_t *const SFEM_RESTRICT S_ikmn,
@@ -813,28 +822,29 @@ static int packed_neohookean_ogden_apply(smesh::ElemType                        
                                                                                              outz,
                                                                                              scratch);
         }
-            // case smesh::TET4: {
-            // return HyperelasticityPackedApply<PackedIdxType, 4, Tet4MicroKernelApply>::apply(n_packs,
-            //                                                                                  n_elements_per_pack,
-            //                                                                                  n_elements,
-            //                                                                                  max_nodes_per_pack,
-            //                                                                                  elements,
-            //                                                                                  owned_nodes_ptr,
-            //                                                                                  n_shared_nodes,
-            //                                                                                  ghost_ptr,
-            //                                                                                  ghost_idx,
-            //                                                                                  partial_assembly,
-            //                                                                                  Wimpn_compressed,
-            //                                                                                  h_stride,
-            //                                                                                  hx,
-            //                                                                                  hy,
-            //                                                                                  hz,
-            //                                                                                  out_stride,
-            //                                                                                  outx,
-            //                                                                                  outy,
-            //                                                                                  outz,
-            //                                                                                  scratch);
-            // }
+        case smesh::TET4: {
+            // The gradients are constant: no integrals of their products.
+            return packed_call<TEAM, HyperelasticityPackedApply<PackedIdxType, 4, Tet4MicroKernelApply>>(n_packs,
+                                                                                                         n_elements_per_pack,
+                                                                                                         n_elements,
+                                                                                                         max_nodes_per_pack,
+                                                                                                         elements,
+                                                                                                         owned_nodes_ptr,
+                                                                                                         n_shared_nodes,
+                                                                                                         ghost_ptr,
+                                                                                                         ghost_idx,
+                                                                                                         partial_assembly,
+                                                                                                         nullptr,
+                                                                                                         h_stride,
+                                                                                                         hx,
+                                                                                                         hy,
+                                                                                                         hz,
+                                                                                                         out_stride,
+                                                                                                         outx,
+                                                                                                         outy,
+                                                                                                         outz,
+                                                                                                         scratch);
+        }
         case smesh::TET10: {
             scalar_t Wimpn_compressed[10];
             tet10_Wimpn_compressed(Wimpn_compressed);
@@ -916,6 +926,11 @@ namespace sfem {
     int NeoHookeanOgdenPacked::initialize(const std::vector<std::string> &block_names) {
         SFEM_TRACE_SCOPE("NeoHookeanOgdenPacked::initialize");
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
+        if (impl_->domains->require_supported_types("NeoHookeanOgdenPacked", [](const smesh::ElemType type) {
+                return type == smesh::TET4 || type == smesh::TET10 || type == smesh::HEX8;
+            }) != SFEM_SUCCESS) {
+            return SFEM_FAILURE;
+        }
 
         if (!impl_->space->has_packed_mesh()) {
             fprintf(stderr, "[Warning] NeoHookeanOgdenPacked: Initializing packed mesh, outer states may be inconsistent!\n");
@@ -983,16 +998,14 @@ namespace sfem {
         return ret;
     }
 
-    std::shared_ptr<Op> NeoHookeanOgdenPacked::lor(const std::shared_ptr<FunctionSpace> &space) {
-        auto ret            = std::make_shared<NeoHookeanOgdenPacked>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        return ret;
+    std::shared_ptr<Op> NeoHookeanOgdenPacked::lor(const std::shared_ptr<FunctionSpace> & /*space*/) {
+        SFEM_ERROR("NeoHookeanOgdenPacked::lor NOT IMPLEMENTED!\n");
+        return nullptr;
     }
 
-    std::shared_ptr<Op> NeoHookeanOgdenPacked::derefine(const std::shared_ptr<FunctionSpace> &space) {
-        auto ret            = std::make_shared<NeoHookeanOgdenPacked>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
-        return ret;
+    std::shared_ptr<Op> NeoHookeanOgdenPacked::derefine(const std::shared_ptr<FunctionSpace> & /*space*/) {
+        SFEM_ERROR("NeoHookeanOgdenPacked::derefine NOT IMPLEMENTED!\n");
+        return nullptr;
     }
 
     NeoHookeanOgdenPacked::NeoHookeanOgdenPacked(const std::shared_ptr<FunctionSpace> &space)
@@ -1059,33 +1072,15 @@ namespace sfem {
         auto mesh = impl_->space->mesh();
         return impl_->iterate([&](const OpDomain &domain) -> int {
             return neohookean_ogden_diag_aos(domain.element_type,
-                                             mesh->n_elements(),
+                                             domain.block->n_elements(),
                                              1,
                                              mesh->n_nodes(),
                                              domain.block->elements()->data(),
                                              mesh->points()->data(),
-                                             this->impl_->mu,
-                                             this->impl_->lambda,
+                                             domain.parameters->get_real_value("mu", impl_->mu),
+                                             domain.parameters->get_real_value("lambda", impl_->lambda),
                                              x,
                                              values);
-
-            // return neohookean_ogden_partial_assembly_diag(
-            //     domain.element_type,
-            //     mesh->n_elements(),
-            //     1,
-            //     domain.block->elements()->data(),
-            //     mesh->points()->data(),
-            //     this->impl_->mu,
-            //     this->impl_->lambda,
-            //     3,
-            //     &x[0],
-            //     &x[1],
-            //     &x[2],
-            //     3,
-            //     &values[0],
-            //     &values[1],
-            //     &values[2]
-            //  );
         });
     }
 
@@ -1198,14 +1193,7 @@ namespace sfem {
     }
 
     // A packed mesh is a single rank's: OWNED_NOT_SHARED is every element, SHARED_AND_AURA none.
-    bool NeoHookeanOgdenPacked::team_supported() const {
-        if (mesh_is_distributed(*impl_->space->mesh())) return false;
-        for (const auto &kv : impl_->domains->domains()) {
-            const OpDomain &domain = kv.second;
-            if (domain.element_type != smesh::HEX8 && domain.element_type != smesh::TET10) return false;
-        }
-        return true;
-    }
+    bool NeoHookeanOgdenPacked::team_supported() const { return !mesh_is_distributed(*impl_->space->mesh()); }
 
     int NeoHookeanOgdenPacked::team_apply(const Team &team,
                                           const real_t *const /*x*/,
@@ -1251,7 +1239,7 @@ namespace sfem {
             auto assembly_data = impl_->assembly_data[b];
 
             return neohookean_ogden_objective_steps_aos(domain.element_type,
-                                                        mesh->n_elements(),
+                                                        domain.block->n_elements(),
                                                         assembly_data->elements_stride,
                                                         mesh->n_nodes(),
                                                         assembly_data->elements->data(),
@@ -1267,11 +1255,6 @@ namespace sfem {
     }
 
     int NeoHookeanOgdenPacked::report(const real_t *const) { return SFEM_SUCCESS; }
-
-    std::shared_ptr<Op> NeoHookeanOgdenPacked::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        return nullptr;
-    }
 
     void NeoHookeanOgdenPacked::set_value_in_block(const std::string &block_name,
                                                    const std::string &var_name,
@@ -1312,35 +1295,6 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    int NeoHookeanOgdenPacked::hessian_bcrs_sym(const real_t *const  x,
-                                                const count_t *const rowptr,
-                                                const idx_t *const   colidx,
-                                                const ptrdiff_t      block_stride,
-                                                real_t **const       diag_values,
-                                                real_t **const       off_diag_values) {
-        auto mesh = impl_->space->mesh();
-        return impl_->iterate([&](const OpDomain &domain) -> int {
-            return neohookean_ogden_bcrs_sym(domain.element_type,
-                                             domain.block->n_elements(),
-                                             1,
-                                             domain.block->elements()->data(),
-                                             mesh->points()->data(),
-                                             domain.parameters->get_real_value("mu", impl_->mu),
-                                             domain.parameters->get_real_value("lambda", impl_->lambda),
-                                             3,
-                                             &x[0],
-                                             &x[1],
-                                             &x[2],
-                                             rowptr,
-                                             colidx,
-                                             block_stride,
-                                             diag_values,
-                                             off_diag_values);
-        });
-        SFEM_TRACE_SCOPE("NeoHookeanOgdenPacked::hessian_bcrs_sym");
-        return SFEM_SUCCESS;
-    }
-
 #ifdef SFEM_ENABLE_RYAML
     std::shared_ptr<Op> NeoHookeanOgdenPacked::create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
                                                                const ryml::ConstNodeRef             &node) {
@@ -1361,4 +1315,3 @@ namespace sfem {
 #endif
 
 }  // namespace sfem
-

@@ -221,16 +221,19 @@ namespace sfem {
         /// components from `n_diagonal` on counted twice (a symmetric tensor's off-diagonal ones):
         /// a probe's measure of the history, computed where the state lives. The stresses are those
         /// `decode_history` takes, in the execution space and the slots' type; `out` is a host
-        /// array of n_terms.
+        /// array of n_terms. An element that holds several tensors at a point, one after the
+        /// other, gives the components of one, `n_tensor_components` (0: a point holds one).
         void squared_norms(const real_t *const relaxed_stress_n,
                            const real_t *const relaxed_stress_prev,
                            const int           n_diagonal,
-                           real_t *const       out) const;
+                           real_t *const       out,
+                           const int           n_tensor_components = 0) const;
 #if SFEM_REAL_T_IS_FLOAT64
         void squared_norms(const float *const relaxed_stress_n,
                            const float *const relaxed_stress_prev,
                            const int          n_diagonal,
-                           real_t *const      out) const;
+                           real_t *const      out,
+                           const int          n_tensor_components = 0) const;
 #endif
 
         /// Whether term `i` is stored as a remainder (the open or last step's choice).
@@ -302,10 +305,10 @@ namespace sfem {
         void take_reference(const S_t *const relaxed_stress_n);
 
         template <typename S_t>
-        void squared_norms_typed(const S_t *const relaxed_stress_n,
-                                 const S_t *const relaxed_stress_prev,
-                                 const int        n_diagonal,
-                                 real_t *const    out) const;
+        void squared_norms_typed(const S_t *const        relaxed_stress_n,
+                                 const S_t *const        relaxed_stress_prev,
+                                 const prony::TensorRows tensor,
+                                 real_t *const           out) const;
 
         PronySeries                     series_;
         Options                         options_;

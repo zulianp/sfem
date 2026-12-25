@@ -55,7 +55,7 @@ namespace sfem {
                 ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
                 inverse3_inplace_apply_AoS<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(n_blocks, inout);
 
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
             }
         };
 
@@ -96,7 +96,7 @@ namespace sfem {
                 ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
                 mask3_apply<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(n_blocks, constraints_mask, inout);
 
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
             }
         };
 
@@ -202,7 +202,7 @@ namespace sfem {
             ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
             sbv3_add_sym_diag_to_diag<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(n_blocks, in, out);
 
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
         template <typename DD, typename S, typename IVD>
@@ -218,7 +218,7 @@ namespace sfem {
             ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
             sbv3_add_sparse_sym_diag_to_diag<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(n_blocks, idx, dd, s, ivd);
 
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
         template <typename In, typename Out>
@@ -232,7 +232,7 @@ namespace sfem {
             ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
             sbv3_sym_diag_to_diag<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(n_blocks, in, out);
 
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
         template <typename InvDiag, typename In, typename Out>
@@ -247,7 +247,7 @@ namespace sfem {
             ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
             sbv3_apply<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(n_blocks, inv_diag, in, out);
 
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
         template <typename HP, typename LP>
@@ -333,7 +333,7 @@ namespace sfem {
             sbv3_sparse_update_inv_diag<<<kernel_n_blocks, kernel_block_size, 0, stream>>>(
                     n_sparse, idx, material_diag, sparse_dd, scaling, constraints_mask, omega, inv_diag);
 
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
     }  // namespace private_

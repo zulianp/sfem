@@ -555,8 +555,8 @@ static SFEM_INLINE void vector_mass_d2_simplex_hessian_block(
   for (int q = 0; q < NQ; ++q) {
     {
       tangent[0] = density;
-      tangent[1] = 0;
-      tangent[2] = 0;
+      tangent[1] = s_t(0);
+      tangent[2] = s_t(0);
       tangent[3] = density;
     }
     for (int trial = 0; trial < NS; ++trial) {

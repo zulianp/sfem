@@ -16,6 +16,7 @@
 #include "smesh_mesh.hpp"
 
 #include "sfem_ElasticityAssemblyData.hpp"
+#include "sfem_ElementField.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_OpTracer.hpp"
 
@@ -33,7 +34,7 @@ namespace sfem {
         std::shared_ptr<FunctionSpace>                              space;
         std::shared_ptr<MultiDomainOp>                              domains;
         std::shared_ptr<FunctionSpace::PackedMesh> packed;
-        real_t                                                      mu{1}, lambda{1}, lmda{1};
+        real_t                                                      mu{1}, lambda{1};
         std::vector<std::shared_ptr<struct ElasticityAssemblyData>> assembly_data;
 
         // Active strain data per block (AoS buffer and stride)
@@ -126,12 +127,9 @@ namespace sfem {
             impl_->Fa_stride.resize(impl_->packed->n_blocks(), (ptrdiff_t)0);
             int dim = impl_->space->mesh()->spatial_dimension();
 
-            impl_->Fa[0] = sfem::create_host_buffer<real_t>(dim*dim);
-            for(int d1 = 0; d1 < dim; d1++) {
-                for(int d2 = 0; d2 < dim; d2++) {
-                    impl_->Fa[0]->data()[d1*dim+d2] = d1 == d2;
-                }
-            }
+            auto identity = sfem::create_host_buffer<real_t>(dim * dim);
+            for (int d = 0; d < dim; d++) identity->data()[d * dim + d] = 1;
+            for (auto &Fa : impl_->Fa) Fa = identity;
         }
 
         return SFEM_SUCCESS;
@@ -181,7 +179,6 @@ namespace sfem {
                                                                        mesh->points()->data(),
                                                                        domain.parameters->get_real_value("mu", impl_->mu),
                                                                        domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                       domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                        Fa_stride,
                                                                        Fa_soa,
                                                                        3,
@@ -222,7 +219,6 @@ namespace sfem {
                     mesh->points()->data(),
                     domain.parameters->get_real_value("mu", impl_->mu),
                     domain.parameters->get_real_value("lambda", impl_->lambda),
-                    domain.parameters->get_real_value("lmda", impl_->lmda),
                     Fa_stride,
                     Fa_soa,
                     3,
@@ -260,7 +256,6 @@ namespace sfem {
                                                                 mesh->points()->data(),
                                                                 domain.parameters->get_real_value("mu", impl_->mu),
                                                                 domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                 Fa_stride,
                                                                 Fa_soa,
                                                                 3,
@@ -353,7 +348,6 @@ namespace sfem {
                                                                  mesh->points()->data(),
                                                                  domain.parameters->get_real_value("mu", impl_->mu),
                                                                  domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                 domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                  Fa_stride,
                                                                  Fa_soa,
                                                                  3,
@@ -396,7 +390,6 @@ namespace sfem {
                                                                        mesh->points()->data(),
                                                                        domain.parameters->get_real_value("mu", impl_->mu),
                                                                        domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                       domain.parameters->get_real_value("lmda", impl_->lmda),
                                                                        Fa_stride,
                                                                        Fa_soa,
                                                                        3,
@@ -415,11 +408,6 @@ namespace sfem {
 
     int MooneyRivlinActiveStrainPacked::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> MooneyRivlinActiveStrainPacked::clone() const {
-        SFEM_ERROR("MooneyRivlinActiveStrainPacked::clone not implemented\n");
-        return nullptr;
-    }
-
     void MooneyRivlinActiveStrainPacked::set_value_in_block(const std::string &block_name,
                                                                const std::string &var_name,
                                                                const real_t       value) {
@@ -432,18 +420,12 @@ namespace sfem {
 
     void MooneyRivlinActiveStrainPacked::set_mu(const real_t mu) { impl_->mu = mu; }
     void MooneyRivlinActiveStrainPacked::set_lambda(const real_t lambda) { impl_->lambda = lambda; }
-    void MooneyRivlinActiveStrainPacked::set_lmda(const real_t lmda) { impl_->lmda = lmda; }
 
     void MooneyRivlinActiveStrainPacked::set_field(const char * /*name*/,
                                                       const SharedBuffer<real_t> &v,
                                                       const int /*component*/) {
-        if (impl_->Fa.empty()) {
-            impl_->Fa.resize(impl_->packed->n_blocks());
-            impl_->Fa_stride.resize(impl_->packed->n_blocks());
-        }
-
-        impl_->Fa[0] = v;
-        impl_->Fa_stride[0] = 9;
+        impl_->Fa = element_field_by_block(*impl_->space->mesh(), v, 9);
+        impl_->Fa_stride.assign(impl_->Fa.size(), (ptrdiff_t)9);
     }
 
     int MooneyRivlinActiveStrainPacked::hessian_bsr(const real_t *const  x,
@@ -474,7 +456,6 @@ namespace sfem {
                                                            mesh->points()->data(),
                                                            domain.parameters->get_real_value("mu", impl_->mu),
                                                            domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                           domain.parameters->get_real_value("lmda", impl_->lmda),
                                                            Fa_stride,
                                                            Fa_soa,
                                                            3,
@@ -484,51 +465,6 @@ namespace sfem {
                                                            rowptr,
                                                            colidx,
                                                            values);
-        });
-    }
-
-    int MooneyRivlinActiveStrainPacked::hessian_bcrs_sym(const real_t *const  x,
-                                                            const count_t *const rowptr,
-                                                            const idx_t *const   colidx,
-                                                            const ptrdiff_t      block_stride,
-                                                            real_t **const       diag_values,
-                                                            real_t **const       off_diag_values) {
-        SFEM_TRACE_SCOPE("MooneyRivlinActiveStrainPacked::hessian_bcrs_sym");
-        auto mesh = impl_->space->mesh();
-        return impl_->iterate([&](const OpDomain &domain) -> int {
-            if (domain.element_type != smesh::HEX8) {
-                SFEM_ERROR("MooneyRivlinActiveStrainPacked::hessian_bcrs_sym only implemented for smesh::HEX8\n");
-                return SFEM_FAILURE;
-            }
-            auto b           = *std::static_pointer_cast<int>(domain.user_data);
-            const real_t *Fa = impl_->Fa[b] ? impl_->Fa[b]->data() : nullptr;
-            if (!Fa) {
-                SFEM_ERROR("Active strain Fa not set for block %s\n", impl_->packed->block_name(b).c_str());
-                return SFEM_FAILURE;
-            }
-            const ptrdiff_t Fa_stride = impl_->Fa_stride[b];
-
-            const real_t *Fa_soa[9];
-            for (int k = 0; k < 9; ++k) Fa_soa[k] = Fa + k;
-
-            return hex8_mooney_rivlin_active_strain_bcrs_sym(domain.block->n_elements(),
-                                                                1,
-                                                                domain.block->elements()->data(),
-                                                                mesh->points()->data(),
-                                                                domain.parameters->get_real_value("mu", impl_->mu),
-                                                                domain.parameters->get_real_value("lambda", impl_->lambda),
-                                                                domain.parameters->get_real_value("lmda", impl_->lmda),
-                                                                Fa_stride,
-                                                                Fa_soa,
-                                                                3,
-                                                                &x[0],
-                                                                &x[1],
-                                                                &x[2],
-                                                                rowptr,
-                                                                colidx,
-                                                                block_stride,
-                                                                diag_values,
-                                                                off_diag_values);
         });
     }
 
@@ -548,17 +484,11 @@ namespace sfem {
             op->set_lambda(value);
         }
         if (node.has_child("lmda")) {
-            real_t value = 0;
-            node["lmda"].load(&value);
-            op->set_lmda(value);
+            SFEM_ERROR("MooneyRivlinActiveStrainPacked: lmda is lambda, give lambda\n");
+            return nullptr;
         }
         return op;
     }
 #endif
 
 }  // namespace sfem
-
-
-
-
-

@@ -324,6 +324,26 @@ namespace sfem {
         }
     }
 
+    /// The upper triangles of the diagonal blocks, row by row (3 x 3: 00 01 02 11 12 22), packed one
+    /// block after the other as `Op::hessian_block_diag_sym` packs them; zero where a row stores none.
+    template <typename R, typename C, typename TStorage, typename T>
+    void bsr_extract_block_diagonal_sym(const ptrdiff_t                     block_rows,
+                                        const int                           block_size,
+                                        const R* const SFEM_RESTRICT        rowptr,
+                                        const C* const SFEM_RESTRICT        colidx,
+                                        const TStorage* const SFEM_RESTRICT values,
+                                        T* const SFEM_RESTRICT              out) {
+        const int sym_size = block_size * (block_size + 1) / 2;
+#pragma omp parallel for
+        for (ptrdiff_t row = 0; row < block_rows; ++row) {
+            const TStorage* const B  = bsr_diagonal_block(row, rowptr, colidx, block_size, values);
+            T*                    to = &out[row * sym_size];
+            for (int r = 0; r < block_size; ++r) {
+                for (int c = r; c < block_size; ++c) *to++ = B ? (T)B[r * block_size + c] : T(0);
+            }
+        }
+    }
+
     /// The largest absolute scalar row sum, max_i sum_j |a_ij|: a bound on the largest
     /// eigenvalue in modulus (Gershgorin). With `scale`, of S A S, S = diag(scale): max_i
     /// sum_j |scale_i a_ij scale_j|.

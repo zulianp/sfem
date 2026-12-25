@@ -162,14 +162,14 @@ namespace sfem {
                       const cudaStream_t    stream) {
             if (!reduce) {
                 launch(result);
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
                 return;
             }
             T *const reduced = work + REDUCED;
             launch(Store<T>{reduced});
             reduce(reduced, N_VALUES, min_last, (void*)stream);
             apply_kernel<T, Result><<<1, 1, 0, stream>>>(reduced, result);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
         // Rounded as written, never contracted: the direction update matches the BLAS's scal and
@@ -291,7 +291,7 @@ namespace sfem {
         void project(const ptrdiff_t n, const T* const lb, const T* const ub, T* const x, const cudaStream_t stream) {
             with_mprgp_bounds(lb, ub, [&](const auto b) {
                 project_kernel<T, Bounds<decltype(b)>><<<n_blocks(n), N_THREADS, 0, stream>>>(n, b, x);
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
             });
         }
 
@@ -306,7 +306,7 @@ namespace sfem {
                               const cudaStream_t stream) {
             with_mprgp_bounds(lb, ub, [&](const auto b) {
                 chopped_gradient_kernel<T, Bounds<decltype(b)>><<<n_blocks(n), N_THREADS, 0, stream>>>(n, b, x, g, gc, eps);
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
             });
         }
 
@@ -386,7 +386,7 @@ namespace sfem {
                               const T* const     control,
                               const cudaStream_t stream) {
             update_direction_kernel<T><<<n_blocks(n), N_THREADS, 0, stream>>>(n, gf, p, control);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
 
         // The record's pinned copy on the host, one per thread: a write to the device is then
@@ -450,7 +450,7 @@ namespace sfem {
                     const cudaStream_t stream) {
             with_mprgp_bounds(lb, ub, [&](const auto b) {
                 expand_kernel<T, Bounds<decltype(b)>><<<n_blocks(n), N_THREADS, 0, stream>>>(n, b, alpha, alpha_bar, d, Ad, x, g);
-                SFEM_DEBUG_SYNCHRONIZE(stream);
+                SFEM_CHECK_LAUNCH(stream);
             });
         }
         // A run starts from `iterations` done, no step taken, nothing decided.
@@ -484,7 +484,7 @@ namespace sfem {
             const bool done = norm_gp < atol || rel < rtol;
             loop[0] += 1;
             loop[3] = done;
-            if (loop[0] >= T(max_it) || done) {
+            if (loop[0] >= T(max_it) || done || !isfinite(norm_gp)) {
                 loop[2] = T(MPRGPExit::DONE);
                 return false;
             }

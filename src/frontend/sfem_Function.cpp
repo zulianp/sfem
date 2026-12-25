@@ -26,7 +26,6 @@
 
 #include "dirichlet.hpp"
 #include "integrate_values.hpp"
-#include "neumann.hpp"
 
 #include <sys/stat.h>
 // #include <sys/wait.h>
@@ -248,6 +247,9 @@ namespace sfem {
         //! Reused across `residual_merit` calls so a line search allocates
         //! nothing; a caller may supply its own through the overload.
         SharedBuffer<real_t>                     merit_accumulator;
+        //! The state of the last `inexact_update`, for the operators that store no tangent;
+        //! null when every operator stores its own.
+        SharedBuffer<real_t> linearization_state;
 
         std::shared_ptr<Output> output;
         bool                    handle_constraints{true};
@@ -339,6 +341,8 @@ namespace sfem {
     bool Function::has_constraint(const std::shared_ptr<Constraint> &c) const {
         return std::find(impl_->constraints.begin(), impl_->constraints.end(), c) != impl_->constraints.end();
     }
+
+    const std::vector<std::shared_ptr<Constraint>> &Function::constraints() const { return impl_->constraints; }
 
     void Function::clear_constraints() { impl_->constraints.clear(); }
 
@@ -436,6 +440,8 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Function::hessian_crs");
 
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_crs in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -444,7 +450,10 @@ namespace sfem {
 
         if (impl_->handle_constraints) {
             for (auto &c : impl_->constraints) {
-                c->hessian_crs(x, rowptr, colidx, values);
+                if (c->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
+                    std::cerr << "Failed hessian_crs in a constraint\n";
+                    return SFEM_FAILURE;
+                }
             }
         }
 
@@ -466,6 +475,8 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Function::hessian_bsr");
 
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_bsr_typed(x, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_bsr in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -474,7 +485,10 @@ namespace sfem {
 
         if (impl_->handle_constraints) {
             for (auto &c : impl_->constraints) {
-                c->hessian_bsr_typed(x, rowptr, colidx, values_type, values);
+                if (c->hessian_bsr_typed(x, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
+                    std::cerr << "Failed hessian_bsr in a constraint\n";
+                    return SFEM_FAILURE;
+                }
             }
         }
 
@@ -488,28 +502,14 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Function::hessian_dia");
 
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_dia(x, diag_offsets, ndiag, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_dia in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
             }
         }
 
-        return SFEM_SUCCESS;
-    }
-
-    int Function::hessian_bcrs_sym(const real_t *const  x,
-                                   const count_t *const rowptr,
-                                   const idx_t *const   colidx,
-                                   const ptrdiff_t      block_stride,
-                                   real_t **const       diag_values,
-                                   real_t **const       off_diag_values) {
-        SFEM_TRACE_SCOPE("Function::hessian_bcrs_sym");
-        for (auto &op : impl_->ops) {
-            if (op->hessian_bcrs_sym(x, rowptr, colidx, block_stride, diag_values, off_diag_values) != SFEM_SUCCESS) {
-                std::cerr << "Failed hessian_bcrs_sym in op: " << op->name() << "\n";
-                return SFEM_FAILURE;
-            }
-        }
         return SFEM_SUCCESS;
     }
 
@@ -520,6 +520,8 @@ namespace sfem {
                                   real_t *const        off_diag_values) {
         SFEM_TRACE_SCOPE("Function::hessian_crs_sym");
         for (auto &op : impl_->ops) {
+            // A residual that does not read the state (a load) has no tangent.
+            if (!op->residual_depends_on_state()) continue;
             if (op->hessian_crs_sym(x, rowptr, colidx, diag_values, off_diag_values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_crs_sym in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -563,6 +565,13 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    bool Function::hessian_block_diag_sym_supported() const {
+        for (auto &op : impl_->ops) {
+            if (op->residual_depends_on_state() && !op->hessian_block_diag_sym_supported()) return false;
+        }
+        return true;
+    }
+
     int Function::gradient(const real_t *const x, real_t *const out, const ElementScope scope) {
         SFEM_TRACE_SCOPE("Function::gradient");
 
@@ -578,6 +587,18 @@ namespace sfem {
         }
 
         return SFEM_SUCCESS;
+    }
+
+    bool Function::gradient_recordable() const {
+        for (auto &op : impl_->ops) {
+            if (op->execution_context() != ExecutionContext::device() || !op->gradient_recordable()) return false;
+        }
+        if (impl_->handle_constraints) {
+            for (auto &c : impl_->constraints) {
+                if (!c->gradient_recordable()) return false;
+            }
+        }
+        return true;
     }
 
     std::size_t Function::inexact_bytes() const {
@@ -671,6 +692,22 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
         }
+
+        bool exact_apply = false;
+        for (auto &op : impl_->ops) {
+            if (op->residual_depends_on_state() && !op->inexact_supported()) exact_apply = true;
+        }
+        if (!exact_apply || !x) {
+            impl_->linearization_state = nullptr;
+            return SFEM_SUCCESS;
+        }
+
+        const ptrdiff_t n  = impl_->space->n_dofs();
+        const auto      es = execution_space();
+        if (!impl_->linearization_state || (ptrdiff_t)impl_->linearization_state->size() != n) {
+            impl_->linearization_state = sfem::create_buffer<real_t>(n, es);
+        }
+        sfem::blas<real_t>(es)->copy(n, x, impl_->linearization_state->data());
         return SFEM_SUCCESS;
     }
 
@@ -694,15 +731,13 @@ namespace sfem {
     int Function::inexact_apply(const real_t *const h, real_t *const out) {
         SFEM_TRACE_SCOPE("Function::inexact_apply");
 
+        const real_t *const state = impl_->linearization_state ? impl_->linearization_state->data() : nullptr;
         for (auto &op : impl_->ops) {
             // A residual that does not read the state (a load) has no tangent.
             if (!op->residual_depends_on_state() && !op->inexact_supported()) continue;
-            // An operator with no stored tangent is applied exactly.  Its state
-            // is whatever its own `update` last saw, which is the state this
-            // function's tangent was assembled at -- a Newton step drives both
-            // from the same iterate.
-            const int status = op->inexact_supported() ? op->inexact_apply(h, out)
-                                                       : op->apply(nullptr, h, out, ElementScope::ALL);
+            // An operator with no stored tangent is applied exactly, at the state
+            // this function's tangent was assembled at.
+            const int status = op->inexact_supported() ? op->inexact_apply(h, out) : op->apply(state, h, out, ElementScope::ALL);
             if (status != SFEM_SUCCESS) {
                 std::cerr << "Failed inexact_apply in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
@@ -796,12 +831,14 @@ namespace sfem {
                                      const real_t *const h,
                                      real_t *const       out,
                                      const ElementScope  scope) {
+        const real_t *const state = impl_->linearization_state ? impl_->linearization_state->data() : nullptr;
+
         int applied = 0;
         for (auto &op : impl_->ops) {
             if (!op->residual_depends_on_state() && !op->inexact_supported()) continue;
             if (applied++ > 0) team.barrier();
             const int status = op->inexact_supported() ? op->team_inexact_apply(team, h, out, scope)
-                                                       : op->team_apply(team, nullptr, h, out, scope);
+                                                       : op->team_apply(team, state, h, out, scope);
             if (status != SFEM_SUCCESS) return SFEM_FAILURE;
         }
         if (scope == ElementScope::ALL) team_copy_constrained_dofs(team, h, out);
@@ -825,37 +862,6 @@ namespace sfem {
         }
 
         return SFEM_SUCCESS;
-    }
-
-    std::shared_ptr<Operator<real_t>> Function::linear_op_variant(const std::vector<std::pair<std::string, int>> &options) {
-        std::vector<std::shared_ptr<Op>> cloned_ops;
-
-        for (auto &op : impl_->ops) {
-            auto c = op->clone();
-
-            for (auto p : options) {
-                c->set_option(p.first, p.second);
-            }
-
-            cloned_ops.push_back(c);
-        }
-
-        return sfem::make_op<real_t>(
-                this->space()->n_dofs(),
-                this->space()->n_dofs(),
-                [=](const real_t *const x, real_t *const y) {
-                    for (auto op : cloned_ops) {
-                        if (op->apply(nullptr, x, y) != SFEM_SUCCESS) {
-                            std::cerr << "Failed apply in op: " << op->name() << "\n";
-                            assert(false);
-                        }
-                    }
-
-                    if (impl_->handle_constraints) {
-                        copy_constrained_dofs(x, y);
-                    }
-                },
-                this->execution_space());
     }
 
     /// The one operator that moves with the state, or null when the count is

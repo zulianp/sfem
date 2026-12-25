@@ -1458,3 +1458,34 @@ extern "C" int cu_neohookean_ogden_proteus_hex27_hessian_bsr_i_msoa(
   }
   return sfem::codegen::unsupported_values_dispatch("neohookean_ogden_proteus_hex27_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
 }
+
+extern "C" int cu_neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::neohookean_ogden_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p2_q4<double>, sfem::codegen::quad_line_q4<double>, double, geom_t, 4, 3>(
+            nelements, elements, points, {{(double)lmbda, (double)mu}}, {{nullptr}}, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values, stream);
+    }
+    case (int)sizeof(float): {
+        return sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::neohookean_ogden_d3_tensor_product_point_tangent, sfem::codegen::ref_line_p2_q4<float>, sfem::codegen::quad_line_q4<float>, float, geom_t, 4, 3>(
+            nelements, elements, points, {{(float)lmbda, (float)mu}}, {{nullptr}}, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values, stream);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
+}

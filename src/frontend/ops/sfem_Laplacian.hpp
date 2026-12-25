@@ -120,19 +120,34 @@ namespace sfem {
                         const ElementScope  scope) override;
 
         int report(const real_t *const) override;
-        std::shared_ptr<Op> clone() const override;
 
         /**
          * Per-block diffusion coefficient. Use var_name `"k"` (default 1). Copied through
-         * `derefine` so SS GMG levels keep heterogeneous coefficients.
+         * `derefine` so SS GMG levels keep heterogeneous coefficients. The metric kept of the elements
+         * is made again with it.
          */
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override;
         void override_element_types(const std::vector<smesh::ElemType> &element_types) override;
         void set_option(const std::string &name, bool val) override;
 
+#ifdef SFEM_ENABLE_RYAML
+        std::shared_ptr<Op> create_from_yaml(const std::shared_ptr<FunctionSpace> &space,
+                                             const ryml::ConstNodeRef             &node) override;
+#endif
+
     private:
         class Impl;
         std::unique_ptr<Impl> impl_;
     };
+
+    /// The six entries of the metric of a block's elements, by rows; one per macro element of a
+    /// semi-structured mesh, taken as affine.
+    SharedBuffer<jacobian_t *> laplacian_metric(const std::shared_ptr<smesh::Mesh> &mesh, smesh::block_idx_t block);
+
+#ifdef SFEM_ENABLE_RYAML
+    /// Initialises a Laplacian, of the host or the device, on the blocks `node` lists (on all without a list)
+    /// with its coefficient, `kappa` or `k`; that of a block goes before the one of the node.
+    int laplacian_from_yaml(Op &op, const ryml::ConstNodeRef &node);
+#endif
 
 } // namespace sfem 

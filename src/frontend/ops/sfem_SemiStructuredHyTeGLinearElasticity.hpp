@@ -1,5 +1,6 @@
 #pragma once
 
+#include "sfem_MultiDomainOp.hpp"
 #include "sfem_Op.hpp"
 
 #include <memory>
@@ -11,8 +12,7 @@ namespace sfem {
         std::shared_ptr<FunctionSpace>                 space;
         smesh::ElemType                                element_type{smesh::INVALID};
         std::vector<std::shared_ptr<Buffer<scalar_t>>> category_stencils;
-        real_t                                         mu{1};
-        real_t                                         lambda{1};
+        std::shared_ptr<MultiDomainOp>                 domains;  ///< The blocks and their `mu` and `lambda`
         long                                           calls{0};
         double                                         total_time{0};
 
@@ -31,17 +31,20 @@ namespace sfem {
         inline ptrdiff_t n_dofs_image() const override { return space->n_dofs(); }
 
         int initialize(const std::vector<std::string> &block_names = {}) override;
+        /// The stencils of a block, or of every block when the name is empty.
+        int assemble(const std::string &block_name);
 
         SemiStructuredHyTeGLinearElasticity(const std::shared_ptr<FunctionSpace> &space);
 
-        int hessian_crs(const real_t *const  x,
-                        const count_t *const rowptr,
-                        const idx_t *const   colidx,
-                        real_t *const        values) override;
-        int hessian_diag(const real_t *const x, real_t *const out) override;
-        int hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
-        int gradient(const real_t *const x, real_t *const out) override;
-        int apply(const real_t *const x, const real_t *const h, real_t *const out) override;
+        int  hessian_crs(const real_t *const  x,
+                         const count_t *const rowptr,
+                         const idx_t *const   colidx,
+                         real_t *const        values) override;
+        int  hessian_diag(const real_t *const x, real_t *const out) override;
+        int  hessian_block_diag_sym(const real_t *const x, real_t *const values) override;
+        bool hessian_block_diag_sym_supported() const override { return true; }
+        int  gradient(const real_t *const x, real_t *const out) override;
+        int  apply(const real_t *const x, const real_t *const h, real_t *const out) override;
 
         bool team_supported() const override;
         int  team_apply(const Team         &team,
@@ -57,10 +60,8 @@ namespace sfem {
         int                        team_prepare() override;
         std::vector<BlockElements> block_views;
         int                        level{0};
-        int value(const real_t *x, real_t *const out) override;
-        int report(const real_t *const x) override;
-
-        std::shared_ptr<Op> clone() const override;
+        int                        value(const real_t *x, real_t *const out) override;
+        int                        report(const real_t *const x) override;
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override;
     };

@@ -452,9 +452,8 @@ int main(int argc, char **argv) {
     int         verify     = 0;
     int         verify_jac = 0;
     // The higher-order oracles on their own. They live inside the --verify block, but that
-    // block also exercises a colored sympy residual that is quarantined in subpar/ and aborts
-    // by design in a default build, so --verify cannot be a ctest gate. This runs the two
-    // higher-order equivalence checks and stops before anything else.
+    // block runs many more comparisons. This runs the two higher-order equivalence checks and
+    // stops before anything else.
     int         verify_ho  = 0;
     int         use_sfc    = 1;
     scalar_t    rho        = 1.0;
@@ -759,8 +758,8 @@ int main(int argc, char **argv) {
                     "                 sub-control surface, sixty per element -- and read it in the\n"
                     "                 Jacobian action instead of gathering the state and rederiving\n"
                     "                 the mass flux and upwind switch on every matvec. MEASURED AND\n"
-                    "                 LOST: 17-19%% slower than direct evaluation (subpar/README.md),\n"
-                    "                 so it needs -DCVFEM_ENABLE_SUBPAR=ON to run at all.\n"
+                    "                 LOST: 17-19%% slower than direct evaluation at 4.1M and\n"
+                    "                 8.6M dof on Grace (docs/RETIRED_VARIANTS.md).\n"
                     "  --qgrad-atomic   reconstruct the nodal gradient with the flat atomic sweep\n"
                     "                 instead of over packs. Same operator; the packed one has no\n"
                     "                 atomics and is deterministic. Here to measure the difference,\n"
@@ -842,21 +841,6 @@ int main(int argc, char **argv) {
     // sweep builds -- those assembly sweeps are scalar per element, so the only difference
     // is whether the coordinates and the nodal gradient are read from the pack or from the
     // mesh. What decides is the KERNEL, and rc_kernel_ok below is where that is settled.
-    // Measured and lost: 17-19% SLOWER than direct evaluation at 4.1M and 8.6M dof on
-    // Grace, in two independent implementations. Rejected by name here for the reason
-    // the retired micro-kernels are -- a run must not report a throughput under a
-    // configuration that was shown not to be worth using -- and kept compiling so the
-    // measurement stays repeatable if the hardware changes. See subpar/README.md.
-#ifndef CVFEM_ENABLE_SUBPAR
-    if (partial_assembly) {
-        std::fprintf(stderr,
-                     "--partial-assembly was measured and lost: 17-19%% slower than direct\n"
-                     "evaluation at 4.1M and 8.6M dof on Grace (see subpar/README.md).\n"
-                     "Rebuild with -DCVFEM_ENABLE_SUBPAR=ON to measure it again.\n");
-        if (own_mpi) MPI_Finalize();
-        return 1;
-    }
-#endif
     // The store holds a per-element tangent built from one adjugate at the element centre,
     // which is not what the isoparametric kernels evaluate, and it is read by a packed SIMD
     // sweep. Refused elsewhere rather than measured on an operator it does not describe.
@@ -1500,7 +1484,7 @@ int main(int argc, char **argv) {
     // oracles exist to prevent. So this one runs here instead.
     //
     // It used to compare the GENERATED lane-blocked kernel against the packed SCALAR sweep, and
-    // both of those are in subpar/ now (Grace job 4981920). The surviving pair is the one that
+    // both of those are gone (Grace job 4981920). The surviving pair is the one that
     // was never compared with the term on: the packed lane-blocked kernel against the ATOMIC
     // lane-blocked one, which isolates the layout with the kernel family held fixed.
     if (verify_ho && rhie_chow && conv_ho) {
@@ -1636,7 +1620,7 @@ int main(int argc, char **argv) {
 
             // ONE GATE WHERE THERE WERE THREE. The other two compared the surviving kernel
             // against the packed SCALAR sweep and against the GENERATED lane-blocked family,
-            // and both are in subpar/ now. What remains is the layout comparison, and it is
+            // and both are gone. What remains is the layout comparison, and it is
             // the strongest of the three: the two sweeps stage, accumulate and scatter
             // differently -- atomics against a pack-private buffer with a ghost reduction --
             // so an indexing or reduction error shows here and nowhere else.
@@ -1761,9 +1745,7 @@ int main(int argc, char **argv) {
             }
         }
 
-        // --verify-ho stops here. What follows includes a colored sympy residual that lives in
-        // subpar/ and aborts unless built with -DCVFEM_ENABLE_SUBPAR, so continuing would make
-        // the higher-order gate fail for a reason that has nothing to do with it.
+        // --verify-ho stops here: what follows is not about the higher-order kernels.
         if (verify_ho && !verify) {
             if (own_mpi) MPI_Finalize();
             return 0;
@@ -1798,13 +1780,6 @@ int main(int argc, char **argv) {
             }
         }
 
-        // verify_sympy_residual_vs_current_abs stood here. On the atomic layout it called the
-        // generated affine residual, whose micro-kernel is quarantined, so it aborted -- the
-        // verification block reached the sweep without passing the flag's refusal, and that
-        // was already true at d0eb4c53e with -DCVFEM_ENABLE_SUBPAR=OFF. On the packed layout
-        // it compared the sum-factored kernel against `current`, which
-        // verify_packed_sumfact_residual_vs_current_abs covers. Neither branch was earning
-        // anything, so it goes with the sweep.
     }
 
     // The boundary closure is one extra element sweep after the layout's own, which is
@@ -1920,7 +1895,7 @@ int main(int argc, char **argv) {
             // ONE HIGHER-ORDER KERNEL. Three reached this branch: the generated lane-blocked
             // family (the default), this hand-written lane-blocked one, and a scalar sweep.
             // Grace job 4981920 measured this one fastest in all seven pairs, so the other two
-            // are in subpar/ and --ho-simd/--ho-scalar are gone with them.
+            // and --ho-simd/--ho-scalar are gone.
         {
             if (grad_single) apply_residual_packed_defcor(d, packed, rho, mu, ugrad32.data(), conv_limiter, venkat_c);
             else             apply_residual_packed_defcor(d, packed, rho, mu, ugrad.data(), conv_limiter, venkat_c);
@@ -1942,7 +1917,7 @@ int main(int argc, char **argv) {
             // MELEM/s at 28,756k dof), and on this layout it issues 23% vector instructions
             // where the scalar sweeps issue 0.1%: reporting one of those would credit the
             // packed format with a vectorisation difference that is not the format's. All
-            // three are in subpar/.
+            // three are gone.
             apply_residual_atomic_sumfact_simd(d.adj_ptr, d.det_ptr, d.elems, d.nelements, d.nnodes, d.p.data(), d.pgx.data(), d.pgy.data(), d.pgz.data(), d.points, d.rc.data(), d.rhie_chow_scale, d.rx.data(), d.ry.data(), d.rz.data(), d.ux.data(), d.uy.data(), d.uz.data(), cvfem_hex8_extras_of(d), rho, mu);
         if (boundary) apply_boundary_scs_residual_pass(d, rho, mu, geom_kind == GeomKind::Isoparam ? 1 : 0);
         apply_transient_pass(d, rho);
@@ -1961,7 +1936,7 @@ int main(int argc, char **argv) {
             // Rhie-Chow term, which the hand-written one does. So the term decides, not a
             // kernel name.
             //
-            // Two other arms reached here and are in subpar/. `--kernel fd` differenced the
+            // Two other arms reached here and are gone. `--kernel fd` differenced the
             // residual, which is a correctness reference and never a performance arm; and
             // `--kernel split` reused a frozen geometry-only half, which the same job measures
             // at 14.1 MDOF/s -- 3.4x SLOWER than the generated assembly it was meant to beat,
@@ -2421,7 +2396,7 @@ int main(int argc, char **argv) {
         }
         // 1e-8 flat. This used to loosen to 1e-3 for `--kernel fd`, whose matrix is central
         // differences with eps=1e-6 and so agrees with the analytic action only to about
-        // 5e-4. That kernel is in subpar/ now, so the bound no longer has to accommodate it.
+        // 5e-4. That kernel is gone, so the bound no longer has to accommodate it.
         const scalar_t mf_tol = scalar_t(1.0e-8);
         if (mf_err > mf_tol || atomic_err > 1.0e-12) {
             std::fprintf(stderr, "HEX8 Jacobian-action mismatch\n");
@@ -2432,7 +2407,7 @@ int main(int argc, char **argv) {
 
     // Verify the strategy that reuses the full element kernel through a modified slot
     // array: it must reproduce the full assembly exactly, not approximately. The split was
-    // the other one and is in subpar/, 2.7x slower than the assembly it replaced.
+    // the other one and is gone, 2.7x slower than the assembly it replaced.
     if (verify_jac && assemble_diag) {
         if (geom_kind == GeomKind::Isoparam)
             assemble_jacobian_atomic_isoparam(d.adj_ptr, d.det_ptr, d.elems, d.face_mask.data(), d.nelements, d.p.data(), d.pgx.data(), d.pgy.data(), d.pgz.data(), d.points, d.qgx.data(), d.qgy.data(), d.qgz.data(), d.ux.data(), d.uy.data(), d.uz.data(), cvfem_hex8_extras_of(d), bsr.element_slots.empty() ? nullptr : bsr.element_slots.data(), bsr.nnz, bsr.values->data(), rho, mu);

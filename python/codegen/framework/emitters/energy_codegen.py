@@ -47,6 +47,7 @@ from codegen.framework.emitters.kernel_diagnostics_record import (
 )
 from codegen.framework.emitters.runtime_typed_abi import (
     cast_arguments,
+    parameter_name,
     runtime_typed_entry_point_lines,
 )
 from codegen.framework.plans.flops import element_flops_plan
@@ -187,8 +188,10 @@ from codegen.framework.plans.form_transformations import (
 from codegen.framework.plans.direct_assembly import (
     assembles_in_closed_form,
     block_assembly_admits,
+    block_diagonal_admits,
     matrix_core_apply_admits,
     matrix_core_apply_launch_admits,
+    simplex_point_tangent_admits,
     tensor_product_point_tangent_admits,
 )
 from codegen.framework.plans.scheduling import build_expression_graph
@@ -258,13 +261,23 @@ def _sfem_packed_thread_scratch_header_source():
 def _sfem_owner_computes_header_source():
     """The host BSR assembly's traversal: owner computes over the node-to-element map.
 
-    A thread owns a range of rows (about equal blocks) and visits the elements of its rows' patches,
-    each once, at its first node in the range; it adds the block rows of the element's nodes it owns.
-    No two threads write a row, so there are no atomics, and a row's contributions come in a fixed
-    order for a given number of threads.  Rows without blocks -- the rows outside a window of a
-    stored tangent's graph -- are nobody's, so a window assembles its own rows only, and costs its
-    share of the elements (bench_patch_assembly: HEX8 and TET10 at 1e7 dof on Grace, 0.63x and
-    0.76x of the atomic element loop, 8 windows 4-12% more than one).
+    A thread owns the rows whose first element lies in its range of elements.  It walks the elements
+    of the range and reaches the others through its rows, each once, and adds the block rows of the
+    element's nodes it owns.  No two threads write a row, so there are no atomics, and a row's
+    contributions come in a fixed order for a given number of threads.
+
+    Elements, not rows, are split since the numbers of the nodes need not follow the elements: with
+    ranges of rows, 72 threads evaluate the elements of a TET10 mesh whose edge nodes come after its
+    corners 3.9 times (1.8 here), and the busiest thread allowed a speed-up of 5 (39 here).
+
+    The ranges balance the evaluations: a bucket of elements counts those its rows reach, up to all of
+    them, and the rows' share of the later ones, three times: the weight that balanced best over HEX8,
+    TET4 and TET10 on 72 threads, whole and in 4 windows.
+
+    Rows without blocks -- the rows outside a window of a stored tangent's graph -- are nobody's, so a
+    window assembles its own rows only, and costs its share of the elements.  The first elements of a
+    window's rows can lie far apart where nodes and elements are numbered differently: buckets without
+    one weigh nothing, so one thread could get them all, and are not walked but reached through the rows.
     """
     return "\n".join(
         [
@@ -273,6 +286,7 @@ def _sfem_owner_computes_header_source():
             "#include <algorithm>",
             "#include <cstddef>",
             "#include <cstdint>",
+            "#include <cstdlib>",
             "#ifdef _OPENMP",
             "#include <omp.h>",
             "#endif",
@@ -283,10 +297,21 @@ def _sfem_owner_computes_header_source():
             "namespace codegen {",
             "",
             "// body(element, owned): owned has bit a set where node a of the element is a row of the calling thread.",
+            "// The elements of a node are ascending in n2e_idx, one that has the node twice (a wedge as HEX8) is there twice.",
             "template <int NS, typename C, typename I, typename E, typename Body>",
             "inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, const C *const RSTR rowptr,",
             "                           const C *const RSTR n2e_ptr, const E *const RSTR n2e_idx, Body &&body) {",
             "  static_assert(NS <= 64, \"an element's nodes as the bits of one word\");",
+            "  // The rows with blocks lie in [r0, r1), their first elements in [begin, end).",
+            "  const ptrdiff_t r0 = std::upper_bound(rowptr, rowptr + nnodes + 1, rowptr[0]) - rowptr - 1;",
+            "  const ptrdiff_t r1 = std::lower_bound(rowptr, rowptr + nnodes + 1, rowptr[nnodes]) - rowptr;",
+            "  // The first element of each row, -1 where it has no blocks or no element",
+            "  E *const starts = (E *)std::malloc(sizeof(E) * (size_t)std::max(r1 - r0, ptrdiff_t(1)));",
+            "  ptrdiff_t begin = PTRDIFF_MAX, end = 0, nbuckets = 0;",
+            "  int shift = 0;",
+            "  bool gaps = false;  // Whether no row starts in some bucket",
+            "  int64_t *counts = nullptr;  // The rows' elements by bucket, for each thread",
+            "  ptrdiff_t *cuts = nullptr;",
             "#pragma omp parallel",
             "  {",
             "    int nt = 1, t = 0;",
@@ -294,29 +319,96 @@ def _sfem_owner_computes_header_source():
             "    nt = omp_get_num_threads();",
             "    t = omp_get_thread_num();",
             "#endif",
-            "    const double per = (double)(rowptr[nnodes] - rowptr[0]) / nt;",
-            "    auto cut = [&](const int k) -> ptrdiff_t {",
-            "      if (k <= 0) return 0;",
-            "      if (k >= nt) return nnodes;",
-            "      return std::lower_bound(rowptr, rowptr + nnodes, (C)(rowptr[0] + per * k)) - rowptr;",
-            "    };",
-            "    const ptrdiff_t a0 = cut(t), a1 = cut(t + 1);",
-            "    for (ptrdiff_t i = a0; i < a1; ++i) {",
-            "      if (rowptr[i] == rowptr[i + 1]) continue;",
-            "      for (C p = n2e_ptr[i]; p < n2e_ptr[i + 1]; ++p) {",
-            "        const ptrdiff_t e = (ptrdiff_t)n2e_idx[p];",
-            "        uint64_t owned = 0;",
-            "        bool first = true;",
-            "        for (int a = 0; a < NS; ++a) {",
-            "          const ptrdiff_t n = (ptrdiff_t)elements[a][e];",
-            "          if (n < a0 || n >= a1 || rowptr[n] == rowptr[n + 1]) continue;",
-            "          owned |= uint64_t(1) << a;",
-            "          first = first && n >= i;",
+            "#pragma omp for schedule(static) reduction(min : begin) reduction(max : end)",
+            "    for (ptrdiff_t n = r0; n < r1; ++n) {",
+            "      starts[n - r0] = E(-1);",
+            "      if (rowptr[n] == rowptr[n + 1] || n2e_ptr[n] == n2e_ptr[n + 1]) continue;",
+            "      const ptrdiff_t first = (ptrdiff_t)(starts[n - r0] = n2e_idx[n2e_ptr[n]]);",
+            "      begin = std::min(begin, first);",
+            "      end = std::max(end, first + 1);",
+            "    }",
+            "#pragma omp single",
+            "    if (begin < end) {",
+            "      while (((end - begin - 1) >> shift) >= 128 * (ptrdiff_t)nt) ++shift;",
+            "      nbuckets = ((end - begin - 1) >> shift) + 1;",
+            "      counts = (int64_t *)std::malloc(sizeof(int64_t) * (size_t)(nt * nbuckets));",
+            "      cuts = (ptrdiff_t *)std::malloc(sizeof(ptrdiff_t) * (size_t)(nt + 1));",
+            "    }",
+            "    if (nbuckets) {",
+            "      int64_t *const mine = counts + t * nbuckets;",
+            "      std::fill(mine, mine + nbuckets, int64_t(0));",
+            "#pragma omp for schedule(static)",
+            "      for (ptrdiff_t n = r0; n < r1; ++n) {",
+            "        const E first = starts[n - r0];",
+            "        if (first != E(-1)) mine[((ptrdiff_t)first - begin) >> shift] += n2e_ptr[n + 1] - n2e_ptr[n];",
+            "      }",
+            "#pragma omp for schedule(static)",
+            "      for (ptrdiff_t b = 0; b < nbuckets; ++b) {",
+            "        int64_t sum = 0;",
+            "        for (int k = 0; k < nt; ++k) sum += counts[k * nbuckets + b];",
+            "        counts[b] = NS * std::min(sum, int64_t(1) << shift) + 3 * sum;",
+            "      }",
+            "#pragma omp single",
+            "      {",
+            "        int64_t total = 0, before = 0;",
+            "        for (ptrdiff_t b = 0; b < nbuckets; ++b) {",
+            "          total += counts[b];",
+            "          gaps = gaps || !counts[b];",
             "        }",
-            "        if (first) body(e, owned);",
+            "        int k = 0;",
+            "        for (ptrdiff_t b = 0; b < nbuckets; ++b) {",
+            "          for (; k <= nt && before * nt >= total * k; ++k) cuts[k] = begin + (b << shift);",
+            "          before += counts[b];",
+            "        }",
+            "        for (; k <= nt; ++k) cuts[k] = end;",
+            "      }",
+            "      const ptrdiff_t e0 = cuts[t], e1 = cuts[t + 1];",
+            "      auto is_mine = [&](const ptrdiff_t n) {",
+            "        return n >= r0 && n < r1 && (ptrdiff_t)starts[n - r0] >= e0 && (ptrdiff_t)starts[n - r0] < e1;",
+            "      };",
+            "      // The elements visited one after the other: of the range, in the buckets where a row starts",
+            "      auto is_walked = [&](const ptrdiff_t e) { return e < e1 && (!gaps || counts[(e - begin) >> shift]); };",
+            "      for (ptrdiff_t e = e0; e < e1; ++e) {",
+            "        if (gaps && !counts[(e - begin) >> shift]) {",
+            "          e = begin + ((((e - begin) >> shift) + 1) << shift) - 1;",
+            "          continue;",
+            "        }",
+            "        const E self = (E)e;",
+            "        // The element, then the elements of its nodes that are not walked and are met here first",
+            "        for (int a = -1; a < NS; ++a) {",
+            "          const E *p = &self, *last = p + 1;",
+            "          ptrdiff_t row = -1;",
+            "          if (a >= 0) {",
+            "            row = (ptrdiff_t)elements[a][e];",
+            "            if (!is_mine(row) || (ptrdiff_t)starts[row - r0] != e) continue;",
+            "            last = n2e_idx + n2e_ptr[row + 1];",
+            "            if (!gaps && (ptrdiff_t)last[-1] < e1) continue;",
+            "            bool again = false;",
+            "            for (int b = 0; b < a; ++b) again = again || (ptrdiff_t)elements[b][e] == row;",
+            "            if (again) continue;",
+            "            p = n2e_idx + n2e_ptr[row];",
+            "            if (!gaps) p = std::lower_bound(p, last, (E)e1);",
+            "          }",
+            "          for (const E *const first = p; p < last; ++p) {",
+            "            const ptrdiff_t element = (ptrdiff_t)*p;",
+            "            if (a >= 0 && (is_walked(element) || (p != first && p[-1] == *p))) continue;",
+            "            uint64_t owned = 0;",
+            "            bool least = true;  // An element that is not walked is visited at its least row.",
+            "            for (int b = 0; b < NS; ++b) {",
+            "              const ptrdiff_t n = (ptrdiff_t)elements[b][element];",
+            "              if (!is_mine(n)) continue;",
+            "              owned |= uint64_t(1) << b;",
+            "              least = least && n >= row;",
+            "            }",
+            "            if (owned && least) body(element, owned);",
+            "          }",
+            "        }",
             "      }",
             "    }",
             "  }",
+            "  std::free(counts);",
+            "  std::free(cuts);",
+            "  std::free(starts);",
             "}",
             "",
             "}  // namespace codegen",
@@ -867,6 +959,7 @@ def generate_sfem_soa_cpp_files(
                     math_name,
                     tensor_product_name,
                     source_builder,
+                    block_diagonal="block_diag_sym" in published_matrix_formats(matrix_format_plan),
                     tangent_projection=bool(
                         matrix_format_plan is not None and matrix_format_plan.tangent_projection
                     ),
@@ -1235,6 +1328,7 @@ def _sfem_soa_hessian_header(
     tensor_product_name="tensor_product_kernels.hpp",
     source_builder=None,
     tangent_projection=False,
+    block_diagonal=False,
 ):
     if source_builder is None:
         source_builder = _default_openmp_energy_source_builder()
@@ -1282,10 +1376,10 @@ def _sfem_soa_hessian_header(
         lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % TANGENT_PROJECTION_HEADER)
     # A device assembles a higher-order simplex a thread per point (`COOPERATIVE_ASSEMBLY_HEADER`),
     # from each point's tangent: the header defines it beside the element matrix.
-    cooperative = (
-        current_target().supports_device_kernels
-        and not use_tensor_product_reference
-        and use_reference_gradient_vectors
+    cooperative = simplex_point_tangent_admits(
+        on_device=current_target().supports_device_kernels,
+        tensor_product=use_tensor_product_reference,
+        reference_gradient_vectors=use_reference_gradient_vectors,
     )
     # A device tensor-product element carries its point tangent for the assembly a block per element.
     point_tangents = [
@@ -1298,6 +1392,11 @@ def _sfem_soa_hessian_header(
         lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % COOPERATIVE_ASSEMBLY_HEADER)
     if any(point_tangents):
         lines.insert(lines.index(tensor_include) + 2, '#include "%s"' % TENSOR_PRODUCT_BSR_HESSIAN_HEADER)
+        if block_diagonal and any(
+            admitted and _sfem_soa_direct_hessian_matrix_assembly_available(form, reference_inputs)
+            for form, admitted in zip(forms, point_tangents)
+        ):
+            lines.insert(lines.index(tensor_include) + 3, '#include "%s"' % TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER)
     lines.extend(["namespace sfem {", "namespace codegen {", ""])
 
     emitted = set()
@@ -1346,7 +1445,7 @@ def _sfem_soa_hessian_header(
         if point_tangent:
             lines.extend(
                 _sfem_soa_tensor_product_point_tangent_struct(
-                    form, _sfem_soa_tensor_product_point_tangent_name(prefix), dim
+                    form, _sfem_soa_tensor_product_point_tangent_name(prefix), dim, project=tangent_projection
                 )
             )
             lines.append("")
@@ -1548,60 +1647,123 @@ COOPERATIVE_ASSEMBLY_HEADER = "sfem_cuda_CooperativeAssembly.cuh"
 #: (`plans.direct_assembly.block_assembly_admits`).
 TENSOR_PRODUCT_BSR_HESSIAN_HEADER = "sfem_cuda_TensorProductBSRHessian.cuh"
 
+#: The device library of a tensor-product element's symmetric diagonal blocks, sum-factorized
+#: (`sfem::tensor_product::cuda::block_diag_sym`; `plans.direct_assembly.block_diagonal_admits`).
+TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER = "sfem_cuda_TensorProductBlockDiagonal.cuh"
+
 def _sfem_soa_tensor_product_point_tangent_name(local_prefix):
     return "%s_point_tangent" % local_prefix
 
 
-#: What an entry point needs to launch `sfem::tensor_product::cuda::bsr_hessian`: the point tangent
+#: What an entry point needs to launch `sfem::tensor_product::cuda::bsr_hessian` or
+#: `sfem::tensor_product::cuda::block_diag_sym`: the point tangent
 #: (`_sfem_soa_tensor_product_point_tangent_struct`), the 1D shape and quadrature tables' structs and
 #: their sizes.
 TensorProductBSRLaunch = collections.namedtuple("TensorProductBSRLaunch", "point ref quad nq1 ns1")
 
 
-def _tensor_product_bsr_launch_lines(launch, scalar_type, values_type, material_parameter_names, dim, indent="  "):
+def _tensor_product_field_arguments(streams, scalar_type):
+    """The integration-point fields as the library's launches take them (`QuadratureFields`)."""
+    return "{{%s}}" % (
+        ", ".join("(const %s *)%s" % (scalar_type, stream.name) for stream in streams) or "nullptr"
+    )
+
+
+def _tensor_product_bsr_launch_lines(
+    launch, scalar_type, values_type, material_parameter_names, dim, streams=(), indent="  "
+):
     """The entry point's launch of the library's assembly a block per element, on the caller's stream."""
     parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
     state = ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
     return (
         "%sreturn sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::%s, %s<%s>, %s<%s>, %s, %s, geom_t, %d, %d>("
         % (indent, launch.point, launch.ref, scalar_type, launch.quad, scalar_type, scalar_type, values_type, launch.nq1, launch.ns1),
-        "%s    nelements, elements, points, {{%s}}, u_stride, %s, rowptr, colidx, (%s *)values, stream);"
-        % (indent, parameters, state, values_type),
+        "%s    nelements, elements, points, {{%s}}, %s, u_stride, %s, rowptr, colidx, (%s *)values, stream);"
+        % (indent, parameters, _tensor_product_field_arguments(streams, scalar_type), state, values_type),
     )
 
 
-def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim):
+def _tensor_product_block_diagonal_launch_lines(
+    launch, scalar_type, material_parameter_names, dim, uses_current=True, projected=False, streams=(), indent="  "
+):
+    """The entry point's launch of the library's diagonal blocks, on the caller's stream."""
+    parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
+    state = (
+        "u_stride, " + ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
+        if uses_current
+        else "0, " + ", ".join(["nullptr"] * dim)
+    )
+    return (
+        "%sreturn sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::%s, %s<%s>, %s<%s>, %s, geom_t, %d, %d%s>("
+        % (
+            indent,
+            launch.point,
+            launch.ref,
+            scalar_type,
+            launch.quad,
+            scalar_type,
+            scalar_type,
+            launch.nq1,
+            launch.ns1,
+            ", true" if projected else "",
+        ),
+        "%s    nelements, elements, points, {{%s}}, %s, %s, (%s *)values, stream);"
+        % (indent, parameters, _tensor_product_field_arguments(streams, scalar_type), state, scalar_type),
+    )
+
+
+def _sfem_soa_tensor_product_point_tangent_struct(form, name, dim, project=False):
     """The tangent at one point, from the state's reference gradient there, pulled back to the
     reference cell and weighted, packed: `T[(i, m), (j, n)] = (w / det) sum_{d, e} adj[m][d]
     D[(i, d), (j, e)] adj[n][e]`, what `sfem::tensor_product::cuda::bsr_hessian` reads per point. D is
-    the element-matrix kernel's own (`_sfem_soa_direct_hessian_tangent_lines`)."""
+    the element-matrix kernel's own (`_sfem_soa_direct_hessian_tangent_lines`), with `project`
+    projected where `PROJECT` is set. `qp` holds the integration-point fields' components at the
+    point, field by field."""
     material = _sfem_soa_direct_hessian_material(form, dim)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    offsets = [sum(stream.n_components for stream in streams[:index]) for index in range(len(streams))]
     parameters = form_material_parameter_names(form)
     adj_names = [current_target().work_item_name("adj", component) for component in range(dim * dim)]
     det_name = current_target().work_item_name("det", 0)
     at = "    "
     n_components = form_n_field_components(form, dim)
+    # A tangent that does not read the state needs neither its gradient nor its push forward.
+    reads_state = form_reads_current(form, default=True)
+    state_reference = ["%sconst s_t gu_ref%d = gu_ref[%d];" % (at, k, k) for k in range(n_components * dim)]
+    state_reference += ["%sconst s_t %s = adj[%d];" % (at, adj_name, k) for k, adj_name in enumerate(adj_names)]
+    push_forward = _sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, at)
     return [
         "// %s: the tangent at one point, pulled back to the reference cell and weighted, packed" % name,
         "// (`sfem::cooperative::packed`); the device's assembly a block per element reads it",
         "// (`%s`)." % TENSOR_PRODUCT_BSR_HESSIAN_HEADER,
         "struct %s {" % name,
         "  static constexpr int n_parameters = %d;" % len(parameters),
+        "  static constexpr int n_quadrature_fields = %d;" % len(streams),
+        "  static __host__ __device__ constexpr int quadrature_components(const int%s) { return %s0; }"
+        % (
+            " field" if streams else "",
+            "".join("field == %d ? %d : " % (index, stream.n_components) for index, stream in enumerate(streams)),
+        ),
         "",
-        "  template <typename s_t>",
+        "  template <typename s_t%s>" % (", %s" % PROJECT_TEMPLATE_PARAMETER if project else ""),
         "  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,",
-        "                                               const s_t *const RSTR gu_ref,",
+        "                                               const s_t *const RSTR%s," % (" gu_ref" if reads_state else ""),
         "                                               const s_t *const RSTR adj,",
         "                                               const s_t det,",
         "                                               const s_t w,",
+        "                                               const s_t *const RSTR%s," % (" qp" if streams else ""),
         "                                               s_t *const RSTR T) {",
         *("%sconst s_t %s = parameters[%d];" % (at, parameter, index) for index, parameter in enumerate(parameters)),
-        *("%sconst s_t gu_ref%d = gu_ref[%d];" % (at, k, k) for k in range(n_components * dim)),
-        *("%sconst s_t %s = adj[%d];" % (at, adj_name, component) for component, adj_name in enumerate(adj_names)),
+        *(
+            "%sconst s_t *const RSTR %s = qp + %d;" % (at, stream.local, offset)
+            for stream, offset in zip(streams, offsets)
+        ),
+        *(state_reference if reads_state else ()),
         "%sconst s_t %s = det;" % (at, det_name),
         "%sconst s_t idet = s_t(1) / %s;" % (at, det_name),
-        *_sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, at),
+        *(push_forward if reads_state else ()),
         *_sfem_soa_direct_hessian_tangent_lines(material, dim, at),
+        *(_projected_point_tangent_lines(len(material), at) if project else ()),
         "%ssfem::cooperative::pullback_symmetric<s_t, %d, %d>(adj, w * idet, D, T);" % (at, n_components, dim),
         "  }",
         "};",
@@ -1760,6 +1922,16 @@ def _sfem_soa_tensor_product_apply_point_struct(form, name, dim):
     return lines
 
 
+def _projected_point_tangent_lines(n, indent):
+    """A device point's tangent D projected where `PROJECT` is set: a call, not inlined
+    (`project_abs_symmetric_call`)."""
+    return (
+        "%sif constexpr (PROJECT) {" % indent,
+        "%s  sfem::cooperative::project_abs_symmetric_call<s_t, %d>(D);" % (indent, n),
+        "%s}" % indent,
+    )
+
+
 def _sfem_soa_direct_hessian_point_tangent_function(form, name, dim, reference_inputs, source_builder, project=False):
     """One quadrature point's tangent, pulled back to the reference frame and weighted, packed:
     `T[(i, m), (j, n)] = (qw / det) sum_{d, e} adj[m][d] D[(i, d), (j, e)] adj[n][e]`.
@@ -1800,12 +1972,7 @@ def _sfem_soa_direct_hessian_point_tangent_function(form, name, dim, reference_i
             form, dim, reference_inputs, False, True, "", "  ", form_reads_current(form, default=True)
         ),
         *_sfem_soa_direct_hessian_tangent_lines(material, dim, "  "),
-        # A call, not inlined (`project_abs_symmetric_call`).
-        *(
-            ("  if constexpr (PROJECT) {", "    sfem::cooperative::project_abs_symmetric_call<s_t, %d>(D);" % len(material), "  }")
-            if project
-            else ()
-        ),
+        *(_projected_point_tangent_lines(len(material), "  ") if project else ()),
         "  const s_t adj_q[ND * ND] = {%s};" % ", ".join(adj_names),
         "  sfem::cooperative::pullback_symmetric<s_t, NC, ND>(adj_q, qw * idet, D, T);",
     ]
@@ -4980,6 +5147,27 @@ _PACKED_VALUE_BODY_BY_EXPANDED = {
 }
 
 
+def _packed_coordinate_gather_lines(dim, coordinate_type="geom_t"):
+    """A pack's node coordinates into its scratch, in a loop over the ND coordinates.
+
+    Never inside the loop over the NC components of the field: a scalar field would get x alone.
+    """
+    return [
+        "      const %s *const coordinate_components[ND] = {%s};"
+        % (coordinate_type, ", ".join(_component_name(d) for d in range(dim))),
+        "      for (int d = 0; d < ND; ++d) {",
+        "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
+        "        const %s *const RSTR coordinate_component = coordinate_components[d];" % coordinate_type,
+        "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
+        "          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);",
+        "        }",
+        "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
+        "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);",
+        "        }",
+        "      }",
+    ]
+
+
 def _sfem_soa_packed_objective_steps_public_wrappers(
     function_name,
     dim,
@@ -5135,32 +5323,12 @@ def _sfem_soa_packed_objective_steps_public_wrappers(
                 "      const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];",
             ]
         )
-        if not is_affine:
-            lines.append(
-                "      const geom_t *const coordinate_components[ND] = {%s};"
-                % ", ".join(_component_name(d) for d in range(dim))
-            )
         # Two loops, because the counts differ: the mesh has ND
         # coordinates per node and the field has NC values.  One
         # loop served both for as long as every energy material was a
         # displacement, where the two are equal.
         if not is_affine:
-            lines.extend(
-                [
-                    "      for (int d = 0; d < ND; ++d) {",
-                    "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
-                    "        const geom_t *const RSTR coordinate_component = coordinate_components[d];",
-                    "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
-                    "          const idx_t node = owned_nodes_ptr[pack] + k;",
-                    "          pk_coordinate[k] = s_t(coordinate_component[node]);",
-                    "        }",
-                    "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
-                    "          const idx_t node = ghosts[k];",
-                    "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);",
-                    "        }",
-                    "      }",
-                ]
-            )
+            lines.extend(_packed_coordinate_gather_lines(dim))
         lines.extend(
             [
                 "      const s_t *const u_components[NC] = {%s};"
@@ -7071,10 +7239,7 @@ def _sfem_soa_packed_apply_public_wrappers(
                     ]
                 )
             if not is_affine:
-                lines.append(
-                    "      const geom_t *const coordinate_components[ND] = {%s};"
-                    % ", ".join(_component_name(d) for d in range(dim))
-                )
+                lines.extend(_packed_coordinate_gather_lines(dim))
             if uses_current:
                 lines.append(
                     "      const s_t *const u_components[NC] = {%s};"
@@ -7093,10 +7258,6 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "        s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;",
                 ]
             )
-            if not is_affine:
-                lines.append(
-                    "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;"
-                )
             if uses_current:
                 lines.append(
                     "        s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;"
@@ -7104,10 +7265,6 @@ def _sfem_soa_packed_apply_public_wrappers(
             if uses_direction:
                 lines.append(
                     "        s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;"
-                )
-            if not is_affine:
-                lines.append(
-                    "        const geom_t *const RSTR coordinate_component = coordinate_components[d];"
                 )
             if uses_current:
                 lines.append(
@@ -7124,8 +7281,6 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "          const idx_t node = owned_nodes_ptr[pack] + k;",
                 ]
             )
-            if not is_affine:
-                lines.append("          pk_coordinate[k] = s_t(coordinate_component[node]);")
             if uses_current:
                 lines.append("          pk_u_component[k] = u_component[node * u_stride];")
             if uses_direction:
@@ -7137,10 +7292,6 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "          const idx_t node = ghosts[k];",
                 ]
             )
-            if not is_affine:
-                lines.append(
-                    "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);"
-                )
             if uses_current:
                 lines.append(
                     "          pk_u_component[n_contiguous + k] = u_component[node * u_stride];"
@@ -9446,52 +9597,28 @@ def _sfem_soa_hessian_packed_crs_passes(
                 "      const ptrdiff_t n_contiguous = owned_nodes_ptr[pack + 1] - owned_nodes_ptr[pack];",
                 "      const ptrdiff_t n_ghost = ghost_ptr[pack + 1] - ghost_ptr[pack];",
                 "      const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];",
-                "      const g_t *const coordinate_components[ND] = {%s};"
-                % ", ".join(_component_name(d) for d in range(dim)),
-            ]
-        )
-        if uses_current:
-            lines.append(
-                "      const s_t *const u_components[NC] = {%s};"
-                % ", ".join("u%s" % _component_name(d) for d in range(n_field_components))
-            )
-        lines.extend(
-            [
-                "      for (int d = 0; d < ND; ++d) {",
-                "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
-                "        const g_t *const RSTR coordinate_component = coordinate_components[d];",
+                *_packed_coordinate_gather_lines(dim, "g_t"),
             ]
         )
         if uses_current:
             lines.extend(
                 [
+                    "      const s_t *const u_components[NC] = {%s};"
+                    % ", ".join("u%s" % _component_name(d) for d in range(n_field_components)),
+                    "      for (int d = 0; d < NC; ++d) {",
                     "        s_t *const RSTR pk_u_component = pk_u + d * max_nodes_per_pack;",
                     "        const s_t *const RSTR u_component = u_components[d];",
+                    "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
+                    "          pk_u_component[k] = u_component[(owned_nodes_ptr[pack] + k) * u_stride];",
+                    "        }",
+                    "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
+                    "          pk_u_component[n_contiguous + k] = u_component[ghosts[k] * u_stride];",
+                    "        }",
+                    "      }",
                 ]
             )
         lines.extend(
             [
-                "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
-                "          const idx_t node = owned_nodes_ptr[pack] + k;",
-                "          pk_coordinate[k] = s_t(coordinate_component[node]);",
-            ]
-        )
-        if uses_current:
-            lines.append("          pk_u_component[k] = u_component[node * u_stride];")
-        lines.extend(
-            [
-                "        }",
-                "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
-                "          const idx_t node = ghosts[k];",
-                "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[node]);",
-            ]
-        )
-        if uses_current:
-            lines.append("          pk_u_component[n_contiguous + k] = u_component[node * u_stride];")
-        lines.extend(
-            [
-                "        }",
-                "      }",
                 "",
                 "      for (ptrdiff_t element = e_start; element < e_end; ++element) {",
                 "        s_t element_matrix[NDOFS * NDOFS];",
@@ -9514,11 +9641,17 @@ def _sfem_soa_hessian_packed_crs_passes(
                 "            bcoordinate_data[shape * ND + d]" + _first_slot() + " = pk_coordinates[d * max_nodes_per_pack + %s];" % ("packed_node" if identity_stream_shape_order else "coordinate_packed_node"),
             ]
         )
+        lines.append("          }")
         if uses_current:
-            lines.append("            bu_data[shape * NC + d]%s = pk_u[d * max_nodes_per_pack + packed_node];" % _first_slot())
+            lines.extend(
+                [
+                    "          for (int d = 0; d < NC; ++d) {",
+                    "            bu_data[shape * NC + d]%s = pk_u[d * max_nodes_per_pack + packed_node];" % _first_slot(),
+                    "          }",
+                ]
+            )
         lines.extend(
             [
-                "          }",
                 "        }",
                 "",
             ]
@@ -9728,6 +9861,21 @@ def _holding_one_element_hessian_matrix_assembly_function(
         and "bsr" in formats
     )
     is_affine_assembly = geometry_mode == "affine"
+    # A device forms the symmetric diagonal blocks from the points' tangents, in a kernel of their
+    # own: the formats below are the others', assembled as they are without it.
+    diagonal_kernel = block_diagonal_admits(
+        form,
+        dim,
+        n_qp,
+        formats,
+        on_device=current_target().supports_device_kernels,
+        tensor_product=use_tensor_product_reference,
+        tensor_product_geometry=use_tensor_product_geometry,
+        reference_gradient_vectors=use_reference_gradient_vectors,
+        affine=is_affine_assembly,
+    )
+    if diagonal_kernel:
+        formats = tuple(matrix_format for matrix_format in formats if matrix_format != "block_diag_sym")
     # A device assembles a higher-order simplex's BSR a thread per element and point
     # (`COOPERATIVE_ASSEMBLY_HEADER`): a thread per element held the element matrix in local memory,
     # 5.5 times slower on TET10. The same element's other formats keep the element-matrix kernel.
@@ -9756,6 +9904,37 @@ def _holding_one_element_hessian_matrix_assembly_function(
         affine=is_affine_assembly,
         projected=projected,
     )
+    tensor_product_launch = (
+        TensorProductBSRLaunch(
+            _sfem_soa_tensor_product_point_tangent_name(local_prefix),
+            quadrature_reference_owner(quadrature_rule, "shape_1d"),
+            quadrature_reference_owner(quadrature_rule, "q_weight_1d"),
+            quadrature_rule.tensor_product_n_qp_1d,
+            quadrature_rule.tensor_product_n_shape_1d,
+        )
+        if use_tensor_product_reference
+        else None
+    )
+    diagonal_lines = (
+        _sfem_soa_block_diagonal_lines(
+            form,
+            prefix,
+            dim,
+            n_nodes,
+            n_qp,
+            quadrature_rule,
+            reference_inputs,
+            function_base,
+            _sfem_soa_direct_hessian_point_tangent_name(local_prefix),
+            geometry_mode,
+            projected,
+            tensor_product_launch,
+        )
+        if diagonal_kernel
+        else []
+    )
+    if not formats:
+        return diagonal_lines
     if block_assembly:
         # A block of threads per element (`TENSOR_PRODUCT_BSR_HESSIAN_HEADER`, included by the hessian
         # header with the point tangent): no kernel here, so no namespace to close either; the entry
@@ -9769,14 +9948,9 @@ def _holding_one_element_hessian_matrix_assembly_function(
                 material_parameter_names,
                 uses_current,
                 geometry_mode=geometry_mode,
-                tensor_product_launch=TensorProductBSRLaunch(
-                    _sfem_soa_tensor_product_point_tangent_name(local_prefix),
-                    quadrature_reference_owner(quadrature_rule, "shape_1d"),
-                    quadrature_reference_owner(quadrature_rule, "q_weight_1d"),
-                    quadrature_rule.tensor_product_n_qp_1d,
-                    quadrature_rule.tensor_product_n_shape_1d,
-                ),
+                tensor_product_launch=tensor_product_launch,
             ),
+            *diagonal_lines,
         ]
     implementation_name = "%s_assemble_impl" % function_base
     # The host assembles BSR owner-computes (`owner_computes.hpp`): a thread owns a range of rows,
@@ -10248,6 +10422,142 @@ def _holding_one_element_hessian_matrix_assembly_function(
             owner=owner,
         )
     )
+    lines.extend(diagonal_lines)
+    return lines
+
+
+def _sfem_soa_block_diagonal_lines(
+    form,
+    prefix,
+    dim,
+    n_nodes,
+    n_qp,
+    quadrature_rule,
+    reference_inputs,
+    function_base,
+    point_tangent_name,
+    geometry_mode,
+    projected,
+    tensor_product_launch,
+):
+    """The device's symmetric diagonal blocks (`plans.direct_assembly.block_diagonal_admits`): the
+    entry points, which launch the library's kernel for a tensor-product element
+    (`TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER`) and the one generated here for a simplex."""
+    n_field_components = form_n_field_components(form, dim)
+    parameters = form_material_parameter_names(form)
+    uses_current = form_reads_current(form, default=True)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    implementation_name = "%s_block_diag_sym_impl" % function_base
+    lines = []
+    if tensor_product_launch is None:
+        reference_prefix = "%s_" % geometry_mode
+        kernel_params = [
+            "const ptrdiff_t nelements",
+            "idx_t **const RSTR elements",
+            "const g_t *const *const RSTR points",
+            *("const s_t %s" % parameter for parameter in parameters),
+            *quadrature_fields.mesh_parameters(streams),
+            *(
+                ["const ptrdiff_t u_stride"]
+                + ["const s_t *const RSTR u%s" % _component_name(d) for d in range(n_field_components)]
+                if uses_current
+                else []
+            ),
+            "s_t *const RSTR values",
+        ]
+        lines.extend(
+            [
+                "namespace sfem {",
+                "namespace codegen {",
+                "",
+                "template <typename s_t, typename g_t%s>" % (", %s" % PROJECT_TEMPLATE_PARAMETER if projected else ""),
+                current_target().cooperative_mesh_function_line(implementation_name, n_qp),
+                *("    %s," % parameter for parameter in kernel_params[:-1]),
+                "    %s) {" % kernel_params[-1],
+                kernel_constant("NC", n_field_components, indent="  "),
+                kernel_constant("ND", dim, indent="  "),
+                kernel_constant("NQ", n_qp, indent="  "),
+                kernel_constant("NS", n_nodes, indent="  "),
+                *(
+                    [
+                        "  const s_t *const u_components[NC] = {%s};"
+                        % ", ".join("u%s" % _component_name(d) for d in range(n_field_components))
+                    ]
+                    if uses_current
+                    else []
+                ),
+                *_sfem_soa_mesh_reference_alias_lines(
+                    prefix,
+                    quadrature_rule,
+                    reference_inputs,
+                    False,
+                    True,
+                    geometry_mode,
+                    emit_reference_basis=True,
+                ),
+                *_sfem_soa_cooperative_assembly_body_lines(
+                    form,
+                    dim,
+                    n_field_components,
+                    parameters,
+                    uses_current,
+                    point_tangent_name,
+                    reference_prefix,
+                    projected,
+                    ("block_diag_sym",),
+                ),
+                "}",
+                "",
+                "} // namespace codegen",
+                "} // namespace sfem",
+                "",
+            ]
+        )
+    for project in (False, True) if projected else (False,):
+        verb = "block_diag_sym_psd" if project else "block_diag_sym"
+        params = _hessian_matrix_public_params(
+            "block_diag_sym",
+            dim,
+            "s_t",
+            parameters,
+            uses_current,
+            geometry_mode=geometry_mode,
+            quadrature_streams=streams,
+        )
+        arguments = [parameter_name(param) for param in params if parameter_name(param) != "nnodes"]
+
+        def launch(scalar_type, _positional, project=project, params=params, arguments=arguments):
+            if tensor_product_launch is not None:
+                return list(
+                    _tensor_product_block_diagonal_launch_lines(
+                        tensor_product_launch,
+                        scalar_type,
+                        parameters,
+                        dim,
+                        uses_current=uses_current,
+                        projected=project,
+                        streams=streams,
+                    )
+                )
+            return list(
+                current_target().cooperative_mesh_launch_lines(
+                    implementation_name,
+                    "%s, geom_t%s" % (scalar_type, ", true" if project else ""),
+                    cast_arguments(params, arguments, scalar_type),
+                    indent="  ",
+                    n_qp=n_qp,
+                )
+            )
+
+        lines.extend(
+            runtime_typed_entry_point_lines(
+                function_base.replace("_hessian_", "_hessian_%s_" % verb),
+                params,
+                launch,
+                parameter_lines=parameter_list_lines,
+                discards=("nnodes",),
+            )
+        )
     return lines
 
 
@@ -10265,8 +10575,10 @@ def _sfem_soa_cooperative_assembly_body_lines(
     """The body of a device BSR assembly a thread per element and quadrature point
     (`COOPERATIVE_ASSEMBLY_HEADER`): the block's elements gathered into shared memory, their rows'
     places in the BSR found once, each point's tangent formed (`point_tangent_name`), then the
-    elements' node-pair blocks added by the block's threads. No thread holds an element matrix."""
+    elements' node-pair blocks added by the block's threads. No thread holds an element matrix.
+    For the symmetric diagonal blocks there are no rows to find, and the nodes' blocks are added."""
     del n_field_components
+    bsr = tuple(formats) == ("bsr",)
     gradients = [
         "%s%s" % (reference_prefix, _sfem_reference_gradient_vector_name(component))
         for component in range(dim)
@@ -10286,13 +10598,13 @@ def _sfem_soa_cooperative_assembly_body_lines(
     ]
     return [
         "",
-        *_sfem_soa_matrix_format_assertion_lines(formats, "  "),
+        *(_sfem_soa_matrix_format_assertion_lines(formats, "  ") if bsr else []),
         kernel_constant("NE", "sfem::cooperative::ELEMENTS", indent="  "),
         "  __shared__ s_t T[NE][NQ][sfem::cooperative::n_packed<NC * ND>()];",
         "  __shared__ s_t bcoordinate_data[NE][ND][NS];",
         *(["  __shared__ s_t bu_data[NE][NS * NC];"] if uses_current else []),
         "  __shared__ idx_t ev[NE][NS];",
-        "  __shared__ count_t pos[NE][NS][NS];",
+        *(["  __shared__ count_t pos[NE][NS][NS];"] if bsr else []),
         "  const s_t *const grad_ref[ND] = {%s};" % ", ".join(gradients),
         "  const int le = threadIdx.x / NQ;",
         "  const int q = threadIdx.x % NQ;",
@@ -10312,17 +10624,23 @@ def _sfem_soa_cooperative_assembly_body_lines(
         "    }",
         "  }",
         "  __syncthreads();",
-        "  // An element none of whose rows the graph has (a window of the rows) adds nothing.",
-        "  bool touches = false;",
-        "  if (active) {",
-        "    for (int shape = 0; shape < NS; ++shape) touches |= rowptr[ev[le][shape]] < rowptr[ev[le][shape] + 1];",
-        "  }",
-        "  if (active) {",
-        "    for (int shape = q; shape < NS; shape += NQ) {",
-        "      sfem::cooperative::row_map<NS>(ev[le], shape, rowptr, colidx, pos[le]);",
-        "    }",
-        "  }",
-        "  if (active && touches) {",
+        *(
+            [
+                "  // An element none of whose rows the graph has (a window of the rows) adds nothing.",
+                "  bool touches = false;",
+                "  if (active) {",
+                "    for (int shape = 0; shape < NS; ++shape) touches |= rowptr[ev[le][shape]] < rowptr[ev[le][shape] + 1];",
+                "  }",
+                "  if (active) {",
+                "    for (int shape = q; shape < NS; shape += NQ) {",
+                "      sfem::cooperative::row_map<NS>(ev[le], shape, rowptr, colidx, pos[le]);",
+                "    }",
+                "  }",
+            ]
+            if bsr
+            else []
+        ),
+        "  if (active%s) {" % (" && touches" if bsr else ""),
         "    s_t adj[ND * ND];",
         "    s_t det;",
         "    sfem::cooperative::point_geometry<s_t, NS, ND>(bcoordinate_data[le], grad_ref, q, adj, det);",
@@ -10330,7 +10648,11 @@ def _sfem_soa_cooperative_assembly_body_lines(
         "  }",
         "  __syncthreads();",
         "  const int count = (int)(nelements - first < NE ? nelements - first : NE);",
-        "  sfem::cooperative::pair_blocks_bsr<s_t, v_t, NS, NQ, NC, ND>(count, T, grad_ref, pos, values);",
+        (
+            "  sfem::cooperative::pair_blocks_bsr<s_t, v_t, NS, NQ, NC, ND>(count, T, grad_ref, pos, values);"
+            if bsr
+            else "  sfem::cooperative::node_blocks_sym<s_t, NS, NQ, NC, ND>(count, T, grad_ref, ev, values);"
+        ),
     ]
 
 
@@ -11186,7 +11508,12 @@ def _sfem_soa_hessian_matrix_public_wrapper(
         # `sfem::cooperative::ELEMENTS` elements.
         lambda scalar_type, _positional, values_type=None: list(
             _tensor_product_bsr_launch_lines(
-                tensor_product_launch, scalar_type, values_type or scalar_type, material_parameter_names, dim
+                tensor_product_launch,
+                scalar_type,
+                values_type or scalar_type,
+                material_parameter_names,
+                dim,
+                streams=quadrature_streams,
             )
             if tensor_product_launch is not None
             else (

@@ -81,6 +81,91 @@ int test_bdf2_inertia_potential_derivatives() {
     return SFEM_TEST_SUCCESS;
 }
 
+namespace {
+
+    /// A TET4 cube split at x = 0.5 into two blocks.
+    std::shared_ptr<sfem::Mesh> two_blocks() {
+        auto mesh   = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 4, 3, 3, 0, 0, 0, 1, 1, 1);
+        auto picked = mesh->select_elements([](const geom_t x, const geom_t, const geom_t) { return x < 0.5; });
+        if (picked.size() != 1 || mesh->split_block(picked[0].second, "near") != SFEM_SUCCESS) return nullptr;
+        return mesh;
+    }
+
+}  // namespace
+
+/// A density per block: every tetrahedron gives a quarter of its own mass to each of its nodes. The
+/// consistent mass has the same row sums, a block without density adds nothing, the coarser
+/// space keeps the densities.
+int test_density_per_block() {
+    auto mesh = two_blocks();
+    SFEM_TEST_ASSERT(mesh && mesh->n_blocks() == 2);
+    auto            space = sfem::FunctionSpace::create(mesh, 3);
+    const ptrdiff_t ndofs = space->n_dofs();
+    auto            X     = mesh->points()->data();
+
+    for (const real_t near : {real_t(1000), real_t(0)}) {
+        const real_t        common = 10;
+        std::vector<real_t> expected(ndofs, 0), diag(ndofs, 0), ones(ndofs, 1), rows(ndofs, 0);
+        for (const auto &block : mesh->blocks()) {
+            const real_t rho   = block->name() == "near" ? near : common;
+            auto         elems = block->elements()->data();
+            for (ptrdiff_t e = 0; e < block->n_elements(); ++e) {
+                real_t A[3][3];
+                for (int c = 0; c < 3; ++c) {
+                    for (int d = 0; d < 3; ++d) A[d][c] = X[d][elems[c + 1][e]] - X[d][elems[0][e]];
+                }
+                const real_t volume = std::abs(A[0][0] * (A[1][1] * A[2][2] - A[1][2] * A[2][1]) -
+                                               A[0][1] * (A[1][0] * A[2][2] - A[1][2] * A[2][0]) +
+                                               A[0][2] * (A[1][0] * A[2][1] - A[1][1] * A[2][0])) / 6;
+                for (int a = 0; a < 4; ++a) {
+                    for (int d = 0; d < 3; ++d) expected[elems[a][e] * 3 + d] += rho * volume / 4;
+                }
+            }
+        }
+
+        sfem::InertiaPotential lumped(space), consistent(space);
+        for (auto *op : {&lumped, &consistent}) {
+            op->set_density(common);
+            op->set_density("near", near);
+            op->set_consistent_mass(op == &consistent);
+            SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+            op->set_alpha(3);
+        }
+        SFEM_TEST_ASSERT(lumped.hessian_diag(nullptr, diag.data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(consistent.apply(nullptr, ones.data(), rows.data()) == SFEM_SUCCESS);
+        for (ptrdiff_t i = 0; i < ndofs; ++i) {
+            SFEM_TEST_ASSERT(std::abs(diag[i] - 3 * expected[i]) <= 1e-6 * 3000);  // geom_t is single
+            SFEM_TEST_ASSERT(std::abs(rows[i] - diag[i]) <= 1e-6 * 3000);
+        }
+
+        // The density for every block replaces those of single ones.
+        sfem::InertiaPotential uniform(space), again(space);
+        uniform.set_density(common);
+        again.set_density("near", near);
+        again.set_density(common);
+        SFEM_TEST_ASSERT(uniform.initialize() == SFEM_SUCCESS && again.initialize() == SFEM_SUCCESS);
+        for (ptrdiff_t i = 0; i < ndofs; ++i) SFEM_TEST_ASSERT(uniform.mass()->data()[i] == again.mass()->data()[i]);
+    }
+
+    // On the coarser space the body weighs the same: half the volume at each density.
+    auto fine = sfem::FunctionSpace::create(
+            smesh::to_semistructured(2, sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), 2, 2, 2), true, false), 3);
+    SFEM_TEST_ASSERT(fine->mesh()->n_blocks() == 2);
+    sfem::InertiaPotential op(fine);
+    op.set_density(10);
+    op.set_density(fine->mesh()->block(1)->name(), 1000);
+    SFEM_TEST_ASSERT(op.initialize() == SFEM_SUCCESS);
+    auto coarse = std::dynamic_pointer_cast<sfem::InertiaPotential>(op.derefine(fine->derefine(1)));
+    SFEM_TEST_ASSERT(coarse != nullptr);
+    for (const auto &mass : {op.mass(), coarse->mass()}) {
+        real_t total = 0;
+        for (size_t i = 0; i < mass->size(); ++i) total += mass->data()[i];
+        printf("  %zu dofs: mass %g\n", mass->size(), (double)(total / 3));
+        SFEM_TEST_ASSERT(std::abs(total / 3 - 505) <= 1e-4 * 505);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 #ifdef SFEM_ENABLE_CUDA
 /// The device answers what the host answers.
 ///
@@ -312,7 +397,9 @@ int test_consistent_inertia_potential() {
         h[i]             = real_t(0.005) * ((i % 13) - 6);
     }
 
-    sfem::InertiaPotential consistent(space), lumped(space);
+    auto                    held = std::make_shared<sfem::InertiaPotential>(space);
+    sfem::InertiaPotential &consistent = *held;
+    sfem::InertiaPotential  lumped(space);
     for (auto *op : {&consistent, &lumped}) {
         op->set_density(density);
         op->set_alpha(alpha);
@@ -340,7 +427,6 @@ int test_consistent_inertia_potential() {
 
     // The matrix against the action, and the action of ones against the lumped diagonal.
     auto                f = sfem::Function::create(space);
-    auto                held = consistent.clone();
     f->add_operator(held);
     auto                graph = space->element_node_graph();
     std::vector<real_t> values(graph->nnz() * 9, 0), kh(ndofs, 0), mh(ndofs, 0), ones(ndofs, 1), m1(ndofs, 0),
@@ -378,6 +464,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_bdf2_inertia_potential_derivatives);
     SFEM_RUN_TEST(test_inertia_potential_steps_match_the_stepped_value);
     SFEM_RUN_TEST(test_consistent_inertia_potential);
+    SFEM_RUN_TEST(test_density_per_block);
 #ifdef SFEM_ENABLE_CUDA
     SFEM_RUN_TEST(test_inertia_potential_device_matches_host);
 #endif

@@ -34,8 +34,7 @@ int cu_displace_points(const int          dim,
     cu_displace_points_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             dim, n_nodes, idx, bulk_points, disp, surface_points);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 __global__ void cu_displace_surface_points_kernel(const int                         dim,
@@ -74,6 +73,6 @@ int cu_displace_surface_points(const int          dim,
     cu_displace_surface_points_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             dim, n_nodes, idx, surface_points_rest, disp, surface_points, surface_disp);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
+    SFEM_CHECK_LAUNCH(stream);
     return SFEM_SUCCESS;
 }

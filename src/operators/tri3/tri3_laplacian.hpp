@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include "sfem_base.hpp"
 
-// Code generated with laplace_op.py (mixed symbolic and numerical integration)
+// Code generated with laplace_op.py (mixed symbolic and numerical integration; python/codegen, in git at d6460d82f)
 
 int tri3_laplacian_assemble_value(const ptrdiff_t nelements,
                                   const ptrdiff_t nnodes,
@@ -52,10 +52,5 @@ int tri3_laplacian_apply_opt(const ptrdiff_t nelements,
                              const jacobian_t *const SFEM_RESTRICT fff,
                              const real_t *const SFEM_RESTRICT u,
                              real_t *const SFEM_RESTRICT values);
-
-int tri3_laplacian_diag_opt(const ptrdiff_t nelements,
-                            idx_t **const SFEM_RESTRICT elements,
-                            const jacobian_t *const SFEM_RESTRICT fff,
-                            real_t *const SFEM_RESTRICT diag);
 
 #endif  // TRI3_LAPLACIAN_H

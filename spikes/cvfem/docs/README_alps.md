@@ -245,8 +245,7 @@ arrays: 82 KB at L=8, 590 KB at L=16.
 `sscvfem_apply` is the hoisted variant and `sscvfem_block_diag` its block diagonal. The
 naive variants are the correctness controls the benchmark checks everything against, and
 the intermediate ones are how the gather and invariant contributions are attributed. The
-element-matrix and gemm variants lost and live in `subpar/cvfem_sshex8_em.hpp` under
-`-DCVFEM_ENABLE_SUBPAR=ON`.
+element-matrix and gemm variants lost and are gone (`RETIRED_VARIANTS.md`).
 
 ```bash
 cvfem_build --target cvfem_sshex8_bench
@@ -278,7 +277,7 @@ being compared.
 | item | why |
 |---|---|
 | T5 hoist the boundary-face test | Exactly zero on Grace, interleaved A/B in one binary. An interior micro-element costs six plane tests and a return; there was nothing to skip. |
-| T13 element matrix applied as a gemm | 10% behind direct evaluation on Grace after three revisions. In `subpar/`. |
+| T13 element matrix applied as a gemm | 10% behind direct evaluation on Grace after three revisions. Gone, see `RETIRED_VARIANTS.md`. |
 | T14 face-based flux dedup | Ruled out analytically: CVFEM sub-control-surfaces are interior to an element, not shared. |
 | T9 block-diagonal scratch cost | Real (3x an apply) but 0.08% of a solve. Superseded by the semi-structured block diagonal. |
 
@@ -2221,7 +2220,7 @@ caught it both times -- which is the argument for having added it.
 | item | why |
 |---|---|
 | T5 hoist the boundary-face test | Exactly zero on Grace, interleaved A/B in one binary. An interior micro-element costs six plane tests and a return; there was nothing to skip. |
-| T13 element matrix applied as a gemm | 10% behind direct evaluation on Grace after three revisions. In `subpar/`. |
+| T13 element matrix applied as a gemm | 10% behind direct evaluation on Grace after three revisions. Gone, see `RETIRED_VARIANTS.md`. |
 | T14 face-based flux dedup | Ruled out analytically: CVFEM sub-control-surfaces are interior to an element, not shared. |
 | T9 block-diagonal scratch cost | Real (3x an apply) but 0.08% of a solve. Superseded by the semi-structured block diagonal. |
 
@@ -4117,7 +4116,7 @@ algorithmic one, and it is wired out rather than wired wrong.
 | item | why |
 |---|---|
 | T5 hoist the boundary-face test | Exactly zero on Grace, interleaved A/B in one binary. An interior micro-element costs six plane tests and a return; there was nothing to skip. |
-| T13 element matrix applied as a gemm | 10% behind direct evaluation on Grace after three revisions. In `subpar/`. |
+| T13 element matrix applied as a gemm | 10% behind direct evaluation on Grace after three revisions. Gone, see `RETIRED_VARIANTS.md`. |
 | T14 face-based flux dedup | Ruled out analytically: CVFEM sub-control-surfaces are interior to an element, not shared. |
 | T9 block-diagonal scratch cost | Real (3x an apply) but 0.08% of a solve. Superseded by the semi-structured block diagonal. |
 

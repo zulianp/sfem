@@ -7,6 +7,7 @@
 
 namespace sfem {
 
+    class Function;
     class FunctionSpace;
 
     /// Newmark-beta, as a `TimeScheme` a material can be handed.
@@ -43,7 +44,9 @@ namespace sfem {
 
         void set_beta(real_t beta);
         void set_gamma(real_t gamma);
+        /// Of every block, or of one (before initialize).
         void set_density(real_t density);
+        void set_density(const std::string &block_name, real_t density);
         /// The inertia with the consistent mass instead of the lumped one (before initialize).
         void set_consistent_mass(bool consistent);
 
@@ -90,6 +93,17 @@ namespace sfem {
         /// The step's predictor `u_hat`, as of the last `begin_step`: the
         /// state the step reaches with no force, and Newton's start.
         std::shared_ptr<Buffer<real_t>> predictor() const;
+
+        /// The acceleration the run starts with: M a_n = -(the gradient of `f` at u_n and v_n),
+        /// inertia left out.  The method carries a_n, so one that does not balance the forces
+        /// present at the start (0 under gravity) is an error of first order in dt that no later
+        /// step removes.
+        ///
+        /// Call it once u_n and v_n are set, before the first `begin_step`.  `f` holds the
+        /// operator this scheme is attached to and the loads, its conditions at the start's time
+        /// and a material's history opened there (HistoryDependent::begin_step).
+        /// The constrained dofs are not `f`'s to balance: theirs is the caller's a_n, kept.
+        int balance_acceleration(const std::shared_ptr<Function> &f);
 
         /// The lumped mass the inertia assembles, density included.  Built by
         /// `initialize`.

@@ -132,7 +132,7 @@ PRECISIONS = (Precision.SCALAR, Precision.FLOAT)
 #: ``operators/tet4/cuda/`` switches over exactly these three and falls through
 #: to ``SFEM_ERROR``.  ``SMESH_DEFAULT`` is first because it is the default a
 #: caller gets -- ``GPULaplacian`` declares ``real_type{smesh::SMESH_DEFAULT}``
-#: and carries it through ``clone()`` -- so it is the common path, not a
+#: and hands it to its coarser operators -- so it is the common path, not a
 #: fallback, and it resolves to ``real_t`` rather than to a fixed width.
 #:
 #: See ARCHITECTURE.html OP 17.

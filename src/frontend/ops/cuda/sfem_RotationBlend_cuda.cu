@@ -21,7 +21,7 @@ namespace sfem {
         const int       block = 256;
         const ptrdiff_t grid  = std::min(ptrdiff_t(65535), std::max(ptrdiff_t(1), (v.n_nodes + block - 1) / block));
         rotation_blend<<<grid, block, 0, (cudaStream_t)stream>>>(v, x_n, x);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
 }  // namespace sfem

@@ -121,8 +121,7 @@ static int acu_affine_sshex8_laplacian_apply_local_mem_tpl(const ptrdiff_t      
     cu_affine_sshex8_laplacian_apply_local_mem_kernel<T, LEVEL>
             <<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, fff_stride, fff, x, y);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 template <typename T, int LEVEL, int BATCH_SIZE>
@@ -271,6 +270,5 @@ static int acu_affine_sshex8_laplacian_apply_local_mem_batched_tpl(const ptrdiff
     cu_affine_sshex8_laplacian_apply_local_mem_batched_kernel<T, LEVEL, BATCH_SIZE>
             <<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, fff_stride, fff, x, y);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }

@@ -1,5 +1,7 @@
 // Small cases through the whole playground, one per regime.
 
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -30,6 +32,136 @@ namespace {
     }
 
 }  // namespace
+
+// A body whose active strain is the same everywhere takes that shape without stress; with a ball inside,
+// the same elements in one block or in two that alternate give the same solution.
+int test_active_strain_inclusion() {
+    const char *const yaml     = R"(
+mesh:
+  box: {n: [4, 4, 4]}
+  sidesets:
+    - {name: x0, plane: {axis: x, at: min}}
+    - {name: y0, plane: {axis: y, at: min}}
+    - {name: z0, plane: {axis: z, at: min}}
+material: {type: NeoHookeanOgdenActiveStrainPacked, mu: 1, lambda: 1}
+fields:
+  - name: active_strain
+    inclusion: {a11: 1.5, radius: 100}
+    profile: {type: linear_ramp, start_time: 0, end_time: 1}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: x0, component: 0, value: 0}
+  - {type: sideset, format: name, name: y0, component: 1, value: 0}
+  - {type: sideset, format: name, name: z0, component: 2, value: 0}
+regime: quasi_static
+time: {dt: 0.25, t_end: 1}
+solver: {newton: {verbose: false, atol: 1e-10, rtol: 0}, linear: {format: MF, preconditioner: none}}
+log: {level: quiet}
+)";
+    const std::string material = "material.type=";
+    for (const std::string type : {"NeoHookeanOgdenActiveStrainPacked", "MooneyRivlinActiveStrainPacked"}) {
+        for (const bool volume_preserving : {false, true}) {
+            for (const char *const blocks : {"false", "true"}) {
+                auto pg =
+                        assemble(yaml,
+                                 {material + type,
+                                  std::string("mesh.box.checkerboard=") + blocks,
+                                  std::string("fields.0.inclusion.volume_preserving=") + (volume_preserving ? "true" : "false")});
+                SFEM_TEST_ASSERT(pg != nullptr);
+                SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+                const real_t        side      = volume_preserving ? 1 / std::sqrt(real_t(1.5)) : real_t(1);
+                const real_t        stretch[] = {1.5, side, side};
+                auto                mesh      = pg->function()->space()->mesh();
+                auto                xyz       = mesh->points()->data();
+                const real_t *const u         = pg->solution()->data();
+                real_t              error     = 0;
+                for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                    for (int d = 0; d < 3; ++d) error = std::max(error, std::abs(u[3 * i + d] - (stretch[d] - 1) * xyz[d][i]));
+                }
+                printf("  %s, volume_preserving %d, checkerboard %s: off the stress-free shape by %.2e\n",
+                       type.c_str(),
+                       (int)volume_preserving,
+                       blocks,
+                       (double)error);
+                SFEM_TEST_ASSERT(error < 1e-6);
+            }
+        }
+
+        std::map<std::array<int, 3>, std::array<real_t, 3>> displacement;
+        real_t                                              difference = 0, size = 0;
+        for (const char *const blocks : {"false", "true"}) {
+            auto pg = assemble(yaml,
+                               {material + type,
+                                std::string("mesh.box.checkerboard=") + blocks,
+                                "fields.0.inclusion.radius=0.3",
+                                "fields.0.inclusion.a11=0.7",
+                                "fields.0.inclusion.center=[0.6, 0.5, 0.4]"});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            auto                mesh = pg->function()->space()->mesh();
+            auto                xyz  = mesh->points()->data();
+            const real_t *const u    = pg->solution()->data();
+            for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                std::array<int, 3> at;
+                for (int d = 0; d < 3; ++d) at[d] = (int)std::lround(4 * xyz[d][i]);
+                const auto entry = displacement.insert({at, {u[3 * i], u[3 * i + 1], u[3 * i + 2]}}).first;
+                for (int d = 0; d < 3; ++d) {
+                    difference = std::max(difference, std::abs(u[3 * i + d] - entry->second[d]));
+                    size       = std::max(size, std::abs(u[3 * i + d]));
+                }
+            }
+        }
+        printf("  %s, a ball: %.2e between one block and two, displacement %.2e\n",
+               type.c_str(),
+               (double)difference,
+               (double)size);
+        SFEM_TEST_ASSERT(displacement.size() == 125 && size > 1e-2 && difference < 1e-7);
+
+        // The same ball from a file, one value of the stretch per element of the two blocks; refused on a reordered mesh.
+        auto space = sfem::FunctionSpace::create(
+                sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::world(), 4, 4, 4, 0, 0, 0, 1, 1, 1), 3);
+        auto                mesh = space->mesh();
+        auto                xyz  = mesh->points()->data();
+        std::vector<real_t> Fa;
+        for (const auto &block : mesh->blocks()) {
+            auto elements = block->elements()->data();
+            for (ptrdiff_t e = 0; e < block->n_elements(); ++e) {
+                const real_t center[] = {0.6, 0.5, 0.4};
+                real_t       d2       = 0;
+                for (int d = 0; d < 3; ++d) {
+                    real_t c = 0;
+                    for (int v = 0; v < 8; ++v) c += xyz[d][elements[v][e]] / 8;
+                    d2 += (c - center[d]) * (c - center[d]);
+                }
+                const real_t a = d2 <= 0.09 ? 0.7 : 1;
+                Fa.insert(Fa.end(), {a, 0, 0, 0, 1, 0, 0, 0, 1});
+            }
+        }
+        const std::string path = "active_strain_" + type + ".raw";
+        std::ofstream(path, std::ios::binary).write((const char *)Fa.data(), (std::streamsize)(Fa.size() * sizeof(real_t)));
+        const std::vector<std::string> from_file = {
+                material + type, "mesh.box.checkerboard=true", "fields=[{name: active_strain, file: " + path + "}]"};
+        auto pg = assemble(yaml, from_file);
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto                mesh_f = pg->function()->space()->mesh();
+        auto                xyz_f  = mesh_f->points()->data();
+        const real_t *const u      = pg->solution()->data();
+        real_t              off    = 0;
+        for (ptrdiff_t i = 0; i < mesh_f->n_nodes(); ++i) {
+            std::array<int, 3> at;
+            for (int d = 0; d < 3; ++d) at[d] = (int)std::lround(4 * xyz_f[d][i]);
+            for (int d = 0; d < 3; ++d) off = std::max(off, std::abs(u[3 * i + d] - displacement.at(at)[d]));
+        }
+        printf("  %s, the ball from a file: off by %.2e\n", type.c_str(), (double)off);
+        SFEM_TEST_ASSERT(off < 1e-7);
+
+        auto reordered = from_file;
+        reordered.push_back("mesh.reorder=hilbert3");
+        SFEM_TEST_ASSERT(assemble(yaml, reordered) == nullptr);
+        std::filesystem::remove(path);
+    }
+    return SFEM_TEST_SUCCESS;
+}
 
 // Linear elasticity with the affine displacement u = A X on the whole boundary: trilinear elements
 // represent it exactly, so the interior nodes take it to the solver's tolerance.
@@ -210,6 +342,101 @@ solver: {newton: {verbose: false}}
             for (int d = 0; d < 3; ++d) SFEM_TEST_ASSERT(x[i * 3 + d] == real_t(3 * ids[i] + d));
         }
     }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A density per block: a free body whose halves weigh 10 and 1000 falls as one, without strain, when
+// its inertia and its weight have the same densities; not when they differ. A block the mesh lacks is refused.
+int test_density_per_block() {
+    auto cube   = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
+    auto picked = cube->select_elements([](const geom_t x, const geom_t, const geom_t) { return x < 0.5; });
+    SFEM_TEST_ASSERT(picked.size() == 1);
+    SFEM_TEST_ASSERT(cube->split_block(picked[0].second, "near") == SFEM_SUCCESS);
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_density_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
+    const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube}
+material: {type: GeneratedLinearElasticity, mu: 1000, lmbda: 1000}
+loads: {body_force: {density: 10, blocks: [{name: near, density: 1000}], g: [0, 0, -9.81]}}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 10, blocks: [{name: near, density: 1000}]}
+time: {dt: 0.01, steps: 3}
+solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
+)";
+    const real_t fall = real_t(-9.81) * real_t(0.01) * real_t(0.01) * (1 + 2 + 3);
+    for (const std::string scheme : {"bdf2", "newmark"}) {
+        for (const bool same : {true, false}) {
+            std::vector<std::string> overrides{"dynamics.scheme=" + scheme};
+            if (scheme == "newmark") overrides[0] = "dynamics={scheme: newmark, density: 10, blocks: [{name: near, density: 1000}]}";
+            if (!same) overrides.push_back("dynamics.blocks.0.density=500");
+            auto pg = assemble(yaml.c_str(), overrides);
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            const auto u  = pg->solution();
+            real_t     lo = 1e30, hi = -1e30;
+            for (size_t i = 2; i < u->size(); i += 3) {
+                lo = std::min(lo, u->data()[i]);
+                hi = std::max(hi, u->data()[i]);
+            }
+            printf("  %s, %s densities: u_z in [%.6e, %.6e]\n", scheme.c_str(), same ? "the same" : "different", (double)lo, (double)hi);
+            // Newmark from rest: g t^2 / 2 but for the unknown initial acceleration, so only the rigidity.
+            if (same) SFEM_TEST_ASSERT(hi - lo <= 1e-6 * std::abs(lo) && lo < 0);
+            if (same && scheme == "bdf2") SFEM_TEST_ASSERT(std::abs(lo - fall) <= 1e-6 * std::abs(fall));
+            if (!same) SFEM_TEST_ASSERT(hi - lo > 1e-2 * std::abs(lo));
+        }
+    }
+    for (const char *const key : {"dynamics.blocks.0.name=nowhere", "loads.body_force.blocks.0.name=nowhere"}) {
+        SFEM_TEST_ASSERT(assemble(yaml.c_str(), {key}) == nullptr);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A block that material.blocks leaves out, or lists by its name only, has the values of the material: a stretched
+// cube of a soft and a stiff half. Without such values the case is refused.
+int test_material_of_every_block() {
+    auto cube   = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 4, 4, 0, 0, 0, 1, 1, 1);
+    auto picked = cube->select_elements([](const geom_t x, const geom_t, const geom_t) { return x < 0.5; });
+    SFEM_TEST_ASSERT(picked.size() == 1);
+    SFEM_TEST_ASSERT(cube->split_block(picked[0].second, "near") == SFEM_SUCCESS);
+    const std::string other = cube->block(cube->block(0)->name() == "near" ? 1 : 0)->name();
+    const auto        dir   = (std::filesystem::temp_directory_path() /
+                               ("sfem_material_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                                      .string();
+    std::filesystem::create_directories(dir);
+    SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
+    const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube,
+  sidesets: [{name: bottom, plane: {axis: z, at: min}}, {name: top, plane: {axis: z, at: max}}]}
+material: {type: GeneratedLinearElasticity}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: bottom, component: [0, 1, 2], value: [0, 0, 0]}
+  - {type: sideset, format: name, name: top, component: 2, value: 0.1}
+regime: steady
+solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
+)";
+    const std::string type = "material={type: GeneratedLinearElasticity, ", near = "{name: near, mu: 10, lmbda: 20}";
+    const auto        solve = [&](const std::string &material) -> sfem::SharedBuffer<real_t> {
+        auto pg = assemble(yaml.c_str(), {type + material});
+        return pg && pg->run() == SFEM_SUCCESS ? pg->solution() : nullptr;
+    };
+    auto listed  = solve("blocks: [" + near + ", {name: " + other + ", mu: 1, lmbda: 2}]}");
+    auto uniform = solve("mu: 1, lmbda: 2}");
+    SFEM_TEST_ASSERT(listed != nullptr && uniform != nullptr);
+    const auto difference = [&](const sfem::SharedBuffer<real_t> &u) {
+        double d = 0;
+        for (size_t i = 0; i < listed->size(); ++i) d = std::max(d, std::abs(double(u->data()[i] - listed->data()[i])));
+        return d;
+    };
+    SFEM_TEST_ASSERT(difference(uniform) > 1e-4);
+    for (const std::string &rest : {std::string(), ", {name: " + other + "}"}) {
+        auto u = solve("mu: 1, lmbda: 2, blocks: [" + near + rest + "]}");
+        SFEM_TEST_ASSERT(u != nullptr && difference(u) < 1e-10);
+        SFEM_TEST_ASSERT(assemble(yaml.c_str(), {type + "assume_affine: true, blocks: [" + near + rest + "]}"}) == nullptr);
+    }
+    SFEM_TEST_ASSERT(assemble(yaml.c_str(), {type + "mu: 1, lmbda: 2, blocks: [{name: nowhere, mu: 2}]}"}) == nullptr);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }
@@ -513,6 +740,40 @@ solver: {newton: {verbose: false}}
 
     SFEM_TEST_ASSERT(assemble(yaml, {"dynamics.max_order=3"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(yaml, {"dynamics.scheme=newmark", "dynamics.max_order=1"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The multigrid's levels hold the inertia of the time step they were built for. BDF2's second step has another
+// coefficient than its first: with the old levels CG stopped at its cap from there on.
+int test_multigrid_follows_the_time_step() {
+    const std::string csv = "test_multigrid_follows_the_time_step.csv";
+    auto              pg  = assemble(R"(
+mesh:
+  box: {n: [4, 4, 4]}
+  semistructured_level: 4
+  packed: false
+  sidesets: [{name: left, plane: {axis: x, at: min}}]
+material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 1}
+loads: {body_force: {density: 1, g: [0, 0, -1]}}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
+regime: dynamic
+time: {dt: 0.01, steps: 4}
+dynamics: {scheme: bdf2, density: 1}
+solver:
+  newton: {verbose: false}
+  linear: {type: cg, format: MF, preconditioner: multigrid, rtol: 1e-8, max_it: 200}
+)",
+                                     {"output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    auto rows = sfem::test::read_history(csv);
+    SFEM_TEST_ASSERT(rows.size() == 5);
+    for (auto &row : rows) {
+        printf("  step %g: %g linear iterations\n", row["step"], row["linear"]);
+        SFEM_TEST_ASSERT(row["capped"] == 0 && row["linear"] <= 10);
+    }
+    std::remove(csv.c_str());
     return SFEM_TEST_SUCCESS;
 }
 
@@ -856,7 +1117,7 @@ int test_torque_control() {
     for (int k = 1; k <= 8; ++k) {
         const double target = T * std::min(1.0, rows[k]["t"]);
         printf("  t = %g: angle %g, torque %g (target %g), %g Newton\n", rows[k]["t"], rows[k]["angle"], rows[k]["torque"], target, rows[k]["newton"]);
-        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - target) <= 1e-8 * target);
+        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - target) <= 1e-8 * T);
     }
     // Creep: the angle grows at constant torque.
     for (int k = 3; k <= 8; ++k) SFEM_TEST_ASSERT(rows[k]["angle"] > rows[k - 1]["angle"]);
@@ -1275,13 +1536,147 @@ solver: {newton: {verbose: false, rtol: 1e-12}, linear: {rtol: 1e-10}}
     return SFEM_TEST_SUCCESS;
 }
 
+// A target of zero, at the end of a step or for the first ones, is met to the tolerance of the
+// torque's amplitude: no failed attempt, no shortened step.
+int test_torque_control_through_zero() {
+    const std::string csv = "test_torque_control_through_zero.csv";
+    for (const char *profile : {"{type: linear_ramp, start_time: 0.5, end_time: 1.5}", "{type: sine, period: 2}"}) {
+        auto pg = assemble(PRONY_TORSION,
+                           {"output.history_csv=" + csv,
+                            "time.dt=0.5",
+                            "time.t_end=2",
+                            std::string("constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], "
+                                        "control: {torque: 2e-3}, profile: ") +
+                                    profile + "}]"});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        auto rows = sfem::test::read_history(csv);
+        printf("  %s: %zu steps, the last torque %g\n", profile, rows.size() - 1, rows.back()["torque"]);
+        SFEM_TEST_ASSERT(rows.size() == 5);
+        for (auto &row : rows) SFEM_TEST_ASSERT(row["step"] == 0 || row["attempts"] == 1);
+    }
+    std::remove(csv.c_str());
+    return SFEM_TEST_SUCCESS;
+}
+
+// Newton solves of a fixed number of iterations are accepted, and the torque control goes on from
+// them to its target.
+int test_torque_control_fixed_iterations() {
+    const std::string csv = "test_torque_control_fixed_iterations.csv";
+    auto              pg  = assemble(PRONY_TORSION,
+                                     {"output.history_csv=" + csv,
+                                      "time.dt=0.25",
+                                      "time.t_end=1",
+                                      "solver.newton={verbose: false, max_it: 3, atol: 1e-11, rtol: 0, fixed_iterations: true}",
+                                      "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], "
+                                      "control: {torque: 5e-2}, profile: {type: linear_ramp, start_time: 0, end_time: 1}}]"});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    for (auto &row : sfem::test::read_history(csv)) {
+        if (row["step"] == 0) continue;
+        const double target = 5e-2 * row["t"];
+        printf("  t = %g: torque %g (target %g), %g Newton\n", row["t"], row["torque"], target, row["newton"]);
+        SFEM_TEST_ASSERT(std::abs(row["torque"] - target) <= 1e-6 * 5e-2);
+    }
+    std::remove(csv.c_str());
+    return SFEM_TEST_SUCCESS;
+}
+
+// The frame before the first step holds no inertia: a body shifted rigidly has no reaction there.
+int test_first_material_reaction() {
+    namespace fs             = std::filesystem;
+    const std::string folder = "test_first_material_reaction";
+    fs::create_directories(folder);
+    {
+        std::ofstream f(folder + "/u.raw", std::ios::binary);
+        const real_t  u[3] = {0, 0, real_t(0.5)};
+        for (int i = 0; i < 27; ++i) f.write(reinterpret_cast<const char *>(u), sizeof(u));
+    }
+    for (const char *scheme : {"newmark", "bdf2"}) {
+        const std::string out = folder + "/" + scheme;
+        auto              pg  = assemble(
+                "mesh: {box: {n: [2, 2, 2]}, packed: false}\n"
+                "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\n"
+                "regime: dynamic\ntime: {dt: 0.1, steps: 1}\ndynamics: {density: 3}\n"
+                "solver: {newton: {verbose: false}}\n",
+                {std::string("dynamics.scheme=") + scheme,
+                 "initial_conditions={displacement: {file: " + folder + "/u.raw}}",
+                 "output={path: " + out + ", export_freq: 1, fields: [material_reaction]}"});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        pg.reset();
+        int frames = 0;
+        for (auto &e : fs::recursive_directory_iterator(out)) {
+            const auto name = e.path().filename().string();
+            if (name.find("material_reaction.2.000000000") != 0) continue;
+            std::ifstream f(e.path(), std::ios::binary);
+            double        largest = 0;
+            for (real_t v; f.read(reinterpret_cast<char *>(&v), sizeof(v));) largest = std::max(largest, (double)std::abs(v));
+            printf("  %s: the first frame's largest reaction %g\n", scheme, largest);
+            SFEM_TEST_ASSERT(largest < 1e-12);
+            ++frames;
+        }
+        SFEM_TEST_ASSERT(frames == 1);
+    }
+    fs::remove_all(folder);
+    return SFEM_TEST_SUCCESS;
+}
+
+// Initial values are in the numbering of the mesh file, whatever mesh.reorder and the packing make of the nodes.
+int test_initial_conditions_of_a_reordered_mesh() {
+    namespace fs             = std::filesystem;
+    const std::string folder = "test_initial_conditions_of_a_reordered_mesh";
+    fs::create_directories(folder);
+    const auto initial = [](geom_t *const *const xyz, const ptrdiff_t i, const int d) {
+        return real_t(1e-3) * (xyz[d][i] + 2 * xyz[(d + 1) % 3][i] + 4 * xyz[(d + 2) % 3][i]);
+    };
+    {
+        auto cube = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
+        SFEM_TEST_ASSERT(cube->write(smesh::Path(folder) / "cube") == SFEM_SUCCESS);
+        std::ofstream f(folder + "/u.raw", std::ios::binary);
+        for (ptrdiff_t i = 0; i < cube->n_nodes(); ++i) {
+            for (int d = 0; d < 3; ++d) {
+                const real_t u = initial(cube->points()->data(), i, d);
+                f.write(reinterpret_cast<const char *>(&u), sizeof(u));
+            }
+        }
+    }
+    for (const std::string reorder : {"none", "hilbert3"}) {
+        for (const std::string packed : {"false", "true"}) {
+            auto pg = assemble(
+                    "material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}\n"
+                    "regime: dynamic\ntime: {dt: 0.1, steps: 1}\ndynamics: {scheme: bdf2, density: 1}\n"
+                    "solver: {newton: {verbose: false}}\n",
+                    {"mesh={path: " + folder + "/cube, reorder: " + reorder + ", packed: " + packed + "}",
+                     "initial_conditions={displacement: {file: " + folder + "/u.raw}}"});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            auto      mesh  = pg->function()->space()->mesh();
+            ptrdiff_t wrong = 0;
+            for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                for (int d = 0; d < 3; ++d) wrong += pg->solution()->data()[3 * i + d] != initial(mesh->points()->data(), i, d);
+            }
+            printf("  reorder %s, packed %s: %td of %td initial values at another node\n",
+                   reorder.c_str(),
+                   packed.c_str(),
+                   wrong,
+                   3 * mesh->n_nodes());
+            SFEM_TEST_ASSERT(wrong == 0);
+        }
+    }
+    fs::remove_all(folder);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
     SFEM_RUN_TEST(test_quasi_static_stretch);
+    SFEM_RUN_TEST(test_active_strain_inclusion);
     SFEM_RUN_TEST(test_mesh_blocks);
     SFEM_RUN_TEST(test_tet4_packed_matches_plain);
     SFEM_RUN_TEST(test_plane_within_block);
+    SFEM_RUN_TEST(test_density_per_block);
+    SFEM_RUN_TEST(test_material_of_every_block);
     SFEM_RUN_TEST(test_tabulated_beside_case);
     SFEM_RUN_TEST(test_named_probes);
 #ifdef SFEM_ENABLE_CUDA
@@ -1289,6 +1684,7 @@ int main(int argc, char *argv[]) {
 #endif
     SFEM_RUN_TEST(test_dynamic_cantilever);
     SFEM_RUN_TEST(test_bdf2_max_order);
+    SFEM_RUN_TEST(test_multigrid_follows_the_time_step);
     SFEM_RUN_TEST(test_output_fields);
     SFEM_RUN_TEST(test_export_dt);
     SFEM_RUN_TEST(test_rotation_constraint);
@@ -1296,6 +1692,10 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_sine_rotation);
     SFEM_RUN_TEST(test_prony_torsion_release);
     SFEM_RUN_TEST(test_torque_control);
+    SFEM_RUN_TEST(test_torque_control_through_zero);
+    SFEM_RUN_TEST(test_torque_control_fixed_iterations);
+    SFEM_RUN_TEST(test_first_material_reaction);
+    SFEM_RUN_TEST(test_initial_conditions_of_a_reordered_mesh);
     SFEM_RUN_TEST(test_prony_starts_relaxed);
     SFEM_RUN_TEST(test_restart_matches_straight_run);
     SFEM_RUN_TEST(test_checkpoint_stops_and_restarts);

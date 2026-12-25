@@ -298,11 +298,6 @@ namespace sfem {
 
     int Gradient::report(const real_t *const) { return SFEM_SUCCESS; }
 
-    std::shared_ptr<Op> Gradient::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        return nullptr;
-    }
-
     void Gradient::set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) {
         impl_->domains->set_value_in_block(block_name, var_name, value);
     }

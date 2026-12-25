@@ -32,7 +32,7 @@ namespace sfem {
         template <class M, typename code_t, bool PAIR, int VS_>
         class ElementMatrixStore {
         public:
-            using Unit        = M;
+            using Layout      = M;
             using Element     = typename M::element;
             using Contraction = typename M::contraction;
             using code_type   = code_t;
@@ -79,15 +79,6 @@ namespace sfem {
             }
 
             // ---------------------------------------------------------------- set-up side
-
-            template <typename s_t>
-            static SFEM_INLINE void accumulate(const int q, s_t bT[NV][NC][VS], const int c, const int lane, const s_t v) {
-                if constexpr (Element::moments) {
-                    for (int j = 0; j < NV; ++j) bT[j][c][lane] += s_t(Element::FACTOR[q][j]) * v;
-                } else {
-                    bT[q][c][lane] = v;
-                }
-            }
 
             /// The blocks for every lane at once:
             ///   T[q][(i,n)][k] = sum_m S[(i,n),(k,m)] DT[a][m][q],   K_pq[i][k] += sum_n DT[b][n][p] T[q][(i,n)][k],

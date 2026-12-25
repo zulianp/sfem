@@ -38,19 +38,6 @@ namespace sfem {
             }
         }
 
-        static void linear_elasticity_copy_material(const MultiDomainOp &from, MultiDomainOp &to) {
-            for (const auto &kv : from.domains()) {
-                auto it = to.domains().find(kv.first);
-                if (it == to.domains().end()) {
-                    continue;
-                }
-                const real_t mu     = kv.second.parameters->require_real_value("mu");
-                const real_t lambda = kv.second.parameters->require_real_value("lambda");
-                it->second.parameters->set_value("mu", mu);
-                it->second.parameters->set_value("lambda", lambda);
-            }
-        }
-
 #ifdef SFEM_ENABLE_RYAML
         static bool yaml_read_real(const ryml::ConstNodeRef &node, const char *key, real_t &value) {
             if (!node.has_child(key)) {
@@ -184,12 +171,45 @@ namespace sfem {
                    (sfem::is_semistructured_type(et) && smesh::is_hex_ss_family(et));
         }
 
-        // A semi-structured hex domain without the affine approximation: `initialize` caches the
+        // A hex domain without the affine approximation: `initialize` caches the
         // macro Jacobians only for it, and the apply then takes the macro element's Jacobian at
         // every quadrature point -- so must its diagonals.
-        bool isoparametric_sshex8(const OpDomain &domain) {
-            return !domain.user_data && sfem::is_semistructured_type(domain.element_type) &&
-                   smesh::is_hex_ss_family(domain.element_type);
+        bool isoparametric_hex(const OpDomain &domain) {
+            return !domain.user_data &&
+                   (domain.element_type == smesh::HEX8 ||
+                    (sfem::is_semistructured_type(domain.element_type) && smesh::is_hex_ss_family(domain.element_type)));
+        }
+
+        /// What the isoparametric diagonals take of a hex domain: its level and its elements' nodes in
+        /// lattice order. A plain HEX8 is one micro element.
+        struct HexLattice {
+            int     level;
+            idx_t **elements;
+            idx_t  *hex8[8];
+
+            explicit HexLattice(const OpDomain &domain) : level(1), elements(domain.block->elements()->data()) {
+                if (sfem::is_semistructured_type(domain.element_type)) {
+                    level = smesh::semistructured_level(domain.element_type);
+                    return;
+                }
+                static const int corner[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+                for (int i = 0; i < 8; ++i) hex8[i] = elements[corner[i]];
+                elements = hex8;
+            }
+            HexLattice(const HexLattice &)            = delete;
+            HexLattice &operator=(const HexLattice &) = delete;
+        };
+
+        /// The hand-written matrices take one Jacobian per element, which is not the product of an
+        /// isoparametric domain.
+        bool refuses_isoparametric_matrix(const OpDomain &domain, const char *const what) {
+            if (!isoparametric_hex(domain)) return false;
+            fprintf(stderr,
+                    "LinearElasticity: the %s assembly of %s takes one Jacobian per element; without ASSUME_AFFINE use "
+                    "GeneratedLinearElasticity\n",
+                    what,
+                    smesh::type_to_string(domain.element_type));
+            return true;
         }
 
         ElementRange domain_element_range(const smesh::Mesh &mesh, const OpDomain &domain, const ElementScope scope) {
@@ -490,8 +510,8 @@ namespace sfem {
         // FIXME: Must work for all element types and multi-block
 
         auto ret            = std::make_shared<LinearElasticity>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        linear_elasticity_copy_material(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->lor(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
         return ret;
     }
@@ -501,8 +521,8 @@ namespace sfem {
 
         if (space->has_semi_structured_mesh() && sfem::is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<LinearElasticity>(space);
-            ret->initialize({});
-            linear_elasticity_copy_material(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             ret->set_option("ASSUME_AFFINE", impl_->use_affine_approximation);
             return ret;
         }
@@ -510,8 +530,8 @@ namespace sfem {
         if (impl_->space->has_semi_structured_mesh() && sfem::is_semistructured_type(impl_->space->element_type()) &&
             !sfem::is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<LinearElasticity>(space);
-            ret->initialize({});
-            linear_elasticity_copy_material(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             ret->set_option("ASSUME_AFFINE", impl_->use_affine_approximation);
             return ret;
         }
@@ -519,8 +539,8 @@ namespace sfem {
         // FIXME: Must work for all element types and multi-block
 
         auto ret            = std::make_shared<LinearElasticity>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
-        linear_elasticity_copy_material(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->derefine(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
         return ret;
     }
@@ -540,13 +560,14 @@ namespace sfem {
 
         auto mesh  = impl_->space->mesh();
         auto graph = impl_->space->node_to_node_graph();
-        int  err   = SFEM_SUCCESS;
 
-        impl_->iterate([&](const OpDomain &domain) {
+        return impl_->iterate([&](const OpDomain &domain) {
             auto block        = domain.block;
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
+
+            if (refuses_isoparametric_matrix(domain, "CRS")) return SFEM_FAILURE;
 
             return linear_elasticity_crs_aos(element_type,
                                              block->n_elements(),
@@ -559,8 +580,6 @@ namespace sfem {
                                              graph->colidx()->data(),
                                              values);
         });
-
-        return err;
     }
 
     int LinearElasticity::hessian_bsr(const real_t *const  /*x*/,
@@ -571,13 +590,14 @@ namespace sfem {
 
         auto mesh  = impl_->space->mesh();
         auto graph = impl_->space->node_to_node_graph();
-        int  err   = SFEM_SUCCESS;
 
-        impl_->iterate([&](const OpDomain &domain) {
+        return impl_->iterate([&](const OpDomain &domain) {
             auto block        = domain.block;
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
+
+            if (refuses_isoparametric_matrix(domain, "BSR")) return SFEM_FAILURE;
 
             return linear_elasticity_bsr(element_type,
                                          block->n_elements(),
@@ -590,52 +610,26 @@ namespace sfem {
                                          graph->colidx()->data(),
                                          values);
         });
-
-        return err;
     }
 
-    int LinearElasticity::hessian_bcrs_sym(const real_t *const  /*x*/,
-                                           const count_t *const /*rowptr*/,
-                                           const idx_t *const   /*colidx*/,
-                                           const ptrdiff_t      block_stride,
-                                           real_t **const       diag_values,
-                                           real_t **const       off_diag_values) {
-        SFEM_TRACE_SCOPE("LinearElasticity::hessian_bcrs_sym");
-
-        auto mesh  = impl_->space->mesh();
-        auto graph = impl_->space->mesh()->node_to_node_graph_upper_triangular();
-        int  err   = SFEM_SUCCESS;
-
-        impl_->iterate([&](const OpDomain &domain) {
-            auto block        = domain.block;
-            auto lambda       = domain.parameters->require_real_value("lambda");
-            auto mu           = domain.parameters->require_real_value("mu");
-            auto element_type = domain.element_type;
-
-            return linear_elasticity_bcrs_sym(element_type,
-                                              block->n_elements(),
-                                              mesh->n_nodes(),
-                                              block->elements()->data(),
-                                              mesh->points()->data(),
-                                              mu,
-                                              lambda,
-                                              graph->rowptr()->data(),
-                                              graph->colidx()->data(),
-                                              block_stride,
-                                              diag_values,
-                                              off_diag_values);
-        });
-
-        return err;
+    bool LinearElasticity::hessian_block_diag_sym_supported() const {
+        if (!impl_->domains) return false;
+        for (const auto &d : impl_->domains->domains()) {
+            const auto element_type = d.second.element_type;
+            if (!is_quad_ss_linear_elasticity(element_type) && element_type != smesh::TET10 &&
+                !linear_elasticity_block_diag_sym_supported(element_type)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     int LinearElasticity::hessian_block_diag_sym(const real_t *const /*x*/, real_t *const values) {
         SFEM_TRACE_SCOPE("LinearElasticity::hessian_block_diag_sym");
 
         auto mesh = impl_->space->mesh();
-        int  err  = SFEM_SUCCESS;
 
-        impl_->iterate([&](const OpDomain &domain) {
+        return impl_->iterate([&](const OpDomain &domain) {
             auto block        = domain.block;
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
@@ -652,11 +646,12 @@ namespace sfem {
                                                                     values);
             }
 
-            if (isoparametric_sshex8(domain)) {
-                return sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(element_type),
+            if (isoparametric_hex(domain)) {
+                const HexLattice hex(domain);
+                return sshex8_linear_elasticity_block_diag_sym(hex.level,
                                                                block->n_elements(),
                                                                mesh->n_nodes(),
-                                                               block->elements()->data(),
+                                                               hex.elements,
                                                                mesh->points()->data(),
                                                                mu,
                                                                lambda,
@@ -669,6 +664,18 @@ namespace sfem {
                                                                &values[5]);
             }
 
+            if (element_type == smesh::TET10) {
+                return linear_elasticity_hessian_block_diag_sym_3d_i_msoa(element_type,
+                                                                          smesh::TypeToEnum<real_t>::value(),
+                                                                          block->n_elements(),
+                                                                          mesh->n_nodes(),
+                                                                          block->elements()->data(),
+                                                                          const_cast<const geom_t *const *>(mesh->points()->data()),
+                                                                          lambda,
+                                                                          mu,
+                                                                          values);
+            }
+
             return linear_elasticity_block_diag_sym_aos(element_type,
                                                         block->n_elements(),
                                                         mesh->n_nodes(),
@@ -678,27 +685,25 @@ namespace sfem {
                                                         lambda,
                                                         values);
         });
-
-        return err;
     }
 
     int LinearElasticity::hessian_block_diag_sym_soa(const real_t *const /*x*/, real_t **const values) {
         SFEM_TRACE_SCOPE("LinearElasticity::hessian_block_diag_sym_soa");
 
         auto mesh = impl_->space->mesh();
-        int  err  = SFEM_SUCCESS;
 
-        impl_->iterate([&](const OpDomain &domain) {
+        return impl_->iterate([&](const OpDomain &domain) {
             auto block        = domain.block;
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
 
-            if (isoparametric_sshex8(domain)) {
-                return sshex8_linear_elasticity_block_diag_sym(smesh::semistructured_level(element_type),
+            if (isoparametric_hex(domain)) {
+                const HexLattice hex(domain);
+                return sshex8_linear_elasticity_block_diag_sym(hex.level,
                                                                block->n_elements(),
                                                                mesh->n_nodes(),
-                                                               block->elements()->data(),
+                                                               hex.elements,
                                                                mesh->points()->data(),
                                                                mu,
                                                                lambda,
@@ -720,27 +725,25 @@ namespace sfem {
                                                         lambda,
                                                         values);
         });
-
-        return err;
     }
 
     int LinearElasticity::hessian_diag(const real_t *const, real_t *const out) {
         SFEM_TRACE_SCOPE("LinearElasticity::hessian_diag");
 
         auto mesh = impl_->space->mesh();
-        int  err  = SFEM_SUCCESS;
 
-        impl_->iterate([&](const OpDomain &domain) {
+        return impl_->iterate([&](const OpDomain &domain) {
             auto block        = domain.block;
             auto lambda       = domain.parameters->require_real_value("lambda");
             auto mu           = domain.parameters->require_real_value("mu");
             auto element_type = domain.element_type;
 
-            if (isoparametric_sshex8(domain)) {
-                return sshex8_linear_elasticity_diag(smesh::semistructured_level(element_type),
+            if (isoparametric_hex(domain)) {
+                const HexLattice hex(domain);
+                return sshex8_linear_elasticity_diag(hex.level,
                                                      block->n_elements(),
                                                      mesh->n_nodes(),
-                                                     block->elements()->data(),
+                                                     hex.elements,
                                                      mesh->points()->data(),
                                                      mu,
                                                      lambda,
@@ -759,8 +762,6 @@ namespace sfem {
                                                        lambda,
                                                        out);
         });
-
-        return err;
     }
 
     int LinearElasticity::gradient(const real_t *const x, real_t *const out) {
@@ -878,13 +879,6 @@ namespace sfem {
     }
 
     int LinearElasticity::report(const real_t *const) { return SFEM_SUCCESS; }
-
-    std::shared_ptr<Op> LinearElasticity::clone() const {
-        auto ret                             = std::make_shared<LinearElasticity>(impl_->space);
-        ret->impl_->domains                  = impl_->domains;
-        ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
-        return ret;
-    }
 
     void LinearElasticity::set_option(const std::string &name, bool val) {
         if (name == "ASSUME_AFFINE") {

@@ -118,6 +118,19 @@ namespace sfem {
             static constexpr double coefficient(const int j, const int d) { return El::COEF1[index(j, d)]; }
         };
 
+        /// What a store reads of a generated unit: its element and the packing of one tangent, not the
+        /// material.  Units that agree in both share the compiled stores.
+        template <class El, class Con, bool SYMMETRIC>
+        struct TangentLayout {
+            using element                   = El;
+            using contraction               = Con;
+            static constexpr int  NC        = Con::NC;
+            static constexpr bool symmetric = SYMMETRIC;
+        };
+
+        template <class M>
+        using LayoutOf = TangentLayout<typename M::element, typename M::contraction, M::symmetric>;
+
         /// No fold: an element whose lines have no point to spare.
         template <class M>
         struct NoFold {

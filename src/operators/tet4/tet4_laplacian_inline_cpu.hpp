@@ -170,7 +170,6 @@ static SFEM_INLINE void tet4_laplacian_apply_points(const scalar_t px0,
     element_vector[3] = fff[2] * u[1] + fff[4] * u[2] - fff[5] * u[0] + fff[5] * u[3] - x4 - x5;
 }
 
-// UNTESTED
 static SFEM_INLINE void tet4_laplacian_value_points(const scalar_t px0,
                                                     const scalar_t px1,
                                                     const scalar_t px2,
@@ -188,23 +187,11 @@ static SFEM_INLINE void tet4_laplacian_value_points(const scalar_t px0,
     scalar_t fff[6];
     tet4_fff_s(px0, px1, px2, px3, py0, py1, py2, py3, pz0, pz1, pz2, pz3, fff);
 
-    const scalar_t x0 = (scalar_t)(3.0 / 16.0) * u[1];
-    const scalar_t x1 = fff[1] * u[0];
-    const scalar_t x2 = (scalar_t)(5.0 / 16.0) * u[2];
-    const scalar_t x3 = fff[2] * u[0];
-    const scalar_t x4 = (scalar_t)(9.0 / 16.0) * u[3];
-    const scalar_t x5 = u[0] * x2;
-    const scalar_t x6 = u[0] * x4;
-    const scalar_t x7 = POW2(u[0]);
-    const scalar_t x8 = (scalar_t)(1.0 / 16.0) * x7;
-    const scalar_t x9 = (scalar_t)(1.0 / 8.0) * x7;
-    element_scalar[0] = -fff[0] * u[0] * x0 + (scalar_t)(1.0 / 8.0) * fff[0] * POW2(u[1]) +
-                        fff[0] * x8 + (scalar_t)(3.0 / 8.0) * fff[1] * u[1] * u[2] + fff[1] * x9 +
-                        (scalar_t)(5.0 / 8.0) * fff[2] * u[1] * u[3] + fff[2] * x9 +
-                        (scalar_t)(1.0 / 4.0) * fff[3] * POW2(u[2]) - fff[3] * x5 + fff[3] * x8 +
-                        (scalar_t)(3.0 / 4.0) * fff[4] * u[2] * u[3] - fff[4] * x5 - fff[4] * x6 +
-                        fff[4] * x9 + (scalar_t)(1.0 / 2.0) * fff[5] * POW2(u[3]) - fff[5] * x6 +
-                        fff[5] * x8 - x0 * x1 - x0 * x3 - x1 * x2 - x3 * x4;
+    const scalar_t g0 = u[1] - u[0];
+    const scalar_t g1 = u[2] - u[0];
+    const scalar_t g2 = u[3] - u[0];
+    element_scalar[0] = (scalar_t)(1.0 / 2.0) * (fff[0] * g0 * g0 + fff[3] * g1 * g1 + fff[5] * g2 * g2) + fff[1] * g0 * g1 +
+                        fff[2] * g0 * g2 + fff[4] * g1 * g2;
 }
 
 static SFEM_INLINE void tet4_laplacian_hessian_points(const scalar_t px0,

@@ -11,13 +11,6 @@
 
 #include "frontend/ss/cvfem_sshex8_ns.hpp"
 
-#ifdef CVFEM_ENABLE_SUBPAR_EM
-#include "cvfem_sshex8_em.hpp"
-#endif
-#ifdef CVFEM_ENABLE_SUBPAR
-// Quarantined and unreferenced, so this is the only place that keeps them compiling.
-#include "cvfem_ss_scatter_fixed_width.hpp"
-#endif
 #include "cases/cvfem_ns_channel_case.hpp"
 
 #include "sfem_context.hpp"
@@ -99,8 +92,8 @@ int main(int argc, char **argv) {
     // midplane, so the macro elements there are undisplaced rather than half-displaced.
     const double warp = smesh::Env::read<double>("SFEM_BENCH_WARP", 0.0);
 
-    std::printf("%-4s %-10s %-11s %-11s %-11s %-11s %-11s %-11s %-9s %-9s %-9s %-10s %-10s %-10s %-10s %s\n",
-                "L", "ndof", "naive_ns/d", "macro_ns/d", "affine_ns/d", "hoist_ns/d", "em24_ns/d", "em32_ns/d", "bd_nv", "bd_mac", "pgrad", "hoist+pg", "agree", "bd_agree", "blk_agree", "res_agree");
+    std::printf("%-4s %-10s %-11s %-11s %-11s %-11s %-9s %-9s %-9s %-10s %-10s %-10s %-10s %s\n",
+                "L", "ndof", "naive_ns/d", "macro_ns/d", "affine_ns/d", "hoist_ns/d", "bd_nv", "bd_mac", "pgrad", "hoist+pg", "agree", "bd_agree", "blk_agree", "res_agree");
 
     int failures = 0;
 
@@ -183,7 +176,7 @@ int main(int argc, char **argv) {
                         sscvfem_apply_macro_local_isoparam(cvfem_range_split(d.n_straight, d.nmacro, 1, cvfem_thread_index(), cvfem_n_threads()), d.macro_order.empty() ? nullptr : d.macro_order.data(), d.Lx, d.Ly, d.Lz, d.elems, d.level, d.nxe, d.p.data(), d.pgx.data(), d.pgy.data(), d.pgz.data(), d.points, d.upwind_eps, d.ux.data(), d.uy.data(), d.uz.data(), sscvfem_rc_config(d), rho, mu, dir.data(), y_aff.data());
                 }
             }
-            std::vector<scalar_t> y_hoi((size_t)ndof, 0), y_em((size_t)ndof, 0);
+            std::vector<scalar_t> y_hoi((size_t)ndof, 0);
             {
                 CVFEM_TRACE_SCOPE("sscvfem::apply_macro_local_hoisted");
                 #pragma omp parallel
@@ -193,23 +186,12 @@ int main(int argc, char **argv) {
                 }
             }
             sscvfem_drain_shared(d, y_hoi.data());
-#ifdef CVFEM_ENABLE_SUBPAR_EM
-            sscvfem_apply_macro_local_em(d, rho, mu, dir.data(), y_em.data());
-#endif
-            std::vector<scalar_t> y_emf((size_t)ndof, 0);
-#ifdef CVFEM_ENABLE_SUBPAR_EM
-            sscvfem_apply_macro_local_emfull(d, rho, mu, dir.data(), y_emf.data());
-#endif
 
             double dmax = 0, amax = 0;
             for (ptrdiff_t i = 0; i < ndof; ++i) {
                 dmax = std::max(dmax, std::fabs(y_naive[(size_t)i] - y_macro[(size_t)i]));
                 dmax = std::max(dmax, std::fabs(y_naive[(size_t)i] - y_aff[(size_t)i]));
                 dmax = std::max(dmax, std::fabs(y_naive[(size_t)i] - y_hoi[(size_t)i]));
-#ifdef CVFEM_ENABLE_SUBPAR_EM
-                dmax = std::max(dmax, std::fabs(y_naive[(size_t)i] - y_em[(size_t)i]));
-                dmax = std::max(dmax, std::fabs(y_naive[(size_t)i] - y_emf[(size_t)i]));
-#endif
                 amax = std::max(amax, std::fabs(y_naive[(size_t)i]));
             }
             const double rel = (amax > 0) ? dmax / amax : dmax;
@@ -335,24 +317,7 @@ int main(int argc, char **argv) {
                 sscvfem_drain_shared(d, y_hoi.data());
             });
 
-#ifdef CVFEM_ENABLE_SUBPAR_EM
-            const double t_em = time_it([&] {
-                std::fill(y_em.begin(), y_em.end(), scalar_t(0));
-                sscvfem_apply_macro_local_em(d, rho, mu, dir.data(), y_em.data());
-            });
-#else
-            const double t_em = 0;  // subpar; rebuild with -DCVFEM_ENABLE_SUBPAR_EM=ON
-#endif
-#ifdef CVFEM_ENABLE_SUBPAR_EM
-            const double t_emf = time_it([&] {
-                std::fill(y_emf.begin(), y_emf.end(), scalar_t(0));
-                sscvfem_apply_macro_local_emfull(d, rho, mu, dir.data(), y_emf.data());
-            });
-            const double t_best = std::min(std::min(t_macro, t_aff), std::min(std::min(t_hoi, t_em), t_emf));
-#else
-            const double t_emf  = 0;
             const double t_best = std::min(std::min(t_macro, t_aff), t_hoi);
-#endif
             const double t_bdn = time_it([&] { sscvfem_block_diag_naive(d, rho, mu, bd_naive); });
             const double t_bdm = time_it([&] { sscvfem_block_diag(d, rho, mu, bd_macro); });
 
@@ -435,15 +400,13 @@ int main(int argc, char **argv) {
             // it is not measuring the same work.
             const double t_pg = time_it([&] { sscvfem_nodal_p_grad(d); });
 
-            std::printf("%-4d %-10td %-11.3f %-11.3f %-11.3f %-11.3f %-11.3f %-11.3f %-9.3f %-9.3f %-9.3f %-10.3f %-10.2e %-10.2e %-10.2e %.2e%s\n",
+            std::printf("%-4d %-10td %-11.3f %-11.3f %-11.3f %-11.3f %-9.3f %-9.3f %-9.3f %-10.3f %-10.2e %-10.2e %-10.2e %.2e%s\n",
                         L,
                         ndof,
                         1e9 * t_naive / (double)ndof,
                         1e9 * t_macro / (double)ndof,
                         1e9 * t_aff / (double)ndof,
                         1e9 * t_hoi / (double)ndof,
-                        1e9 * t_em / (double)ndof,
-                        1e9 * t_emf / (double)ndof,
                         1e9 * t_bdn / (double)ndof,
                         1e9 * t_bdm / (double)ndof,
                         1e9 * t_pg / (double)ndof,

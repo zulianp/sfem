@@ -77,16 +77,6 @@ int linear_elasticity_assemble_value_aos(const smesh::ElemType             eleme
                                          const real_t *const SFEM_RESTRICT u,
                                          real_t *const SFEM_RESTRICT       value);
 
-int linear_elasticity_assemble_gradient_aos(const smesh::ElemType             element_type,
-                                            const ptrdiff_t                   nelements,
-                                            const ptrdiff_t                   nnodes,
-                                            idx_t **const SFEM_RESTRICT       elems,
-                                            geom_t **const SFEM_RESTRICT      xyz,
-                                            const real_t                      mu,
-                                            const real_t                      lambda,
-                                            const real_t *const SFEM_RESTRICT u,
-                                            real_t *const SFEM_RESTRICT       values);
-
 int linear_elasticity_crs_aos(const smesh::ElemType              element_type,
                               const ptrdiff_t                    nelements,
                               const ptrdiff_t                    nnodes,
@@ -172,11 +162,11 @@ int linear_elasticity_apply_adjugate_soa_team(const smesh::ElemType             
                                               const real_t *const SFEM_RESTRICT              u,
                                               real_t *const SFEM_RESTRICT                    values);
 
-/// Element types that support linear_elasticity_apply_adjugate_aos (HEX8 and HEX-family SS).
-int linear_elasticity_is_opt(smesh::ElemType element_type);
-
 /// 1 if linear_elasticity_apply_aos has a kernel; 0 for WEDGE/PYRAMID and other gaps.
 int linear_elasticity_has_kernel(smesh::ElemType element_type);
+
+/// Whether linear_elasticity_block_diag_sym_aos has a kernel for the element.
+bool linear_elasticity_block_diag_sym_supported(const smesh::ElemType element_type);
 
 int linear_elasticity_block_diag_sym_aos(const smesh::ElemType        element_type,
                                          const ptrdiff_t              nelements,
@@ -207,19 +197,6 @@ int linear_elasticity_bsr(const smesh::ElemType              element_type,
                           const count_t *const SFEM_RESTRICT rowptr,
                           const idx_t *const SFEM_RESTRICT   colidx,
                           real_t *const SFEM_RESTRICT        values);
-
-int linear_elasticity_bcrs_sym(const smesh::ElemType              element_type,
-                               const ptrdiff_t                    nelements,
-                               const ptrdiff_t                    nnodes,
-                               idx_t **const SFEM_RESTRICT        elems,
-                               geom_t **const SFEM_RESTRICT       xyz,
-                               const real_t                       mu,
-                               const real_t                       lambda,
-                               const count_t *const SFEM_RESTRICT rowptr,
-                               const idx_t *const SFEM_RESTRICT   colidx,
-                               const ptrdiff_t                    block_stride,
-                               real_t **const SFEM_RESTRICT       diag_values,
-                               real_t **const SFEM_RESTRICT       off_diag_values);
 
 int linear_elasticity_objective_steps_aos(const smesh::ElemType             element_type,
                                           const ptrdiff_t                   nelements,

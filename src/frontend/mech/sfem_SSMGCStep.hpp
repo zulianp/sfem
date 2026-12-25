@@ -57,6 +57,9 @@ namespace sfem {
         void set_options(const SSMGCStepOptions &options);
         /// The gap times the normal at the contact nodes for x, zero elsewhere (output).
         int gap_field(const real_t *const x, real_t *const out);
+        /// The obstacle's reaction of the last measure along the normals at x, zero off the contact
+        /// nodes (output; the step's scaling).
+        int reaction_field(const real_t *const x, real_t *const out);
 
         const char            *name() const override { return "ssmgc"; }
         int                    begin_step(const StepContext &context) override;

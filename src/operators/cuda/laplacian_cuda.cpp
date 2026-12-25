@@ -104,6 +104,10 @@ int cu_laplacian_crs(const smesh::ElemType                element_type,
         case smesh::TET4: {
             return cu_tet4_laplacian_crs(nelements, elements, fff_stride, fff, rowptr, colidx, real_type, values, stream);
         }
+        case smesh::HEX8: {
+            return cu_affine_hex8_laplacian_crs(
+                    0, nelements, elements, fff_stride, fff, rowptr, colidx, real_type, values, stream);
+        }
         // case smesh::TET10: {
         //  return cu_tet10_laplacian_crs(nelements, elements, fff_stride, fff, rowptr, colidx, real_type,
         //  values,
@@ -114,7 +118,19 @@ int cu_laplacian_crs(const smesh::ElemType                element_type,
                     nelements, elements, fff_stride, fff, rowptr, colidx, real_type, values, stream);
         }
         default: {
-            SFEM_ERROR("cu_laplacian_diag: Invalid element type %s (code = %d)\n", type_to_string(element_type), element_type);
+            if (smesh::is_semistructured_type(element_type) && smesh::is_hex_ss_family(element_type)) {
+                return cu_affine_hex8_laplacian_crs(smesh::semistructured_level(element_type),
+                                                    nelements,
+                                                    elements,
+                                                    fff_stride,
+                                                    fff,
+                                                    rowptr,
+                                                    colidx,
+                                                    real_type,
+                                                    values,
+                                                    stream);
+            }
+            SFEM_ERROR("cu_laplacian_crs: Invalid element type %s (code = %d)\n", type_to_string(element_type), element_type);
             return SFEM_FAILURE;
         }
     }

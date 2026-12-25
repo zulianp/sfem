@@ -9,16 +9,20 @@
 #include "sfem_ParallelOperator.hpp"
 #include "sfem_SELLTangent.hpp"
 #include "sfem_ShiftableJacobi.hpp"
+#include "sfem_TimeScheme.hpp"
 #include "sfem_bcgs.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
-#include "sfem_ShiftableJacobi.hpp"
-#include "sfem_bcgs.hpp"
-#include "sfem_cg.hpp"
+#include "sfem_log.hpp"
+#include "sfem_ssgmg.hpp"
 
 #ifdef SFEM_ENABLE_CHOLMOD
 #include "sfem_CholmodSolver.hpp"
 #include "smesh_graph.hpp"
+#endif
+
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_BLAS_cuda.hpp"
 #endif
 
 #include <algorithm>
@@ -105,6 +109,29 @@ namespace sfem {
             int                               count_{0};
             const OwnedReductions            &reductions_;  // the step's, which outlives its probe
         };
+
+        /// create_linear_operator falls back to CRS on a scalar problem's unknown name: a misspelt
+        /// format has to stop here.
+        bool known_format(const std::string &format) {
+            const OperatorType formats[] = {op_type::MATRIX_FREE,
+                                            op_type::CRS,
+                                            op_type::SPLITCRS,
+                                            op_type::ALIGNEDCRS,
+                                            op_type::CRS_SYM,
+                                            op_type::BSR,
+                                            op_type::DIA,
+                                            op_type::COO_SYM,
+                                            op_type::SPLITDACRS,
+                                            op_type::SELL,
+                                            op_type::INEXACT};
+            std::string        names;
+            for (auto name : formats) {
+                if (format == name) return true;
+                names += (names.empty() ? "" : ", ") + std::string(name);
+            }
+            fprintf(stderr, "UnconstrainedStep: unknown format \"%s\" (%s)\n", format.c_str(), names.c_str());
+            return false;
+        }
     }  // namespace
 
     class UnconstrainedStep::Impl {
@@ -112,6 +139,7 @@ namespace sfem {
         std::shared_ptr<Function>     f;
         ExecutionSpace                es{EXECUTION_SPACE_HOST};
         LinearSolverOptions           options;
+        bool                          automatic{false};  // options.preconditioner came as auto
         std::shared_ptr<BLAS<real_t>> blas;
         ptrdiff_t                     ndofs{0};
         // The residual's measure over the owned rows of every rank: Newton's decisions read it.
@@ -123,7 +151,13 @@ namespace sfem {
         std::shared_ptr<Operator<real_t>>                 op;
         std::shared_ptr<MatrixFreeLinearSolver<real_t>>   solver;
         SharedBuffer<real_t>                              diag;
+        SharedBuffer<real_t>                              owned_diag;  // its owned nodes, for block_jacobi
         std::shared_ptr<ShiftableJacobi<real_t>>          jacobi;
+        std::shared_ptr<ShiftableBlockSymJacobi<real_t>>  block_jacobi;  // on owned_diag, 6 entries per node
+        SharedBuffer<mask_t>                              constrained_mask;
+        std::shared_ptr<Multigrid<real_t>>                multigrid;
+        SharedBuffer<mask_t>                              multigrid_mask;  // host: the constrained dofs it was built for
+        real_t                                            multigrid_shift{0}, multigrid_alpha{0};  // the time scheme's
         SharedBuffer<real_t>                              rhs;
         std::shared_ptr<ErrorProbe>                       probe;  // solver.linear.error_probe
         SharedBuffer<real_t>                              probe_w, probe_e;
@@ -207,6 +241,110 @@ namespace sfem {
 
         bool is_bsr() const { return options.format == op_type::BSR && f->space()->block_size() > 1; }
         bool is_sell() const { return options.format == op_type::SELL && f->space()->block_size() > 1; }
+        /// The solver itself, not a Krylov method's preconditioner.
+        bool cycles_alone() const { return options.type == "multigrid"; }
+
+        /// `auto` for the operators the function has now.
+        const char *default_preconditioner() const {
+            if (f->space()->block_size() != 3) return "jacobi";
+            return is_bsr() || f->hessian_block_diag_sym_supported() ? "block_jacobi" : "jacobi";
+        }
+
+        int check_multigrid() const {
+            if (f->space()->has_semi_structured_mesh() && f->is_linear()) return SFEM_SUCCESS;
+            fprintf(stderr,
+                    "UnconstrainedStep: %s multigrid needs a semi-structured mesh and a linear problem\n",
+                    cycles_alone() ? "type" : "preconditioner");
+            return SFEM_FAILURE;
+        }
+
+        /// The keys of `multigrid`, whether they are used or not: a mistake in them is one.
+        int check_multigrid_options() const {
+            const auto       &mg    = options.multigrid;
+            const char *const wrong = mg.smoother != "jacobi" && mg.smoother != "chebyshev" ? "smoother jacobi or chebyshev"
+                                      : mg.smoothing_steps < 1                              ? "smoothing_steps of 1 or more"
+                                      : mg.cycle != 1 && mg.cycle != 2                      ? "cycle V or W"
+                                      : mg.coarse_format == op_type::INEXACT ? "a coarse_format that is not linearised"
+                                                                             : nullptr;
+            if (!wrong) return known_format(mg.coarse_format) ? SFEM_SUCCESS : SFEM_FAILURE;
+            fprintf(stderr, "UnconstrainedStep: the options of multigrid need %s\n", wrong);
+            return SFEM_FAILURE;
+        }
+
+        int set_preconditioner(const std::string &name) {
+            diag = owned_diag = nullptr;
+            jacobi            = nullptr;
+            block_jacobi      = nullptr;
+            constrained_mask  = nullptr;
+            if (name == "jacobi") {
+                if (automatic && f->space()->block_size() == 3) {
+                    log_printf(LOG_SETUP,
+                               LOG_NORMAL,
+                               LOG_SUMMARY,
+                               "UnconstrainedStep: an operator here does not assemble its diagonal blocks, format %s takes the "
+                               "scalar Jacobi preconditioner; format BSR has the blocks",
+                               options.format.c_str());
+                }
+                diag   = create_buffer<real_t>(ndofs, es);
+                jacobi = create_shiftable_jacobi(diag, es);
+            } else if (name == "block_jacobi") {
+                if (f->space()->block_size() != 3) {
+                    fprintf(stderr, "UnconstrainedStep: preconditioner block_jacobi needs 3 dofs per node\n");
+                    return SFEM_FAILURE;
+                }
+                diag = create_buffer<real_t>(ndofs / 3 * 6, es);
+                // Distributed, the ghost nodes' blocks are not complete: the owned ones are inverted.
+                owned_diag       = view(diag, 0, reductions->n_owned() / 3 * 6);
+                constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
+            } else if (name == "multigrid") {
+                if (check_multigrid() != SFEM_SUCCESS) return SFEM_FAILURE;
+                constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
+            } else if (name != "none") {
+                fprintf(stderr,
+                        "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi, multigrid or none)\n",
+                        name.c_str());
+                return SFEM_FAILURE;
+            }
+            options.preconditioner = name;
+            return SFEM_SUCCESS;
+        }
+
+        /// The constrained dofs, as they now stand, into constrained_mask.
+        void update_constrained_mask() {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                d_memset(constrained_mask->data(), 0, constrained_mask->size() * sizeof(mask_t));
+            } else
+#endif
+            {
+                std::fill(constrained_mask->data(), constrained_mask->data() + constrained_mask->size(), mask_t(0));
+            }
+            f->constraints_mask(constrained_mask->data());
+        }
+
+        int update_multigrid() {
+            update_constrained_mask();
+            auto now = constrained_mask;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) now = smesh::to_host(constrained_mask);
+#endif
+            // Every rank builds or none: the set-up communicates.
+            const bool same = multigrid && std::equal(now->data(), now->data() + now->size(), multigrid_mask->data());
+            if (reductions->all(same)) return SFEM_SUCCESS;
+            if (!multigrid_mask) multigrid_mask = create_host_buffer<mask_t>(now->size());
+            std::copy(now->data(), now->data() + now->size(), multigrid_mask->data());
+
+            SSGMGOptions levels = options.multigrid;
+            levels.verbose      = false;
+            // As a preconditioner one cycle per application, whatever the residual.
+            levels.max_it = cycles_alone() ? options.max_it : 1;
+            levels.atol   = cycles_alone() ? options.atol : real_t(0);
+            levels.rtol   = cycles_alone() ? options.rtol : real_t(0);
+            multigrid     = create_ssgmg(f, es, levels);
+            if (!multigrid) return SFEM_FAILURE;
+            if (solver) solver->set_preconditioner_op(multigrid);
+            return SFEM_SUCCESS;
+        }
 
         int create_solver(const std::shared_ptr<Operator<real_t>> &applied) {
             if (options.type == "cg") {
@@ -225,7 +363,7 @@ namespace sfem {
                 bcgs->set_atol(options.atol);
                 solver = bcgs;
             } else {
-                fprintf(stderr, "UnconstrainedStep: unknown linear solver \"%s\" (cg or bcgs)\n", options.type.c_str());
+                fprintf(stderr, "UnconstrainedStep: unknown linear solver \"%s\" (cg, bcgs, cholmod or multigrid)\n", options.type.c_str());
                 return SFEM_FAILURE;
             }
 
@@ -234,6 +372,10 @@ namespace sfem {
             solver->set_max_it(options.max_it);
             if (jacobi) {
                 solver->set_preconditioner_op(jacobi);
+            } else if (block_jacobi) {
+                solver->set_preconditioner_op(block_jacobi);
+            } else if (multigrid) {
+                solver->set_preconditioner_op(multigrid);
             }
             return SFEM_SUCCESS;
         }
@@ -256,32 +398,7 @@ namespace sfem {
         impl.state                              = create_buffer<real_t>(impl.ndofs, es);
         impl.rhs                                = create_buffer<real_t>(impl.ndofs, es);
 
-        // create_linear_operator turns a name it does not know into BSR_SYM, which an operator
-        // without a symmetric block assembly aborts on: a misspelt format has to stop here.
-        {
-            const OperatorType formats[] = {op_type::MATRIX_FREE,
-                                            op_type::CRS,
-                                            op_type::SPLITCRS,
-                                            op_type::ALIGNEDCRS,
-                                            op_type::CRS_SYM,
-                                            op_type::BSR,
-                                            op_type::BSR_SYM,
-                                            op_type::DIA,
-                                            op_type::COO_SYM,
-                                            op_type::SPLITDACRS,
-                                            op_type::SELL,
-                                            op_type::INEXACT};
-            bool known = false;
-            std::string names;
-            for (auto name : formats) {
-                known = known || options.format == name;
-                names += (names.empty() ? "" : ", ") + std::string(name);
-            }
-            if (!known) {
-                fprintf(stderr, "UnconstrainedStep: unknown format \"%s\" (%s)\n", options.format.c_str(), names.c_str());
-                return nullptr;
-            }
-        }
+        if (!known_format(options.format) || impl.check_multigrid_options() != SFEM_SUCCESS) return nullptr;
 
         if (options.type == "cholmod") {
 #ifdef SFEM_ENABLE_CHOLMOD
@@ -305,11 +422,21 @@ namespace sfem {
 #endif
         }
 
-        if (options.preconditioner == "jacobi") {
-            impl.diag   = create_buffer<real_t>(impl.ndofs, es);
-            impl.jacobi = create_shiftable_jacobi(impl.diag, es);
-        } else if (options.preconditioner != "none") {
-            fprintf(stderr, "UnconstrainedStep: unknown preconditioner \"%s\" (jacobi or none)\n", options.preconditioner.c_str());
+        if (impl.cycles_alone()) {
+            if (options.format != op_type::MATRIX_FREE || (options.preconditioner != "auto" && options.preconditioner != "none") ||
+                options.error_probe) {
+                fprintf(stderr,
+                        "UnconstrainedStep: solver.linear.type multigrid needs format MF, no preconditioner and no error_probe\n");
+                return nullptr;
+            }
+            if (impl.check_multigrid() != SFEM_SUCCESS) return nullptr;
+            impl.options.preconditioner = "none";
+            impl.constrained_mask       = create_buffer<mask_t>(mask_count(impl.ndofs), es);
+            return ret;
+        }
+
+        impl.automatic = options.preconditioner == "auto";
+        if (impl.set_preconditioner(impl.automatic ? impl.default_preconditioner() : options.preconditioner) != SFEM_SUCCESS) {
             return nullptr;
         }
 
@@ -335,6 +462,20 @@ namespace sfem {
 
     void UnconstrainedStep::set_tangent_projection(const bool on) { impl_->f->set_tangent_projection(on); }
 
+    int UnconstrainedStep::begin_step(const StepContext &context) {
+        // The levels keep the time scheme's weights they were built with: a tangent with others (BDF2 after
+        // its first step, another step length) is a new hierarchy.
+        if (context.scheme) {
+            auto        &impl  = *impl_;
+            const real_t shift = context.scheme->shift();
+            const real_t alpha = context.scheme->has_acceleration() ? context.scheme->weight("alpha_a") : real_t(0);
+            if (shift != impl.multigrid_shift || alpha != impl.multigrid_alpha) impl.multigrid = nullptr;
+            impl.multigrid_shift = shift;
+            impl.multigrid_alpha = alpha;
+        }
+        return SFEM_SUCCESS;
+    }
+
     StepMeasure UnconstrainedStep::measure(const real_t *const, const real_t *const r) {
         StepMeasure m;
         m.value     = impl_->reductions->norm2(r);
@@ -347,6 +488,13 @@ namespace sfem {
 
         auto &impl = *impl_;
         impl.blas->copy(impl.ndofs, x, impl.state->data());
+
+        // An operator may have joined the function, or been initialised, after the step was created.
+        if (impl.automatic && !impl.solver && impl.options.preconditioner != impl.default_preconditioner()) {
+            if (impl.set_preconditioner(impl.default_preconditioner()) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
+
+        if (impl.cycles_alone()) return impl.update_multigrid();
 
 #ifdef SFEM_ENABLE_CHOLMOD
         if (impl.options.type == "cholmod") {
@@ -435,6 +583,25 @@ namespace sfem {
             // The constrained rows of the operator are the identity (compose_constraints_op).
             impl.f->set_value_to_constrained_dofs(1, impl.diag->data());
             impl.jacobi->set_diag(impl.diag);
+        } else if (impl.options.preconditioner == "multigrid") {
+            if (impl.update_multigrid() != SFEM_SUCCESS) return SFEM_FAILURE;
+        } else if (impl.constrained_mask) {
+            if (impl.tangent) {
+                if (impl.tangent->block_diagonal_sym(impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            } else {
+                impl.blas->zeros((ptrdiff_t)impl.diag->size(), impl.diag->data());
+                if (impl.f->hessian_block_diag_sym(x, impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            }
+            // The constraints as they now stand: a release frees some.
+            impl.update_constrained_mask();
+            if (!impl.block_jacobi) {
+                impl.block_jacobi =
+                        create_shiftable_block_sym_jacobi(3, impl.owned_diag, impl.constrained_mask, ExecutionContext(impl.es));
+                impl.block_jacobi->set_relaxation_parameter(1);
+            }
+            // The first time too: rescaled from another relaxation, the inverse differs in its last bits
+            // from the one a run that is not restarted here has.
+            impl.block_jacobi->set_diag(impl.owned_diag);
         }
 
         std::shared_ptr<Operator<real_t>> applied = impl.op;
@@ -486,6 +653,11 @@ namespace sfem {
         impl.blas->zeros(impl.ndofs, dx);
         impl.f->copy_constrained_dofs(impl.rhs->data(), dx);
         if (impl.probe) impl.probe->reset();
+        if (impl.cycles_alone()) {
+            const int status = impl.multigrid->apply(impl.rhs->data(), dx);
+            impl.iterations  = impl.multigrid->iterations();
+            return status;
+        }
         const int status = impl.solver->apply(impl.rhs->data(), dx);
         impl.iterations  = impl.solver->iterations();
         if (impl.probe) impl.report_probe(dx);
@@ -500,9 +672,16 @@ namespace sfem {
 
     void UnconstrainedStep::set_rtol(const real_t rtol) {
         impl_->options.rtol = rtol;
+        if (impl_->cycles_alone() && impl_->multigrid) impl_->multigrid->set_rtol(rtol);
         if (!impl_->solver) return;
         if (auto cg = std::dynamic_pointer_cast<ConjugateGradient<real_t>>(impl_->solver)) cg->set_rtol(rtol);
         if (auto bcgs = std::dynamic_pointer_cast<BiCGStab<real_t>>(impl_->solver)) bcgs->set_rtol(rtol);
+    }
+
+    void UnconstrainedStep::set_max_it(const int max_it) {
+        impl_->options.max_it = max_it;
+        if (impl_->cycles_alone() && impl_->multigrid) impl_->multigrid->set_max_it(max_it);
+        if (impl_->solver) impl_->solver->set_max_it(max_it);
     }
 
     const LinearSolverOptions &UnconstrainedStep::options() const { return impl_->options; }

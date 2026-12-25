@@ -30,15 +30,17 @@
 #endif
 #include "sfem_BDF2Scheme.hpp"
 #include "sfem_BackwardEulerScheme.hpp"
+#include "sfem_CaseMesh.hpp"
+#include "sfem_CaseOptions.hpp"
+#include "sfem_CaseRead.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_HistoryDependent.hpp"
-#include "sfem_NewmarkScheme.hpp"
 #include "sfem_Input.hpp"
-#include "sfem_CaseRead.hpp"
-#include "sfem_PlaygroundContact.hpp"
 #include "sfem_MemoryLedger.hpp"
 #include "sfem_MultistepStrainRate.hpp"
+#include "sfem_NewmarkScheme.hpp"
 #include "sfem_Observers.hpp"
+#include "sfem_PlaygroundContact.hpp"
 #include "sfem_RelaxationGroups.hpp"
 #include "sfem_Rotation.hpp"
 #include "sfem_StateField.hpp"
@@ -56,65 +58,44 @@ namespace sfem {
     using namespace case_read;
 
     namespace {
-        /// The case's `log` block: `level` for every component, then each component's own
-        /// (sfem_log.hpp): `log: {level: normal, solid: verbose, contact: debug}`.
-        int read_log_levels(const ryml::ConstNodeRef &root) {
-            const auto node = child(root, "log");
-            if (!node.readable()) return SFEM_SUCCESS;
-            if (has(node, "level")) {
-                const auto name  = read_string(node, "level", "normal");
-                const int  level = log_level_from_name(name.c_str());
-                if (level < 0) {
-                    fprintf(stderr, "Playground: unknown log.level \"%s\" (quiet, normal, verbose, debug)\n", name.c_str());
-                    return SFEM_FAILURE;
-                }
-                set_log_levels(level);
-            }
-            for (int c = 0; c < LOG_COMPONENTS; c++) {
-                const char *key = log_component_name(c);
-                if (!has(node, key)) continue;
-                const auto name  = read_string(node, key, "normal");
-                const int  level = log_level_from_name(name.c_str());
-                if (level < 0) {
-                    fprintf(stderr, "Playground: unknown log.%s \"%s\" (quiet, normal, verbose, debug)\n", key, name.c_str());
-                    return SFEM_FAILURE;
-                }
-                set_log_level(c, level);
-            }
-            return SFEM_SUCCESS;
-        }
-
-        /// The active strain of a spherical inclusion, per element: diag(a11, 1, 1) / det inside the
-        /// ball, the identity outside, 9 entries per element, row-major.
+        /// The active strain of a spherical inclusion, per element, 9 entries, row-major, the blocks of the
+        /// mesh one after the other: a stretch `a` along x inside the ball, diag(a, 1, 1), or with
+        /// `volume_preserving` diag(a, a^-1/2, a^-1/2); the identity outside. The materials weigh their
+        /// energy by its determinant.
         void fill_inclusion(const std::shared_ptr<Mesh> &mesh,
                             const real_t                 center[3],
                             const real_t                 radius,
-                            const real_t                 a11,
+                            const real_t                 a,
+                            const bool                   volume_preserving,
                             real_t *const                Fa) {
-            const ptrdiff_t nelements = mesh->n_elements();
-            const int       nxe       = mesh->n_nodes_per_element(0);
-            auto            elements  = mesh->elements(0)->data();
-            auto            points    = mesh->points()->data();
-            const real_t    r2        = radius * radius;
+            const auto   points = mesh->points()->data();
+            const real_t r2     = radius * radius;
+            const real_t b      = volume_preserving ? 1 / std::sqrt(a) : real_t(1);
+
+            ptrdiff_t begin = 0;
+            for (const auto &block : mesh->blocks()) {
+                const ptrdiff_t nelements = block->n_elements();
+                const int       nxe       = block->n_nodes_per_element();
+                const auto      elements  = block->elements()->data();
 
 #pragma omp parallel for
-            for (ptrdiff_t e = 0; e < nelements; ++e) {
-                real_t c[3] = {0, 0, 0};
-                for (int v = 0; v < nxe; ++v) {
-                    for (int d = 0; d < 3; ++d) c[d] += points[d][elements[v][e]];
+                for (ptrdiff_t e = 0; e < nelements; ++e) {
+                    real_t c[3] = {0, 0, 0};
+                    for (int v = 0; v < nxe; ++v) {
+                        for (int d = 0; d < 3; ++d) c[d] += points[d][elements[v][e]];
+                    }
+                    real_t d2 = 0;
+                    for (int d = 0; d < 3; ++d) {
+                        const real_t dc = c[d] / nxe - center[d];
+                        d2 += dc * dc;
+                    }
+                    const bool    inside = d2 <= r2;
+                    real_t *const F      = &Fa[9 * (begin + e)];
+                    for (int k = 0; k < 9; ++k) F[k] = 0;
+                    F[0] = inside ? a : real_t(1);
+                    F[4] = F[8] = inside ? b : real_t(1);
                 }
-                real_t d2 = 0;
-                for (int d = 0; d < 3; ++d) {
-                    const real_t dc = c[d] / nxe - center[d];
-                    d2 += dc * dc;
-                }
-                const real_t a = d2 <= r2 ? a11 : real_t(1);
-                real_t *const F = &Fa[9 * e];
-                for (int k = 0; k < 9; ++k) F[k] = 0;
-                // diag(a, 1, 1) divided by its determinant a.
-                F[0] = 1;
-                F[4] = 1 / a;
-                F[8] = 1 / a;
+                begin += nelements;
             }
         }
 
@@ -126,34 +107,6 @@ namespace sfem {
             return false;
         }
 
-        struct Box {
-            real_t lo[3]{0, 0, 0};
-            real_t hi[3]{0, 0, 0};
-        };
-
-        /// The mesh's bounding box, reduced across the threads. smesh's
-        /// Mesh::compute_bounding_box updates one shared min and max from every thread of a
-        /// parallel loop; at 72 threads it returns a different box from run to run (a hemisphere
-        /// centred at x = 0.75 instead of 1, its radius 0.1875 instead of 0.25).
-        Box bounding_box(const std::shared_ptr<Mesh> &mesh) {
-            const int            dim    = mesh->spatial_dimension();
-            const geom_t *const *points = mesh->points()->data();
-            const ptrdiff_t      n      = mesh->n_nodes();
-            Box                  box;
-            for (int d = 0; d < dim; ++d) {
-                real_t lo = points[d][0], hi = points[d][0];
-#pragma omp parallel for reduction(min : lo) reduction(max : hi)
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    lo = std::min(lo, (real_t)points[d][i]);
-                    hi = std::max(hi, (real_t)points[d][i]);
-                }
-                // Over the ranks: every rank's box is the same, the mesh's.
-                box.lo[d] = mesh->comm()->size() > 1 ? -mesh->comm()->max(-lo) : lo;
-                box.hi[d] = mesh->comm()->size() > 1 ? mesh->comm()->max(hi) : hi;
-            }
-            return box;
-        }
-
     }  // namespace
 
     namespace {
@@ -163,10 +116,9 @@ namespace sfem {
         extern "C" void            request_terminate(int) { terminate_requested = 1; }
     }  // namespace
 
-    class Playground::Impl {
+    class Playground::Impl : public CaseMesh {
     public:
         ExecutionSpace                                     es{EXECUTION_SPACE_HOST};
-        std::shared_ptr<Mesh>                              mesh;
         std::shared_ptr<FunctionSpace>                     fs;
         std::shared_ptr<Function>                          f;
         std::shared_ptr<Op>                                material;
@@ -182,19 +134,12 @@ namespace sfem {
         bool                                               checkpointing{false};
         bool                                               restarted{false};
         CheckpointOptions                                  checkpoint_options;
-        SidesetLookup                                      lookup;
         bool                                               verbose{true};
-        bool                                               packed{true};
-        bool                                               renumber{true};
-        // mesh.promote_to_p2: the promoted mesh has no file ids (node_mapping) for its nodes.
-        bool                                               promoted{false};
-        FunctionSpace::SemiStructuredBasis                 basis{FunctionSpace::SemiStructuredBasis::MICRO};
         std::shared_ptr<DirichletConditions>               host_dirichlet;
         std::vector<std::pair<std::shared_ptr<Constraint>, real_t>> releases;
         std::vector<std::shared_ptr<Rotation>>             rotations;
         std::shared_ptr<Rotation>                          torque_controlled;
         TorqueControlOptions                               torque_control;
-        std::list<ryml::Tree>                              documents;
         /// contact: what its backend plugs in (sfem_PlaygroundContact.hpp).
         bool                                               has_contact{false};
         ContactSetup                                       contact;
@@ -203,189 +148,21 @@ namespace sfem {
         LinearSolverOptions                                linear;
         std::shared_ptr<NewmarkScheme>                     newmark;
 
-        int build_mesh(const std::shared_ptr<Communicator> &comm, const ElasticityCase &config) {
-            auto node = child(config.root(), "mesh");
-            const auto blocks = read_list<std::string>(node, "blocks", {});
-            if (has(node, "path")) {
-                mesh = Mesh::create_from_file(comm, smesh::Path(config.resolve(read_string(node, "path", ""))), blocks);
-            } else if (!blocks.empty()) {
-                fprintf(stderr, "Playground: mesh.blocks selects blocks of a mesh read from a path\n");
-                return SFEM_FAILURE;
-            } else if (has(node, "box")) {
-                auto box = node["box"];
-                auto n   = read_list<ptrdiff_t>(box, "n", {1, 1, 1});
-                auto lo  = read_list<real_t>(box, "min", {0, 0, 0});
-                auto hi  = read_list<real_t>(box, "max", {1, 1, 1});
-                if (n.size() != 3 || lo.size() != 3 || hi.size() != 3) {
-                    fprintf(stderr, "Playground: mesh.box needs three entries in n, min and max\n");
-                    return SFEM_FAILURE;
-                }
-                mesh = Mesh::create_hex8_cube(comm, n[0], n[1], n[2], lo[0], lo[1], lo[2], hi[0], hi[1], hi[2]);
-            } else {
-                fprintf(stderr, "Playground: mesh needs a path or a box\n");
-                return SFEM_FAILURE;
-            }
-            if (!mesh) return SFEM_FAILURE;
-
-            const auto reorder = read_string(node, "reorder", "none");
-            if (reorder != "none") {
-                // Sidesets and nodesets read from files name the numbering on disk: reorder only
-                // meshes whose sets are given by selectors here.
-                smesh::SFC sfc(reorder);
-                if (sfc.reorder(*mesh) != SFEM_SUCCESS) return SFEM_FAILURE;
-            }
-            const int refine = read<int>(node, "refine", 0);
-            if (comm->size() > 1 && (refine > 0 || read<bool>(node, "promote_to_p2", false))) {
-                fprintf(stderr, "Playground: mesh.refine and mesh.promote_to_p2 run on one rank\n");
-                return SFEM_FAILURE;
-            }
-            if (read<bool>(node, "promote_to_p2", false)) {
-                if (refine > 0) {
-                    fprintf(stderr, "Playground: mesh.promote_to_p2 and mesh.refine exclude each other\n");
-                    return SFEM_FAILURE;
-                }
-                mesh     = smesh::promote_to(smesh::TET10, mesh);
-                promoted = true;
-            } else if (refine > 0) {
-                mesh = smesh::to_semistructured(refine, mesh, true, false);
-            }
-            packed   = read<bool>(node, "packed", true);
-            renumber = read<bool>(node, "renumber", true);
-            const auto basis_name = read_string(node, "basis", "micro");
-            if (basis_name != "micro" && basis_name != "high_order") {
-                fprintf(stderr, "Playground: unknown mesh.basis \"%s\" (micro or high_order)\n", basis_name.c_str());
-                return SFEM_FAILURE;
-            }
-            basis = basis_name == "micro" ? FunctionSpace::SemiStructuredBasis::MICRO
-                                          : FunctionSpace::SemiStructuredBasis::HIGH_ORDER;
-
-            if (!has(node, "sidesets")) return SFEM_SUCCESS;
-
-            const Box bbox = bounding_box(mesh);
-            for (auto s : node["sidesets"].children()) {
-                const std::string name = read_string(s, "name", "");
-                if (name.empty()) {
-                    fprintf(stderr, "Playground: every sideset needs a name\n");
-                    return SFEM_FAILURE;
-                }
-
-                if (has(s, "file")) {
-                    lookup.named[name] = {Sideset::create_from_file(comm, smesh::Path(config.resolve(read_string(s, "file", ""))))};
-                } else if (has(s, "plane")) {
-                    auto        plane = s["plane"];
-                    const int   axis  = axis_of(read_string(plane, "axis", ""));
-                    const auto  at    = read_string(plane, "at", "");
-                    if (axis < 0 || at.empty()) {
-                        fprintf(stderr, "Playground: sideset %s: plane needs an axis (x, y, z) and at (min, max, a value)\n", name.c_str());
-                        return SFEM_FAILURE;
-                    }
-                    const real_t lo     = bbox.lo[axis];
-                    const real_t hi     = bbox.hi[axis];
-                    const real_t target = at == "min" ? lo : at == "max" ? hi : (real_t)std::stod(at);
-                    const real_t tol    = read<real_t>(plane, "tol", real_t(1e-6)) * std::max(hi - lo, real_t(1e-30));
-                    // Only the faces of one block's elements, where a plane cuts several bodies.
-                    std::vector<std::string> blocks;
-                    if (has(plane, "block")) {
-                        blocks.push_back(read_string(plane, "block", ""));
-                        if (!mesh->find_block(blocks[0])) {
-                            std::string names;
-                            for (const auto &b : mesh->blocks()) names += (names.empty() ? "" : ", ") + b->name();
-                            fprintf(stderr, "Playground: sideset %s: no block %s (%s)\n", name.c_str(), blocks[0].c_str(), names.c_str());
-                            return SFEM_FAILURE;
-                        }
-                    }
-
-                    // Only the faces within `radius` of `center` in the plane (by their barycentre): a
-                    // disc of it.
-                    const auto   center = read_list<real_t>(plane, "center", {});
-                    const real_t radius = read<real_t>(plane, "radius", 0);
-                    if (has(plane, "center") != has(plane, "radius") || (has(plane, "center") && (center.size() != 3 || radius <= 0))) {
-                        fprintf(stderr, "Playground: sideset %s: a disc of the plane needs a center [x, y, z] and a positive radius\n", name.c_str());
-                        return SFEM_FAILURE;
-                    }
-                    const bool disc = has(plane, "center");
-
-                    lookup.named[name] = Sideset::create_from_selector(
-                            mesh,
-                            [=](const geom_t px, const geom_t py, const geom_t pz) -> bool {
-                                const geom_t p[3] = {px, py, pz};
-                                if (std::abs(p[axis] - target) > tol) return false;
-                                if (!disc) return true;
-                                real_t r2 = 0;
-                                for (int d = 0; d < 3; ++d) {
-                                    if (d != axis) r2 += (p[d] - center[d]) * (p[d] - center[d]);
-                                }
-                                return r2 <= radius * radius;
-                            },
-                            blocks);
-                } else {
-                    fprintf(stderr, "Playground: sideset %s needs a plane or a file\n", name.c_str());
-                    return SFEM_FAILURE;
-                }
-
-                if (lookup.named[name].empty()) {
-                    fprintf(stderr, "Playground: sideset %s is empty\n", name.c_str());
-                    return SFEM_FAILURE;
-                }
-            }
-            return SFEM_SUCCESS;
-        }
-
-        /// A list of conditions, given in the case or as {file: path} to a YAML document whose `key`
-        /// holds it. The document is kept: the conditions are read from its nodes.
-        ryml::ConstNodeRef conditions(const ElasticityCase &config, const ryml::ConstNodeRef &node, const char *key) {
-            if (!node.is_map() || !node.has_child("file")) return node;
-
-            const std::string path = config.resolve(read_string(node, "file", ""));
-            std::ifstream     is(path);
-            if (!is.good()) {
-                fprintf(stderr, "Playground: unable to read %s\n", path.c_str());
-                return ryml::ConstNodeRef();
-            }
-            std::stringstream contents;
-            contents << is.rdbuf();
-            documents.push_back(ryml::parse_in_arena(ryml::to_csubstr(contents.str())));
-            auto root = documents.back().crootref();
-            if (!root.is_map() || !root.has_child(ryml::to_csubstr(key))) {
-                fprintf(stderr, "Playground: %s has no %s\n", path.c_str(), key);
-                return ryml::ConstNodeRef();
-            }
-            return root[ryml::to_csubstr(key)];
-        }
-
         int build_function(const ElasticityCase &config) {
             auto root = config.root();
 
-            if (packed && !renumber) {
-                // Packed in the numbering on disk, for cases that bring per-node data of their own.
-                auto packed_mesh = FunctionSpace::PackedMesh::create(mesh, {}, false);
-                if (!packed_mesh) return SFEM_FAILURE;
-                // The kernels index the state by the packs' numbering, the mesh keeps its own,
-                // and nothing translates between them: that holds only where the packing keeps
-                // every node where it is.
-                const idx_t *const map = packed_mesh->node_map()->data();
-                for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
-                    if (map[i] != (idx_t)i) {
-                        fprintf(stderr,
-                                "Playground: packing reorders this mesh's nodes, which mesh.renumber: false forbids; "
-                                "use mesh.renumber: true (written fields keep their file ids in node_mapping) or "
-                                "mesh.packed: false\n");
-                        return SFEM_FAILURE;
-                    }
-                }
-                fs = FunctionSpace::create(packed_mesh, mesh->spatial_dimension());
-            } else {
-                fs = FunctionSpace::create(mesh, mesh->spatial_dimension());
-                if (packed && fs->initialize_packed_mesh() != SFEM_SUCCESS) return SFEM_FAILURE;
-            }
-            fs->set_semi_structured_basis(basis);
+            fs = create_space(mesh->spatial_dimension());
+            if (!fs) return SFEM_FAILURE;
             f = Function::create(fs);
 
             if (!has(root, "material")) {
                 fprintf(stderr, "Playground: the case needs a material\n");
                 return SFEM_FAILURE;
             }
-            material = create_op_from_yaml(fs, root["material"], es);
+            ryml::Tree completed;
+            const auto every_block = material_of_every_block(root["material"], completed);
+            if (!every_block.readable()) return SFEM_FAILURE;
+            material = create_op_from_yaml(fs, every_block, es);
             if (!material) {
                 fprintf(stderr, "Playground: unable to create the material\n");
                 return SFEM_FAILURE;
@@ -397,14 +174,17 @@ namespace sfem {
                 auto bf = loads["body_force"];
                 auto op = create_op(fs, "GeneratedBodyForce", es);
                 if (!op || op->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
-                const real_t density = read<real_t>(bf, "density", 1);
-                auto         g       = read_list<real_t>(bf, "g", {});
+                const real_t                  density = read<real_t>(bf, "density", 1);
+                std::map<std::string, real_t> block_density;
+                if (read_block_values(bf, "loads.body_force", "density", block_density) != SFEM_SUCCESS) return SFEM_FAILURE;
+                auto g = read_list<real_t>(bf, "g", {});
                 if ((int)g.size() != fs->block_size()) {
                     fprintf(stderr, "Playground: loads.body_force.g needs %d components\n", fs->block_size());
                     return SFEM_FAILURE;
                 }
                 for (const auto &block : mesh->blocks()) {
-                    op->set_value_in_block(block->name(), "density", density);
+                    const auto own = block_density.find(block->name());
+                    op->set_value_in_block(block->name(), "density", own == block_density.end() ? density : own->second);
                     for (int d = 0; d < (int)g.size(); ++d) {
                         op->set_value_in_block(block->name(), ("g" + std::to_string(d)).c_str(), g[d]);
                     }
@@ -412,10 +192,10 @@ namespace sfem {
                 f->add_operator(op);
             }
 
-            lookup.base_dir = config.base_dir();
             if (has(loads, "neumann")) {
-                auto list = conditions(config, loads["neumann"], "neumann_conditions");
+                auto list = config.conditions(loads["neumann"], "neumann_conditions");
                 if (!list.readable()) return SFEM_FAILURE;
+                if (!keeps_file_numbers(list)) return SFEM_FAILURE;
                 auto neumann = NeumannConditions::create_from_yaml(fs, list, lookup);
                 if (!neumann) return SFEM_FAILURE;
                 // Every condition's own profile, times the loads' common one. On the device the
@@ -434,8 +214,9 @@ namespace sfem {
             }
 
             if (has(root, "dirichlet_conditions")) {
-                auto list = conditions(config, root["dirichlet_conditions"], "dirichlet_conditions");
+                auto list = config.conditions(root["dirichlet_conditions"], "dirichlet_conditions");
                 if (!list.readable()) return SFEM_FAILURE;
+                if (!keeps_file_numbers(list)) return SFEM_FAILURE;
                 auto dirichlet = DirichletConditions::create_from_yaml(fs, list, lookup);
                 if (!dirichlet) return SFEM_FAILURE;
 #ifdef SFEM_ENABLE_CUDA
@@ -543,6 +324,13 @@ namespace sfem {
                 }
 
                 if (has(field, "file")) {
+                    if (reordered) {
+                        fprintf(stderr,
+                                "Playground: the file of field %s holds the elements in the order of the mesh file, which "
+                                "mesh.reorder does not keep\n",
+                                name.c_str());
+                        return SFEM_FAILURE;
+                    }
                     const ptrdiff_t n      = read<ptrdiff_t>(field, "values_per_element", 9) * mesh->n_elements();
                     auto            values = create_host_buffer<real_t>(n);
                     if (read_state_field(config.resolve(read_string(field, "file", "")), n, values->data()) != SFEM_SUCCESS) {
@@ -558,8 +346,9 @@ namespace sfem {
                     real_t span    = std::min(hi[0] - lo[0], std::min(hi[1] - lo[1], hi[2] - lo[2]));
                     auto center    = read_list<real_t>(inclusion, "center",
                                                      {(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (lo[2] + hi[2]) / 2});
-                    const real_t radius = read<real_t>(inclusion, "radius", span / 4);
-                    const real_t a11    = read<real_t>(inclusion, "a11", real_t(0.5));
+                    const real_t radius            = read<real_t>(inclusion, "radius", span / 4);
+                    const real_t a11               = read<real_t>(inclusion, "a11", real_t(0.5));
+                    const bool   volume_preserving = read<bool>(inclusion, "volume_preserving", false);
                     LoadProfile  profile;
                     if (has(field, "profile") && LoadProfile::from_yaml(field["profile"], profile, config.base_dir()) != SFEM_SUCCESS) {
                         return SFEM_FAILURE;
@@ -574,7 +363,15 @@ namespace sfem {
                     auto m      = mesh;
                     time_dependent.push_back([=](const real_t t) {
                         const real_t c[3] = {center[0], center[1], center[2]};
-                        fill_inclusion(m, c, radius, 1 - (1 - a11) * profile.value(t), values->data());
+                        const real_t a    = 1 - (1 - a11) * profile.value(t);
+                        if (!(a > 0)) {
+                            fprintf(stderr,
+                                    "Playground: fields.inclusion: stretch %g at t = %g; it has to be positive\n",
+                                    (double)a,
+                                    (double)t);
+                            return SFEM_FAILURE;
+                        }
+                        fill_inclusion(m, c, radius, a, volume_preserving, values->data());
                         op->set_field(name.c_str(), values, 0);
                         return SFEM_SUCCESS;
                     });
@@ -735,17 +532,12 @@ namespace sfem {
             // The files speak the numbering on disk: the mesh's node_mapping names each node's entry
             // there, after a block-selective read or packing's renumbering. Distributed, every rank
             // reads the whole file and takes its nodes, ghosts included, by their ids in it.
-            SharedBuffer<idx_t> file_ids = mesh->node_mapping();
-            if (mesh->comm()->size() > 1) {
-                auto ids = mesh->distributed()->node_mapping();
-                if (!ids || (ptrdiff_t)ids->size() < mesh->n_nodes()) {
-                    fprintf(stderr, "Playground: initial_conditions need the file id of every node of a distributed mesh\n");
-                    return SFEM_FAILURE;
-                }
-                file_ids = create_host_buffer<idx_t>(mesh->n_nodes());
-                std::copy(ids->data(), ids->data() + mesh->n_nodes(), file_ids->data());
+            const auto file_ids = fs->file_node_ids();
+            if (!file_ids) {
+                fprintf(stderr, "Playground: initial_conditions need the file id of every node\n");
+                return SFEM_FAILURE;
             }
-            const idx_t *const file_nodes = file_ids && (ptrdiff_t)file_ids->size() == mesh->n_nodes() ? file_ids->data() : nullptr;
+            const idx_t *const file_nodes = file_ids->data();
 
             auto read_into = [&](const ryml::ConstNodeRef &entry, real_t *const out) {
                 const ptrdiff_t ndofs = fs->n_dofs();
@@ -801,12 +593,82 @@ namespace sfem {
                 if (read_into(node["velocity"], velocity->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
             }
             if (has(node, "acceleration")) {
-                // Newmark starts from it; without one it starts from rest, a = 0.
+                // Newmark starts from it; without one it starts from the balance of the forces.
                 if (!acceleration) {
                     fprintf(stderr, "Playground: an initial acceleration needs a Newmark scheme\n");
                     return SFEM_FAILURE;
                 }
                 if (read_into(node["acceleration"], acceleration->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            }
+            return SFEM_SUCCESS;
+        }
+
+        /// An interval at the start far shorter than a step, and far above rounding.
+        real_t start_interval() const { return stepper->options().dt * (sizeof(real_t) == 8 ? real_t(1e-3) : real_t(0.1)); }
+
+        /// The rates Newmark starts from where initial_conditions gives none: on the prescribed dofs
+        /// those of the prescribed motion, elsewhere the acceleration that balances the forces present
+        /// at the start (NewmarkScheme::balance_acceleration).
+        int start_newmark(const ElasticityCase &config) {
+            auto            given    = child(config.root(), "initial_conditions");
+            const bool      given_v  = given.readable() && has(given, "velocity");
+            const bool      given_a  = given.readable() && has(given, "acceleration");
+            const real_t    t0       = stepper->options().t0;
+            const ptrdiff_t ndofs    = fs->n_dofs();
+            auto            blas     = sfem::blas<real_t>(es);
+            auto            set_time = [&](const real_t t) {
+                for (size_t i = 0; i < n_conditions; ++i) {
+                    if (time_dependent[i](t) != SFEM_SUCCESS) return SFEM_FAILURE;
+                }
+                return SFEM_SUCCESS;
+            };
+
+            // One-sided differences of the prescribed values; the conditions are left at t0.
+            const real_t         h = start_interval();
+            SharedBuffer<real_t> w[3];
+            for (int k = 2; k >= 0; --k) {
+                if (set_time(t0 + k * h) != SFEM_SUCCESS) return SFEM_FAILURE;
+                auto at = create_buffer<real_t>(ndofs, es);
+                blas->copy(ndofs, x->data(), at->data());
+                if (f->apply_constraints(at->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+                w[k] = at;
+#ifdef SFEM_ENABLE_CUDA
+                if (es == EXECUTION_SPACE_DEVICE) w[k] = smesh::to_host(at);
+#endif
+            }
+            auto                v  = create_host_buffer<real_t>(ndofs);
+            auto                a  = create_host_buffer<real_t>(ndofs);
+            const real_t *const w0 = w[0]->data(), *const w1 = w[1]->data(), *const w2 = w[2]->data();
+            real_t *const vp = v->data(), *const ap = a->data();
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < ndofs; ++i) {
+                const real_t d1 = w1[i] - w0[i], d2 = w2[i] - w1[i];
+                // Values that jump right after t0 have no rate.
+                const bool jump = std::abs(d2) < real_t(0.1) * std::abs(d1);
+                vp[i]           = jump ? 0 : (3 * d1 - d2) / (2 * h);
+                ap[i]           = jump ? 0 : (d2 - d1) / (h * h);
+            }
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                v = smesh::to_device(v);
+                a = smesh::to_device(a);
+            }
+#endif
+            if (!given_v && f->copy_constrained_dofs(v->data(), newmark->velocity()->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            if (given_a) return SFEM_SUCCESS;
+            if (f->copy_constrained_dofs(a->data(), newmark->acceleration()->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+
+            // The stress of a strained start is the relaxed one only within a step, of no length here;
+            // the history goes back to rest for the first one.
+            auto history = child(given, "displacement").readable() ? std::dynamic_pointer_cast<HistoryDependent>(material) : nullptr;
+            if (history) history->begin_step(t0, h, x->data());
+            const int status = newmark->balance_acceleration(f);
+            if (history) history->reset_history(x->data());
+            if (status != SFEM_SUCCESS) {
+                fprintf(stderr,
+                        "Playground: the initial acceleration could not be computed; initial_conditions.acceleration gives "
+                        "one\n");
+                return SFEM_FAILURE;
             }
             return SFEM_SUCCESS;
         }
@@ -841,6 +703,8 @@ namespace sfem {
             auto        dynamics = child(config.root(), "dynamics");
             const auto  type     = read_string(dynamics, "scheme", "newmark");
             const real_t density = read<real_t>(dynamics, "density", 1);
+            std::map<std::string, real_t> block_density;
+            if (read_block_values(dynamics, "dynamics", "density", block_density) != SFEM_SUCCESS) return SFEM_FAILURE;
             const auto   mass    = read_string(dynamics, "mass", "lumped");
             if (mass != "lumped" && mass != "consistent") {
                 fprintf(stderr, "Playground: unknown mass \"%s\" (lumped or consistent)\n", mass.c_str());
@@ -876,6 +740,7 @@ namespace sfem {
                 newmark->set_beta(beta);
                 newmark->set_gamma(gamma);
                 newmark->set_density(density);
+                for (const auto &block : block_density) newmark->set_density(block.first, block.second);
                 newmark->set_consistent_mass(consistent);
                 if (newmark->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
                 scheme        = newmark;
@@ -890,6 +755,7 @@ namespace sfem {
                 auto bdf2 = std::make_shared<BDF2Scheme>(fs, es);
                 bdf2->set_max_order(order);
                 bdf2->set_density(density);
+                for (const auto &block : block_density) bdf2->set_density(block.first, block.second);
                 bdf2->set_consistent_mass(consistent);
                 if (bdf2->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
                 scheme = bdf2;
@@ -1007,25 +873,7 @@ namespace sfem {
                 }
             }
 
-            linear.type           = read_string(ln, "type", linear.type);
-            linear.format         = read_string(ln, "format", linear.format);
-            linear.preconditioner = read_string(ln, "preconditioner", linear.preconditioner);
-            linear.atol           = read<real_t>(ln, "atol", linear.atol);
-            linear.max_it         = read<int>(ln, "max_it", linear.max_it);
-            linear.storage_bytes  = read<int>(ln, "storage_bytes", linear.storage_bytes);
-            linear.error_probe    = read<bool>(ln, "error_probe", linear.error_probe);
-            if (has(ln, "inexact")) linear.inexact = inexact_options_from_yaml(ln["inexact"]);
-            // Format SELL's values (SELLTangent): the bsr store's encodings.
-            {
-                const InexactOptions sell = InexactOptions::from_strings("bsr",
-                                                                         read_string(child(ln, "sell"), "encoding", "f32"),
-                                                                         "auto",
-                                                                         "auto",
-                                                                         "sell",
-                                                                         read_string(child(ln, "sell"), "inertia", "auto"));
-                linear.sell_encoding = sell.encoding;
-                linear.sell_inertia  = sell.inertia;
-            }
+            read_linear_solver_options(ln, linear);
             // A truncated direction needs the line search to scale it.
             linear.stop_on_negative_curvature = newton_options.line_search.enabled;
             // A linear problem is solved by one Newton step, so its linear solve goes as far as
@@ -1305,19 +1153,8 @@ namespace sfem {
                 if (mesh->comm()->size() > 1) {
                     // Written by rank 0 in the numbering of the mesh read there alone, as a serial run
                     // writes it.
-                    auto node = child(config.root(), "mesh");
-                    if (!has(node, "path")) {
-                        fprintf(stderr, "Playground: a distributed run writes output for a mesh read from a path\n");
-                        return SFEM_FAILURE;
-                    }
                     std::shared_ptr<Mesh> serial;
-                    if (mesh->comm()->rank() == 0) {
-                        serial = Mesh::create_from_file(Communicator::self(),
-                                                        smesh::Path(config.resolve(read_string(node, "path", ""))),
-                                                        read_list<std::string>(node, "blocks", {}));
-                        // Its peers are on their way to the gathers of gather_to.
-                        if (!serial) SFEM_ERROR("Playground: rank 0 could not read the mesh for the output\n");
-                    }
+                    if (read_serial_mesh(config, serial) != SFEM_SUCCESS) return SFEM_FAILURE;
                     if (fields->gather_to(serial) != SFEM_SUCCESS) return SFEM_FAILURE;
                 }
                 // disp is always written; the rest only when named.
@@ -1448,6 +1285,7 @@ namespace sfem {
         }
 
         std::vector<std::function<int(const real_t)>> time_dependent;
+        size_t                                        n_conditions{0};  ///< the first ones, all but the contact's
     };
 
     Playground::Playground() : impl_(std::make_unique<Impl>()) {}
@@ -1474,34 +1312,7 @@ namespace sfem {
         auto                        root = config.root();
         if (read_log_levels(root) != SFEM_SUCCESS) return nullptr;
 
-        const auto es = read_string(root, "execution_space", "host");
-        if (es == "host") {
-            impl.es = EXECUTION_SPACE_HOST;
-        } else if (es == "device") {
-#ifdef SFEM_ENABLE_CUDA
-            impl.es = EXECUTION_SPACE_DEVICE;
-#else
-            fprintf(stderr, "Playground: execution_space device needs a CUDA build\n");
-            return nullptr;
-#endif
-        } else {
-            fprintf(stderr, "Playground: unknown execution_space \"%s\" (host, device)\n", es.c_str());
-            return nullptr;
-        }
-
-        // NCCL within a node (smesh::DeviceCommunicator), its set-up beside the rest of this one.
-        if (read<bool>(root, "nccl", false)) {
-            if (impl.es != EXECUTION_SPACE_DEVICE) {
-                fprintf(stderr, "Playground: nccl needs execution_space device\n");
-                return nullptr;
-            }
-#ifdef SMESH_ENABLE_NCCL
-            if (comm->size() > 1) comm->enable_device();
-#else
-            fprintf(stderr, "Playground: nccl needs a build with NCCL (SFEM_ENABLE_NCCL, NCCL_HOME)\n");
-            return nullptr;
-#endif
-        }
+        if (read_execution_space(root, comm, impl.es) != SFEM_SUCCESS) return nullptr;
 
         const auto regime = read_string(root, "regime", "steady");
         if (regime != "steady" && regime != "quasi_static" && regime != "dynamic") {
@@ -1510,12 +1321,13 @@ namespace sfem {
         }
 
         past_settings = true;
-        if (impl.build_mesh(comm, config) != SFEM_SUCCESS) return nullptr;
+        if (impl.read_mesh(comm, config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_function(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_constraints(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_fields(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_scheme(config, regime) != SFEM_SUCCESS) return nullptr;
         if (impl.read_solver_options(config) != SFEM_SUCCESS) return nullptr;
+        impl.n_conditions = impl.time_dependent.size();
         if (impl.build_contact(config, regime) != SFEM_SUCCESS) return nullptr;
         if (impl.attach_scheme() != SFEM_SUCCESS) return nullptr;
         if (impl.build_solver() != SFEM_SUCCESS) return nullptr;
@@ -1531,6 +1343,7 @@ namespace sfem {
             impl.restart.reset();
             impl.restarted = true;
         }
+        if (impl.newmark && !impl.restarted && impl.start_newmark(config) != SFEM_SUCCESS) return nullptr;
         // The contact's start (node_sdf: the penetration to release), not on a restart: the
         // checkpoint carries it (NodeObstacleStep).
         if (impl.contact.start && !impl.restarted && impl.contact.start(impl.x->data()) != SFEM_SUCCESS) return nullptr;

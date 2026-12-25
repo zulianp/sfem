@@ -11,6 +11,7 @@
 #include "smesh_restriction.hpp"
 #include "utils.h"
 
+#include "sfem_ConditionItem.hpp"
 #include "sfem_defs.hpp"
 #include "sfem_logger.hpp"
 #include "smesh_mesh.hpp"
@@ -146,6 +147,34 @@ namespace sfem {
         std::vector<const void *> sorted_from;
     };
 
+    // Whether the conditions write inside a vector of the space. The components are every rank's alike;
+    // the nodes and the values are the rank's own, and a mistake in them ends the job.
+    static bool inside(const std::shared_ptr<FunctionSpace>                     &space,
+                       const std::vector<struct DirichletConditions::Condition> &conditions) {
+        const int       block_size = space->block_size();
+        const ptrdiff_t n_nodes    = space->n_dofs() / block_size;
+        for (const auto &c : conditions) {
+            if (c.component < 0 || c.component >= block_size) {
+                fprintf(stderr, "DirichletConditions: component %d of %d\n", c.component, block_size);
+                return false;
+            }
+            const ptrdiff_t    n     = c.nodeset->size();
+            const idx_t *const nodes = c.nodeset->data();
+            ptrdiff_t          outside{0};
+#pragma omp parallel for reduction(+ : outside)
+            for (ptrdiff_t i = 0; i < n; ++i) outside += nodes[i] < 0 || nodes[i] >= n_nodes;
+            if (outside) {
+                SFEM_ERROR("DirichletConditions: %td nodes of a condition are none of the space's %td\n", outside, n_nodes);
+                return false;
+            }
+            if (c.values && ptrdiff_t(c.values->size()) != n) {
+                SFEM_ERROR("DirichletConditions: %td values for %td nodes\n", ptrdiff_t(c.values->size()), n);
+                return false;
+            }
+        }
+        return true;
+    }
+
     std::shared_ptr<DirichletConditions> DirichletConditions::create(const std::shared_ptr<FunctionSpace> &space,
                                                                      const std::vector<struct Condition>  &conditions) {
         auto dc               = std::make_unique<DirichletConditions>(space);
@@ -159,6 +188,7 @@ namespace sfem {
             }
         }
 
+        if (!inside(space, dc->impl_->conditions)) return nullptr;
         return dc;
     }
 
@@ -282,6 +312,13 @@ namespace sfem {
         impl_->conditions.push_back(cdc);
     }
 
+    static SharedBuffer<real_t> values_at(const SharedBuffer<real_t> &values, const SharedBuffer<ptrdiff_t> &entries) {
+        const ptrdiff_t n   = entries->size();
+        auto            ret = create_host_buffer<real_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) ret->data()[i] = values->data()[entries->data()[i]];
+        return ret;
+    }
+
     // FIXME check for duplicate sidesets read from disk!
     std::shared_ptr<DirichletConditions> DirichletConditions::create_from_env(const std::shared_ptr<FunctionSpace> &space) {
         SFEM_TRACE_SCOPE("DirichletConditions::create_from_env");
@@ -319,6 +356,9 @@ namespace sfem {
 
         printf("conds = %d, splitter=%c\n", count, splitter[0]);
 
+        // For the lists of nodes: their length, and the entry each node of this rank came from.
+        std::vector<std::pair<ptrdiff_t, SharedBuffer<ptrdiff_t>>> listed;
+
         // NODESET/SIDESET
         {
             const char *pch = strtok(sets, splitter);
@@ -335,6 +375,9 @@ namespace sfem {
                         SFEM_ERROR("Failed to read file %s\n", pch);
                         break;
                     }
+                    listed.emplace_back(cdc.nodeset->size(), nullptr);
+                    cdc.nodeset = space->nodes_from_file_ids(cdc.nodeset, &listed.back().second);
+                    if (!cdc.nodeset) return nullptr;
                 } else {
                     cdc.sidesets.push_back(Sideset::create_from_file(comm, smesh::Path(pch)));
                     auto mesh_for_sidesets = space->mesh();
@@ -352,6 +395,10 @@ namespace sfem {
             int         i   = 0;
             while (pch != NULL) {
                 printf("Parsing comps (%d/%d): %s\n", i + 1, count, pch);
+                if (i >= int(conds.size())) {
+                    fprintf(stderr, "SFEM_DIRICHLET_COMPONENT: more components than sets (%d)\n", int(conds.size()));
+                    return nullptr;
+                }
                 conds[i].component = atoi(pch);
                 i++;
 
@@ -367,7 +414,10 @@ namespace sfem {
             int         i   = 0;
             while (pch != NULL) {
                 printf("Parsing  values (%d/%d): %s\n", i + 1, count, pch);
-                assert(i < count);
+                if (i >= int(conds.size())) {
+                    fprintf(stderr, "SFEM_DIRICHLET_VALUE: more values than sets (%d)\n", int(conds.size()));
+                    return nullptr;
+                }
 
                 if (strncmp(pch, path_key, path_key_len) == 0) {
                     conds[i].value = 0;
@@ -378,18 +428,19 @@ namespace sfem {
                     }
                     const ptrdiff_t lsize = values ? (ptrdiff_t)values->size() : 0;
 
-                    if ((ptrdiff_t)conds[i].nodeset->size() != lsize) {
+                    const ptrdiff_t n_expected = listed.empty() ? (ptrdiff_t)conds[i].nodeset->size() : listed[i].first;
+                    if (n_expected != lsize) {
                         if (!rank) {
                             SFEM_ERROR(
                                     "read_boundary_conditions: len(idx) != len(values) (%ld != "
                                     "%ld)\nfile:%s\n",
-                                    (long)conds[i].nodeset->size(),
+                                    (long)n_expected,
                                     (long)lsize,
                                     pch + path_key_len);
                         }
                     }
 
-                    conds[i].values = values;
+                    conds[i].values = listed.empty() ? values : values_at(values, listed[i].second);
 
                 } else {
                     conds[i].value = atof(pch);
@@ -400,6 +451,7 @@ namespace sfem {
             }
         }
 
+        if (!inside(space, conds)) return nullptr;
         return dc;
     }
 #ifdef SFEM_ENABLE_RYAML
@@ -413,13 +465,31 @@ namespace sfem {
         for (auto c : node.children()) {
             std::vector<std::shared_ptr<Sideset>> sidesets;
             std::shared_ptr<Buffer<idx_t>>        nodeset;
+            // For a list of nodes: its length, and the entry each node of this rank came from.
+            ptrdiff_t               n_listed{0};
+            SharedBuffer<ptrdiff_t> listed;
 
-            const bool is_sideset = c["type"].readable() && c["type"].val() == "sideset";
-            const bool is_file    = c["format"].readable() && c["format"].val() == "file";
-            const bool is_expr    = c["format"].readable() && c["format"].val() == "expr";
-            const bool is_name    = c["format"].readable() && c["format"].val() == "name";
+            const ConditionItem item("dirichlet_conditions", c);
+            if (!item.only({"type", "format", "name", "path", "parent", "lfi", "nodes", "component", "value", "profile"}) ||
+                (item.has("type") && !item.one_of("type", {"sideset", "nodeset"}))) {
+                return nullptr;
+            }
 
-            assert(is_file || is_expr || (is_sideset && is_name));
+            const bool is_sideset = item.text("type") == "sideset";
+            const bool is_file    = item.text("format") == "file";
+            const bool is_expr    = item.text("format") == "expr";
+            const bool is_name    = item.text("format") == "name";
+
+            // A list of nodes written in the item needs no format.
+            const bool valid = is_sideset
+                                       ? item.one_of("format", {"name", "file", "expr"})
+                                       : (item.has("format") ? item.one_of("format", {"file", "expr"}) : item.required("nodes"));
+            if (!valid || (is_file && !item.required("path")) || (is_sideset && is_name && !item.required("name")) ||
+                (is_sideset && is_expr && !(item.required("parent") && item.required("lfi"))) ||
+                (!is_sideset && !is_file && !item.required("nodes")) || !item.numbers("component") || !item.required("value") ||
+                (!c["value"].is_map() && !item.numbers("value"))) {
+                return nullptr;
+            }
 
             if (is_sideset) {
                 if (is_name) {
@@ -433,10 +503,13 @@ namespace sfem {
                 } else if (is_file) {
                     std::string path;
                     c["path"].load(&path);
-                    sidesets = {Sideset::create_from_file(space->mesh()->comm(), smesh::Path(lookup.resolve(path)))};
+                    sidesets = {read_sideset(space->mesh(), lookup.resolve(path))};
+                    if (!sidesets[0]) return nullptr;
                 } else if (is_expr) {
-                    assert(c["parent"].is_seq());
-                    assert(c["lfi"].is_seq());
+                    if (!c["parent"].is_seq() || !c["lfi"].is_seq() || c["parent"].num_children() != c["lfi"].num_children()) {
+                        item.fail("parent and lfi must be lists of the same length");
+                        return nullptr;
+                    }
 
                     ptrdiff_t size   = c["parent"].num_children();
                     auto      parent = create_host_buffer<element_idx_t>(size);
@@ -452,7 +525,6 @@ namespace sfem {
                         p.load(&lfi->data()[lfi_count++]);
                     }
 
-                    assert(lfi_count == parent_count);
                     sidesets = {std::make_shared<Sideset>(space->mesh()->comm(), parent, lfi)};
                 }
 
@@ -476,27 +548,9 @@ namespace sfem {
                     }
                 }
 
-                // An explicit node list speaks the numbering the mesh had on
-                // disk.  If the space has since been packed, that numbering is
-                // gone: the ids name different nodes, and a solve on them
-                // converges to a different problem without saying so.  A sideset
-                // needs none of this -- it names elements and local faces, and
-                // packing does not move elements -- which is why only this
-                // branch maps.
-                if (const auto map = space->packed_node_map()) {
-                    auto       *const ids   = nodeset->data();
-                    const auto *const to_new = map->data();
-                    const ptrdiff_t   nnodes = map->size();
-                    for (ptrdiff_t i = 0; i < (ptrdiff_t)nodeset->size(); ++i) {
-                        if (ids[i] < 0 || ids[i] >= nnodes) {
-                            SFEM_ERROR("node %ld in a Dirichlet nodeset is out of range for a "
-                                       "mesh of %ld nodes\n",
-                                       (long)ids[i],
-                                       (long)nnodes);
-                        }
-                        ids[i] = to_new[ids[i]];
-                    }
-                }
+                n_listed = nodeset->size();
+                nodeset  = space->nodes_from_file_ids(nodeset, &listed);
+                if (!nodeset) return nullptr;
             }
 
             std::vector<int>     component;
@@ -505,12 +559,9 @@ namespace sfem {
             auto                 node_value     = c["value"];
             auto                 node_component = c["component"];
 
-            assert(node_value.readable());
-            assert(node_component.readable());
-
             if (node_value.is_map()) {
                 if (!node_value.has_child("path")) {
-                    SFEM_ERROR("File-backed Dirichlet value requires path\n");
+                    item.fail("a value read from a file requires its path");
                     return nullptr;
                 }
 
@@ -518,13 +569,15 @@ namespace sfem {
                 node_value["path"].load(&value_path);
                 value_path  = lookup.resolve(value_path);
                 file_values = Buffer<real_t>::from_file(smesh::Path(value_path));
-                if (!file_values || file_values->size() != nodeset->size()) {
+                const ptrdiff_t n_expected = listed ? n_listed : static_cast<ptrdiff_t>(nodeset->size());
+                if (!file_values || static_cast<ptrdiff_t>(file_values->size()) != n_expected) {
                     SFEM_ERROR("Dirichlet value file %s has %td entries; expected %td\n",
                                value_path.c_str(),
                                file_values ? static_cast<ptrdiff_t>(file_values->size()) : ptrdiff_t(0),
-                               static_cast<ptrdiff_t>(nodeset->size()));
+                               n_expected);
                     return nullptr;
                 }
+                if (listed) file_values = values_at(file_values, listed);
             } else if (node_value.is_seq()) {
                 node_value.load(&value);
             } else {
@@ -540,12 +593,12 @@ namespace sfem {
             }
 
             if (file_values && component.size() != 1) {
-                SFEM_ERROR("A file-backed Dirichlet value requires exactly one component\n");
+                item.fail("a value read from a file requires exactly one component");
                 return nullptr;
             }
 
             if (!file_values && component.size() != value.size()) {
-                SFEM_ERROR("Inconsistent sizes for component (%d) and value (%d)\n", (int)component.size(), (int)value.size());
+                item.fail(std::to_string(component.size()) + " components and " + std::to_string(value.size()) + " values");
                 return nullptr;
             }
 
@@ -564,6 +617,7 @@ namespace sfem {
             }
         }
 
+        if (!inside(space, dc->impl_->conditions)) return nullptr;
         return dc;
     }
 #endif
@@ -813,6 +867,7 @@ namespace sfem {
                                                             const std::vector<struct Condition>  &conditions,
                                                             const ExecutionSpace                  es) {
         auto conds = DirichletConditions::create(space, conditions);
+        if (!conds) return nullptr;
         if (es == EXECUTION_SPACE_DEVICE) {
             return to_device(conds);
         }
@@ -822,6 +877,7 @@ namespace sfem {
     std::shared_ptr<Constraint> DirichletConditions::create_from_env(const std::shared_ptr<FunctionSpace> &space,
                                                                      const ExecutionSpace                  es) {
         auto conds = DirichletConditions::create_from_env(space);
+        if (!conds) return nullptr;
         if (es == EXECUTION_SPACE_DEVICE) {
             return to_device(conds);
         }

@@ -164,11 +164,5 @@ namespace sfem {
         return SFEM_FAILURE;
     }
 
-    std::shared_ptr<Op> SpectralElementLaplacian::clone() const {
-        auto ret = std::make_shared<SpectralElementLaplacian>(space);
-        *ret     = *this;
-        return ret;
-    }
-
 }  // namespace sfem
 

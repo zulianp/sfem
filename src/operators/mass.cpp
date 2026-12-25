@@ -230,6 +230,27 @@ void assemble_lumped_mass(const int element_type,
     }
 }
 
+int assemble_lumped_mass_supported(const int element_type) {
+    const smesh::ElemType et = (smesh::ElemType)element_type;
+    if (sfem::is_semistructured_type(et)) return smesh::is_hex_ss_family(et);
+
+    switch (element_type) {
+        case smesh::TRI3:
+        case smesh::TRISHELL3:
+        case smesh::TRI6:
+        case smesh::TET4:
+        case smesh::TET10:
+        case smesh::BEAM2:
+        case smesh::EDGESHELL2:
+        case smesh::HEX8:
+        case smesh::HEX27:
+        case smesh::PROTEUS_HEX27:
+            return 1;
+        default:
+            return 0;
+    }
+}
+
 void apply_inv_lumped_mass(const int element_type,
                            const ptrdiff_t nelements,
                            const ptrdiff_t nnodes,

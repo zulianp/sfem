@@ -1,20 +1,9 @@
 #ifndef SFEM_ELASTICITY_CASE_HPP
 #define SFEM_ELASTICITY_CASE_HPP
 
-#include <list>
-#include <memory>
-#include <string>
-#include <vector>
-
-#include "sfem_base.hpp"
+#include "sfem_CaseFile.hpp"
 
 #ifdef SFEM_ENABLE_RYAML
-#include <ryml.hpp>
-#include <ryml_std.hpp>
-
-namespace smesh {
-    class Communicator;
-}
 
 namespace sfem {
 
@@ -35,7 +24,7 @@ namespace sfem {
     ///                                        # id in path
     ///   reorder: none                        # none | hilbert3 | morton3, before the sidesets are read
     ///   promote_to_p2: false                 # TET4 to TET10
-    ///   refine: 0                            # semi-structured refinement level
+    ///   semistructured_level: 0              # > 0: macro elements of level^3 micro elements
     ///   basis: micro                         # refined: trilinear micro elements, or high_order (one
     ///                                        # Lagrange element of the level per macro element)
     ///   packed: true                         # the packed element layout
@@ -46,7 +35,7 @@ namespace sfem {
     ///     - {name: right, file: mesh/sidesets/right}
     /// material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}   # create_op_from_yaml
     /// loads:
-    ///   body_force: {density: 1, g: [0, 0, -9.81]}
+    ///   body_force: {density: 1, g: [0, 0, -9.81]}   # blocks: [{name: core, density: 2}] for single blocks
     ///   neumann: [...]                       # NeumannConditions YAML; format: name, name: right
     ///   profile: {type: linear_ramp, ...}    # scales every Neumann condition, on its own profile
     /// dirichlet_conditions: [...]            # DirichletConditions YAML; format: name, name: left
@@ -64,7 +53,7 @@ namespace sfem {
     /// initial_conditions:
     ///   displacement: {components: [u.0.raw, u.1.raw, u.2.raw]}   # or file: interleaved
     ///   velocity: {file: v.raw}              # dynamic, Newmark or BDF2
-    ///   acceleration: {file: a.raw}          # dynamic, Newmark; otherwise it starts from a = 0
+    ///   acceleration: {file: a.raw}          # dynamic, Newmark; otherwise from M a = f - r(u, v)
     /// contact:                               # one backend (sfem_PlaygroundContact.hpp); host or device
     ///   backend: node_sdf                    # node_sdf: nodes against the SDF's B-spline, MPRGP in
     ///                                        # frames (steady, quasi_static, dynamic with newmark or
@@ -105,6 +94,7 @@ namespace sfem {
     ///   predictor: scheme                    # last | constraint_blend (two rotations' twist,
     ///                                        # blended along their axis)
     /// dynamics: {scheme: newmark, density: 1, beta: 0.25, gamma: 0.5}  # newmark | bdf2 | backward_euler
+    ///   blocks: [{name: core, density: 2}]   # the density of single blocks
     ///   mass: lumped                         # or consistent (GeneratedVectorMass), Newmark and BDF2
     ///   max_order: 2                         # bdf2: 1 is the elastodynamic backward Euler
     /// solver:
@@ -118,7 +108,9 @@ namespace sfem {
     ///                                        # tangent_projection: none | on_failure | always;
     ///                                        # project_below_alpha: 0.1 (on_failure, in [0, 1))
     ///                                        # also projects after a step shortened below 0.1
-    ///   linear: {type: cg, format: BSR, preconditioner: jacobi, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///   linear: {type: cg, format: BSR, preconditioner: auto, rtol: 1e-3, atol: 1e-14, max_it: 2000}
+    ///                                        # preconditioner: auto (block_jacobi for 3 dofs per
+    ///                                        # node, jacobi otherwise), or either by name, or none
     ///                                        # type: bcgs, or cholmod (direct; BSR in real_t, host,
     ///                                        # one rank, SFEM_ENABLE_CHOLMOD)
     ///                                        # storage_bytes: 4 stores the BSR tangent in single
@@ -153,7 +145,7 @@ namespace sfem {
     /// ```
     ///
     /// Relative paths are read against the case file's directory.
-    class ElasticityCase {
+    class ElasticityCase final : public CaseFile {
     public:
         /// Reads the file, applies `overrides` ("solver.newton.max_it=50", "mesh.box.n=[4,4,4]"),
         /// and checks the keys. Null, with the reason on stderr, when any of that fails.
@@ -171,21 +163,8 @@ namespace sfem {
                                                      const std::string              &base_dir,
                                                      const std::vector<std::string> &overrides = {});
 
-        ryml::ConstNodeRef root() const;
-        const std::string &base_dir() const;
-
-        /// The case as resolved: the file with its overrides applied.
-        std::string emit() const;
-
-        /// `path` relative to the case's directory, or as given when absolute.
-        std::string resolve(const std::string &path) const;
-
     private:
         ElasticityCase() = default;
-
-        ryml::Tree            tree_;
-        std::list<ryml::Tree> overrides_;
-        std::string           base_dir_;
     };
 
 }  // namespace sfem

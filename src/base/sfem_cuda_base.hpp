@@ -49,13 +49,47 @@ namespace sfem {
         SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
         SFEM_CUDA_CHECK(cudaPeekAtLastError());
     }
+
+    /// Whether a launch on `stream` goes into a graph being captured, or, on the legacy stream while
+    /// this thread captures another one, spoils that capture.
+    inline bool stream_is_capturing(const cudaStream_t stream) {
+        cudaStreamCaptureStatus status = cudaStreamCaptureStatusNone;
+        const cudaError_t       query  = cudaStreamIsCapturing(stream, &status);
+        return query == cudaErrorStreamCaptureImplicit || (query == cudaSuccess && status != cudaStreamCaptureStatusNone);
+    }
+
+    /// Ends the job where a launch did not start (its kernel then wrote nothing), unless `stream` is
+    /// being captured into a graph: who captures reads the error, which is left for it. Does not wait.
+    inline void check_launch(const cudaStream_t stream) {
+        const cudaError_t error = cudaPeekAtLastError();
+        if (error != cudaSuccess && !stream_is_capturing(stream)) SFEM_CUDA_CHECK(error);
+    }
 }  // namespace sfem
 
+/// SFEM_CHECK_LAUNCH after a launch: in a debug build waits for it and checks it, otherwise checks
+/// that it started. SFEM_DEBUG_SYNCHRONIZE waits and checks in a debug build only.
 #ifndef NDEBUG
+#define SFEM_CHECK_LAUNCH(stream) sfem::debug_synchronize((cudaStream_t)(stream))
 #define SFEM_DEBUG_SYNCHRONIZE(stream) sfem::debug_synchronize((cudaStream_t)(stream))
 #else
+#define SFEM_CHECK_LAUNCH(stream) sfem::check_launch((cudaStream_t)(stream))
 #define SFEM_DEBUG_SYNCHRONIZE(stream)
 #endif
+
+namespace sfem {
+    /// The status of the launches a function made: SFEM_FAILURE, with a message, where one did not
+    /// start. While `stream` is captured the error is left for who captures.
+    inline int launch_status(void* const stream, const char* const name) {
+#ifndef NDEBUG
+        debug_synchronize((cudaStream_t)stream);
+#endif
+        const cudaError_t error = cudaPeekAtLastError();
+        if (error == cudaSuccess) return SFEM_SUCCESS;
+        if (!stream_is_capturing((cudaStream_t)stream)) cudaGetLastError();
+        fprintf(stderr, "%s: a kernel did not start: %s\n", name, cudaGetErrorString(error));
+        return SFEM_FAILURE;
+    }
+}  // namespace sfem
 
 #define SFEM_ENABLE_NVTX
 

@@ -4,14 +4,14 @@
 #
 # The mesh is 8 x 4 x 4 HEX8 refined to a semi-structured mesh of level 4 (28,611 dofs), with the
 # micro-element basis: the obstacle is solved by SSMGC (shifted-penalty multigrid on the
-# semi-structured levels). `--set mesh.refine=2` (4,131 dofs) or 8 (212,355) changes it; on Grace at
+# semi-structured levels). `--set mesh.semistructured_level=2` (4,131 dofs) or 8 (212,355) changes it; on Grace at
 # 72 threads SSMGC takes 4.8 s, 21 s and 162 s to t = 0.2 at levels 2, 4 and 8, the nodal-SDF MPRGP
 # (`--set contact.backend=node_sdf`) 1.0 s, 1.9 s and 6.6 s, with the same Newton iterations per
 # step (at most 3) and the same impulse to 1e-9. `--set execution_space=device` runs it on the GPU:
 # on one GH200, SSMGC 2.3 s, 14 s and 139 s, with the same Newton iterations and impulse.
 mesh:
   box: {n: [8, 4, 4], min: [0, 0, 0.05], max: [2, 1, 1]}
-  refine: 4
+  semistructured_level: 4
   packed: false
 material: {type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}
 loads:

@@ -299,6 +299,7 @@ namespace sfem {
     }
 
     void QuadratureState::zero(void *const stream) {
+        if (!n_tensors_) return;  // No relaxation branch: empty buffers
         if (is_packed(storage_)) {
             for (int t = 0; t < n_tensors_; t++) reset_packed(t, stream);
             return;

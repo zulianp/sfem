@@ -16,6 +16,7 @@ namespace sfem {
         std::function<void(const std::ptrdiff_t, const T, T* const)> scal;
         std::function<void(const std::size_t, T* const)> zeros;
 
+        /// The largest eigenvalue, until an iteration changes it by at most stol relative to it.
         T max_eigen_value(std::function<void(const T* const, T* const)> op,
                           const int max_it,
                           const T stol,
@@ -44,7 +45,7 @@ namespace sfem {
                 if (!std::isfinite(lambda)) break;
                 scal(n, 1 / lambda, w);
 
-                if (std::abs(lambda - lambda_old) <= stol && k % 2 == 0) {
+                if (std::abs(lambda - lambda_old) <= stol * lambda && k % 2 == 0) {
                     // We exit once the results is stored in eigen_vector
                     // If overhead is "prohibitive" then just copy
                     printf("PowerMethod (%d): lambda = %g\n", k, lambda);

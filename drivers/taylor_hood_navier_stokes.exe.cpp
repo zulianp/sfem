@@ -16,7 +16,6 @@
 
 #include "boundary_condition.hpp"
 #include "dirichlet.hpp"
-#include "neumann.hpp"
 
 #include "laplacian.hpp"
 #include "navier_stokes.hpp"

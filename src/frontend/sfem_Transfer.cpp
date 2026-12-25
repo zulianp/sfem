@@ -21,7 +21,11 @@
 #include "smesh_sshex8_prolongation.cuh"
 #include "smesh_sshex8_restriction.cuh"
 #include "smesh_tet4_prolongation_restriction.cuh"
+
+#include "sstet4_transfer_cuda.hpp"
 #endif
+
+#include "sstet4_transfer.hpp"
 
 #include <cassert>
 
@@ -37,14 +41,16 @@ namespace sfem {
             return smesh::ss_source_family(mesh.element_type(static_cast<smesh::block_idx_t>(b)));
         }
 
-        bool ss_all_hex_family(const Mesh &mesh) {
+        bool ss_all_of_family(const Mesh &mesh, const smesh::ElemType family) {
             for (size_t b = 0; b < mesh.n_blocks(); ++b) {
-                if (ss_block_family(mesh, b) != smesh::HEX8) {
+                if (ss_block_family(mesh, b) != family) {
                     return false;
                 }
             }
             return true;
         }
+
+        bool ss_all_hex_family(const Mesh &mesh) { return ss_all_of_family(mesh, smesh::HEX8); }
 
         void assert_supported_ss_transfer_meshes(const Mesh &from, const Mesh &to) {
             if (from.n_blocks() != to.n_blocks()) {
@@ -94,8 +100,9 @@ namespace sfem {
             return mesh_is_mpi(mesh) ? block->n_elements_owned() : block->n_elements();
         }
 
-        // Every owned fine node is incident to an owned macro (Restrict dual). Assignment
-        // interpolant must not scatter_add: neighbor writes of the same node can disagree
+        // An owned fine node inside an edge or a face can have all its macros on other ranks: the
+        // prolongation assigns over the aura's elements too, which hold every macro of an owned node.
+        // Assignment interpolant must not scatter_add: neighbor writes of the same node can disagree
         // when coarse ghosts are incomplete, and averaging then corrupts the owner value.
         // The coarse vector's ghost and aura entries are gathered first, on a distributed mesh.
 
@@ -122,6 +129,56 @@ namespace sfem {
                                                });
         }
 
+        // A coarse mesh of level 1 may be of TET4 elements, whose nodes are in the same order.
+        SSTet4Transfer tet_transfer(const FunctionSpace &coarse, const FunctionSpace &fine) {
+            return sstet4_transfer(coarse.has_semi_structured_mesh() ? smesh::semistructured_level(*coarse.mesh()) : 1,
+                                   smesh::semistructured_level(*fine.mesh()));
+        }
+
+        std::shared_ptr<Operator<real_t>> host_tet_restriction(const std::shared_ptr<FunctionSpace> &fine,
+                                                               const std::shared_ptr<FunctionSpace> &coarse) {
+            assert_supported_ss_transfer_meshes(*coarse->mesh(), *fine->mesh());
+            const int  bs        = fine->block_size();
+            const auto transfer  = tet_transfer(*coarse, *fine);
+            const auto incidence = smesh::Restrict<real_t>::create(fine->mesh(), coarse->mesh(), EXECUTION_SPACE_HOST, bs)
+                                           ->element_to_node_incidence_count();
+            // Between ranks as smesh::Restrict: the fine vector complete, then the sums of every rank's elements.
+            std::shared_ptr<smesh::Exchange> from, to;
+            const auto                       scope = smesh::Exchange::ExchangeScope::GhostsAndAura;
+            if (mesh_is_mpi(fine->mesh())) from = smesh::Exchange::create_nodal(fine->mesh(), scope);
+            if (mesh_is_mpi(coarse->mesh())) to = smesh::Exchange::create_nodal(coarse->mesh(), scope);
+            return make_team_lambda_op<real_t>(
+                    fine->n_dofs(),
+                    coarse->n_dofs(),
+                    mesh_is_mpi(coarse->mesh()),
+                    [=](const Team &team, const real_t *const x, real_t *const y) {
+                        if (from) {
+                            if (team.leader() && from->gather(const_cast<real_t *>(x), bs) != SFEM_SUCCESS) {
+                                SFEM_ERROR("hierarchical restriction: the fine vector's exchange failed\n");
+                            }
+                            team.barrier();
+                        }
+                        for (size_t b = 0; b < fine->mesh()->n_blocks(); ++b) {
+                            const auto block = fine->mesh()->block(b);
+                            sstet4_restrict_team(transfer,
+                                                 transfer_nelements(fine->mesh(), block),
+                                                 coarse->mesh()->block(b)->elements()->data(),
+                                                 block->elements()->data(),
+                                                 incidence->data(),
+                                                 bs,
+                                                 x,
+                                                 y);
+                        }
+                        if (to) {
+                            if (team.leader() &&
+                                (to->scatter_add(y, bs) != SFEM_SUCCESS || to->gather(y, bs) != SFEM_SUCCESS)) {
+                                SFEM_ERROR("hierarchical restriction: the coarse vector's exchange failed\n");
+                            }
+                            team.barrier();
+                        }
+                    });
+        }
+
 #ifdef SFEM_ENABLE_CUDA
         std::shared_ptr<Operator<real_t>> device_prolongation(const std::shared_ptr<FunctionSpace>    &from_space,
                                                               const std::shared_ptr<Operator<real_t>> &op) {
@@ -130,6 +187,78 @@ namespace sfem {
             }
             return op;
         }
+
+        /// The transfers between two levels of semi-structured tetrahedra on the device.
+        struct DeviceTetTransfer {
+            std::shared_ptr<FunctionSpace> coarse, fine;
+            int                            fine_nxe{0};
+            SharedBuffer<int>              nodes;
+            SharedBuffer<real_t>           weights;
+            SharedBuffer<uint16_t>         incidence;  // for the restriction
+            void                          *stream{nullptr};
+
+            DeviceTetTransfer(const std::shared_ptr<FunctionSpace> &coarse_space,
+                              const std::shared_ptr<FunctionSpace> &fine_space,
+                              void *const                           on_stream)
+                : coarse(coarse_space), fine(fine_space), stream(on_stream) {
+                if (mesh_is_mpi(coarse->mesh()) || mesh_is_mpi(fine->mesh())) {
+                    SFEM_ERROR("hierarchical transfer: distributed DEVICE apply is not implemented\n");
+                }
+                const auto transfer = tet_transfer(*coarse, *fine);
+                fine_nxe            = transfer.fine_nxe;
+                nodes               = smesh::to_device(transfer.nodes);
+                weights             = smesh::to_device(transfer.weights);
+            }
+
+            void count_incidence() {
+                const auto &mesh  = *fine->mesh();
+                auto        count = create_host_buffer<uint16_t>(mesh.n_nodes());
+                for (size_t b = 0; b < mesh.n_blocks(); ++b) {
+                    const auto rows = mesh.block(b)->elements();
+                    for (int i = 0; i < fine_nxe; ++i) {
+                        for (ptrdiff_t e = 0; e < mesh.block(b)->n_elements(); ++e) count->data()[rows->data()[i][e]]++;
+                    }
+                }
+                incidence = smesh::to_device(count);
+            }
+
+            void prolongate(const real_t *const from, real_t *const to) const {
+                SFEM_TRACE_SCOPE("cu_sstet4_prolongate");
+                for (size_t b = 0; b < fine->mesh()->n_blocks(); ++b) {
+                    const auto block = fine->mesh()->block(b);
+                    cu_sstet4_prolongate(block->n_elements(),
+                                         fine_nxe,
+                                         nodes->data(),
+                                         weights->data(),
+                                         coarse->mesh()->block(b)->device_elements_SoA()->data(),
+                                         block->device_elements_SoA()->data(),
+                                         fine->block_size(),
+                                         smesh::TypeToEnum<real_t>::value(),
+                                         from,
+                                         to,
+                                         stream);
+                }
+            }
+
+            void restrict_to_coarse(const real_t *const from, real_t *const to) const {
+                SFEM_TRACE_SCOPE("cu_sstet4_restrict");
+                for (size_t b = 0; b < fine->mesh()->n_blocks(); ++b) {
+                    const auto block = fine->mesh()->block(b);
+                    cu_sstet4_restrict(block->n_elements(),
+                                       fine_nxe,
+                                       nodes->data(),
+                                       weights->data(),
+                                       coarse->mesh()->block(b)->device_elements_SoA()->data(),
+                                       block->device_elements_SoA()->data(),
+                                       incidence->data(),
+                                       fine->block_size(),
+                                       smesh::TypeToEnum<real_t>::value(),
+                                       from,
+                                       to,
+                                       stream);
+                }
+            }
+        };
 #endif
 
     }  // namespace
@@ -170,8 +299,16 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
         if (EXECUTION_SPACE_DEVICE == es) {
             if (to_ss) {
+                if (ss_all_of_family(*to_space->mesh(), smesh::TET4)) {
+                    auto transfer = std::make_shared<DeviceTetTransfer>(from_space, to_space, context.stream());
+                    return make_op<real_t>(
+                            to_space->n_dofs(),
+                            from_space->n_dofs(),
+                            [transfer](const real_t *const from, real_t *const to) { transfer->prolongate(from, to); },
+                            context);
+                }
                 if (!ss_all_hex_family(*to_space->mesh())) {
-                    SFEM_ERROR("create_hierarchical_prolongation: DEVICE SS transfer is implemented for HEX-family only\n");
+                    SFEM_ERROR("create_hierarchical_prolongation: DEVICE SS transfer is implemented for meshes of the HEX or the TET family\n");
                 }
                 if (from_ss) {
                     return device_prolongation(from_space, make_op<real_t>(
@@ -295,8 +432,8 @@ namespace sfem {
                                             for (size_t b = 0; b < to_ssm.n_blocks(); ++b) {
                                                 auto            from_b  = from_m.block(b);
                                                 auto            to_b    = to_ssm.block(b);
-                                                const ptrdiff_t ne_from = transfer_nelements(from_space->mesh(), from_b);
-                                                const ptrdiff_t ne_to   = transfer_nelements(to_space->mesh(), to_b);
+                                                const ptrdiff_t ne_from = from_b->n_elements();
+                                                const ptrdiff_t ne_to   = to_b->n_elements();
                                                 const ptrdiff_t ne      = ne_from < ne_to ? ne_from : ne_to;
                                                 if (ne == 0) {
                                                     continue;
@@ -322,7 +459,7 @@ namespace sfem {
                                         const int level = smesh::semistructured_level(ssm);
                                         for (size_t b = 0; b < ssm.n_blocks(); ++b) {
                                             auto            to_b = ssm.block(b);
-                                            const ptrdiff_t ne   = transfer_nelements(to_space->mesh(), to_b);
+                                            const ptrdiff_t ne   = to_b->n_elements();
                                             if (ne == 0) {
                                                 continue;
                                             }
@@ -348,6 +485,10 @@ namespace sfem {
                 assert(smesh::semistructured_level(*from_space->mesh()) >= 1);
                 assert(!ss_all_hex_family(*from_space->mesh()) || smesh::semistructured_level(*from_space->mesh()) > 1);
 
+                SSTet4Transfer tets;
+                for (size_t b = 0; b < to_space->mesh()->n_blocks() && !tets.fine_nxe; ++b) {
+                    if (ss_block_family(*to_space->mesh(), b) == smesh::TET4) tets = tet_transfer(*from_space, *to_space);
+                }
                 return host_prolongation(from_space, to_space, [=](const real_t *const from, real_t *const to) {
                                     auto     &from_ssm   = *from_space->mesh();
                                     auto     &to_ssm     = *to_space->mesh();
@@ -356,8 +497,8 @@ namespace sfem {
                                     for (size_t b = 0; b < from_ssm.n_blocks(); ++b) {
                                         auto            from_b  = from_ssm.block(b);
                                         auto            to_b    = to_ssm.block(b);
-                                        const ptrdiff_t ne_from = transfer_nelements(from_space->mesh(), from_b);
-                                        const ptrdiff_t ne_to   = transfer_nelements(to_space->mesh(), to_b);
+                                        const ptrdiff_t ne_from = from_b->n_elements();
+                                        const ptrdiff_t ne_to   = to_b->n_elements();
                                         const ptrdiff_t ne      = ne_from < ne_to ? ne_from : ne_to;
                                         if (ne == 0) {
                                             continue;
@@ -386,16 +527,13 @@ namespace sfem {
                                                                       from,
                                                                       to);
                                         } else {
-                                            smesh::sstet4_prolongate_team(ne,
-                                                                     from_level,
-                                                                     1,
-                                                                     from_b->elements()->data(),
-                                                                     to_level,
-                                                                     1,
-                                                                     to_b->elements()->data(),
-                                                                     from_space->block_size(),
-                                                                     from,
-                                                                     to);
+                                            sstet4_prolongate_team(tets,
+                                                                   ne,
+                                                                   from_b->elements()->data(),
+                                                                   to_b->elements()->data(),
+                                                                   from_space->block_size(),
+                                                                   from,
+                                                                   to);
                                         }
                                     }
                                 });
@@ -405,7 +543,7 @@ namespace sfem {
                                 smesh::hierarchical_prolongation_team(
                                         from_space->element_type(),
                                         to_space->element_type(),
-                                        transfer_nelements(to_space->mesh(), to_space->mesh()->block(0)),
+                                        to_space->mesh()->block(0)->n_elements(),
                                         to_space->mesh()->elements(0)->data(),
                                         from_space->block_size(),
                                         from,
@@ -425,6 +563,24 @@ namespace sfem {
     std::shared_ptr<Operator<real_t>> create_hierarchical_restriction(const std::shared_ptr<FunctionSpace> &from_space,
                                                                       const std::shared_ptr<FunctionSpace> &to_space,
                                                                       const ExecutionSpace                  es) {
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE && from_space->has_semi_structured_mesh() &&
+            ss_all_of_family(*from_space->mesh(), smesh::TET4)) {
+            assert_supported_ss_transfer_meshes(*to_space->mesh(), *from_space->mesh());
+            const ExecutionContext context(es);
+            auto                   transfer = std::make_shared<DeviceTetTransfer>(to_space, from_space, context.stream());
+            transfer->count_incidence();
+            return make_op<real_t>(
+                    from_space->n_dofs(),
+                    to_space->n_dofs(),
+                    [transfer](const real_t *const from, real_t *const to) { transfer->restrict_to_coarse(from, to); },
+                    context);
+        }
+#endif
+        if (es == EXECUTION_SPACE_HOST && from_space->has_semi_structured_mesh() && ss_all_of_family(*from_space->mesh(), smesh::TET4)) {
+            return host_tet_restriction(from_space, to_space);
+        }
+
         auto op = smesh::Restrict<real_t>::create(from_space->mesh(), to_space->mesh(), es, from_space->block_size());
         if (es == EXECUTION_SPACE_HOST) {
             // Its kernels shared by the region's threads, its exchanges the master thread's.

@@ -5,6 +5,7 @@
 #include <cassert>
 #include <csignal>
 #include <cstdio>
+#include <type_traits>
 
 #include "sfem_CooSym.hpp"
 #include "sfem_Function.hpp"
@@ -28,7 +29,9 @@
 
 #endif
 
+#include "sfem_Multigrid.hpp"
 #include "sfem_ShiftedPenaltyMultigrid.hpp"
+#include "sfem_ssgmg.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_BLAS_cuda.hpp"
@@ -44,98 +47,17 @@ namespace sfem {
     // auto coarse_contact_mask = sfem::create_buffer<mask_t>(fs_coarse->n_dofs(), es);
     // coarse_contact_conditions->mask(coarse_contact_mask->data());
 
-    template <class MG>
-    std::shared_ptr<MG> create_ssmg(const std::shared_ptr<Function> &f,
-                                    const enum ExecutionSpace es) {
-        if (!f->space()->has_semi_structured_mesh()) {
-            SFEM_ERROR("[Error] create_ssmg cannot build MG without a semistructured mesh");
-            return nullptr;
-        }
-
-        auto fs = f->space();
-        auto fs_coarse = fs->derefine();
-        auto f_coarse = f->derefine(fs_coarse, true);
-
-        const char *SFEM_FINE_OP_TYPE = op_type::MATRIX_FREE;
-        const char *SFEM_COARSE_OP_TYPE = fs->block_size() == 1 ? op_type::COO_SYM : op_type::BSR_SYM;
-
-        SFEM_READ_ENV(SFEM_FINE_OP_TYPE, );
-        SFEM_READ_ENV(SFEM_COARSE_OP_TYPE, );
-
-        auto linear_op = sfem::create_linear_operator(SFEM_FINE_OP_TYPE, f, nullptr, es);
-        auto linear_op_coarse =
-                sfem::create_linear_operator(SFEM_COARSE_OP_TYPE, f_coarse, nullptr, es);
-
-        // auto smoother = sfem::create_cheb3<real_t>(linear_op, es);
-        // smoother->eigen_solver_tol = 1e-2;
-        // smoother->init_with_ones();
-        // smoother->scale_eig_max = 1.02;
-        // smoother->set_max_it(5);
-        // smoother->set_initial_guess_zero(false);
-
-        // auto smoother = sfem::create_cg<real_t>(linear_op, es);
-        // smoother->set_max_it(10);
-        // smoother->verbose = false;
-
-        auto d = sfem::create_buffer<real_t>(fs->n_dofs(), es);
-        f->hessian_diag(nullptr, d->data());
-        f->set_value_to_constrained_dofs(1, d->data());
-
-        auto sj = sfem::create_shiftable_jacobi(d, es);
-        sj->set_relaxation_parameter(1. / fs->block_size());
-        auto smoother = sfem::create_stationary<real_t>(linear_op, sj, es);
-        smoother->set_max_it(3);
-
-        auto restriction = sfem::create_hierarchical_restriction(fs, fs_coarse, es);
-        auto prolong_unconstr = sfem::create_hierarchical_prolongation(fs_coarse, fs, es);
-        auto prolongation = sfem::make_op<real_t>(
-                prolong_unconstr->rows(),
-                prolong_unconstr->cols(),
-                [=](const real_t *const from, real_t *const to) {
-                    prolong_unconstr->apply(from, to);
-                    f->apply_zero_constraints(to);
-                },
-                es);
-
-        auto mg = std::make_shared<MG>();
-
-        auto spmg = std::dynamic_pointer_cast<ShiftedPenaltyMultigrid<real_t>>(mg);
-        if (spmg) {
-            // spmg->set_nlsmooth_steps(30);
-            int SFEM_MG_NL_SMOOTH_STEPS = 10;
-            SFEM_READ_ENV(SFEM_MG_NL_SMOOTH_STEPS, atoi);
-            spmg->set_nlsmooth_steps(SFEM_MG_NL_SMOOTH_STEPS);
-
-            int SFEM_MG_PROJECT_COARSE_CORRECTION = 0;
-            SFEM_READ_ENV(SFEM_MG_PROJECT_COARSE_CORRECTION, atoi);
-            spmg->set_project_coarse_space_correction(SFEM_MG_PROJECT_COARSE_CORRECTION);
-            printf("SFEM_MG_PROJECT_COARSE_CORRECTION=%d\n", SFEM_MG_PROJECT_COARSE_CORRECTION);
-
-            int SFEM_MG_ENABLE_LINESEARCH = 0;
-            SFEM_READ_ENV(SFEM_MG_ENABLE_LINESEARCH, atoi);
-            spmg->enable_line_search(SFEM_MG_ENABLE_LINESEARCH);
-        }
-
-#ifdef SFEM_ENABLE_CUDA
-        if (es == EXECUTION_SPACE_DEVICE) {
-            // FIXME this should not be here!
-            mg->blas() = GPUBLAS<real_t>::create();
-
-            if (spmg) {
-                GPUShiftedPenaltyKernels<real_t>::build(spmg->impl());
-            }
-
-        } else
-#endif
-        {
-            mg->default_init();
-        }
-
-        mg->add_level(linear_op, smoother, nullptr, restriction);
-
 #ifdef SFEM_ENABLE_AMG
-        // TODO could probably abstract this part and make it a function somewhere...
-        // I just don't know where
+    /// The levels below the fine one of a scalar problem on the host: the first coarse space's
+    /// operator, algebraic levels under it down to coarsest_ndofs, CG on the last.
+    template <class MG>
+    void ssmg_add_amg_levels(const std::shared_ptr<MG>               &mg,
+                             const std::shared_ptr<Function>         &f_coarse,
+                             const std::shared_ptr<Operator<real_t>> &linear_op_coarse,
+                             const std::shared_ptr<Operator<real_t>> &prolongation,
+                             const enum ExecutionSpace                es) {
+        auto fs_coarse = f_coarse->space();
+
         auto crs_graph = f_coarse->space()->mesh()->node_to_node_graph_upper_triangular();
         auto diag_values = sfem::create_buffer<real_t>(fs_coarse->n_dofs(), es);
         auto off_diag_values = sfem::create_buffer<real_t>(crs_graph->nnz(), es);
@@ -332,7 +254,11 @@ namespace sfem {
         cg->set_rtol(1e-12);
         cg->set_atol(1e-20);
         cg->set_preconditioner_op(amg_smoother);
-        mg->add_level(prev_mat, cg, p, nullptr);
+        if (amg_levels == 1) {
+            mg->add_level(prev_mat, cg, prolongation, nullptr);
+        } else {
+            mg->add_level(prev_mat, cg, p, nullptr);
+        }
 
         if (amg_levels == SFEM_MG_MAX_LEVELS) {
             printf("AMG constructed successfully with max levels hit (%d levels)\n", amg_levels);
@@ -344,10 +270,127 @@ namespace sfem {
         printf("Operator complexity: %.2f\n\n", (real_t)total_complexity / (real_t)fine_nnz);
 
         free_partition_ws(ws);
+    }
+#endif
 
-#else
+    /// Multigrid below a semi-structured mesh. Scalar problems on the host: algebraic levels under the
+    /// coarse mesh (SFEM_ENABLE_AMG); otherwise CG on the coarse mesh. A vector problem's Multigrid is
+    /// create_ssgmg's, every level smoothed by block Jacobi.
+    template <class MG>
+    std::shared_ptr<MG> create_ssmg(const std::shared_ptr<Function> &f, const enum ExecutionSpace es) {
+        if (!f->space()->has_semi_structured_mesh()) {
+            SFEM_ERROR("[Error] create_ssmg cannot build MG without a semistructured mesh");
+            return nullptr;
+        }
+
+        auto fs = f->space();
+        if constexpr (std::is_same_v<MG, Multigrid<real_t>>) {
+            if (fs->block_size() > 1) return create_ssgmg(f, es);
+        }
+
+        auto fs_coarse = fs->derefine();
+        auto f_coarse  = f->derefine(fs_coarse, true);
+
+        const char *SFEM_FINE_OP_TYPE = op_type::MATRIX_FREE;
+        // COO_SYM has a product on the host only.
+        const char *SFEM_COARSE_OP_TYPE = fs->block_size() > 1           ? op_type::BSR
+                                          : es == EXECUTION_SPACE_DEVICE ? op_type::MATRIX_FREE
+                                                                         : op_type::COO_SYM;
+
+        SFEM_READ_ENV(SFEM_FINE_OP_TYPE, );
+        SFEM_READ_ENV(SFEM_COARSE_OP_TYPE, );
+
+        auto linear_op        = sfem::create_linear_operator(SFEM_FINE_OP_TYPE, f, nullptr, es);
+        auto linear_op_coarse = sfem::create_linear_operator(SFEM_COARSE_OP_TYPE, f_coarse, nullptr, es);
+        if (!linear_op) SFEM_ERROR("create_ssmg: no operator of format %s\n", SFEM_FINE_OP_TYPE);
+        if (!linear_op_coarse) SFEM_ERROR("create_ssmg: no operator of format %s\n", SFEM_COARSE_OP_TYPE);
+
+        // auto smoother = sfem::create_cheb3<real_t>(linear_op, es);
+        // smoother->eigen_solver_tol = 1e-2;
+        // smoother->init_with_ones();
+        // smoother->scale_eig_max = 1.02;
+        // smoother->set_max_it(5);
+        // smoother->set_initial_guess_zero(false);
+
+        // auto smoother = sfem::create_cg<real_t>(linear_op, es);
+        // smoother->set_max_it(10);
+        // smoother->verbose = false;
+
+        auto d = sfem::create_buffer<real_t>(fs->n_dofs(), es);
+        f->hessian_diag(nullptr, d->data());
+        f->set_value_to_constrained_dofs(1, d->data());
+
+        auto sj = sfem::create_shiftable_jacobi(d, es);
+        sj->set_relaxation_parameter(1. / fs->block_size());
+        auto smoother = sfem::create_stationary<real_t>(linear_op, sj, es);
+        smoother->set_max_it(3);
+
+        // The transpose of the prolongation, the constrained dofs zero on both levels.
+        auto restrict_unconstr = sfem::create_hierarchical_restriction(fs, fs_coarse, es);
+        auto restriction       = sfem::make_op<real_t>(
+                restrict_unconstr->rows(),
+                restrict_unconstr->cols(),
+                [=](const real_t *const from, real_t *const to) {
+                    restrict_unconstr->apply(from, to);
+                    f_coarse->apply_zero_constraints(to);
+                },
+                es);
+        auto prolong_unconstr = sfem::create_hierarchical_prolongation(fs_coarse, fs, es);
+        auto prolongation     = sfem::make_op<real_t>(
+                prolong_unconstr->rows(),
+                prolong_unconstr->cols(),
+                [=](const real_t *const from, real_t *const to) {
+                    prolong_unconstr->apply(from, to);
+                    f->apply_zero_constraints(to);
+                },
+                es);
+
+        auto mg = std::make_shared<MG>();
+
+        auto spmg = std::dynamic_pointer_cast<ShiftedPenaltyMultigrid<real_t>>(mg);
+        if (spmg) {
+            // spmg->set_nlsmooth_steps(30);
+            int SFEM_MG_NL_SMOOTH_STEPS = 10;
+            SFEM_READ_ENV(SFEM_MG_NL_SMOOTH_STEPS, atoi);
+            spmg->set_nlsmooth_steps(SFEM_MG_NL_SMOOTH_STEPS);
+
+            int SFEM_MG_PROJECT_COARSE_CORRECTION = 0;
+            SFEM_READ_ENV(SFEM_MG_PROJECT_COARSE_CORRECTION, atoi);
+            spmg->set_project_coarse_space_correction(SFEM_MG_PROJECT_COARSE_CORRECTION);
+            printf("SFEM_MG_PROJECT_COARSE_CORRECTION=%d\n", SFEM_MG_PROJECT_COARSE_CORRECTION);
+
+            int SFEM_MG_ENABLE_LINESEARCH = 0;
+            SFEM_READ_ENV(SFEM_MG_ENABLE_LINESEARCH, atoi);
+            spmg->enable_line_search(SFEM_MG_ENABLE_LINESEARCH);
+        }
+
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) {
+            // FIXME this should not be here!
+            mg->blas() = GPUBLAS<real_t>::create();
+
+            if (spmg) {
+                GPUShiftedPenaltyKernels<real_t>::build(spmg->impl());
+            }
+
+        } else
+#endif
+        {
+            mg->default_init();
+        }
+
+        mg->add_level(linear_op, smoother, nullptr, restriction);
+
+#ifdef SFEM_ENABLE_AMG
+        if (fs->block_size() == 1 && es == EXECUTION_SPACE_HOST) {
+            ssmg_add_amg_levels(mg, f_coarse, linear_op_coarse, prolongation, es);
+            return mg;
+        }
+#endif
         auto solver_coarse = sfem::create_cg<real_t>(linear_op_coarse, es);
         solver_coarse->verbose = false;
+        solver_coarse->set_rtol(1e-10);
+        solver_coarse->set_atol(1e-14);
         // solver_coarse->verbose = true;
 
         int SFEM_MG_ENABLE_COARSE_SPACE_PRECONDITIONER = 0;
@@ -362,7 +405,6 @@ namespace sfem {
         }
 
         mg->add_level(linear_op_coarse, solver_coarse, prolongation, nullptr);
-#endif
         return mg;
     }
 

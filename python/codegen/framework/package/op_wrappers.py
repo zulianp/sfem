@@ -625,7 +625,7 @@ _TEAM_PREPARE_INEXACT = {
     True: """    if (!impl_->inexact.assembled() && impl_->space->has_packed_mesh()) {
       auto mesh = impl_->space->packed_mesh();
       impl_->domains->iterate([&](const OpDomain &domain) {
-        const int block = packed_block_id_for_domain(*mesh, *domain.block);
+        const int block = packed_block_id_for_domain(*mesh, domain);
         if (block >= 0) impl_->inexact.packed_view(*mesh, block, 3);
         return SFEM_SUCCESS;
       });
@@ -749,9 +749,9 @@ def _geometry_bytes_definition(op_name):
     return """
   std::size_t %(op)s::geometry_bytes() const {
     std::size_t bytes = 0;
-    for (const auto &entry : impl_->domains->domains()) {
-      if (auto cache = std::static_pointer_cast<AffineGeometryCache>(entry.second.user_data)) bytes += cache->bytes();
-    }
+    impl_->domains->each_geometry([&](const std::shared_ptr<void> &cache) {
+      bytes += std::static_pointer_cast<AffineGeometryCache>(cache)->bytes();
+    });
     return bytes;
   }
 """ % {"op": op_name}
@@ -828,7 +828,8 @@ def _tangent_is_constant(form_collections):
 def _header(material, residual, publishes_value_steps=None, node_wise=False,
             holds_time_scheme=None, relaxes=False, state_independent=False, linear=False,
             publishes_inexact=False, team=False, projects_tangent=False, caches_geometry=False,
-            point_fields=False):
+            point_fields=False, caches_load=False, assembles_block_diagonal=False,
+            scalar_field=False):
     """The Op's declared interface.
 
     ``publishes_value_steps`` says whether this Op offers the Newton
@@ -905,6 +906,16 @@ def _header(material, residual, publishes_value_steps=None, node_wise=False,
             void *const values) override;
     int hessian_block_diag_sym(const real_t *const x,
                                    real_t *const values) override;"""
+    # The method is declared for every energy; the kernels behind it exist where the material asked.
+    if assembles_block_diagonal:
+        matrix_methods += """
+    bool hessian_block_diag_sym_supported() const override { return true; }"""
+        # A scalar field's blocks are the diagonal, what a Jacobi smoother asks for.
+        if scalar_field:
+            matrix_methods += """
+    int hessian_diag(const real_t *const x, real_t *const values) override {
+      return hessian_block_diag_sym(x, values);
+    }"""
     return """#pragma once
 
 #include "sfem_Op.hpp"
@@ -927,7 +938,7 @@ namespace sfem {
     //! device `gradient` then `atomicAdd`ed into.  `compute-sanitizer`:
     //! "Invalid __global__ atomic of size 8 bytes ... Address 0x3aa240f8 is
     //! out of bounds".
-    ExecutionContext execution_context() const override { return %(execution_context)s; }
+    ExecutionContext execution_context() const override { return %(execution_context)s; }%(gradient_recordable)s
     bool is_linear() const override { return %(linear)s; }
     ptrdiff_t n_dofs_domain() const override;
     ptrdiff_t n_dofs_image() const override;
@@ -969,7 +980,7 @@ namespace sfem {
     enum smesh::PrimitiveType real_type{smesh::SMESH_DEFAULT};
 %(stream_member)s
   private:
-    class Impl;
+%(load_methods)s    class Impl;
     std::unique_ptr<Impl> impl_;
   };
 }  // namespace sfem
@@ -979,7 +990,9 @@ namespace sfem {
         "execution_context": _op_execution_context(),
         "linear": "true" if linear else "false",
         "header_stem": _op_file_stem(material),
+        "load_methods": _CACHED_LOAD_METHODS if caches_load else "",
         "stream_member": _op_stream_member(),
+        "gradient_recordable": _gradient_recordable_declaration(holds_scheme),
         "extra": extra,
         "time_scheme_declaration": _HEADER_TIME_SCHEME_DECLARATION[holds_scheme],
         "time_scheme_base": _HEADER_TIME_SCHEME_BASE[holds_scheme],
@@ -1430,7 +1443,7 @@ _INEXACT_PACKED_VIEW = {
       const inexact::PackedView *packed = nullptr;
       if (impl_->space->has_packed_mesh()) {
         auto mesh = impl_->space->packed_mesh();
-        const int block = packed_block_id_for_domain(*mesh, *domain.block);
+        const int block = packed_block_id_for_domain(*mesh, domain);
         if (block >= 0) {
           view = impl_->inexact.packed_view(*mesh, block, 3);
           packed = &view;
@@ -1863,21 +1876,12 @@ namespace sfem {
 
 %(yaml_helpers)s
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("%(op)s: mesh block pointer not found in mesh.blocks()\\n");
-      return 0;
-    }
-
-    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed,
-                                       const smesh::Mesh::Block &block) {
+    //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
+    //! semi-structured block, whose packs hold whole macro elements.
+    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
+      if (domain.micro_element >= 0) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
-        if (packed.block_name(i) == block.name()) {
+        if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
         }
       }
@@ -1923,12 +1927,12 @@ namespace sfem {
       const bool needs_jacobian_aos =
           %(gradient_affine_uses_jacobian_aos)s ||
           %(apply_affine_uses_jacobian_aos)s;
-      for (auto &entry : domains.domains()) {
-        if (!requested && !geometry_is_forced_affine(entry.second.element_type)) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(mesh, needed, [&](OpDomain &domain,
+                                                      const std::shared_ptr<smesh::Mesh> &mesh,
+                                                      const smesh::block_idx_t block_id) {
         auto cache = std::make_shared<AffineGeometryCache>();
         cache->jacobian_soa = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, %(geometry_memory_space)s, block_id);
@@ -1942,9 +1946,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-%(metric_cache_setup)s                entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+%(metric_cache_setup)s        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     //! Where this build's kernels read the connectivity from.
@@ -2082,8 +2086,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     // Not only what the caller asked for.  An element whose geometry is
     // constant by construction has no isoparametric kernel, so the operator
     // takes the affine route for it either way and needs the cache either way.
@@ -2123,7 +2127,7 @@ namespace sfem {
       scheme->claim(this);
     }
   }
-%(relaxation_methods)s
+%(gradient_recordable_method)s%(relaxation_methods)s
   int %(op)s::gradient(const real_t *const x, real_t *const out) {
     SFEM_TRACE_SCOPE("%(op)s::gradient");
     if (auto term = time_scheme_term(impl_->time_scheme)) {
@@ -2261,8 +2265,7 @@ namespace sfem {
 %(element_scratch_grow)s
         impl_->element_capacity = nvalues;
       }
-%(element_scratch_zero)s
-      int status = SFEM_FAILURE;
+%(element_scratch_zero)s      int status = SFEM_FAILURE;
 %(objective_steps_packed_dispatch_body)s
       if (status == SFEM_FAILURE) {
 %(objective_steps_dispatch_body)s
@@ -2273,24 +2276,7 @@ namespace sfem {
     });
   }
 
-  int %(op)s::hessian_crs(%(hessian_crs_current_parameter)s,
-              const count_t *const rowptr,
-              const idx_t *const colidx,
-              real_t *const values) {
-    SFEM_TRACE_SCOPE("%(op)s::hessian_crs");
-%(hessian_crs_graph_check)s    if (auto term = time_scheme_term(impl_->time_scheme)) {
-      if (term->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
-        return SFEM_FAILURE;
-      }
-    }
-%(hessian_crs_current_prologue)s
-    auto mesh = impl_->space->mesh();
-%(hessian_crs_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_crs_domain_parameter)s) {
-%(hessian_crs_dispatch_body)s
-    });
-  }
-
-%(hessian_bsr_forwarder)s  int %(op)s::hessian_bsr_typed(%(hessian_bsr_current_parameter)s,
+%(hessian_crs_method)s%(hessian_bsr_forwarder)s  int %(op)s::hessian_bsr_typed(%(hessian_bsr_current_parameter)s,
               const count_t *const rowptr,
               const idx_t *const colidx,
               const enum smesh::PrimitiveType values_type,
@@ -2439,14 +2425,15 @@ namespace sfem {
     projected_elements = _projected_tangent_elements(material, kernel_sources)
     substitutions = {
         "op": _op_class_name(material),
-        "derefine": _derefine_op_source(_op_class_name(material), True),
+        "derefine": _derefine_op_source(_op_class_name(material), True, relaxes=relaxation),
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "c_abi_include": '#include "%s"' % c_abi_header if c_abi_header else "",
         **relaxation_fragments,
+        "gradient_recordable_method": _gradient_recordable_method(_op_class_name(material)),
         "packed_scratch_include": packed_scratch_include,
         "packed_scratch_prealloc": packed_scratch_prealloc,
-        "element_scratch_include": _element_scratch_include(),
+        "element_scratch_include": _element_scratch_include() + _metric_include(any(affine_metric_flags)),
         "element_scratch_fields": "\n".join(_element_scratch_fields()),
         "element_scratch_alloc": _element_scratch_allocation("    ", "impl_->element_capacity"),
         "element_scratch_grow": _element_scratch_allocation("        ", "nvalues"),
@@ -2464,7 +2451,7 @@ namespace sfem {
         ),
         "declarations": "\n".join(declarations),
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "gradient_affine_uses_jacobian_aos": _cpp_bool(any(gradient_affine_aos_flags)),
         "apply_affine_uses_jacobian_aos": _cpp_bool(any(apply_affine_aos_flags)),
         "metric_cache_field": _metric_cache_field(any(affine_metric_flags)),
@@ -2635,6 +2622,15 @@ namespace sfem {
         ),
     }
     substitutions.update(_hyperelastic_signature_names(substitutions))
+    kernels = _c_abi_signatures(kernel_sources)
+    crs_from_bsr = (
+        all(n == 1 for n in n_field_components_by_dim.values())
+        and any("_hessian_bsr_" in name for name in kernels)
+        and not any("_hessian_crs_" in name for name in kernels)
+    )
+    substitutions["hessian_crs_method"] = (
+        _HESSIAN_CRS_FROM_BSR if crs_from_bsr else _HESSIAN_CRS_METHOD
+    ) % substitutions
     source = template % substitutions
     # The inexact methods are appended rather than woven into the template: they
     # are additive, reached only through their own entry points, and absent
@@ -2669,6 +2665,10 @@ namespace sfem {
             team=team,
             projects_tangent=bool(projected_elements),
             caches_geometry=True,
+            assembles_block_diagonal=any(
+                "_hessian_block_diag_sym_" in name for name in _c_abi_signatures(kernel_sources)
+            ),
+            scalar_field=all(n == 1 for n in n_field_components_by_dim.values()),
         ),
         _bind_team_views(source, _op_class_name(material)),
     )
@@ -3169,6 +3169,10 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
     action_uses_current = any(
         dependencies[1].current for dependencies in dependencies_by_dim.values()
     )
+    # The load of a linear work is one vector, whatever the state: it is
+    # assembled once and added from then on.  One that read a history would
+    # change with it.
+    caches_load = emits_linear_work and not residual_uses_previous
     action_uses_previous = any(
         dependencies[1].previous for dependencies in dependencies_by_dim.values()
     )
@@ -3494,21 +3498,12 @@ namespace sfem {
 
 %(yaml_helpers)s
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("%(op)s: mesh block pointer not found in mesh.blocks()\\n");
-      return 0;
-    }
-
-    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed,
-                                       const smesh::Mesh::Block &block) {
+    //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
+    //! semi-structured block, whose packs hold whole macro elements.
+    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
+      if (domain.micro_element >= 0) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
-        if (packed.block_name(i) == block.name()) {
+        if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
         }
       }
@@ -3540,22 +3535,21 @@ namespace sfem {
                                   const bool requested_jacobian,
                                   const bool requested_metric_soa,
                                   const bool requested_metric_aos) {
-      auto mesh = space->mesh();
-      for (auto &entry : domains.domains()) {
-        const bool forced = geometry_is_forced_affine(entry.second.element_type);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested_jacobian || requested_metric_soa || requested_metric_aos || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(space->mesh(), needed, [&](OpDomain &domain,
+                                                               const std::shared_ptr<smesh::Mesh> &mesh,
+                                                               const smesh::block_idx_t block_id) {
+        const bool forced = geometry_is_forced_affine(domain.element_type);
         const bool needs_jacobian = requested_jacobian || forced;
         const bool needs_metric_soa = requested_metric_soa || (forced && %(forced_affine_uses_metric_soa)s);
         const bool needs_metric_aos = requested_metric_aos || (forced && %(forced_affine_uses_metric_aos)s);
-        if (!needs_jacobian && !needs_metric_soa && !needs_metric_aos) {
-          continue;
-        }
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
-            entry.second.user_data);
+            domain.user_data);
         if (!cache) {
           cache = std::make_shared<AffineGeometryCache>();
         }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
         if (needs_jacobian && !cache->jacobian) {
           cache->jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
               mesh, %(geometry_memory_space)s, block_id);
@@ -3577,9 +3571,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-        entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     void parameter_array(const Parameters &parameters,%(scheme_parameter)s
@@ -3695,7 +3689,7 @@ namespace sfem {
     bool jacobian_action_uses_affine{false};
     CheckedGraph crs_graph;
     CheckedGraph bsr_graph;
-%(inexact_impl_field)s%(previous_state_accessor)s  };
+%(load_member)s%(inexact_impl_field)s%(previous_state_accessor)s  };
 
   std::unique_ptr<Op> %(op)s::create(const std::shared_ptr<FunctionSpace> &space) {
     const ptrdiff_t expected_block_size =
@@ -3721,10 +3715,10 @@ namespace sfem {
 
   int %(op)s::initialize(const std::vector<std::string> &block_names) {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
-    impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
+%(load_reset)s    impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     seed_material(*impl_->domains);
     const bool needs_affine_jacobian =
         (impl_->residual_uses_affine && %(residual_affine_uses_jacobian)s) ||
@@ -3766,11 +3760,7 @@ namespace sfem {
     return SFEM_SUCCESS;
   }
 
-  int %(op)s::gradient(const real_t *const state, real_t *const out) {
-    SFEM_TRACE_SCOPE("%(op)s::gradient");
-%(gradient_previous_check)s%(scheme_gradient_term)s
-    impl_->current = state;
-    auto mesh = impl_->space->mesh();
+%(gradient_head)s    auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
 %(gradient_affine_geometry)s      real_t storage[MAX_PARAMETERS];
@@ -3816,7 +3806,7 @@ namespace sfem {
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
     impl_->domains->set_value_in_block(block_name, var_name, value);
-  }
+%(load_reset)s  }
 %(derefine)s
   void %(op)s::set_option(const std::string &name, const bool val) {
     SFEM_TRACE_SCOPE("%(op)s::set_option");
@@ -3824,7 +3814,7 @@ namespace sfem {
 %(affine_options)s
     };
     const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
-    if (matched && val && impl_->domains) {
+%(load_reset)s    if (matched && val && impl_->domains) {
       const bool needs_affine_jacobian =
           (impl_->residual_uses_affine && %(residual_affine_uses_jacobian)s) ||
           (impl_->jacobian_action_uses_affine && %(action_affine_uses_jacobian)s);
@@ -3938,7 +3928,7 @@ namespace sfem {
         "declarations": "\n".join(declarations),
         "max_parameters": max_parameters,
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "parameter_lines": parameter_lines,
         "element_connectivity": _element_connectivity_expression(),
         "execution_space": current_target().execution_space(),
@@ -3957,8 +3947,8 @@ namespace sfem {
         "previous_state_accessor": _RESIDUAL_PREVIOUS_STATE_ACCESSOR[holds_scheme],
         "scheme_term_helper": _COUPLED_SCHEME_TERM_HELPER[holds_scheme],
         "set_time_scheme_method": _COUPLED_SET_TIME_SCHEME[holds_scheme]
-        % {"op": _op_class_name(material)},
-        "scheme_gradient_term": _RESIDUAL_SCHEME_GRADIENT[holds_scheme],
+        % {"op": _op_class_name(material)}
+        + (_gradient_recordable_method(_op_class_name(material)) if holds_scheme else ""),
         "scheme_apply_term": (_RESIDUAL_SCHEME_TEAM_APPLY if team else _RESIDUAL_SCHEME_APPLY)[holds_scheme],
         "scheme_parameter": _COUPLED_SCHEME_PARAMETER[holds_scheme],
         "scheme_argument": _RESIDUAL_SCHEME_ARGUMENT[holds_scheme],
@@ -3972,13 +3962,13 @@ namespace sfem {
         # The merit and the linear work both use std::vector, so either brings
         # the header.
         "merit_include": (
-            ("\n#include <vector>" if emits_merit or emits_linear_work else "")
-            + (_linear_work_includes(_runs_on_device()) if emits_linear_work and not emits_merit else "")
+            ("\n#include <vector>" if emits_merit or (emits_linear_work and not caches_load) else "")
+            + (_linear_work_includes(_runs_on_device(), caches_load) if emits_linear_work and not emits_merit else "")
         ),
         "merit_methods": (
             _residual_merit_methods(_op_class_name(material))
             if emits_merit
-            else _linear_work_value_method(_op_class_name(material))
+            else _linear_work_value_method(_op_class_name(material), caches_load)
             if emits_linear_work
             else """    int %s::value(const real_t *, real_t *const) {
     SFEM_TRACE_SCOPE("%s::value");
@@ -4132,14 +4122,21 @@ namespace sfem {
             "jacobian_action_uses_affine",
             owner="ret->impl_",
         ),
-        "gradient_previous_check": (
-            "    if (!%s) {\n" % previous_state +
-            '      SFEM_ERROR("%s requires a previous state\\n");\n'
-            "      return SFEM_FAILURE;\n"
-            "    }" % _op_class_name(material)
-            if residual_uses_previous
-            else ""
-        ),
+        "load_member": _LOAD_MEMBER if caches_load else "",
+        "load_reset": "    impl_->load.reset();\n" if caches_load else "",
+        "gradient_head": (_CACHED_LOAD_GRADIENT_HEAD if caches_load else _RESIDUAL_GRADIENT_HEAD)
+        % {
+            "op": _op_class_name(material),
+            "gradient_previous_check": (
+                "    if (!%s) {\n" % previous_state +
+                '      SFEM_ERROR("%s requires a previous state\\n");\n'
+                "      return SFEM_FAILURE;\n"
+                "    }" % _op_class_name(material)
+                if residual_uses_previous
+                else ""
+            ),
+            "scheme_gradient_term": _RESIDUAL_SCHEME_GRADIENT[holds_scheme],
+        },
         "gradient_previous_alias": (
             "      const real_t *const previous = %s;" % previous_state
             if residual_uses_previous
@@ -4201,6 +4198,7 @@ namespace sfem {
     # rather than declaring a 0-form whose `value` refuses.
     return _header(material, True, publishes_value_steps=emits_linear_work,
                    node_wise=not emits_linear_work, state_independent=emits_linear_work,
+                   caches_load=caches_load,
                    linear=_tangent_is_constant(form_collections),
                    publishes_inexact=bool(_inexact_units(kernel_sources)), team=team), \
         _bind_team_views(source, _op_class_name(material))
@@ -4501,6 +4499,10 @@ def _residual_affine_geometry_lines(op_name, label, affine_flag, uses, body, for
         for name, _, _ in pointers
         if _wrapper_reads(body, name)
     }
+    if "geom_metric" in read and current_target().geometry_tables_on_device():
+        raise NotImplementedError(
+            "%s: the metric's components need a table the host reads (_metric_cache_field)" % op_name
+        )
     lines = [
         "      %s%s = nullptr;" % (pointer_type, name)
         for _, _, _, pointers in groups
@@ -4563,14 +4565,77 @@ def _wrapper_reads(text, name):
     return re.search(r"\b%s\b" % re.escape(name), code) is not None
 
 
-def _linear_work_dots(device):
+_RESIDUAL_GRADIENT_HEAD = """  int %(op)s::gradient(const real_t *const state, real_t *const out) {
+    SFEM_TRACE_SCOPE("%(op)s::gradient");
+%(gradient_previous_check)s%(scheme_gradient_term)s
+    impl_->current = state;
+"""
+
+#: The Op's load, and the methods that keep it.  The parameter of
+#: `assemble_load` carries the member's name because the kernel calls name it.
+_LOAD_MEMBER = """    //! The load, one vector at every state: assembled by the first call that
+    //! needs it, dropped when a parameter, an option or the domains change.
+    std::shared_ptr<Buffer<real_t>> load;
+"""
+
+_CACHED_LOAD_METHODS = """    int assemble_load(const enum smesh::PrimitiveType real_type, real_t *const out) const;
+    const real_t *load() const;
+
+"""
+
+#: The gradient of a linear work adds the kept load; the assembly it opens is
+#: the one every other operator has under `gradient`.
+_CACHED_LOAD_GRADIENT_HEAD = """  int %(op)s::gradient(const real_t *const state, real_t *const out) {
+    SFEM_TRACE_SCOPE("%(op)s::gradient");
+%(scheme_gradient_term)s
+    impl_->current = state;
+    // The load is kept in real_t: another type is assembled straight into `out`.
+    if (real_type != smesh::SMESH_DEFAULT && real_type != smesh::TypeToEnum<real_t>::value()) {
+      return assemble_load(real_type, out);
+    }
+    const real_t *const g = load();
+    if (!g) return SFEM_FAILURE;
+    sfem::blas<real_t>(execution_context())->axpy(impl_->space->n_dofs(), 1, g, out);
+    return SFEM_SUCCESS;
+  }
+
+  const real_t *%(op)s::load() const {
+    if (!impl_->load) {
+      const ptrdiff_t ndofs = impl_->space->n_dofs();
+      auto load = create_buffer<real_t>(ndofs, execution_space());
+      sfem::blas<real_t>(execution_context())->zeros(ndofs, load->data());
+      if (assemble_load(smesh::SMESH_DEFAULT, load->data()) != SFEM_SUCCESS) return nullptr;
+      impl_->load = load;
+    }
+    return impl_->load->data();
+  }
+
+  int %(op)s::assemble_load(const enum smesh::PrimitiveType real_type, real_t *const out) const {
+    SFEM_TRACE_SCOPE("%(op)s::assemble_load");
+"""
+
+
+def _linear_work_dots(device, caches_load=False):
     """The dots a linear work's value needs, `g . x` and `g . h`, `g` the operator's own gradient.
 
     On the device `x`, `h` and the gradient are device memory: the work vector is a device
     buffer and the dots are the device BLAS's (a host loop over them read device pointers and
     crashed the first line search that asked a GPU body force for its energy). On the host the
-    code is what it always was.
+    code is what it always was. An operator that keeps its load reads it, on either.
     """
+    if caches_load:
+        head = """    const real_t *const g = load();
+    if (!g) return SFEM_FAILURE;
+    const ptrdiff_t ndofs = impl_->space->n_dofs();
+    auto blas = sfem::blas<real_t>(execution_context());
+"""
+        return {
+            "steps_dots": head + """    const real_t gx = blas->dot(ndofs, g, x);
+    const real_t gh = blas->dot(ndofs, g, h);
+""",
+            "value_dots": head + """    const real_t acc = blas->dot(ndofs, g, x);
+""",
+        }
     if not device:
         return {"steps_dots": """    const ptrdiff_t ndofs = impl_->space->n_dofs();
     std::vector<real_t> work(ndofs, 0);
@@ -4612,12 +4677,14 @@ def _linear_work_dots(device):
     }
 
 
-def _linear_work_includes(device):
+def _linear_work_includes(device, caches_load=False):
     """The headers `_linear_work_dots` needs on the device (as `_element_scratch_include`)."""
+    if caches_load and not device:
+        return "\n#include \"sfem_blas_factory.hpp\""
     return "\n#include \"sfem_blas_factory.hpp\"\n#include \"sfem_BLAS_cuda.hpp\"" if device else ""
 
 
-def _linear_work_value_method(op_name):
+def _linear_work_value_method(op_name, caches_load=False):
     """A volume forcing operator's 0-form, by the same identity as a traction's.
 
     `_boundary_value_method` derives this for `ds`; the measure never entered
@@ -4660,7 +4727,7 @@ def _linear_work_value_method(op_name):
 %(value_dots)s    *out += acc;
     return SFEM_SUCCESS;
   }
-""" % {"op": op_name, **_linear_work_dots(_runs_on_device())}
+""" % {"op": op_name, **_linear_work_dots(_runs_on_device(), caches_load)}
 
 
 def _boundary_value_method(op_name, linear_work):
@@ -5064,8 +5131,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     seed_material(*impl_->domains);
     return SFEM_SUCCESS;
   }
@@ -5208,7 +5275,7 @@ namespace sfem {
         "declaration_block": "",
         "max_parameters": max_parameters,
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "parameter_lines": parameter_lines,
         "element_connectivity": _element_connectivity_expression(),
         "execution_space": current_target().execution_space(),
@@ -5413,34 +5480,19 @@ namespace sfem {
 
 %(yaml_helpers)s
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("%(op)s: mesh block pointer not found in mesh.blocks()\\n");
-      return 0;
-    }
-
     int cache_affine_geometry(const std::shared_ptr<FunctionSpace> &space,
                                   MultiDomainOp &domains) {
-      auto mesh = space->mesh();
-      for (auto &entry : domains.domains()) {
-        if (entry.second.user_data) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto every = [](const smesh::ElemType) { return true; };
+      return domains.cache_geometry(space->mesh(), every, [](OpDomain &domain,
+                                                             const std::shared_ptr<smesh::Mesh> &mesh,
+                                                             const smesh::block_idx_t block_id) {
+        if (domain.user_data) return SFEM_SUCCESS;
         auto jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, %(geometry_memory_space)s, block_id);
-        if (!jacobian) {
-          return SFEM_FAILURE;
-        }
-        entry.second.user_data = std::static_pointer_cast<void>(jacobian);
-      }
-      return SFEM_SUCCESS;
+        if (!jacobian) return SFEM_FAILURE;
+        domain.user_data = std::static_pointer_cast<void>(jacobian);
+        return SFEM_SUCCESS;
+      });
     }
 
     void parameter_array(const Parameters &parameters,%(scheme_parameter)s
@@ -5591,8 +5643,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     seed_material(*impl_->domains);
     auto mesh = impl_->space->mesh();
     const bool needs_affine_geometry =
@@ -5604,17 +5656,8 @@ namespace sfem {
     for (auto &entry : impl_->domains->domains()) {
       impl_->element_capacity =
           std::max(impl_->element_capacity, entry.second.block->n_elements());
-      if (needs_affine_geometry) {
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
-        auto jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
-            mesh, %(geometry_memory_space)s, block_id);
-        if (!jacobian) {
-          return SFEM_FAILURE;
-        }
-        entry.second.user_data = std::static_pointer_cast<void>(jacobian);
-      }
     }
+    if (needs_affine_geometry && cache_affine_geometry(impl_->space, *impl_->domains) != SFEM_SUCCESS) return SFEM_FAILURE;
 %(element_scratch_alloc)s
     return SFEM_SUCCESS;
   }
@@ -5814,7 +5857,7 @@ namespace sfem {
         "declaration_block": "" if c_abi_header else "\n".join(declarations),
         "max_parameters": max_parameters,
         "defaults": defaults,
-        "yaml_helpers": _yaml_helpers(material.parameter_defaults),
+        "yaml_helpers": _yaml_helpers(material),
         "parameter_lines": _coupled_parameter_array_lines(material.parameter_defaults),
         # Whether this material's form carries a time derivative decides five
         # spellings at once, so it is asked once and each of them is a lookup.
@@ -5826,7 +5869,8 @@ namespace sfem {
         "time_scheme_member": _COUPLED_SCHEME_MEMBER[_has_time_rate(material)],
         "previous_state_accessor": _COUPLED_PREVIOUS_STATE_ACCESSOR[_has_time_rate(material)],
         "set_time_scheme_method": _COUPLED_SET_TIME_SCHEME[_has_time_rate(material)]
-        % {"op": _op_class_name(material)},
+        % {"op": _op_class_name(material)}
+        + (_gradient_recordable_method(_op_class_name(material)) if _has_time_rate(material) else ""),
         "element_connectivity": _element_connectivity_expression(),
         "execution_space": current_target().execution_space(),
         "execution_context": _op_execution_context(),
@@ -6420,6 +6464,37 @@ def _coupled_cases(
     return cases
 
 
+_HESSIAN_CRS_METHOD = """\
+  int %(op)s::hessian_crs(%(hessian_crs_current_parameter)s,
+              const count_t *const rowptr,
+              const idx_t *const colidx,
+              real_t *const values) {
+    SFEM_TRACE_SCOPE("%(op)s::hessian_crs");
+%(hessian_crs_graph_check)s    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (term->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+    }
+%(hessian_crs_current_prologue)s
+    auto mesh = impl_->space->mesh();
+%(hessian_crs_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_crs_domain_parameter)s) {
+%(hessian_crs_dispatch_body)s
+    });
+  }
+
+"""
+
+#: One value per node: the matrix of blocks of one row is the CRS matrix, values and graph.
+_HESSIAN_CRS_FROM_BSR = """\
+  int %(op)s::hessian_crs(const real_t *const x,
+              const count_t *const rowptr,
+              const idx_t *const colidx,
+              real_t *const values) {
+    return hessian_bsr(x, rowptr, colidx, values);
+  }
+
+"""
+
 #: `Op::hessian_bsr`, into values of the scalar: the typed assembly with the
 #: values' type left to the scalar's.  One per op, before its typed method.
 _HESSIAN_BSR_FORWARDER = """  int %(op)s::hessian_bsr(const real_t *const x,
@@ -6791,7 +6866,7 @@ _HEADER_TIME_SCHEME_DECLARATION = {
 _HEADER_TIME_SCHEME_INCLUDE = {False: "", True: '#include "sfem_TimeScheme.hpp"\n'}
 
 #: A coarser level of a semi-structured hierarchy (SSMGC, SSGMG) asks every operator of the
-#: Function for itself on the coarse space.  The same material there, its parameters block by
+#: Function for itself on the coarse space.  The same material on the same blocks, its parameters by
 #: block, and a held scheme seen from that level (`derefine_time_scheme`: the fine shift and
 #: weights, the inertia rediscretised).  Affine options are not carried: they are a speed choice,
 #: and a micro-element view reads its geometry isoparametrically.
@@ -6799,7 +6874,7 @@ _DEREFINE_OP = """
   std::shared_ptr<Op> %(op)s::derefine(const std::shared_ptr<FunctionSpace> &space) {
     SFEM_TRACE_SCOPE("%(op)s::derefine");
     auto ret = std::make_shared<%(op)s>(space);%(scheme)s
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,
@@ -6807,9 +6882,15 @@ _DEREFINE_OP = """
                                 entry.second.parameters->require_real_value(MATERIAL_PARAMETER_NAMES[i]));
       }
     }
-    return ret;
+%(relaxation)s    return ret;
   }
 """
+
+#: The coarse operator's tangent relaxes with the step the fine one is in (`RelaxationGroups::follow`).
+_DEREFINE_RELAXATION = {
+    False: "",
+    True: "    ret->impl_->relaxation->follow(impl_->relaxation);\n",
+}
 
 _DEREFINE_SCHEME = {
     False: "",
@@ -6822,8 +6903,12 @@ _DEREFINE_SCHEME = {
 }
 
 
-def _derefine_op_source(op_name, holds_scheme):
-    return _DEREFINE_OP % {"op": op_name, "scheme": _DEREFINE_SCHEME[holds_scheme]}
+def _derefine_op_source(op_name, holds_scheme, relaxes=False):
+    return _DEREFINE_OP % {
+        "op": op_name,
+        "scheme": _DEREFINE_SCHEME[holds_scheme],
+        "relaxation": _DEREFINE_RELAXATION[bool(relaxes)],
+    }
 
 
 #: `TimeSteppable` is what a caller casts to in order to attach a scheme, so an
@@ -6882,6 +6967,28 @@ def _op_stream_member():
     //! stream and silently undo the caller's ordering.
     void *stream{nullptr};
 """
+
+
+def _gradient_recordable_declaration(holds_scheme):
+    """`Op::gradient_recordable` in the header of an `Op` with a stream: its `gradient` only launches
+    kernels on it, so what is left to ask is the term of the scheme it holds."""
+    if not current_target().op_stream_arguments():
+        return ""
+    if holds_scheme:
+        return "\n    bool gradient_recordable() const override;"
+    return "\n    bool gradient_recordable() const override { return true; }"
+
+
+def _gradient_recordable_method(op):
+    """The definition beside `set_time_scheme`, for an `Op` that holds a scheme."""
+    if not current_target().op_stream_arguments():
+        return ""
+    return """
+  bool %(op)s::gradient_recordable() const {
+    auto term = time_scheme_term(impl_->time_scheme);
+    return !term || term->gradient_recordable();
+  }
+""" % {"op": op}
 
 
 def _op_execution_context():
@@ -7218,9 +7325,11 @@ def _relaxation_fragments(
         impl_->space->n_dofs(),
         %(execution_space)s);
     for (auto &entry : impl_->domains->domains()) {
+      const int n_micro = impl_->domains->n_micro_elements(entry.second);
       impl_->relaxation->add_block(entry.second.block->name(),
                                    entry.second.block->n_elements(),
-                                   quadrature_points(entry.second.element_type));
+                                   quadrature_points(impl_->domains->iterated_type(entry.second)),
+                                   n_micro);
     }
     impl_->relaxation->set_stress_evaluation(
         [this](const real_t *const state, const int slot) { return quadrature_output(state, slot); });
@@ -7393,16 +7502,20 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
       int n_components{0};
       int n_qp{0};
       ptrdiff_t n_elements{0};
+      int n_micro{1};  //!< The micro elements the block is walked as, the values of one after those of the other
     };
     //! The caller-set integration-point fields, by block and then by name.
     std::map<std::string, std::map<std::string, PointField>> point_fields;
-    const real_t *point_field_data(const std::string &block, const std::string &name) const {
-      return point_fields.at(block).at(name).data->data();
+    const real_t *point_field_data(const OpDomain &domain, const std::string &name) const {
+      const PointField &f = point_fields.at(domain.block->name()).at(name);
+      const ptrdiff_t micro = domain.micro_element > 0 ? domain.micro_element : 0;
+      return f.data->data() + micro * f.n_components * f.n_qp * f.n_elements;
     }
 """
     setup = """    impl_->point_fields.clear();
     for (auto &entry : impl_->domains->domains()) {
-      const int n_qp = point_field_points(entry.second.element_type);
+      const int n_micro = impl_->domains->n_micro_elements(entry.second);
+      const int n_qp = point_field_points(impl_->domains->iterated_type(entry.second));
       const ptrdiff_t n_elements = entry.second.block->n_elements();
       auto &fields = impl_->point_fields[entry.second.block->name()];
       for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {
@@ -7410,7 +7523,8 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
         f.n_components = declaration.second;
         f.n_qp = n_qp;
         f.n_elements = n_elements;
-        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(declaration.second) * n_qp * n_elements,
+        f.n_micro = n_micro;
+        f.data = create_buffer<real_t>(static_cast<ptrdiff_t>(n_micro) * declaration.second * n_qp * n_elements,
                                        %(execution_space)s);
       }
     }
@@ -7435,6 +7549,7 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
     out.n_components = field->second.n_components;
     out.n_qp = field->second.n_qp;
     out.n_elements = field->second.n_elements;
+    out.n_micro_elements = field->second.n_micro;
     return SFEM_SUCCESS;
   }
 """ % {"op": op}
@@ -7483,7 +7598,8 @@ def _hyperelastic_quadrature_output_dispatch_body(
         components = _components((n_field_components_by_dim or {}).get(dim, dim))
         current_args = [str(arg) for arg in _energy_field_args(dependencies, components, current="x")]
         write_args = [
-            'impl_->relaxation->stress_scratch(domain.block->name(), "%s", slot)' % name for name, _ in outputs
+            'impl_->relaxation->stress_scratch(domain.block->name(), "%s", slot, domain.micro_element)' % name
+            for name, _ in outputs
         ]
         affine = "%s_quadrature_output_%dd_a_msoa" % (material.name, dim)
         isop = "%s_quadrature_output_%dd_i_msoa" % (material.name, dim)
@@ -7566,8 +7682,8 @@ def _quadrature_stream_source(name):
     one the caller sets (`PointFields`), held by the operator per block.
     """
     if is_relaxation_history(name):
-        return 'impl_->relaxation->history(domain.block->name(), "%s")' % name
-    return 'impl_->point_field_data(domain.block->name(), "%s")' % name
+        return 'impl_->relaxation->history(domain.block->name(), "%s", domain.micro_element)' % name
+    return 'impl_->point_field_data(domain, "%s")' % name
 
 
 def _domain_quadrature_stream_args(dependencies):
@@ -9462,12 +9578,12 @@ def _element_scratch_include():
     """The headers the target's scratch needs: `blas` (`sfem_blas_factory.hpp`)
     and the device copies (`sfem_BLAS_cuda.hpp`).
 
-    Only a device target does: its per-element scratch is a `SharedBuffer` and
-    its reduction is the library's own, so the header comes in with them rather
-    than unconditionally.
+    The host's reduction is `add_chunked_sums` (`sfem_fixed_chunks.hpp`).  A
+    device's per-element scratch is a `SharedBuffer` and its reduction is the
+    library's own, so the headers come in with them.
     """
     if not _runs_on_device():
-        return ""
+        return '#include "sfem_fixed_chunks.hpp"\n'
     return '#include "sfem_blas_factory.hpp"\n#include "sfem_BLAS_cuda.hpp"\n'
 
 
@@ -9517,15 +9633,10 @@ def _element_scratch_allocation(indent, count):
 
 
 def _element_scratch_zeroing(indent, count):
+    """The device's kernels add to the values; the host's clear those of their batch first."""
     if not _runs_on_device():
-        return "\n".join(
-            (
-                "%sstd::fill(impl_->element_values.get()," % indent,
-                "%s                impl_->element_values.get() + %s," % (indent, count),
-                "%s                real_t(0));" % indent,
-            )
-        )
-    return "%ssfem::blas<real_t>(%s)->zeros(%s, impl_->element_values->data());" % (
+        return ""
+    return "%ssfem::blas<real_t>(%s)->zeros(%s, impl_->element_values->data());\n" % (
         indent,
         current_target().execution_space(),
         count,
@@ -9537,23 +9648,12 @@ def _element_scalar_reduction(indent):
 
     Two spellings for one operation, and this is the case the rule allows: the
     numbers live in different memories, so there is no single loop that reads
-    both.  The host keeps its vectorised loop unchanged -- it is a measured
-    quantity -- and the device reduces where the numbers already are rather
-    than copying `nelements` doubles back to sum them.
+    both.  The host sums fixed chunks, the same for any number of threads, and
+    the device reduces where the numbers already are rather than copying
+    `nelements` doubles back to sum them.
     """
     if not _runs_on_device():
-        return "\n".join(
-            (
-                "%sfor (int step = 0; step < nsteps; ++step) {" % indent,
-                "%s  real_t sum = 0;" % indent,
-                "#pragma omp simd reduction(+ : sum)",
-                "%s  for (ptrdiff_t element = 0; element < nelements; ++element) {" % indent,
-                "%s    sum += impl_->element_values[(ptrdiff_t)step * nelements + element];" % indent,
-                "%s  }" % indent,
-                "%s  out[step] += sum;" % indent,
-                "%s}" % indent,
-            )
-        )
+        return "%sadd_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);" % indent
     space = current_target().execution_space()
     return "\n".join(
         (
@@ -10707,7 +10807,7 @@ def _residual_apply_dispatch_body(
                 [
                     "%s    if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                     "%s      auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s      const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                    "%s      const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                     "%s      if (packed_block >= 0) {" % indent,
                     "%s        auto packed_elements = packed->elements(packed_block);" % indent,
                     "%s        auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -10956,7 +11056,7 @@ def _residual_apply_dispatch_body(
                 [
                     "%s  if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                     "%s    auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s    const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                    "%s    const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                     "%s    if (packed_block >= 0) {" % indent,
                     "%s      auto packed_elements = packed->elements(packed_block);" % indent,
                     "%s      auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11365,7 +11465,7 @@ def _hyperelastic_objective_steps_dispatch_body(material_name, kernel_sources, o
         components = _components((n_field_components_by_dim or {}).get(dim, dim))
         parameter_args = list(_dependency_domain_parameter_args(dependencies))
         current_args = [str(arg) for arg in _energy_field_args(dependencies, components, current="x")]
-        direction_args = [str(dim), _offsets("h", components)]
+        direction_args = [str(len(components)), _offsets("h", components)]
         affine = "%s_objective_steps_%dd_a_msoa" % (material_name, dim)
         isop = "%s_objective_steps_%dd_i_msoa" % (material_name, dim)
         lines.append("%s%s (dim == %d) {" % (indent, prefix, dim))
@@ -11490,7 +11590,7 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
                     [
                         "%s    if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                         "%s      auto packed = impl_->space->packed_mesh();" % indent,
-                        "%s      const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                        "%s      const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                         "%s      if (packed_block >= 0) {" % indent,
                         "%s        auto packed_elements = packed->elements(packed_block);" % indent,
                         "%s        auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11554,7 +11654,7 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
                 [
                     "%s  if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
                     "%s    auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s    const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+                    "%s    const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
                     "%s    if (packed_block >= 0) {" % indent,
                     "%s      auto packed_elements = packed->elements(packed_block);" % indent,
                     "%s      auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11628,7 +11728,7 @@ def _hyperelastic_gradient_packed_dispatch_body(material_name, kernel_sources, g
     affine_lines = [
         "%sif ((%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11682,7 +11782,7 @@ def _hyperelastic_gradient_packed_dispatch_body(material_name, kernel_sources, g
     lines = [
         "%sif (!(%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11749,7 +11849,7 @@ def _hyperelastic_objective_steps_packed_dispatch_body(material_name, kernel_sou
     affine_lines = [
         "%sif ((%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -11815,7 +11915,7 @@ def _hyperelastic_objective_steps_packed_dispatch_body(material_name, kernel_sou
     lines = [
         "%sif (!(%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
         "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, *domain.block);" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
         "%s  if (packed_block >= 0) {" % indent,
         "%s    auto packed_elements = packed->elements(packed_block);" % indent,
         "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
@@ -12123,7 +12223,8 @@ def _seed_lines(defaults):
     )
 
 
-def _yaml_helpers(defaults):
+def _yaml_helpers(material):
+    defaults = material.parameter_defaults
     nparameters = len(defaults)
     storage_size = max(1, nparameters)
     names = ", ".join('"%s"' % name for name, _ in defaults) or "nullptr"
@@ -12276,16 +12377,38 @@ def _yaml_helpers(defaults):
         "storage_size": storage_size,
         "names": names,
         "default_lines": "\n".join(default_lines),
-        "lame_from_engineering": _lame_from_engineering_lines([name for name, _ in defaults]),
+        "lame_from_engineering": _lame_from_engineering_lines(
+            [name for name, _ in defaults], material.small_strain_lame
+        ),
     }
 
 
-def _lame_from_engineering_lines(names):
+def _lame_combination(coefficients):
+    """The C++ sum of (of mu, of lambda), each the expression of a standard Lame parameter."""
+    lame = (
+        "young_modulus / (2 * (1 + poisson_ratio))",
+        "young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio))",
+    )
+    return " + ".join(
+        text if factor == 1 else "real_t(%.17g) * %s" % (factor, text)
+        for factor, text in zip(coefficients, lame)
+        if factor != 0
+    )
+
+
+def _lame_from_engineering_lines(names, small_strain_lame):
     """`material_from_yaml`'s reading of Young's modulus and Poisson's ratio, for a material whose
     parameters include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for
     the others."""
     if "mu" not in names or "lmbda" not in names:
         return "      (void)read;\n"
+    if small_strain_lame is None:
+        return """      (void)read;
+      if (node.has_child("young_modulus") || node.has_child("poisson_ratio")) {
+        SFEM_ERROR("material: give mu and lmbda, this material has no Young's modulus at rest\\n");
+      }
+"""
+    of_mu, of_lmbda = small_strain_lame
     return """      // Young's modulus and Poisson's ratio in place of the Lame parameters.
       real_t young_modulus = 0;
       real_t poisson_ratio = 0;
@@ -12302,11 +12425,16 @@ def _lame_from_engineering_lines(names):
           SFEM_ERROR("material: young_modulus > 0 and 0 <= poisson_ratio < 0.5 (got %%g, %%g)\\n",
                      (double)young_modulus, (double)poisson_ratio);
         }
-        values[%(mu)d] = young_modulus / (2 * (1 + poisson_ratio));
-        values[%(lmbda)d] = young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
+        values[%(mu)d] = %(mu_value)s;
+        values[%(lmbda)d] = %(lmbda_value)s;
         changed = true;
       }
-""" % {"mu": names.index("mu"), "lmbda": names.index("lmbda")}
+""" % {
+        "mu": names.index("mu"),
+        "lmbda": names.index("lmbda"),
+        "mu_value": _lame_combination(of_mu),
+        "lmbda_value": _lame_combination(of_lmbda),
+    }
 
 
 def _parameter_args(parameters):
@@ -12443,7 +12571,20 @@ def _metric_cache_field(uses_metric):
     """
     if not uses_metric:
         return ""
-    return "      std::shared_ptr<smesh::FFF> metric_soa;\n"
+    field = "      std::shared_ptr<smesh::FFF> metric_soa;\n"
+    if current_target().geometry_tables_on_device():
+        field += (
+            "      //! metric_soa's components in an array the host reads: the buffer's own is on the device.\n"
+            "      std::vector<smesh::jacobian_t *> metric_components;\n"
+        )
+    return field
+
+
+def _metric_include(uses_metric):
+    """The header of the copy in `_metric_cache_setup`, on the device."""
+    if not (uses_metric and current_target().geometry_tables_on_device()):
+        return ""
+    return '#include "smesh_device_arrays.hpp"\n'
 
 
 def _metric_cache_bytes(uses_metric):
@@ -12465,7 +12606,14 @@ def _metric_cache_setup(uses_metric):
         "        if (!cache->metric_soa) {\n"
         "          return SFEM_FAILURE;\n"
         "        }\n"
-    ) % _geometry_memory_space_expression()
+    ) % _geometry_memory_space_expression() + (
+        "        cache->metric_components.resize(cache->metric_soa->fff_SoA()->extent(0));\n"
+        "        smesh::device::device_to_host(cache->metric_components.size(),\n"
+        "                                      cache->metric_soa->fff_SoA()->data(),\n"
+        "                                      cache->metric_components.data());\n"
+        if current_target().geometry_tables_on_device()
+        else ""
+    )
 
 
 def _metric_declaration(uses_metric):
@@ -12489,8 +12637,14 @@ def _metric_binding(uses_metric, op_name, label):
         "          return SFEM_FAILURE;\n"
         "        }\n"
         "        geom_metric = reinterpret_cast<const geom_t *const *>(\n"
-        "            cache->metric_soa->fff_SoA()->data());\n"
-    ) % (op_name, label)
+        "            %s);\n"
+    ) % (
+        op_name,
+        label,
+        "cache->metric_components.data()"
+        if current_target().geometry_tables_on_device()
+        else "cache->metric_soa->fff_SoA()->data()",
+    )
 
 
 def _cpp_bool(value):

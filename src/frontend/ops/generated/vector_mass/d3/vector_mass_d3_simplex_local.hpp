@@ -700,13 +700,13 @@ static SFEM_INLINE void vector_mass_d3_simplex_hessian_block(
   for (int q = 0; q < NQ; ++q) {
     {
       tangent[0] = density;
-      tangent[1] = 0;
-      tangent[2] = 0;
-      tangent[3] = 0;
+      tangent[1] = s_t(0);
+      tangent[2] = s_t(0);
+      tangent[3] = s_t(0);
       tangent[4] = density;
-      tangent[5] = 0;
-      tangent[6] = 0;
-      tangent[7] = 0;
+      tangent[5] = s_t(0);
+      tangent[6] = s_t(0);
+      tangent[7] = s_t(0);
       tangent[8] = density;
     }
     for (int trial = 0; trial < NS; ++trial) {

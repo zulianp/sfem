@@ -57,6 +57,11 @@ namespace sfem {
 
         ExecutionContext execution_context() const override { return blas_ ? blas_->context() : ExecutionContext(EXECUTION_SPACE_INVALID); }
 
+        /// SFEM_SUCCESS where a cycle saw the residual below atol, or below rtol times that of the x it
+        /// started from, or where no tolerance is set (both 0: max_it cycles were asked for) and the
+        /// residuals stayed finite. The residual is tested in each cycle, before its coarse correction,
+        /// and not after the last one. With a tolerance it ends where STALLED cycles do not get a hundredth below
+        /// the STALLED before them; the first may raise the residual, which on thin domains they do.
         int apply(const T* const rhs, T* const x) override {
             SFEM_TRACE_SCOPE("Multigrid::apply");
 
@@ -65,8 +70,11 @@ namespace sfem {
 
             BlasLevels levels{*this};
             run(levels, rhs, x);
-            return 0;
+            return status_;
         }
+
+        /// The cycles of the last apply.
+        int iterations() const { return iterations_; }
 
         // As a team operator (a preconditioner in a region): the finest level's rows.
         Team team() const override { return team_operator(operator_[finest_level()])->team(); }
@@ -108,6 +116,7 @@ namespace sfem {
             TeamLevels levels{*this, team.tid, team.threads};
             const_cast<Multigrid*>(this)->run(levels, rhs, x);
         }
+        int team_status() const override { return status_; }
 
         void clear() {
             prolongation_.clear();
@@ -143,6 +152,9 @@ namespace sfem {
         void set_max_it(const int val) { max_it_ = val; }
 
         void set_atol(const T val) { atol_ = val; }
+
+        /// Relative to the residual of the x apply is called with: one operator application more.
+        void set_rtol(const T val) { rtol_ = val; }
 
         // The caller promises that x is zero when apply is called, as it is for a
         // preconditioner inside a Krylov method. Coarse levels need no promise: the cycle
@@ -240,8 +252,10 @@ namespace sfem {
 
         int       max_it_{10};
         int       iterations_{0};
+        int       status_{SFEM_FAILURE};
         CycleType cycle_type_{CycleType::V};
         T         atol_{1e-10};
+        T         rtol_{0};
         bool      initial_guess_zero_{false};
 
         static std::shared_ptr<TeamOperator<T>> team_operator(const std::shared_ptr<Operator<T>>& op) {
@@ -263,7 +277,11 @@ namespace sfem {
             int it{0};
             T   norm0{1};
             T   previous{1};
+            T   target{0};    // the tolerance
+            T   lowest{0};    // of the present STALLED cycles
+            T   lowest_before{0};  // of those before them
         };
+        static constexpr int STALLED = 10;
 
         // A level's executor over the threads of the region: the level's rows split among the same
         // threads (thread 0 takes none under MPI), its sums over the ranks.
@@ -297,7 +315,8 @@ namespace sfem {
                 auto& s = *mg.team_smoothers_[l];
                 if (!s.input_in_share()) e.barrier();
                 s.team_apply(e.team(), b, x);
-                return SFEM_SUCCESS;
+                e.barrier();  // the leader writes the status
+                return s.team_status();
             }
             // Under MPI a restriction adds into its output's ghost and aura entries before it sends
             // them to their owners: they start from zero (the leader's, before the product's barrier).
@@ -385,16 +404,27 @@ namespace sfem {
         /// The cycles, written once for their executors.
         template <class Levels>
         void run(Levels& levels, const T* const b, T* const x) {
-            RunState s;
-            int      it = 0;
+            RunState        s;
+            int             it  = 0;
+            CycleReturnCode ret = CYCLE_CONTINUE;
+            s.target            = atol_;
+            if (rtol_ > 0) {
+                auto  lv   = levels.make(finest_level());
+                T*    work = memory_[finest_level()]->work->data();
+                lv.e.apply(levels.op(finest_level()), x, work, false);
+                lv.e.axpby(1, b, -1, work);
+                s.target = std::max(atol_, rtol_ * norm2(lv.e, work));
+            }
             for (; it < max_it_; it++) {
                 s.it = it;
-                if (cycle(levels, finest_level(), b, x, s) == CYCLE_CONVERGED) {
-                    break;
-                }
+                ret  = cycle(levels, finest_level(), b, x, s);
+                if (ret != CYCLE_CONTINUE) break;
             }
             auto lv = levels.make(finest_level());
-            if (lv.e.leader()) iterations_ = it;
+            if (lv.e.leader()) {
+                iterations_ = it;
+                status_     = ret == CYCLE_CONVERGED || (ret == CYCLE_CONTINUE && !(atol_ > 0) && !(rtol_ > 0)) ? SFEM_SUCCESS : SFEM_FAILURE;
+            }
         }
 
         template <class E>
@@ -418,7 +448,8 @@ namespace sfem {
                     const T r = norm2(e, work);
                     if (e.leader()) printf("|| r_H || = %g\n", (double)r);
                 }
-                return CYCLE_CONTINUE;
+                // One level: its solver's solution is the solution.
+                return level == finest_level() ? CYCLE_CONVERGED : CYCLE_CONTINUE;
             }
 
             const int  coarse   = coarser_level(level);
@@ -464,8 +495,26 @@ namespace sfem {
                         }
 
                         s.previous = norm_residual;
-                        if (norm_residual < atol_) {
+                        if (norm_residual < s.target || norm_residual == 0) {
                             return CYCLE_CONVERGED;
+                        }
+                        if (!std::isfinite(norm_residual)) return CYCLE_FAILURE;
+                        if (s.target > 0 && k == 0 && s.it > 0) {
+                            const int i = (s.it - 1) % STALLED;
+                            s.lowest    = i == 0 ? norm_residual : std::min(s.lowest, norm_residual);
+                            if (i == STALLED - 1) {
+                                if (s.it > STALLED && !(s.lowest < T(0.99) * s.lowest_before)) {
+                                    if (e.leader() && verbose_rank0()) {
+                                        fprintf(stderr,
+                                                "Multigrid: stalled after %d cycles at the residual %g, the tolerance is %g\n",
+                                                s.it,
+                                                (double)norm_residual,
+                                                (double)s.target);
+                                    }
+                                    return CYCLE_FAILURE;
+                                }
+                                s.lowest_before = s.lowest;
+                            }
                         }
                     }
                 }
@@ -475,9 +524,9 @@ namespace sfem {
                 ec.apply(levels.restriction(level), work, b_coarse, false);
                 ec.zeros(x_coarse);
 
-                CycleReturnCode ret = cycle(levels, coarse, b_coarse, x_coarse, s);
-                assert(ret != CYCLE_FAILURE);
-                SFEM_UNUSED(ret);
+                // A coarse solve that stopped short of its tolerance is still a correction: the
+                // finest level's residual decides.
+                cycle(levels, coarse, b_coarse, x_coarse, s);
 
                 {
                     if (debug) {

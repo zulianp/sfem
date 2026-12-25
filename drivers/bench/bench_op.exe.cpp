@@ -25,7 +25,7 @@ typedef struct OpDesc {
     std::string name;
     std::string type;
     int         block_size;
-    int         rows, cols;
+    int         rows{0}, cols{0};  // 0: not measured
     double      elapsed;
     double      throughput;
     double      bandwidth;
@@ -152,7 +152,6 @@ void add_matrix_based_vector_ops(const int                       dim,
     ops.push_back({.name = "LinearElasticity", .type = sfem::op_type::BSR, .block_size = dim});
 
     if (element_type == smesh::HEX8) {
-        ops.push_back({.name = "LinearElasticity", .type = sfem::op_type::BSR_SYM, .block_size = dim});  // FIXME
         ops.push_back({.name = "NeoHookeanOgden", .type = sfem::op_type::BSR, .block_size = dim});
     }
 }
@@ -350,6 +349,10 @@ int main(int argc, char *argv[]) {
             auto   linear_op = sfem::create_linear_operator(op_desc.type, f, x, es);
             double stop      = smesh::time_seconds();
             op_desc.setup    = stop - start;
+            if (!linear_op) {
+                fprintf(stderr, "[Warning] Skipping %s in format %s\n", op_desc.name.c_str(), op_desc.type.c_str());
+                continue;
+            }
 
             op_desc.measure(linear_op, input->data(), output->data(), SFEM_REPEAT);
         }
@@ -358,7 +361,7 @@ int main(int argc, char *argv[]) {
         std::cout << "#nodes " << m->n_nodes() << "\n";
         std::cout << OpDesc_t::header();
         for (auto &op_desc : ops) {
-            op_desc.print(std::cout);
+            if (op_desc.rows) op_desc.print(std::cout);
         }
     }
 

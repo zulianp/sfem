@@ -288,7 +288,14 @@ namespace sfem {
                 const T e_pen = ((ub) ? impl.sq_norm_ramp_p(n_constrained_dofs, Tx, ub) : T(0)) +
                                 ((lb) ? impl.sq_norm_ramp_m(n_constrained_dofs, Tx, lb) : T(0));
 
+                // The violation the solve converges on: a row whose multiplier carries force must also
+                // be closed (ShiftedPenaltyMultigrid's test).
+                const T e_kkt =
+                        ((ub) ? impl.sq_norm_kkt_p(n_constrained_dofs, penalty_param_, nullptr, Tx, ub, lagr_ub->data()) : T(0)) +
+                        ((lb) ? impl.sq_norm_kkt_m(n_constrained_dofs, penalty_param_, nullptr, Tx, lb, lagr_lb->data()) : T(0));
+
                 const T norm_pen  = std::sqrt(e_pen);
+                const T norm_kkt  = std::sqrt(e_kkt);
                 const T norm_rpen = blas->norm2(n_dofs, r_pen->data());
 
                 if (norm_pen < penetration_tol) {
@@ -320,15 +327,16 @@ namespace sfem {
                         count_inner_iter,
                         count_linear_solver_iter,
                         count_lagr_mult_updates,
-                        norm_pen,
+                        norm_kkt,
                         norm_rpen,
                         penetration_tol,
                         penalty_param_);
 
-                if (norm_pen < atol && norm_rpen < atol) {
+                if (norm_kkt < atol && norm_rpen < atol) {
                     converged = true;
                     break;
                 }
+                if (!std::isfinite(norm_rpen)) break;
             }
 
             if (!converged && debug) {

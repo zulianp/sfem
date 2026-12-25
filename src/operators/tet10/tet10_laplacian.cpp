@@ -19,7 +19,8 @@ int tet10_laplacian_assemble_value(const ptrdiff_t nelements,
     const geom_t *const y = points[1];
     const geom_t *const z = points[2];
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[10];
         scalar_t fff[6];
@@ -57,9 +58,9 @@ int tet10_laplacian_assemble_value(const ptrdiff_t nelements,
         accumulator_t element_scalar = 0;
         tet10_laplacian_energy_fff(fff, element_u, &element_scalar);
 
-#pragma omp atomic update
-        *value += element_scalar;
+        sum += element_scalar;
     }
+    *value += sum;
 
     return 0;
 }
@@ -310,34 +311,3 @@ int tet10_laplacian_apply_opt(const ptrdiff_t nelements,
 }
 
 
-int tet10_laplacian_diag_opt(const ptrdiff_t nelements,
-                             idx_t **const SFEM_RESTRICT elements,
-                             const jacobian_t *const SFEM_RESTRICT fff_all,
-                             real_t *const SFEM_RESTRICT diag) {
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[10];
-        scalar_t fff[6];
-        accumulator_t element_vector[10];
-
-        for(int k = 0; k < 6; k++) {
-            fff[k] = fff_all[i * 6 + k];
-        }
-
-#pragma unroll(10)
-        for (int v = 0; v < 10; ++v) {
-            ev[v] = elements[v][i];
-        }
-
-        tet10_laplacian_diag_fff(fff, element_vector);
-
-        for (int edof_i = 0; edof_i < 10; ++edof_i) {
-            const idx_t dof_i = ev[edof_i];
-
-#pragma omp atomic update
-            diag[dof_i] += element_vector[edof_i];
-        }
-    }
-
-    return 0;
-}

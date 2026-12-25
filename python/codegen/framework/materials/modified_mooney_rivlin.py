@@ -49,7 +49,7 @@ material = gen.CodeGenerator(
     elements=gen.sfem_supported_element_types(),
     op_name="GeneratedModifiedMooneyRivlin",
     parameter_defaults=(("c1", 1.0), ("c2", 1.0), ("kappa", 1.0)),
-    matrix_formats=("bsr",),
+    matrix_formats=("bsr", "block_diag_sym"),
 )
 
 

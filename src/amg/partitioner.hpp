@@ -20,7 +20,8 @@ typedef struct {
     real_t *rowsums;
 
     // Workspace for greedy matching, each must be the length of nnz above the
-    // diagonal, i.e. length = (nnz - nrows) / 2
+    // diagonal, i.e. length = (nnz - nrows) / 2; sort_indices and weights at
+    // least that of fine mat.nrows
     count_t *sort_indices;  // Sorting workspace and used to track who has been paired
     idx_t *ptr_i;           // Row indices
     idx_t *ptr_j;           // Column indices

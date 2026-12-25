@@ -1,15 +1,18 @@
 #include "sfem_FunctionSpace.hpp"
 
 #include <stddef.h>
+#include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <memory>
 
-#include "sfem_aliases.hpp"
 #include "sfem_MemoryLedger.hpp"
+#include "sfem_MultiDomainOp.hpp"
+#include "sfem_aliases.hpp"
 #include "smesh_exchange.hpp"
 #include "smesh_mesh.hpp"
-#include "smesh_packed_mesh.hpp"
 #include "smesh_multiblock_graph.hpp"
+#include "smesh_packed_mesh.hpp"
 
 namespace sfem {
 
@@ -34,7 +37,6 @@ namespace sfem {
         //: to `mesh` in place.  Kept because nothing else records it: anything
         //: still speaking the numbering the mesh had -- a nodeset read from a
         //: file, most of all -- is unreconstructable without it.
-        SharedBuffer<idx_t> packed_node_map;
         //: synchronize's exchanges, host and device, built on first use: packing renumbers the
         //: nodes they name.
         std::shared_ptr<smesh::Exchange> exchange[2];
@@ -126,12 +128,64 @@ namespace sfem {
             return true;
         }
 
-        int initialize_node_to_node_graph() {
-            if (node_to_node_graph) return SFEM_SUCCESS;
-            if (mesh && mesh_all_semistructured(*mesh)) {
+        /// Couples the nodes of every element, the elements given by groups of one type. Null on a failure.
+        static std::shared_ptr<CRSGraph> create_graph(const std::vector<smesh::ElemType>      &types,
+                                                      const std::vector<ptrdiff_t>            &n_elements,
+                                                      const std::vector<const idx_t *const *> &elements,
+                                                      const ptrdiff_t                          n_nodes) {
+            count_t *rowptr{nullptr};
+            idx_t   *colidx{nullptr};
+            if (smesh::create_multiblock_crs_graph<idx_t, count_t>(static_cast<smesh::block_idx_t>(types.size()),
+                                                                   types.data(),
+                                                                   n_elements.data(),
+                                                                   elements.data(),
+                                                                   n_nodes,
+                                                                   &rowptr,
+                                                                   &colidx) != SFEM_SUCCESS) {
+                return nullptr;
+            }
+            return std::make_shared<CRSGraph>(smesh::Buffer<count_t>::own(n_nodes + 1, rowptr, free, smesh::MEMORY_SPACE_HOST),
+                                              smesh::Buffer<idx_t>::own(rowptr[n_nodes], colidx, free, smesh::MEMORY_SPACE_HOST));
+        }
+
+        /// The couplings of a semi-structured mesh's micro elements. smesh has them for one block of hexahedra;
+        /// of other meshes it couples all the nodes of a macro element.
+        int initialize_micro_element_graph() {
+            const auto n_blocks   = static_cast<smesh::block_idx_t>(mesh->n_blocks());
+            bool       hex_or_tet = true;
+            for (smesh::block_idx_t b = 0; b < n_blocks; ++b) {
+                const auto type = mesh->element_type(b);
+                hex_or_tet      = hex_or_tet && (smesh::is_hex_ss_family(type) || smesh::is_tet_ss_family(type));
+            }
+            if (!hex_or_tet || (n_blocks == 1 && smesh::is_hex_ss_family(mesh->element_type(0)))) {
                 node_to_node_graph = mesh->node_to_node_graph();
                 return SFEM_SUCCESS;
             }
+
+            std::vector<smesh::ElemType>       types;
+            std::vector<ptrdiff_t>             n_elements;
+            std::vector<const idx_t *const *>  elements;
+            std::vector<SharedBuffer<idx_t *>> rows;
+            for (smesh::block_idx_t b = 0; b < n_blocks; ++b) {
+                const auto type = mesh->element_type(b);
+                for (int m = 0; m < micro_elements_per_element(type); ++m) {
+                    rows.push_back(micro_element_rows(type, m, mesh->elements(b)));
+                    types.push_back(micro_element_type(type));
+                    n_elements.push_back(mesh->n_elements(b));
+                    elements.push_back(rows.back()->data());
+                }
+            }
+            if (types.size() > std::numeric_limits<smesh::block_idx_t>::max()) {
+                SFEM_ERROR("FunctionSpace: %zu groups of micro elements, too many for a matrix graph\n", types.size());
+                return SFEM_FAILURE;
+            }
+            node_to_node_graph = create_graph(types, n_elements, elements, mesh->n_nodes());
+            return node_to_node_graph ? SFEM_SUCCESS : SFEM_FAILURE;
+        }
+
+        int initialize_node_to_node_graph() {
+            if (node_to_node_graph) return SFEM_SUCCESS;
+            if (mesh && mesh_all_semistructured(*mesh)) return initialize_micro_element_graph();
 
             // This is for nodal discretizations (CG)
             bool types_match_mesh = true;
@@ -199,17 +253,7 @@ namespace sfem {
             n_elements[b] = mesh.n_elements(b);
             elements[b]   = mesh.elements(b)->data();
         }
-        count_t *rowptr{nullptr};
-        idx_t   *colidx{nullptr};
-        if (smesh::create_multiblock_crs_graph<idx_t, count_t>(
-                    n_blocks, types.data(), n_elements.data(), elements.data(), mesh.n_nodes(), &rowptr, &colidx) !=
-            SFEM_SUCCESS) {
-            return nullptr;
-        }
-        const ptrdiff_t n = mesh.n_nodes();
-        impl_->element_node_graph =
-                std::make_shared<CRSGraph>(smesh::Buffer<count_t>::own(n + 1, rowptr, free, smesh::MEMORY_SPACE_HOST),
-                                           smesh::Buffer<idx_t>::own(rowptr[n], colidx, free, smesh::MEMORY_SPACE_HOST));
+        impl_->element_node_graph = Impl::create_graph(types, n_elements, elements, mesh.n_nodes());
         return impl_->element_node_graph;
     }
 
@@ -335,30 +379,24 @@ namespace sfem {
 
     std::vector<smesh::ElemType> FunctionSpace::element_types() const { return impl_->element_types; }
 
-    int FunctionSpace::initialize_packed_mesh() {
-        // Built twice, on purpose.  `create(..., modify_mesh=true)` renumbers the
-        // mesh in place and then drops the permutation it used, so a caller
-        // holding node ids in the old numbering has no way back.  A
-        // non-modifying build keeps that map, is a pure function of the same
-        // mesh and pack size, and therefore produces the map the modifying one
-        // is about to apply.  The cost is one extra partition pass at setup,
-        // against a class of bug whose symptom is a solve that converges to the
-        // wrong problem in silence.
-        auto probe = FunctionSpace::PackedMesh::create(impl_->mesh, {}, false);
-        if (!probe) return SFEM_FAILURE;
-        impl_->packed_node_map = probe->node_map();
+    static SharedBuffer<idx_t> identity_ids(const ptrdiff_t n) {
+        auto ret = create_host_buffer<idx_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) ret->data()[i] = static_cast<idx_t>(i);
+        return ret;
+    }
 
+    void FunctionSpace::number_nodes_as_in_file(Mesh &mesh) {
+        if (!mesh.node_mapping()) mesh.set_node_mapping(identity_ids(mesh.n_nodes()));
+    }
+
+    int FunctionSpace::initialize_packed_mesh() {
         // The renumbering moves the mesh's node_mapping with the nodes. A mesh read whole has none;
         // give it the identity, so that a written mesh still says which node of its file each of
         // its nodes is (a block-selective read already set one).
-        if (impl_->mesh->comm()->size() == 1 && !impl_->mesh->node_mapping()) {
-            const ptrdiff_t n_nodes = impl_->mesh->n_nodes();
-            auto            ids     = create_host_buffer<idx_t>(n_nodes);
-            for (ptrdiff_t i = 0; i < n_nodes; ++i) ids->data()[i] = static_cast<idx_t>(i);
-            impl_->mesh->set_node_mapping(ids);
-        }
+        if (impl_->mesh->comm()->size() == 1) number_nodes_as_in_file(*impl_->mesh);
 
         impl_->packed_mesh = FunctionSpace::PackedMesh::create(impl_->mesh, {}, true);
+        if (!impl_->packed_mesh) return SFEM_FAILURE;
         // Everything keyed by node number describes the numbering before.
         for (auto &e : impl_->exchange) e.reset();
         impl_->node_to_node_graph.reset();
@@ -407,6 +445,80 @@ namespace sfem {
 
     const std::shared_ptr<FunctionSpace::PackedMesh> &FunctionSpace::packed_mesh() { return impl_->packed_mesh; }
 
-    SharedBuffer<idx_t> FunctionSpace::packed_node_map() const { return impl_->packed_node_map; }
+    SharedBuffer<idx_t> FunctionSpace::file_node_ids() const {
+        const auto     &mesh    = impl_->mesh;
+        const ptrdiff_t n_nodes = mesh->n_nodes();
+
+        if (mesh->is_distributed() && mesh->comm()->size() > 1) {
+            auto ids = mesh->distributed()->node_mapping();
+            if (!ids || (ptrdiff_t)ids->size() < n_nodes) return nullptr;
+            auto ret = create_host_buffer<idx_t>(n_nodes);
+            std::copy(ids->data(), ids->data() + n_nodes, ret->data());
+            return ret;
+        }
+
+        if (auto ids = mesh->node_mapping()) return (ptrdiff_t)ids->size() == n_nodes ? ids : nullptr;
+
+        return identity_ids(n_nodes);
+    }
+
+    SharedBuffer<idx_t> FunctionSpace::nodes_from_file_ids(const SharedBuffer<idx_t> &ids,
+                                                           SharedBuffer<ptrdiff_t>   *positions) const {
+        SFEM_TRACE_SCOPE("FunctionSpace::nodes_from_file_ids");
+
+        const auto file_ids = file_node_ids();
+        if (!file_ids) {
+            SFEM_ERROR("A list of nodes needs the number of every node in the mesh file, which this mesh does not have\n");
+            return nullptr;
+        }
+
+        const auto        &comm    = impl_->mesh->comm();
+        const ptrdiff_t    n_nodes = impl_->mesh->n_nodes();
+        const ptrdiff_t    n_owned = impl_->nowned / impl_->block_size;
+        const idx_t *const in_file = file_ids->data();
+        const idx_t *const list    = ids->data();
+        const ptrdiff_t    size    = ids->size();
+
+        ptrdiff_t n_file = 0;
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) n_file = std::max(n_file, ptrdiff_t(in_file[i]) + 1);
+        n_file = comm->max(n_file);
+
+        auto         local   = create_host_buffer<idx_t>(n_file);
+        idx_t *const to_node = local->data();
+        for (ptrdiff_t i = 0; i < n_file; ++i) to_node[i] = -1;
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) to_node[in_file[i]] = static_cast<idx_t>(i);
+
+        ptrdiff_t n_here = 0, n_owned_here = 0;
+        for (ptrdiff_t i = 0; i < size; ++i) {
+            const idx_t node = list[i] >= 0 && list[i] < n_file ? to_node[list[i]] : idx_t(-1);
+            n_here += node >= 0;
+            n_owned_here += node >= 0 && node < n_owned;
+        }
+
+        const ptrdiff_t n_missing = size - comm->sum(n_owned_here);
+        if (n_missing != 0) {
+            if (comm->sum(n_owned) == n_file) {
+                SFEM_ERROR("%ld of the %ld nodes of a list are no nodes of the mesh, which has %ld\n",
+                           (long)n_missing,
+                           (long)size,
+                           (long)n_file);
+                return nullptr;
+            }
+            if (comm->rank() == 0) {
+                printf("%ld of the %ld nodes of a list are not in the blocks that were read\n", (long)n_missing, (long)size);
+            }
+        }
+
+        auto ret = create_host_buffer<idx_t>(n_here);
+        auto pos = create_host_buffer<ptrdiff_t>(n_here);
+        for (ptrdiff_t i = 0, k = 0; i < size; ++i) {
+            const idx_t node = list[i] >= 0 && list[i] < n_file ? to_node[list[i]] : idx_t(-1);
+            if (node < 0) continue;
+            ret->data()[k]   = node;
+            pos->data()[k++] = i;
+        }
+        if (positions) *positions = pos;
+        return ret;
+    }
 }  // namespace sfem
 

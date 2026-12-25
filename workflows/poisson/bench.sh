@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# The operator's application, packed and standard, on about N^3 HEX8 cells of each kind of mesh, by
+# 100 iterations of CG (they stop there, not at the tolerance). N defaults to 160.
 
 set -e
 
@@ -10,26 +12,24 @@ fi
 
 export PATH=$SFEM_PATH/bin:$PATH
 
-HERE=$PWD
+N=${N:-160}
 
-export SFEM_ENABLE_OUTPUT=0
-export OMP_NUM_THREADS=8
-export SFEM_BASE_RESOLUTION=80
-export SFEM_VERBOSE=0
-export SFEM_ELEM_TYPE=TET4 
-export SFEM_PROMOTE_TO_P2=1
+run() {
+	echo -n "$1: "
+	shift
+	args=()
+	for o in "$@"
+	do
+		args+=(--set "$o")
+	done
+	$LAUNCH poisson poisson.yaml --set output.path= --set solver.linear.rtol=0 --set solver.linear.max_it=100 "${args[@]}" | grep dofs || true
+}
 
-elements_per_pack=(512 1024 2048 4096)
-
-rm -f bench_*.csv
-
-for e in ${elements_per_pack[@]}
+for packed in true false
 do
-	echo "Running with SFEM_ELEMENTS_PER_PACK=$e"
-	SFEM_ELEMENTS_PER_PACK=$e SFEM_OPERATOR="PackedLaplacian" SMESH_TRACE_FILE=bench_packed_$e.csv poisson
+	run "HEX8 packed=$packed"  "mesh.packed=$packed" "mesh.box.n=[$N,$N,$N]"
+	run "TET4 packed=$packed"  "mesh.packed=$packed" "mesh.box.n=[$N,$N,$N]" mesh.box.type=TET4
+	run "TET10 packed=$packed" "mesh.packed=$packed" "mesh.box.n=[$((N / 2)),$((N / 2)),$((N / 2))]" mesh.box.type=TET4 mesh.promote_to_p2=true
 done
 
-SFEM_OPERATOR="PackedLaplacian" SMESH_TRACE_FILE=bench_packed_max.csv poisson
-SFEM_OPERATOR="Laplacian"       SMESH_TRACE_FILE=bench_standard.csv   poisson
-
-grep "Laplacian::apply" bench_*.csv | tr ',' ' ' | awk '{print $1,$3}'
+run "HEX8 in macro elements of 8^3" "mesh.box.n=[$((N / 8)),$((N / 8)),$((N / 8))]" mesh.semistructured_level=8

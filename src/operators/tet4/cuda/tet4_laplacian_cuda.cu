@@ -64,7 +64,7 @@ static int cu_tet4_laplacian_apply_tpl(const ptrdiff_t                          
 
     cu_tet4_laplacian_apply_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, fff_stride, fff, x, y);
 
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_tet4_laplacian_apply(const ptrdiff_t                 nelements,
@@ -150,8 +150,7 @@ static int cu_tet4_laplacian_diag_tpl(const ptrdiff_t                          n
 
     cu_tet4_laplacian_diag_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, fff_stride, fff, diag);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_tet4_laplacian_diag(const ptrdiff_t                 nelements,
@@ -233,8 +232,7 @@ int cu_tet4_laplacian_crs_tpl(const ptrdiff_t                          nelements
     cu_tet4_laplacian_crs_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
             nelements, elements, fff_stride, fff, rowptr, colidx, values);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_tet4_laplacian_crs(const ptrdiff_t                    nelements,

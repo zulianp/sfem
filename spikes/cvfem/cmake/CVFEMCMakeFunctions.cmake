@@ -5,36 +5,6 @@
 # load-bearing and were arrived at by measurement, so they are moved verbatim rather
 # than tidied. Include this after find_package(SFEM) and before any target is declared.
 
-option(CVFEM_ENABLE_SUBPAR "Build the quarantined CVFEM variants in subpar/" OFF)
-# The element-matrix variants need their own switch, and it is OFF even when the one above
-# is ON, because they no longer compile and cannot be restored as written: the Rhie-Chow
-# coefficient became velocity-dependent, SSMacroGeom lost coeff[] and sscvfem_macro_geom
-# changed arity, and sscvfem_build_full_em takes no velocity by design (subpar/README.md).
-#
-# Without the split, one unbuildable header made -DCVFEM_ENABLE_SUBPAR=ON fail outright,
-# so NOTHING in the quarantine could be rebuilt or re-measured -- which is the one thing
-# subpar/ exists to keep possible. Turning this on is a request to port them first.
-option(CVFEM_ENABLE_SUBPAR_EM "Build the subpar element-matrix variants (needs porting first)" OFF)
-
-# BLAS for the element-matrix gemm path. Off by default so the build stays dependency
-# free, but worth turning on wherever this is benchmarked: without it
-# packed_elements_matmul falls back to a triple loop, and a "gemm" measurement that is
-# really a hand-rolled loop says nothing about the gemm. Accelerate supplies the Fortran
-# BLAS symbols on Apple; elsewhere the standard BLAS package is used.
-option(CVFEM_ENABLE_BLAS "Use BLAS for the element-matrix gemm path" OFF)
-set(_cvfem_blas_libs)
-if(CVFEM_ENABLE_BLAS)
-    if(APPLE)
-        find_library(ACCELERATE_FRAMEWORK Accelerate REQUIRED)
-        set(_cvfem_blas_libs ${ACCELERATE_FRAMEWORK})
-        message(STATUS "cvfem BLAS: Accelerate")
-    else()
-        find_package(BLAS REQUIRED)
-        set(_cvfem_blas_libs ${BLAS_LIBRARIES})
-        message(STATUS "cvfem BLAS: ${BLAS_LIBRARIES}")
-    endif()
-endif()
-
 # Tracing is compiled into SFEM and smesh but the define does not reach consumers: neither
 # package exports SMESH_ENABLE_TRACE as an INTERFACE_COMPILE_DEFINITIONS, so every
 # SFEM_TRACE_SCOPE in this spike's own translation units expands to nothing and the kernels
@@ -49,28 +19,6 @@ option(CVFEM_ENABLE_TRACE "Compile SFEM_TRACE_SCOPE in this spike's own sources"
 function(cvfem_trace_target tgt)
     if(CVFEM_ENABLE_TRACE)
         target_compile_definitions(${tgt} PRIVATE SMESH_ENABLE_TRACE SFEM_ENABLE_TRACE)
-    endif()
-endfunction()
-
-function(cvfem_blas_target tgt)
-    if(CVFEM_ENABLE_BLAS)
-        target_compile_definitions(${tgt} PRIVATE SFEM_ENABLE_BLAS)
-        target_link_libraries(${tgt} PRIVATE ${_cvfem_blas_libs})
-    endif()
-endfunction()
-
-# Applied to every target that can reach a quarantined variant. Without the option the
-# subpar/ headers are not on the include path at all, so a stray #include fails loudly
-# rather than silently resurrecting a removed kernel.
-function(cvfem_subpar_target tgt)
-    if(CVFEM_ENABLE_SUBPAR_EM)
-        target_compile_definitions(${tgt} PRIVATE CVFEM_ENABLE_SUBPAR_EM)
-    endif()
-    if(CVFEM_ENABLE_SUBPAR)
-        target_compile_definitions(${tgt} PRIVATE CVFEM_ENABLE_SUBPAR)
-        target_include_directories(${tgt} PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/subpar
-            ${CMAKE_CURRENT_SOURCE_DIR}/subpar/cuda)
     endif()
 endfunction()
 
@@ -135,6 +83,5 @@ endif()
 function(cvfem_target_defaults tgt)
     target_compile_options(${tgt} PRIVATE ${_cvfem_perf_opts})
     target_include_directories(${tgt} PRIVATE ${CVFEM_INCLUDE_DIRS})
-    cvfem_subpar_target(${tgt})
     cvfem_trace_target(${tgt})
 endfunction()

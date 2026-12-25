@@ -1,0 +1,9 @@
+# NeDO's examples/configs/teapot-flat.yaml: a teapot released from a flattened state, no gravity.
+# Its run also takes `ml_run --iterations 5 --damping 8`.
+mesh: {path: teapot, packed: false, renumber: false}
+material: {type: GeneratedStableNeoHookean, mu: 3846.153846153846, lmbda: 5769.230769230769}
+initial_conditions: {displacement: {file: teapot-flat.raw}}
+regime: dynamic
+dynamics: {scheme: bdf2, max_order: 1, density: 1000}
+time: {dt: 0.008333333333333333, steps: 480}
+output: {path: out, export_freq: 4}

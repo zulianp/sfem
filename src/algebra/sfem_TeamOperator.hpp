@@ -69,7 +69,7 @@ namespace sfem {
         if (op.prepare() != SFEM_SUCCESS) SFEM_ERROR("team_region_apply: the operator failed its checks\n");
 #pragma omp parallel
         op.team_apply(op.team(), x, y);
-        return SFEM_SUCCESS;
+        return op.team_status();
     }
 
     /// A host operator given by its team form, a function of the team (rows: the entries its teams

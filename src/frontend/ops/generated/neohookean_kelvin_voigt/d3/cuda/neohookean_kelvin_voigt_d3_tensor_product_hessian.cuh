@@ -10,6 +10,9 @@
 #endif
 #include "kernel_math.cuh"
 #include "tensor_product_kernels.cuh"
+#include "sfem_cuda_CooperativeAssembly.cuh"
+#include "sfem_cuda_TensorProductBSRHessian.cuh"
+#include "sfem_cuda_TensorProductBlockDiagonal.cuh"
 #include "sfem_TangentProjection.hpp"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
@@ -584,6 +587,321 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
     }
   }
 }
+
+// neohookean_kelvin_voigt_d3_tensor_product_point_tangent: the tangent at one point, pulled back to the reference cell and weighted, packed
+// (`sfem::cooperative::packed`); the device's assembly a block per element reads it
+// (`sfem_cuda_TensorProductBSRHessian.cuh`).
+struct neohookean_kelvin_voigt_d3_tensor_product_point_tangent {
+  static constexpr int n_parameters = 5;
+  static constexpr int n_quadrature_fields = 1;
+  static __host__ __device__ constexpr int quadrature_components(const int field) { return field == 0 ? 6 : 0; }
+
+  template <typename s_t, bool PROJECT = false>
+  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
+                                               const s_t *const RSTR gu_ref,
+                                               const s_t *const RSTR adj,
+                                               const s_t det,
+                                               const s_t w,
+                                               const s_t *const RSTR qp,
+                                               s_t *const RSTR T) {
+    const s_t eta_b = parameters[0];
+    const s_t eta_s = parameters[1];
+    const s_t kv_shift = parameters[2];
+    const s_t lmbda = parameters[3];
+    const s_t mu = parameters[4];
+    const s_t *const RSTR kv_rate_offset_qp = qp + 0;
+    const s_t gu_ref0 = gu_ref[0];
+    const s_t gu_ref1 = gu_ref[1];
+    const s_t gu_ref2 = gu_ref[2];
+    const s_t gu_ref3 = gu_ref[3];
+    const s_t gu_ref4 = gu_ref[4];
+    const s_t gu_ref5 = gu_ref[5];
+    const s_t gu_ref6 = gu_ref[6];
+    const s_t gu_ref7 = gu_ref[7];
+    const s_t gu_ref8 = gu_ref[8];
+    const s_t adj_value0 = adj[0];
+    const s_t adj_value1 = adj[1];
+    const s_t adj_value2 = adj[2];
+    const s_t adj_value3 = adj[3];
+    const s_t adj_value4 = adj[4];
+    const s_t adj_value5 = adj[5];
+    const s_t adj_value6 = adj[6];
+    const s_t adj_value7 = adj[7];
+    const s_t adj_value8 = adj[8];
+    const s_t det_value0 = det;
+    const s_t idet = s_t(1) / det_value0;
+    const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
+    const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
+    const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
+    const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
+    const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
+    const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
+    const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
+    const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
+    const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
+    s_t D[81];
+    const s_t weak_hess_tmp0 = gu5*gu7;
+    const s_t weak_hess_tmp1 = gu4 + s_t(1);
+    const s_t weak_hess_tmp2 = gu8 + s_t(1);
+    const s_t weak_hess_tmp3 = weak_hess_tmp0 - weak_hess_tmp1*weak_hess_tmp2;
+    const s_t weak_hess_tmp4 = -weak_hess_tmp3;
+    const s_t weak_hess_tmp5 = gu1*gu3;
+    const s_t weak_hess_tmp6 = gu2*gu6;
+    const s_t weak_hess_tmp7 = gu0 + s_t(1);
+    const s_t weak_hess_tmp8 = gu1*gu5*gu6 + gu2*gu3*gu7 - weak_hess_tmp0*weak_hess_tmp7 + weak_hess_tmp1*weak_hess_tmp2*weak_hess_tmp7 - weak_hess_tmp1*weak_hess_tmp6 - weak_hess_tmp2*weak_hess_tmp5;
+    const s_t weak_hess_tmp9 = pow_m2(weak_hess_tmp8);
+    const s_t weak_hess_tmp10 = lmbda*weak_hess_tmp9;
+    const s_t weak_hess_tmp11 = mu*weak_hess_tmp9;
+    const s_t weak_hess_tmp12 = weak_hess_tmp3*weak_hess_tmp4;
+    const s_t weak_hess_tmp13 = gu0*gu4;
+    const s_t weak_hess_tmp14 = gu5*gu6;
+    const s_t weak_hess_tmp15 = gu3*gu7;
+    const s_t weak_hess_tmp16 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
+    const s_t weak_hess_tmp17 = weak_hess_tmp10*weak_hess_tmp16;
+    const s_t weak_hess_tmp18 = pow_m1(kv_shift);
+    const s_t weak_hess_tmp19 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(3))*eta_s;
+    const s_t weak_hess_tmp20 = pow_2(kv_shift);
+    const s_t weak_hess_tmp21 = pow_2(weak_hess_tmp7);
+    const s_t weak_hess_tmp22 = weak_hess_tmp20*weak_hess_tmp21;
+    const s_t weak_hess_tmp23 = s_t(2)*weak_hess_tmp22;
+    const s_t weak_hess_tmp24 = pow_2(gu1);
+    const s_t weak_hess_tmp25 = weak_hess_tmp20*weak_hess_tmp24;
+    const s_t weak_hess_tmp26 = pow_2(gu2);
+    const s_t weak_hess_tmp27 = weak_hess_tmp20*weak_hess_tmp26;
+    const s_t weak_hess_tmp28 = pow_2(gu3);
+    const s_t weak_hess_tmp29 = ((s_t(1) / s_t(2)))*kv_shift;
+    const s_t weak_hess_tmp30 = pow_2(gu6);
+    const s_t weak_hess_tmp31 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + weak_hess_tmp21*weak_hess_tmp29 + weak_hess_tmp28*weak_hess_tmp29 + weak_hess_tmp29*weak_hess_tmp30;
+    const s_t weak_hess_tmp32 = s_t(2)*kv_shift;
+    const s_t weak_hess_tmp33 = weak_hess_tmp31*weak_hess_tmp32;
+    const s_t weak_hess_tmp34 = pow_2(gu7);
+    const s_t weak_hess_tmp35 = pow_2(weak_hess_tmp1);
+    const s_t weak_hess_tmp36 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + weak_hess_tmp24*weak_hess_tmp29 + weak_hess_tmp29*weak_hess_tmp34 + weak_hess_tmp29*weak_hess_tmp35;
+    const s_t weak_hess_tmp37 = pow_2(gu5);
+    const s_t weak_hess_tmp38 = pow_2(weak_hess_tmp2);
+    const s_t weak_hess_tmp39 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[2] + weak_hess_tmp26*weak_hess_tmp29 + weak_hess_tmp29*weak_hess_tmp37 + weak_hess_tmp29*weak_hess_tmp38;
+    const s_t weak_hess_tmp40 = weak_hess_tmp19*weak_hess_tmp32*(weak_hess_tmp31 + weak_hess_tmp36 + weak_hess_tmp39);
+    const s_t weak_hess_tmp41 = weak_hess_tmp20*weak_hess_tmp7;
+    const s_t weak_hess_tmp42 = gu1*weak_hess_tmp41;
+    const s_t weak_hess_tmp43 = s_t(2)*weak_hess_tmp19;
+    const s_t weak_hess_tmp44 = gu7*weak_hess_tmp29;
+    const s_t weak_hess_tmp45 = weak_hess_tmp29*weak_hess_tmp7;
+    const s_t weak_hess_tmp46 = gu3*weak_hess_tmp29;
+    const s_t weak_hess_tmp47 = weak_hess_tmp32*(gu1*weak_hess_tmp45 + gu6*weak_hess_tmp44 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[3] + weak_hess_tmp1*weak_hess_tmp46);
+    const s_t weak_hess_tmp48 = gu3*weak_hess_tmp2;
+    const s_t weak_hess_tmp49 = -gu5*gu6 + weak_hess_tmp48;
+    const s_t weak_hess_tmp50 = -weak_hess_tmp49;
+    const s_t weak_hess_tmp51 = weak_hess_tmp10*weak_hess_tmp4;
+    const s_t weak_hess_tmp52 = weak_hess_tmp11*weak_hess_tmp4;
+    const s_t weak_hess_tmp53 = weak_hess_tmp16*weak_hess_tmp51;
+    const s_t weak_hess_tmp54 = gu2*weak_hess_tmp41;
+    const s_t weak_hess_tmp55 = gu6*weak_hess_tmp2;
+    const s_t weak_hess_tmp56 = weak_hess_tmp32*(gu2*weak_hess_tmp45 + gu5*weak_hess_tmp46 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[4] + weak_hess_tmp29*weak_hess_tmp55);
+    const s_t weak_hess_tmp57 = gu6*weak_hess_tmp1;
+    const s_t weak_hess_tmp58 = weak_hess_tmp15 - weak_hess_tmp57;
+    const s_t weak_hess_tmp59 = -weak_hess_tmp58;
+    const s_t weak_hess_tmp60 = gu3*weak_hess_tmp41;
+    const s_t weak_hess_tmp61 = s_t(2)*weak_hess_tmp60;
+    const s_t weak_hess_tmp62 = gu2*weak_hess_tmp20;
+    const s_t weak_hess_tmp63 = gu5*weak_hess_tmp62;
+    const s_t weak_hess_tmp64 = gu1*weak_hess_tmp20;
+    const s_t weak_hess_tmp65 = weak_hess_tmp1*weak_hess_tmp64;
+    const s_t weak_hess_tmp66 = gu1*weak_hess_tmp2;
+    const s_t weak_hess_tmp67 = -gu2*gu7 + weak_hess_tmp66;
+    const s_t weak_hess_tmp68 = -weak_hess_tmp67;
+    const s_t weak_hess_tmp69 = eta_s*weak_hess_tmp20;
+    const s_t weak_hess_tmp70 = weak_hess_tmp1*weak_hess_tmp7;
+    const s_t weak_hess_tmp71 = weak_hess_tmp20*weak_hess_tmp43;
+    const s_t weak_hess_tmp72 = pow_m1(weak_hess_tmp8);
+    const s_t weak_hess_tmp73 = mu*weak_hess_tmp72;
+    const s_t weak_hess_tmp74 = weak_hess_tmp2*weak_hess_tmp73;
+    const s_t weak_hess_tmp75 = -weak_hess_tmp2*weak_hess_tmp7 + weak_hess_tmp6;
+    const s_t weak_hess_tmp76 = -weak_hess_tmp75;
+    const s_t weak_hess_tmp77 = lmbda*weak_hess_tmp16*weak_hess_tmp72;
+    const s_t weak_hess_tmp78 = weak_hess_tmp2*weak_hess_tmp77;
+    const s_t weak_hess_tmp79 = gu2*gu3;
+    const s_t weak_hess_tmp80 = gu5*weak_hess_tmp7;
+    const s_t weak_hess_tmp81 = gu7*weak_hess_tmp73;
+    const s_t weak_hess_tmp82 = gu1*gu6;
+    const s_t weak_hess_tmp83 = gu7*weak_hess_tmp7;
+    const s_t weak_hess_tmp84 = weak_hess_tmp82 - weak_hess_tmp83;
+    const s_t weak_hess_tmp85 = -weak_hess_tmp84;
+    const s_t weak_hess_tmp86 = gu7*weak_hess_tmp77;
+    const s_t weak_hess_tmp87 = gu6*weak_hess_tmp41;
+    const s_t weak_hess_tmp88 = s_t(2)*weak_hess_tmp87;
+    const s_t weak_hess_tmp89 = gu7*weak_hess_tmp64;
+    const s_t weak_hess_tmp90 = weak_hess_tmp2*weak_hess_tmp62;
+    const s_t weak_hess_tmp91 = gu1*gu5;
+    const s_t weak_hess_tmp92 = gu2*weak_hess_tmp1;
+    const s_t weak_hess_tmp93 = weak_hess_tmp91 - weak_hess_tmp92;
+    const s_t weak_hess_tmp94 = -weak_hess_tmp93;
+    const s_t weak_hess_tmp95 = gu5*weak_hess_tmp73;
+    const s_t weak_hess_tmp96 = weak_hess_tmp79 - weak_hess_tmp80;
+    const s_t weak_hess_tmp97 = -weak_hess_tmp96;
+    const s_t weak_hess_tmp98 = gu5*weak_hess_tmp77;
+    const s_t weak_hess_tmp99 = weak_hess_tmp2*weak_hess_tmp7;
+    const s_t weak_hess_tmp100 = weak_hess_tmp1*weak_hess_tmp73;
+    const s_t weak_hess_tmp101 = -weak_hess_tmp1*weak_hess_tmp7 + weak_hess_tmp5;
+    const s_t weak_hess_tmp102 = -weak_hess_tmp101;
+    const s_t weak_hess_tmp103 = weak_hess_tmp1*weak_hess_tmp77;
+    const s_t weak_hess_tmp104 = weak_hess_tmp11*weak_hess_tmp50;
+    const s_t weak_hess_tmp105 = weak_hess_tmp10*weak_hess_tmp50;
+    const s_t weak_hess_tmp106 = weak_hess_tmp105*weak_hess_tmp16;
+    const s_t weak_hess_tmp107 = s_t(2)*weak_hess_tmp25;
+    const s_t weak_hess_tmp108 = weak_hess_tmp32*weak_hess_tmp36;
+    const s_t weak_hess_tmp109 = gu2*weak_hess_tmp64;
+    const s_t weak_hess_tmp110 = weak_hess_tmp32*(gu1*gu2*weak_hess_tmp29 + gu5*weak_hess_tmp1*weak_hess_tmp29 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[5] + weak_hess_tmp2*weak_hess_tmp44);
+    const s_t weak_hess_tmp111 = s_t(2)*weak_hess_tmp65;
+    const s_t weak_hess_tmp112 = gu6*weak_hess_tmp73;
+    const s_t weak_hess_tmp113 = gu6*weak_hess_tmp77;
+    const s_t weak_hess_tmp114 = s_t(2)*weak_hess_tmp89;
+    const s_t weak_hess_tmp115 = gu2*gu7;
+    const s_t weak_hess_tmp116 = gu3*weak_hess_tmp73;
+    const s_t weak_hess_tmp117 = gu3*weak_hess_tmp77;
+    const s_t weak_hess_tmp118 = weak_hess_tmp11*weak_hess_tmp58;
+    const s_t weak_hess_tmp119 = weak_hess_tmp10*weak_hess_tmp58;
+    const s_t weak_hess_tmp120 = weak_hess_tmp119*weak_hess_tmp16;
+    const s_t weak_hess_tmp121 = s_t(2)*weak_hess_tmp27;
+    const s_t weak_hess_tmp122 = weak_hess_tmp32*weak_hess_tmp39;
+    const s_t weak_hess_tmp123 = s_t(2)*weak_hess_tmp63;
+    const s_t weak_hess_tmp124 = s_t(2)*weak_hess_tmp90;
+    const s_t weak_hess_tmp125 = weak_hess_tmp11*weak_hess_tmp68;
+    const s_t weak_hess_tmp126 = weak_hess_tmp10*weak_hess_tmp68;
+    const s_t weak_hess_tmp127 = weak_hess_tmp126*weak_hess_tmp16;
+    const s_t weak_hess_tmp128 = weak_hess_tmp20*weak_hess_tmp28;
+    const s_t weak_hess_tmp129 = s_t(2)*weak_hess_tmp128;
+    const s_t weak_hess_tmp130 = weak_hess_tmp20*weak_hess_tmp37;
+    const s_t weak_hess_tmp131 = weak_hess_tmp20*weak_hess_tmp35;
+    const s_t weak_hess_tmp132 = gu3*weak_hess_tmp20;
+    const s_t weak_hess_tmp133 = weak_hess_tmp1*weak_hess_tmp132;
+    const s_t weak_hess_tmp134 = gu5*weak_hess_tmp132;
+    const s_t weak_hess_tmp135 = gu6*weak_hess_tmp132;
+    const s_t weak_hess_tmp136 = s_t(2)*weak_hess_tmp135;
+    const s_t weak_hess_tmp137 = gu5*weak_hess_tmp20;
+    const s_t weak_hess_tmp138 = weak_hess_tmp137*weak_hess_tmp2;
+    const s_t weak_hess_tmp139 = gu7*weak_hess_tmp20;
+    const s_t weak_hess_tmp140 = weak_hess_tmp1*weak_hess_tmp139;
+    const s_t weak_hess_tmp141 = gu2*weak_hess_tmp73;
+    const s_t weak_hess_tmp142 = gu2*weak_hess_tmp77;
+    const s_t weak_hess_tmp143 = gu1*weak_hess_tmp73;
+    const s_t weak_hess_tmp144 = gu1*weak_hess_tmp77;
+    const s_t weak_hess_tmp145 = weak_hess_tmp11*weak_hess_tmp76;
+    const s_t weak_hess_tmp146 = weak_hess_tmp10*weak_hess_tmp76;
+    const s_t weak_hess_tmp147 = weak_hess_tmp146*weak_hess_tmp16;
+    const s_t weak_hess_tmp148 = s_t(2)*weak_hess_tmp131;
+    const s_t weak_hess_tmp149 = weak_hess_tmp1*weak_hess_tmp137;
+    const s_t weak_hess_tmp150 = s_t(2)*weak_hess_tmp140;
+    const s_t weak_hess_tmp151 = weak_hess_tmp1*weak_hess_tmp2;
+    const s_t weak_hess_tmp152 = weak_hess_tmp7*weak_hess_tmp73;
+    const s_t weak_hess_tmp153 = weak_hess_tmp7*weak_hess_tmp77;
+    const s_t weak_hess_tmp154 = weak_hess_tmp11*weak_hess_tmp84;
+    const s_t weak_hess_tmp155 = weak_hess_tmp10*weak_hess_tmp84;
+    const s_t weak_hess_tmp156 = weak_hess_tmp155*weak_hess_tmp16;
+    const s_t weak_hess_tmp157 = s_t(2)*weak_hess_tmp130;
+    const s_t weak_hess_tmp158 = s_t(2)*weak_hess_tmp138;
+    const s_t weak_hess_tmp159 = weak_hess_tmp11*weak_hess_tmp93;
+    const s_t weak_hess_tmp160 = weak_hess_tmp10*weak_hess_tmp93;
+    const s_t weak_hess_tmp161 = weak_hess_tmp16*weak_hess_tmp160;
+    const s_t weak_hess_tmp162 = weak_hess_tmp20*weak_hess_tmp30;
+    const s_t weak_hess_tmp163 = s_t(2)*weak_hess_tmp162;
+    const s_t weak_hess_tmp164 = weak_hess_tmp20*weak_hess_tmp34;
+    const s_t weak_hess_tmp165 = weak_hess_tmp20*weak_hess_tmp38;
+    const s_t weak_hess_tmp166 = gu6*weak_hess_tmp139;
+    const s_t weak_hess_tmp167 = weak_hess_tmp20*weak_hess_tmp55;
+    const s_t weak_hess_tmp168 = weak_hess_tmp11*weak_hess_tmp96;
+    const s_t weak_hess_tmp169 = weak_hess_tmp10*weak_hess_tmp96;
+    const s_t weak_hess_tmp170 = weak_hess_tmp16*weak_hess_tmp169;
+    const s_t weak_hess_tmp171 = s_t(2)*weak_hess_tmp164;
+    const s_t weak_hess_tmp172 = weak_hess_tmp139*weak_hess_tmp2;
+    const s_t weak_hess_tmp173 = weak_hess_tmp101*weak_hess_tmp102;
+    const s_t weak_hess_tmp174 = s_t(2)*weak_hess_tmp165;
+    D[0] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp4) - weak_hess_tmp11*weak_hess_tmp12 + weak_hess_tmp12*weak_hess_tmp17 + weak_hess_tmp18*(eta_s*(weak_hess_tmp23 + weak_hess_tmp25 + weak_hess_tmp27 + weak_hess_tmp33) + weak_hess_tmp19*weak_hess_tmp23 + weak_hess_tmp40);
+    D[1] = weak_hess_tmp18*(eta_s*(weak_hess_tmp42 + weak_hess_tmp47) + weak_hess_tmp42*weak_hess_tmp43) - weak_hess_tmp49*weak_hess_tmp52 + weak_hess_tmp49*weak_hess_tmp53 + weak_hess_tmp50*weak_hess_tmp51;
+    D[2] = weak_hess_tmp18*(eta_s*(weak_hess_tmp54 + weak_hess_tmp56) + weak_hess_tmp43*weak_hess_tmp54) + weak_hess_tmp51*weak_hess_tmp58 - weak_hess_tmp52*weak_hess_tmp59 + weak_hess_tmp53*weak_hess_tmp59;
+    D[3] = weak_hess_tmp18*(eta_s*(weak_hess_tmp61 + weak_hess_tmp63 + weak_hess_tmp65) + weak_hess_tmp19*weak_hess_tmp61) + weak_hess_tmp51*weak_hess_tmp68 - weak_hess_tmp52*weak_hess_tmp67 + weak_hess_tmp53*weak_hess_tmp67;
+    D[4] = weak_hess_tmp18*(weak_hess_tmp5*weak_hess_tmp69 + weak_hess_tmp70*weak_hess_tmp71) + weak_hess_tmp51*weak_hess_tmp76 - weak_hess_tmp52*weak_hess_tmp75 + weak_hess_tmp53*weak_hess_tmp75 - weak_hess_tmp74 + weak_hess_tmp78;
+    D[5] = weak_hess_tmp18*(weak_hess_tmp69*weak_hess_tmp79 + weak_hess_tmp71*weak_hess_tmp80) + weak_hess_tmp51*weak_hess_tmp84 - weak_hess_tmp52*weak_hess_tmp85 + weak_hess_tmp53*weak_hess_tmp85 + weak_hess_tmp81 - weak_hess_tmp86;
+    D[6] = weak_hess_tmp18*(eta_s*(weak_hess_tmp88 + weak_hess_tmp89 + weak_hess_tmp90) + weak_hess_tmp19*weak_hess_tmp88) + weak_hess_tmp51*weak_hess_tmp93 - weak_hess_tmp52*weak_hess_tmp94 + weak_hess_tmp53*weak_hess_tmp94;
+    D[7] = weak_hess_tmp18*(weak_hess_tmp69*weak_hess_tmp82 + weak_hess_tmp71*weak_hess_tmp83) + weak_hess_tmp51*weak_hess_tmp96 - weak_hess_tmp52*weak_hess_tmp97 + weak_hess_tmp53*weak_hess_tmp97 + weak_hess_tmp95 - weak_hess_tmp98;
+    D[8] = -weak_hess_tmp100 - weak_hess_tmp101*weak_hess_tmp52 + weak_hess_tmp101*weak_hess_tmp53 + weak_hess_tmp102*weak_hess_tmp51 + weak_hess_tmp103 + weak_hess_tmp18*(weak_hess_tmp6*weak_hess_tmp69 + weak_hess_tmp71*weak_hess_tmp99);
+    D[10] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp50) - weak_hess_tmp104*weak_hess_tmp49 + weak_hess_tmp106*weak_hess_tmp49 + weak_hess_tmp18*(eta_s*(weak_hess_tmp107 + weak_hess_tmp108 + weak_hess_tmp22 + weak_hess_tmp27) + weak_hess_tmp107*weak_hess_tmp19 + weak_hess_tmp40);
+    D[11] = -weak_hess_tmp104*weak_hess_tmp59 + weak_hess_tmp105*weak_hess_tmp58 + weak_hess_tmp106*weak_hess_tmp59 + weak_hess_tmp18*(eta_s*(weak_hess_tmp109 + weak_hess_tmp110) + weak_hess_tmp109*weak_hess_tmp43);
+    D[12] = -weak_hess_tmp104*weak_hess_tmp67 + weak_hess_tmp105*weak_hess_tmp68 + weak_hess_tmp106*weak_hess_tmp67 + weak_hess_tmp18*(weak_hess_tmp5*weak_hess_tmp71 + weak_hess_tmp69*weak_hess_tmp70) + weak_hess_tmp74 - weak_hess_tmp78;
+    D[13] = -weak_hess_tmp104*weak_hess_tmp75 + weak_hess_tmp105*weak_hess_tmp76 + weak_hess_tmp106*weak_hess_tmp75 + weak_hess_tmp18*(eta_s*(weak_hess_tmp111 + weak_hess_tmp60 + weak_hess_tmp63) + weak_hess_tmp111*weak_hess_tmp19);
+    D[14] = -weak_hess_tmp104*weak_hess_tmp85 + weak_hess_tmp105*weak_hess_tmp84 + weak_hess_tmp106*weak_hess_tmp85 - weak_hess_tmp112 + weak_hess_tmp113 + weak_hess_tmp18*(weak_hess_tmp69*weak_hess_tmp92 + weak_hess_tmp71*weak_hess_tmp91);
+    D[15] = -weak_hess_tmp104*weak_hess_tmp94 + weak_hess_tmp105*weak_hess_tmp93 + weak_hess_tmp106*weak_hess_tmp94 + weak_hess_tmp18*(weak_hess_tmp69*weak_hess_tmp83 + weak_hess_tmp71*weak_hess_tmp82) - weak_hess_tmp95 + weak_hess_tmp98;
+    D[16] = -weak_hess_tmp104*weak_hess_tmp97 + weak_hess_tmp105*weak_hess_tmp96 + weak_hess_tmp106*weak_hess_tmp97 + weak_hess_tmp18*(eta_s*(weak_hess_tmp114 + weak_hess_tmp87 + weak_hess_tmp90) + weak_hess_tmp114*weak_hess_tmp19);
+    D[17] = -weak_hess_tmp101*weak_hess_tmp104 + weak_hess_tmp101*weak_hess_tmp106 + weak_hess_tmp102*weak_hess_tmp105 + weak_hess_tmp116 - weak_hess_tmp117 + weak_hess_tmp18*(weak_hess_tmp115*weak_hess_tmp69 + weak_hess_tmp66*weak_hess_tmp71);
+    D[20] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp58) - weak_hess_tmp118*weak_hess_tmp59 + weak_hess_tmp120*weak_hess_tmp59 + weak_hess_tmp18*(eta_s*(weak_hess_tmp121 + weak_hess_tmp122 + weak_hess_tmp22 + weak_hess_tmp25) + weak_hess_tmp121*weak_hess_tmp19 + weak_hess_tmp40);
+    D[21] = -weak_hess_tmp118*weak_hess_tmp67 + weak_hess_tmp119*weak_hess_tmp68 + weak_hess_tmp120*weak_hess_tmp67 + weak_hess_tmp18*(weak_hess_tmp69*weak_hess_tmp80 + weak_hess_tmp71*weak_hess_tmp79) - weak_hess_tmp81 + weak_hess_tmp86;
+    D[22] = weak_hess_tmp112 - weak_hess_tmp113 - weak_hess_tmp118*weak_hess_tmp75 + weak_hess_tmp119*weak_hess_tmp76 + weak_hess_tmp120*weak_hess_tmp75 + weak_hess_tmp18*(weak_hess_tmp69*weak_hess_tmp91 + weak_hess_tmp71*weak_hess_tmp92);
+    D[23] = -weak_hess_tmp118*weak_hess_tmp85 + weak_hess_tmp119*weak_hess_tmp84 + weak_hess_tmp120*weak_hess_tmp85 + weak_hess_tmp18*(eta_s*(weak_hess_tmp123 + weak_hess_tmp60 + weak_hess_tmp65) + weak_hess_tmp123*weak_hess_tmp19);
+    D[24] = weak_hess_tmp100 - weak_hess_tmp103 - weak_hess_tmp118*weak_hess_tmp94 + weak_hess_tmp119*weak_hess_tmp93 + weak_hess_tmp120*weak_hess_tmp94 + weak_hess_tmp18*(weak_hess_tmp6*weak_hess_tmp71 + weak_hess_tmp69*weak_hess_tmp99);
+    D[25] = -weak_hess_tmp116 + weak_hess_tmp117 - weak_hess_tmp118*weak_hess_tmp97 + weak_hess_tmp119*weak_hess_tmp96 + weak_hess_tmp120*weak_hess_tmp97 + weak_hess_tmp18*(weak_hess_tmp115*weak_hess_tmp71 + weak_hess_tmp66*weak_hess_tmp69);
+    D[26] = -weak_hess_tmp101*weak_hess_tmp118 + weak_hess_tmp101*weak_hess_tmp120 + weak_hess_tmp102*weak_hess_tmp119 + weak_hess_tmp18*(eta_s*(weak_hess_tmp124 + weak_hess_tmp87 + weak_hess_tmp89) + weak_hess_tmp124*weak_hess_tmp19);
+    D[30] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp68) - weak_hess_tmp125*weak_hess_tmp67 + weak_hess_tmp127*weak_hess_tmp67 + weak_hess_tmp18*(eta_s*(weak_hess_tmp129 + weak_hess_tmp130 + weak_hess_tmp131 + weak_hess_tmp33) + weak_hess_tmp129*weak_hess_tmp19 + weak_hess_tmp40);
+    D[31] = -weak_hess_tmp125*weak_hess_tmp75 + weak_hess_tmp126*weak_hess_tmp76 + weak_hess_tmp127*weak_hess_tmp75 + weak_hess_tmp18*(eta_s*(weak_hess_tmp133 + weak_hess_tmp47) + weak_hess_tmp133*weak_hess_tmp43);
+    D[32] = -weak_hess_tmp125*weak_hess_tmp85 + weak_hess_tmp126*weak_hess_tmp84 + weak_hess_tmp127*weak_hess_tmp85 + weak_hess_tmp18*(eta_s*(weak_hess_tmp134 + weak_hess_tmp56) + weak_hess_tmp134*weak_hess_tmp43);
+    D[33] = -weak_hess_tmp125*weak_hess_tmp94 + weak_hess_tmp126*weak_hess_tmp93 + weak_hess_tmp127*weak_hess_tmp94 + weak_hess_tmp18*(eta_s*(weak_hess_tmp136 + weak_hess_tmp138 + weak_hess_tmp140) + weak_hess_tmp136*weak_hess_tmp19);
+    D[34] = -weak_hess_tmp125*weak_hess_tmp97 + weak_hess_tmp126*weak_hess_tmp96 + weak_hess_tmp127*weak_hess_tmp97 - weak_hess_tmp141 + weak_hess_tmp142 + weak_hess_tmp18*(weak_hess_tmp15*weak_hess_tmp71 + weak_hess_tmp57*weak_hess_tmp69);
+    D[35] = -weak_hess_tmp101*weak_hess_tmp125 + weak_hess_tmp101*weak_hess_tmp127 + weak_hess_tmp102*weak_hess_tmp126 + weak_hess_tmp143 - weak_hess_tmp144 + weak_hess_tmp18*(weak_hess_tmp14*weak_hess_tmp69 + weak_hess_tmp48*weak_hess_tmp71);
+    D[40] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp76) - weak_hess_tmp145*weak_hess_tmp75 + weak_hess_tmp147*weak_hess_tmp75 + weak_hess_tmp18*(eta_s*(weak_hess_tmp108 + weak_hess_tmp128 + weak_hess_tmp130 + weak_hess_tmp148) + weak_hess_tmp148*weak_hess_tmp19 + weak_hess_tmp40);
+    D[41] = -weak_hess_tmp145*weak_hess_tmp85 + weak_hess_tmp146*weak_hess_tmp84 + weak_hess_tmp147*weak_hess_tmp85 + weak_hess_tmp18*(eta_s*(weak_hess_tmp110 + weak_hess_tmp149) + weak_hess_tmp149*weak_hess_tmp43);
+    D[42] = weak_hess_tmp141 - weak_hess_tmp142 - weak_hess_tmp145*weak_hess_tmp94 + weak_hess_tmp146*weak_hess_tmp93 + weak_hess_tmp147*weak_hess_tmp94 + weak_hess_tmp18*(weak_hess_tmp15*weak_hess_tmp69 + weak_hess_tmp57*weak_hess_tmp71);
+    D[43] = -weak_hess_tmp145*weak_hess_tmp97 + weak_hess_tmp146*weak_hess_tmp96 + weak_hess_tmp147*weak_hess_tmp97 + weak_hess_tmp18*(eta_s*(weak_hess_tmp135 + weak_hess_tmp138 + weak_hess_tmp150) + weak_hess_tmp150*weak_hess_tmp19);
+    D[44] = -weak_hess_tmp101*weak_hess_tmp145 + weak_hess_tmp101*weak_hess_tmp147 + weak_hess_tmp102*weak_hess_tmp146 - weak_hess_tmp152 + weak_hess_tmp153 + weak_hess_tmp18*(weak_hess_tmp0*weak_hess_tmp69 + weak_hess_tmp151*weak_hess_tmp71);
+    D[50] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp84) - weak_hess_tmp154*weak_hess_tmp85 + weak_hess_tmp156*weak_hess_tmp85 + weak_hess_tmp18*(eta_s*(weak_hess_tmp122 + weak_hess_tmp128 + weak_hess_tmp131 + weak_hess_tmp157) + weak_hess_tmp157*weak_hess_tmp19 + weak_hess_tmp40);
+    D[51] = -weak_hess_tmp143 + weak_hess_tmp144 - weak_hess_tmp154*weak_hess_tmp94 + weak_hess_tmp155*weak_hess_tmp93 + weak_hess_tmp156*weak_hess_tmp94 + weak_hess_tmp18*(weak_hess_tmp14*weak_hess_tmp71 + weak_hess_tmp48*weak_hess_tmp69);
+    D[52] = weak_hess_tmp152 - weak_hess_tmp153 - weak_hess_tmp154*weak_hess_tmp97 + weak_hess_tmp155*weak_hess_tmp96 + weak_hess_tmp156*weak_hess_tmp97 + weak_hess_tmp18*(weak_hess_tmp0*weak_hess_tmp71 + weak_hess_tmp151*weak_hess_tmp69);
+    D[53] = -weak_hess_tmp101*weak_hess_tmp154 + weak_hess_tmp101*weak_hess_tmp156 + weak_hess_tmp102*weak_hess_tmp155 + weak_hess_tmp18*(eta_s*(weak_hess_tmp135 + weak_hess_tmp140 + weak_hess_tmp158) + weak_hess_tmp158*weak_hess_tmp19);
+    D[60] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp93) - weak_hess_tmp159*weak_hess_tmp94 + weak_hess_tmp161*weak_hess_tmp94 + weak_hess_tmp18*(eta_s*(weak_hess_tmp163 + weak_hess_tmp164 + weak_hess_tmp165 + weak_hess_tmp33) + weak_hess_tmp163*weak_hess_tmp19 + weak_hess_tmp40);
+    D[61] = -weak_hess_tmp159*weak_hess_tmp97 + weak_hess_tmp160*weak_hess_tmp96 + weak_hess_tmp161*weak_hess_tmp97 + weak_hess_tmp18*(eta_s*(weak_hess_tmp166 + weak_hess_tmp47) + weak_hess_tmp166*weak_hess_tmp43);
+    D[62] = -weak_hess_tmp101*weak_hess_tmp159 + weak_hess_tmp101*weak_hess_tmp161 + weak_hess_tmp102*weak_hess_tmp160 + weak_hess_tmp18*(eta_s*(weak_hess_tmp167 + weak_hess_tmp56) + weak_hess_tmp167*weak_hess_tmp43);
+    D[70] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp96) - weak_hess_tmp168*weak_hess_tmp97 + weak_hess_tmp170*weak_hess_tmp97 + weak_hess_tmp18*(eta_s*(weak_hess_tmp108 + weak_hess_tmp162 + weak_hess_tmp165 + weak_hess_tmp171) + weak_hess_tmp171*weak_hess_tmp19 + weak_hess_tmp40);
+    D[71] = -weak_hess_tmp101*weak_hess_tmp168 + weak_hess_tmp101*weak_hess_tmp170 + weak_hess_tmp102*weak_hess_tmp169 + weak_hess_tmp18*(eta_s*(weak_hess_tmp110 + weak_hess_tmp172) + weak_hess_tmp172*weak_hess_tmp43);
+    D[80] = mu + weak_hess_tmp10*pow_2(weak_hess_tmp102) - weak_hess_tmp11*weak_hess_tmp173 + weak_hess_tmp17*weak_hess_tmp173 + weak_hess_tmp18*(eta_s*(weak_hess_tmp122 + weak_hess_tmp162 + weak_hess_tmp164 + weak_hess_tmp174) + weak_hess_tmp174*weak_hess_tmp19 + weak_hess_tmp40);
+    D[9] = D[1];
+    D[18] = D[2];
+    D[27] = D[3];
+    D[36] = D[4];
+    D[45] = D[5];
+    D[54] = D[6];
+    D[63] = D[7];
+    D[72] = D[8];
+    D[19] = D[11];
+    D[28] = D[12];
+    D[37] = D[13];
+    D[46] = D[14];
+    D[55] = D[15];
+    D[64] = D[16];
+    D[73] = D[17];
+    D[29] = D[21];
+    D[38] = D[22];
+    D[47] = D[23];
+    D[56] = D[24];
+    D[65] = D[25];
+    D[74] = D[26];
+    D[39] = D[31];
+    D[48] = D[32];
+    D[57] = D[33];
+    D[66] = D[34];
+    D[75] = D[35];
+    D[49] = D[41];
+    D[58] = D[42];
+    D[67] = D[43];
+    D[76] = D[44];
+    D[59] = D[51];
+    D[68] = D[52];
+    D[77] = D[53];
+    D[69] = D[61];
+    D[78] = D[62];
+    D[79] = D[71];
+    if constexpr (PROJECT) {
+      sfem::cooperative::project_abs_symmetric_call<s_t, 9>(D);
+    }
+    sfem::cooperative::pullback_symmetric<s_t, 3, 3>(adj, w * idet, D, T);
+  }
+};
 
 } // namespace codegen
 } // namespace sfem

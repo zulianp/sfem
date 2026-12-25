@@ -3,10 +3,6 @@
 #include "tet4_inline_cpu.hpp"
 #include "tet4_laplacian_inline_cpu.hpp"
 
-#ifdef SFEM_ENABLE_EXPLICIT_VECTORIZATION
-#include "vtet4_laplacian.hpp"
-#endif
-
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
@@ -25,7 +21,8 @@ int tet4_laplacian_assemble_value(const ptrdiff_t nelements,
     const geom_t *const y = points[1];
     const geom_t *const z = points[2];
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[4];
         scalar_t element_u[4];
@@ -60,9 +57,9 @@ int tet4_laplacian_assemble_value(const ptrdiff_t nelements,
                 element_u,
                 &element_scalar);
 
-#pragma omp atomic update
-        *value += element_scalar;
+        sum += element_scalar;
     }
+    *value += sum;
 
     return 0;
 }
@@ -73,15 +70,6 @@ int tet4_laplacian_apply_team(const ptrdiff_t nelements,
                               geom_t **const SFEM_RESTRICT points,
                               const real_t *const SFEM_RESTRICT u,
                               real_t *const SFEM_RESTRICT values) {
-#ifdef SFEM_ENABLE_EXPLICIT_VECTORIZATION
-    int SFEM_ENABLE_V = 0;
-    SFEM_READ_ENV(SFEM_ENABLE_V, atoi);
-
-    if (SFEM_ENABLE_V) {
-        return vtet4_laplacian_apply(nelements, nnodes, elements, points, u, values);
-    }
-#endif
-
     SFEM_UNUSED(nnodes);
 
     const geom_t *const x = points[0];
@@ -259,15 +247,6 @@ int tet4_laplacian_apply_opt_team(const ptrdiff_t nelements,
                                   const jacobian_t *const SFEM_RESTRICT fff_all,
                                   const real_t *const SFEM_RESTRICT u,
                                   real_t *const SFEM_RESTRICT values) {
-#ifdef SFEM_ENABLE_EXPLICIT_VECTORIZATION
-    int SFEM_ENABLE_V = 0;
-    SFEM_READ_ENV(SFEM_ENABLE_V, atoi);
-
-    if (SFEM_ENABLE_V) {
-        return vtet4_laplacian_apply_opt(nelements, elements, fff_all, u, values);
-    }
-#endif
-
 #pragma omp for
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         accumulator_t element_vector[4];
@@ -323,39 +302,3 @@ int tet4_laplacian_apply_opt(const ptrdiff_t nelements,
 }
 
 
-int tet4_laplacian_diag_opt(const ptrdiff_t nelements,
-                            idx_t **const SFEM_RESTRICT elements,
-                            const jacobian_t *const SFEM_RESTRICT fff_all,
-                            real_t *const SFEM_RESTRICT diag) {
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[4];
-        accumulator_t element_vector[4];
-
-        scalar_t fff[6];
-        for (int k = 0; k < 6; k++) {
-            fff[k] = fff_all[i * 6 + k];
-        }
-
-        // Element indices
-#pragma unroll(4)
-        for (int v = 0; v < 4; ++v) {
-            ev[v] = elements[v][i];
-        }
-
-        tet4_laplacian_diag_fff(fff,
-                                &element_vector[0],
-                                &element_vector[1],
-                                &element_vector[2],
-                                &element_vector[3]);
-
-        for (int edof_i = 0; edof_i < 4; ++edof_i) {
-            const idx_t dof_i = ev[edof_i];
-
-#pragma omp atomic update
-            diag[dof_i] += element_vector[edof_i];
-        }
-    }
-
-    return 0;
-}

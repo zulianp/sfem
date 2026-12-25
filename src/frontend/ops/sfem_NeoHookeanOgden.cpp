@@ -37,17 +37,6 @@ namespace sfem {
             }
         }
 
-        void neo_copy_material(const MultiDomainOp &from, MultiDomainOp &to) {
-            for (const auto &kv : from.domains()) {
-                auto it = to.domains().find(kv.first);
-                if (it == to.domains().end()) {
-                    continue;
-                }
-                it->second.parameters->set_value("mu", kv.second.parameters->require_real_value("mu"));
-                it->second.parameters->set_value("lambda", kv.second.parameters->require_real_value("lambda"));
-            }
-        }
-
         int neohookean_partial_assembly_metric_cols(const smesh::ElemType element_type) {
             if (is_semistructured_type(element_type)) {
                 return HEX8_S_IKMN_SIZE;
@@ -320,6 +309,12 @@ namespace sfem {
 
     int NeoHookeanOgden::initialize(const std::vector<std::string> &block_names) {
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
+        if (impl_->domains->require_supported_types("NeoHookeanOgden", [](const smesh::ElemType type) {
+                return type == smesh::TET4 || type == smesh::TET10 || type == smesh::HEX8 ||
+                       (is_semistructured_type(type) && smesh::is_hex_ss_family(type));
+            }) != SFEM_SUCCESS) {
+            return SFEM_FAILURE;
+        }
 
         neo_seed_material(*impl_->domains, impl_->mu, impl_->lambda);
 
@@ -456,8 +451,8 @@ namespace sfem {
         }
 
         auto ret            = std::make_shared<NeoHookeanOgden>(space);
-        ret->impl_->domains = impl_->domains->lor(space, {});
-        neo_copy_material(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->lor(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         ret->impl_->mu                       = impl_->mu;
         ret->impl_->lambda                   = impl_->lambda;
         ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
@@ -469,8 +464,8 @@ namespace sfem {
 
         if (space->has_semi_structured_mesh() && is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<NeoHookeanOgden>(space);
-            ret->initialize({});
-            neo_copy_material(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             ret->impl_->mu                       = impl_->mu;
             ret->impl_->lambda                   = impl_->lambda;
             ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
@@ -480,8 +475,8 @@ namespace sfem {
         if (impl_->space->has_semi_structured_mesh() && is_semistructured_type(impl_->space->element_type()) &&
             !is_semistructured_type(space->element_type())) {
             auto ret = std::make_shared<NeoHookeanOgden>(space);
-            ret->initialize({});
-            neo_copy_material(*impl_->domains, *ret->impl_->domains);
+            ret->initialize(impl_->domains->block_names());
+            ret->impl_->domains->copy_parameters(*impl_->domains);
             ret->impl_->mu                       = impl_->mu;
             ret->impl_->lambda                   = impl_->lambda;
             ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
@@ -489,17 +484,11 @@ namespace sfem {
         }
 
         auto ret            = std::make_shared<NeoHookeanOgden>(space);
-        ret->impl_->domains = impl_->domains->derefine(space, {});
-        neo_copy_material(*impl_->domains, *ret->impl_->domains);
+        ret->impl_->domains = impl_->domains->derefine(space, impl_->domains->block_names());
+        ret->impl_->domains->copy_parameters(*impl_->domains);
         ret->impl_->mu                       = impl_->mu;
         ret->impl_->lambda                   = impl_->lambda;
         ret->impl_->use_affine_approximation = impl_->use_affine_approximation;
-        return ret;
-    }
-
-    std::shared_ptr<Op> NeoHookeanOgden::clone() const {
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        auto ret = std::make_shared<NeoHookeanOgden>(impl_->space);
         return ret;
     }
 
@@ -560,35 +549,6 @@ namespace sfem {
                                         colidx,
                                         values);
         });
-        return SFEM_SUCCESS;
-    }
-
-    int NeoHookeanOgden::hessian_bcrs_sym(const real_t *const  x,
-                                          const count_t *const rowptr,
-                                          const idx_t *const   colidx,
-                                          const ptrdiff_t      block_stride,
-                                          real_t **const       diag_values,
-                                          real_t **const       off_diag_values) {
-        auto mesh = impl_->space->mesh();
-        return impl_->iterate([&](const OpDomain &domain) -> int {
-            return neohookean_ogden_bcrs_sym(domain.element_type,
-                                             domain.block->n_elements(),
-                                             1,
-                                             domain.block->elements()->data(),
-                                             mesh->points()->data(),
-                                             domain.parameters->get_real_value("mu", impl_->mu),
-                                             domain.parameters->get_real_value("lambda", impl_->lambda),
-                                             3,
-                                             &x[0],
-                                             &x[1],
-                                             &x[2],
-                                             rowptr,
-                                             colidx,
-                                             block_stride,
-                                             diag_values,
-                                             off_diag_values);
-        });
-        SFEM_TRACE_SCOPE("NeoHookeanOgden::hessian_bcrs_sym");
         return SFEM_SUCCESS;
     }
 

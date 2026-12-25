@@ -64,7 +64,7 @@ static __host__ __device__ __forceinline__ void laplace_d2_tensor_product_direct
     const s_t det_value0 = bdet0[goff];
     const s_t idet = s_t(1) / det_value0;
     D[0] = kappa;
-    D[1] = 0;
+    D[1] = s_t(0);
     D[3] = kappa;
     D[2] = D[1];
     adj_q[0] = adj_value0;

@@ -529,23 +529,21 @@ namespace sfem {
             }
         }
 
-        /// Per stored term i, the sum over the points of its squared components, those from
-        /// `n_diagonal` on counted twice (a symmetric tensor's off-diagonal components in its
-        /// Frobenius norm): what a probe reports of H_i without decoding it to the host. A term in
+        /// Per stored term i, the sum over the points of its squared components, weighted by
+        /// `tensor`: what a probe reports of H_i without decoding it to the host. A term in
         /// remainder form (`beta`, `ref`, see `advance`) is read as G_i + beta_i (S_n - R).
         template <class HCodec, typename S_t = real_t>
-        void squared_norms(const int                                        n_terms,
-                           const ptrdiff_t                                  rows,
-                           const ptrdiff_t                                  n,
-                           const int                                        n_qp,
-                           const int                                        n_diagonal,
+        void squared_norms(const int                                             n_terms,
+                           const ptrdiff_t                                       rows,
+                           const ptrdiff_t                                       n,
+                           const TensorRows                                      tensor,
                            const typename HCodec::storage_t *const SFEM_RESTRICT H,
-                           const scaling_t *const SFEM_RESTRICT             H_scales,
-                           const Means                                     &m,
-                           const real_t *const SFEM_RESTRICT                beta,
-                           const S_t *const SFEM_RESTRICT                   S_n,
-                           const S_t *const SFEM_RESTRICT                   ref,
-                           real_t *const SFEM_RESTRICT                      out) {
+                           const scaling_t *const SFEM_RESTRICT                  H_scales,
+                           const Means                                          &m,
+                           const real_t *const SFEM_RESTRICT                     beta,
+                           const S_t *const SFEM_RESTRICT                        S_n,
+                           const S_t *const SFEM_RESTRICT                        ref,
+                           real_t *const SFEM_RESTRICT                           out) {
             for (int i = 0; i < n_terms; i++) {
                 const real_t be = beta ? beta[i] : real_t(0);
                 real_t       s  = 0;
@@ -557,7 +555,7 @@ namespace sfem {
                     for (ptrdiff_t r = 0; r < rows; r++) {
                         const typename HCodec::storage_t *const h      = &H[(i * rows + r) * n + e0];
                         const scaling_t *const                  hs     = detail::term_scales<HCodec>(H_scales, i, n, e0);
-                        const real_t                            weight = r / n_qp < n_diagonal ? 1 : 2;
+                        const real_t                            weight = tensor.weight(r);
                         real_t                                  row    = 0;
                         for (ptrdiff_t l = 0; l < nb; l++) {
                             real_t v = HCodec::decode(h[l], detail::scale_at<HCodec>(hs, l));
@@ -582,13 +580,12 @@ namespace sfem {
         template <typename S_t>
         real_t squared_increment(const ptrdiff_t                rows,
                                  const ptrdiff_t                n,
-                                 const int                      n_qp,
-                                 const int                      n_diagonal,
+                                 const TensorRows               tensor,
                                  const S_t *const SFEM_RESTRICT S_new,
                                  const S_t *const SFEM_RESTRICT S_old) {
             real_t s = 0;
             for (ptrdiff_t r = 0; r < rows; r++) {
-                const real_t     weight = r / n_qp < n_diagonal ? 1 : 2;
+                const real_t     weight = tensor.weight(r);
                 const S_t *const a      = &S_new[r * n];
                 const S_t *const b      = &S_old[r * n];
                 real_t           row    = 0;

@@ -1,0 +1,26 @@
+# What ml_train reads. Every key but `cases` is optional; the values left out are NeDO's
+# (src/ml_Trainer.hpp). A misspelt key is an error.
+
+cases: [block.yaml, cantilever.yaml, plate.yaml]   # Playground cases: dynamics.scheme bdf2, constant conditions
+case_overrides: []                                 # for each of them, as `playground --set`
+seed: 317
+
+sample:                            # drawn at the start of every episode, over the case's own values
+  young_modulus: [1.0e4, 1.0e6]    # log-uniform
+  poisson_ratio: [0.2, 0.45]
+  dt: [0.0033333, 0.0166667]       # log-uniform
+  speed: [0, 2]                    # initial velocity: a translation, a spin and two waves
+  strain: [0, 0.2]                 # initial displacement of a body without constraints
+
+train:
+  steps: 100000
+  pool: 12                         # simulations advanced side by side
+  batch: 8                         # of them, one iteration each per training step
+  iterations: [10, 20, 30]         # per time step, drawn per episode
+  horizons: [1, 2, 4, 8, 16, 32, 64, 128]   # time steps per episode; one more length unlocked every
+  horizon_unlock_steps: 1000                # so many steps, the newest horizon_max_active in play
+  horizon_max_active: 6
+  learning_rate: 1.0e-4            # cosine to final_learning_rate
+  final_learning_rate: 1.0e-7
+  log_every: 500
+  save_every: 5000

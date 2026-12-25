@@ -5,6 +5,7 @@
 
 #include <cmath>
 #include <cstdio>
+#include <cstring>
 #include <memory>
 #include <string>
 
@@ -81,7 +82,61 @@ namespace {
         }
     }
 
+    // A linear operator's energy along x + t h is x.Ax / 2 + t h.Ax + t^2 h.Ah / 2: `value` and `value_steps`
+    // against `gradient` and `apply`.
+    void energies(const std::string &op_name, const std::string &mesh, const int block_size, const bool affine) {
+        auto            space = space_for(mesh, block_size);
+        const ptrdiff_t ndofs = space->n_dofs();
+        auto            op    = sfem::OpFactory::create(space, op_name.c_str(), sfem::EXECUTION_SPACE_HOST);
+        op->set_option("ASSUME_AFFINE", affine);
+        auto x = sfem::create_host_buffer<real_t>(ndofs), h = sfem::create_host_buffer<real_t>(ndofs);
+        auto g = sfem::create_host_buffer<real_t>(ndofs), a = sfem::create_host_buffer<real_t>(ndofs);
+        for (ptrdiff_t i = 0; i < ndofs; ++i) {
+            x->data()[i] = std::sin(real_t(i));
+            h->data()[i] = std::cos(real_t(3 * i));
+        }
+        constexpr int nsteps        = 3;
+        const real_t  steps[nsteps] = {-0.5, 0.25, 1};
+        real_t        stepped[nsteps]{}, value = 0;
+        if (op->initialize() != SFEM_SUCCESS || op->gradient(x->data(), g->data()) != SFEM_SUCCESS ||
+            op->apply(x->data(), h->data(), a->data()) != SFEM_SUCCESS || op->value(x->data(), &value) != SFEM_SUCCESS ||
+            op->value_steps(x->data(), h->data(), nsteps, steps, stepped) != SFEM_SUCCESS) {
+            fprintf(stderr, "FAILED %s energies on %s with ASSUME_AFFINE=%d\n", op_name.c_str(), mesh.c_str(), (int)affine);
+            ++failures;
+            return;
+        }
+        real_t xg = 0, hg = 0, ha = 0;
+        for (ptrdiff_t i = 0; i < ndofs; ++i) {
+            xg += x->data()[i] * g->data()[i];
+            hg += h->data()[i] * g->data()[i];
+            ha += h->data()[i] * a->data()[i];
+        }
+        const real_t band = 1e-10 * (std::abs(xg) + std::abs(hg) + std::abs(ha));
+        bool         ok   = band > 0 && std::abs(value - xg / 2) <= band;
+        for (int s = 0; s < nsteps; ++s) {
+            const real_t t = steps[s];
+            ok = ok && std::abs(stepped[s] - (xg / 2 + t * hg + t * t * ha / 2)) <= band;
+        }
+        if (!ok) {
+            fprintf(stderr, "WRONG %s energies on %s with ASSUME_AFFINE=%d\n", op_name.c_str(), mesh.c_str(), (int)affine);
+            ++failures;
+        }
+    }
+
 }  // namespace
+
+int test_linear_energies_follow_the_gradient() {
+    failures = 0;
+    for (const bool affine : {false, true}) {
+        for (const char *mesh : {"tet4", "hex8", "tri3", "quad4"}) {
+            const int dim = !strcmp(mesh, "tri3") || !strcmp(mesh, "quad4") ? 2 : 3;
+            energies("GeneratedLaplace", mesh, 1, affine);
+            energies("GeneratedLinearElasticity", mesh, dim, affine);
+        }
+    }
+    SFEM_TEST_ASSERT(failures == 0);
+    return SFEM_TEST_SUCCESS;
+}
 
 int test_every_element_routes_in_both_geometry_modes() {
     failures = 0;
@@ -104,6 +159,7 @@ int test_every_element_routes_in_both_geometry_modes() {
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
+    SFEM_RUN_TEST(test_linear_energies_follow_the_gradient);
     SFEM_RUN_TEST(test_every_element_routes_in_both_geometry_modes);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

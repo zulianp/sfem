@@ -21,6 +21,7 @@ namespace sfem {
     //! "Invalid __global__ atomic of size 8 bytes ... Address 0x3aa240f8 is
     //! out of bounds".
     ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }
+    bool gradient_recordable() const override { return true; }
     bool is_linear() const override { return true; }
     ptrdiff_t n_dofs_domain() const override;
     ptrdiff_t n_dofs_image() const override;
@@ -91,6 +92,9 @@ namespace sfem {
     void *stream{nullptr};
 
   private:
+    int assemble_load(const enum smesh::PrimitiveType real_type, real_t *const out) const;
+    const real_t *load() const;
+
     class Impl;
     std::unique_ptr<Impl> impl_;
   };

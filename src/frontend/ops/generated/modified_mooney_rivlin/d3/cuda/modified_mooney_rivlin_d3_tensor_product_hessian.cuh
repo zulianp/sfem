@@ -12,6 +12,7 @@
 #include "tensor_product_kernels.cuh"
 #include "sfem_cuda_CooperativeAssembly.cuh"
 #include "sfem_cuda_TensorProductBSRHessian.cuh"
+#include "sfem_cuda_TensorProductBlockDiagonal.cuh"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -664,6 +665,8 @@ static __host__ __device__ __forceinline__ void modified_mooney_rivlin_d3_tensor
 // (`sfem_cuda_TensorProductBSRHessian.cuh`).
 struct modified_mooney_rivlin_d3_tensor_product_point_tangent {
   static constexpr int n_parameters = 3;
+  static constexpr int n_quadrature_fields = 0;
+  static __host__ __device__ constexpr int quadrature_components(const int) { return 0; }
 
   template <typename s_t>
   static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
@@ -671,6 +674,7 @@ struct modified_mooney_rivlin_d3_tensor_product_point_tangent {
                                                const s_t *const RSTR adj,
                                                const s_t det,
                                                const s_t w,
+                                               const s_t *const RSTR,
                                                s_t *const RSTR T) {
     const s_t c1 = parameters[0];
     const s_t c2 = parameters[1];

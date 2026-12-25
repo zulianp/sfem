@@ -37,8 +37,6 @@ FILES = sorted(set(glob.glob("src/**/*.hpp", recursive=True)) |
 
 bad, scanned = [], 0
 for f in FILES:
-    if "/subpar/" in f:
-        continue   # quarantined variants are not held to this; see subpar/README.md
     scanned += 1
     depth, cur, pending = None, 0, False
     for no, line in enumerate(open(f).read().split("\n"), 1):

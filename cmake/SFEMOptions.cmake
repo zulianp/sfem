@@ -19,10 +19,9 @@ option(SFEM_ENABLE_HIP "Build the device path with HIP, for AMD GPUs" OFF)
 set(SFEM_HIP_ARCHITECTURES "gfx942" CACHE STRING "HIP (AMD GPU) architectures to build for")
 # The vendor libraries' sparse products and BLAS (hipSPARSE and hipBLAS under HIP) instead of SFEM's
 # own kernels.
-option(SFEM_ENABLE_CUSPARSE "cuSPARSE (hipSPARSE) for the device CRS and BSR products" OFF)
+option(SFEM_ENABLE_CUSPARSE "cuSPARSE (hipSPARSE) for the device CRS products, and with HIP for BSR" OFF)
 option(SFEM_ENABLE_CUBLAS "cuBLAS (hipBLAS) for the device vector operations" OFF)
 option(SFEM_ENABLE_DEV_MODE "Add additional flags for more strict compilation" OFF)
-option(SFEM_ENABLE_EXPLICIT_VECTORIZATION "Enable explicit vectorization kernels" ON)
 option(SFEM_ENABLE_GLIBCXX_DEBUG "uses flags -D_GLIBCXX_DEBUG when compiling in debug mode" OFF)
 option(SFEM_ENABLE_LAPACK "Enable Lapck support" OFF)
 option(SFEM_ENABLE_MEM_DIAGNOSTICS "Enable mem diagonstics" ON)
@@ -49,15 +48,7 @@ if(SFEM_ENABLE_SSDF AND NOT SFEM_ENABLE_CUBIQL)
     set(SFEM_ENABLE_CUBIQL ON CACHE BOOL "Enable cuBQL acceleration in SSDF" FORCE)
 endif()
 
-if(WIN32)        
-    set(SFEM_ENABLE_EXPLICIT_VECTORIZATION
-        OFF
-        CACHE STRING "Enable explicit vectorization kernels" FORCE)
-endif()
-
-
 option(SFEM_USE_OCCUPANCY_MAX_POTENTIAL "Enable usage of cudaOccupancyMaxPotentialBlockSize" OFF)
-option(SFEM_ENABLE_RESAMPLING "Enable resampling features" OFF)
 option(SFEM_ENABLE_TRACE "Enable trace facilities: smesh writes smesh.trace.csv (override with SMESH_TRACE_FILE in the env)" ON)
 option(SFEM_ENABLE_TRACE_MUTEX "Trace the scopes run on threads of their own (SFEM_TRACE_SCOPE_MUTEX: the field export's writer), every trace event then under a mutex; off, they are not traced" OFF)
 option(SFEM_ENABLE_PRONY_DIAGNOSTICS "Count the Prony history updates the storage format rounds away (host loops; the prony probe reports them)" OFF)

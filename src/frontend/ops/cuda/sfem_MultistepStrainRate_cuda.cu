@@ -32,7 +32,7 @@ namespace sfem {
         } else {
             multistep_strain_rate<0><<<grid, block, 0, s>>>(v, err);
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         cudaMemcpyAsync(n_bad, err, sizeof(int), cudaMemcpyDeviceToHost, s);
         cudaFreeAsync(err, s);

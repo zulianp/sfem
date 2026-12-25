@@ -295,7 +295,6 @@ namespace sfem {
         // smoother needs each level's block diagonal, so the chain is recorded on the way
         // down and walked from the finest.
         std::shared_ptr<CVFEMNavierStokes> coarser() const;
-        std::shared_ptr<Op> clone() const override;
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override;
 
@@ -344,7 +343,7 @@ namespace sfem {
         int pack_size{1024};
 
     private:
-        // Shared by clone() and derefine(): same parameters, different space.
+        // For derefine(): same parameters, different space.
         std::shared_ptr<Op> clone_onto(const std::shared_ptr<FunctionSpace> &space) const;
 
         class Impl;

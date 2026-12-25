@@ -47,6 +47,9 @@ int partition(const mask_t *bdy_dofs, const real_t coarsening_factor, real_t *ne
 
     // Calculate the row sums of the augmented matrix and the weights for the
     // strength of connection graph
+    for (idx_t row = 0; row < *ndofs; row++) {
+        ws->rowsums[row] = 0.0;
+    }
     for (idx_t k = 0; k < *offdiag_nnz; k++) {
         idx_t i = offdiag_row_indices[k];
         idx_t j = offdiag_col_indices[k];
@@ -133,11 +136,7 @@ int pairwise_aggregation(const real_t inv_total, const ptrdiff_t fine_ndofs, cou
     }
 
     // Sorting modularity weights makes greedy matching efficient
-    sort_weights(ws->sort_indices,
-                 offdiag_row_indices,
-                 offdiag_col_indices,
-                 offdiag_values,
-                 n_mod_weights);
+    sort_weights(ws->sort_indices, ws->ptr_i, ws->ptr_j, ws->weights, n_mod_weights);
 
     // Repurpose sorting array to track which DOFs have been assigned coarse
     // locations
@@ -195,16 +194,6 @@ int pairwise_aggregation(const real_t inv_total, const ptrdiff_t fine_ndofs, cou
             new_nnz += 1;
         }
     }
-    *ndofs = coarse_counter;
-    *offdiag_nnz = new_nnz;
-
-    // Fix augmented matrix
-    sum_duplicates(ws->sort_indices,
-                   offdiag_row_indices,
-                   offdiag_col_indices,
-                   offdiag_values,
-                   offdiag_nnz);
-
     // Update rowsums using weights workspace
     for (idx_t row = 0; row < coarse_counter; row++) {
         ws->weights[row] = 0.0;
@@ -219,6 +208,16 @@ int pairwise_aggregation(const real_t inv_total, const ptrdiff_t fine_ndofs, cou
         ws->rowsums[row] = ws->weights[row];
     }
 
+    *ndofs = coarse_counter;
+    *offdiag_nnz = new_nnz;
+
+    // Fix augmented matrix (sorts with the array that holds `alive`)
+    sum_duplicates(ws->sort_indices,
+                   offdiag_row_indices,
+                   offdiag_col_indices,
+                   offdiag_values,
+                   offdiag_nnz);
+
     return 0;
 }
 
@@ -228,8 +227,10 @@ PartitionerWorkspace *create_partition_ws(const ptrdiff_t fine_ndofs, const coun
     ws->rowsums = (real_t *)calloc((fine_ndofs), sizeof(real_t));
     ws->ptr_i = (idx_t *)malloc(offdiag_nnz * sizeof(idx_t));
     ws->ptr_j = (idx_t *)malloc(offdiag_nnz * sizeof(idx_t));
-    ws->weights = (real_t *)malloc(offdiag_nnz * sizeof(real_t));
-    ws->sort_indices = (count_t *)malloc(offdiag_nnz * sizeof(count_t));
+    // These two also hold an entry per row
+    const ptrdiff_t size = offdiag_nnz > fine_ndofs ? (ptrdiff_t)offdiag_nnz : fine_ndofs;
+    ws->weights = (real_t *)malloc(size * sizeof(real_t));
+    ws->sort_indices = (count_t *)malloc(size * sizeof(count_t));
     return ws;
 }
 

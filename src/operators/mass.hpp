@@ -35,6 +35,9 @@ void apply_inv_lumped_mass(const int element_type,
 /// 1 if apply_mass has a kernel for this element type.
 int apply_mass_supported(const int element_type);
 
+/// 1 if assemble_lumped_mass has a kernel for this element type.
+int assemble_lumped_mass_supported(const int element_type);
+
 int apply_mass(const int element_type,
                const ptrdiff_t nelements,
                const ptrdiff_t nnodes,

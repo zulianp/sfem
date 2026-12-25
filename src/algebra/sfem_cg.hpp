@@ -165,6 +165,7 @@ namespace sfem {
         int apply(const ptrdiff_t n, const T* const b, T* const x) {
             SFEM_TRACE_SCOPE("ConjugateGradient::apply");
             negative_curvature_ = false;
+            iterations_         = 0;
             if (!good()) {
                 assert(0);
                 return SFEM_FAILURE;
@@ -247,7 +248,10 @@ namespace sfem {
 
         // The whole run by every thread of the region, each with its team.
         void team_run(const Team& team, const ptrdiff_t n, const T* const b, T* const x) {
-            if (team.leader()) negative_curvature_ = false;
+            if (team.leader()) {
+                negative_curvature_ = false;
+                iterations_         = 0;
+            }
             TeamReduction<T, 1> sums(team_sums_.data(), team_chunk_count(n), span_.ranks());
             TeamExec<T>         e(team, sums);
             auto&               A = *team_op();
@@ -392,11 +396,12 @@ namespace sfem {
             say(e, 0, r_norm0, 1, 0);
 
             T rtr = rtr0;
-            assert(rtr0 == rtr0);
 
             if (rtr0 == 0) {
                 return SFEM_SUCCESS;
             }
+            // Every sum below is every rank's: a value that is not finite ends the solve on all of them.
+            if (!std::isfinite(rtr0)) return SFEM_FAILURE;
 
             e.copy(r, p);
 
@@ -406,18 +411,17 @@ namespace sfem {
                 e.apply(A, p, Ap, apply_overwrites_output);
 
                 const T ptAp = e.dot(p, Ap);
+                if (!std::isfinite(ptAp)) break;
                 if (stop_on_negative_curvature && !(ptAp > 0)) {
                     if (e.leader()) negative_curvature_ = true;
                     if (it == 0) e.axpby(rtr / std::abs(ptAp), p, T(1), x);
                     info = SFEM_SUCCESS;
                     break;
                 }
+                if (ptAp == 0) break;
                 const T alpha = rtr / ptAp;
 
-                assert(ptAp == ptAp);
-                assert(alpha == alpha);
                 assert(rtr != 0);
-                assert(rtr == rtr);
 
                 // Fuse x/r updates + (r,r) into one backend pass
                 const T rtr_new = x_r(e, n, alpha, p, Ap, x, r, true);
@@ -426,13 +430,13 @@ namespace sfem {
                 z_p(e, n, beta, r, p);
 
                 T r_norm = sqrt(rtr_new);
-                assert(r_norm == r_norm);
 
                 say(e, it + 1, r_norm, r_norm / r_norm0, alpha);
                 if (r_norm < atol || rtr_new == 0 || r_norm / r_norm0 < rtol) {
                     info = SFEM_SUCCESS;
                     break;
                 }
+                if (!std::isfinite(r_norm)) break;
 
                 intercept(e, x);
             }
@@ -457,6 +461,8 @@ namespace sfem {
             if (rtr0 == 0) {
                 return SFEM_SUCCESS;
             }
+            // Every sum below is every rank's: a value that is not finite ends the solve on all of them.
+            if (!std::isfinite(rtr0)) return SFEM_FAILURE;
 
             e.apply(M, r, z, apply_overwrites_output);
             e.copy(z, p);
@@ -472,6 +478,7 @@ namespace sfem {
 
             {
                 const T ptAp = e.dot(p, Ap);
+                if (!std::isfinite(rtz) || !std::isfinite(ptAp)) return SFEM_FAILURE;
                 if (stop_on_negative_curvature && !(ptAp > 0)) {
                     if (e.leader()) {
                         negative_curvature_ = true;
@@ -480,7 +487,7 @@ namespace sfem {
                     e.axpby(rtz / std::abs(ptAp), p, T(1), x);
                     return SFEM_SUCCESS;
                 }
-                assert(ptAp != 0);
+                if (ptAp == 0) return SFEM_FAILURE;
                 const T alpha = rtz / ptAp;
                 x_r(e, n, alpha, p, Ap, x, r, false);
             }
@@ -540,6 +547,12 @@ namespace sfem {
                 e.apply(M, r, z, apply_overwrites_output);
 
                 const T rtz_new = e.dot(r, z);
+                // Converged in M's norm: the next direction is zero, and the step along it 0 / 0.
+                if (rtz_new == 0) {
+                    info = SFEM_SUCCESS;
+                    break;
+                }
+                if (!std::isfinite(rtz_new)) break;
 
                 assert(rtz != 0);
                 const T beta = rtz_new / rtz;
@@ -550,11 +563,13 @@ namespace sfem {
                 e.apply(A, p, Ap, apply_overwrites_output);
 
                 const T ptAp = e.dot(p, Ap);
+                if (!std::isfinite(ptAp)) break;
                 if (stop_on_negative_curvature && !(ptAp > 0)) {
                     if (e.leader()) negative_curvature_ = true;
                     info = SFEM_SUCCESS;
                     break;
                 }
+                if (ptAp == 0) break;
                 const T alpha = rtz / ptAp;
 
                 x_r(e, n, alpha, p, Ap, x, r, false);

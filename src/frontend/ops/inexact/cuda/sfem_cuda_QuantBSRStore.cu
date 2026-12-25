@@ -512,7 +512,7 @@ namespace sfem {
                                   "bsr corrections");
                         check(cudaFreeAsync(sums, stream_), "bsr row sums");
                         check(cudaGetLastError(), "bsr encode");
-                        SFEM_DEBUG_SYNCHRONIZE(stream_);
+                        SFEM_CHECK_LAUNCH(stream_);
                         return status;
                     }
 
@@ -528,7 +528,7 @@ namespace sfem {
                         launch<false>(x, y, DiagonalExtra());
                         if (n_ > 0) extra_kernel<<<grid(n_, THREADS), THREADS, 0, stream_>>>(n_, extra, x, y);
                         check(cudaGetLastError(), "bsr apply");
-                        SFEM_DEBUG_SYNCHRONIZE(stream_);
+                        SFEM_CHECK_LAUNCH(stream_);
                     }
 
                     void add_diagonal(real_t *const diag) const override {
@@ -536,7 +536,7 @@ namespace sfem {
                             diagonal_kernel<T><<<grid(n_, THREADS), THREADS, 0, stream_>>>(n_, rp_.data, ci_.data, records_.data, row_scale_.data,
                                                                                            corr_of_.data, corr_.data, diag, layout());
                         check(cudaGetLastError(), "bsr diagonal");
-                        SFEM_DEBUG_SYNCHRONIZE(stream_);
+                        SFEM_CHECK_LAUNCH(stream_);
                     }
 
                     /// The records, their structure (the node graph's device copy; SELL: its rows, steps,
@@ -628,7 +628,7 @@ namespace sfem {
                                     n_, rp_.data, ci_.data, records_.data, row_scale_.data, x, y, co, cb, dg, extra);
                         }
                         check(cudaGetLastError(), "bsr apply");
-                        SFEM_DEBUG_SYNCHRONIZE(stream_);
+                        SFEM_CHECK_LAUNCH(stream_);
                     }
                 };
 

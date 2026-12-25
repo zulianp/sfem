@@ -22,7 +22,9 @@ namespace sfem {
     ///
     ///     data[(component * n_qp + q) * n_elements + element]
     ///
-    /// with the element in the block's order.  A symmetric tensor stores its
+    /// with the element in the block's order.  On a semi-structured block whose operator integrates
+    /// over its `n_micro_elements` micro elements, the values of micro element m = x + L (y + L z)
+    /// of every element start at m * n_components * n_qp * n_elements.  A symmetric tensor stores its
     /// independent entries diagonal first, then the upper triangle row by row
     /// (xx, yy, zz, xy, xz, yz).  The operator allocates the fields at
     /// `initialize`, zeroed; it only reads them.
@@ -35,6 +37,7 @@ namespace sfem {
             int       n_components{0};
             int       n_qp{0};
             ptrdiff_t n_elements{0};
+            int       n_micro_elements{1};
         };
 
         /// The field `name` of block `block`; the empty name is the operator's only block.

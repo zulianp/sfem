@@ -303,31 +303,6 @@ static SFEM_INLINE void element_assemble_matrix(const idx_t *const SFEM_RESTRICT
     }
 }
 
-int macro_tet4_laplacian_crs_opt(const ptrdiff_t nelements,
-                                              idx_t **const SFEM_RESTRICT elements,
-                                              const jacobian_t *const SFEM_RESTRICT fff_all,
-                                              const count_t *const SFEM_RESTRICT rowptr,
-                                              const idx_t *const SFEM_RESTRICT colidx,
-                                              real_t *const SFEM_RESTRICT values) {
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev10[10];
-        scalar_t fff[6];
-
-        for(int k = 0; k < 6; k++) {
-            fff[k] = fff_all[i * 6 + k];
-        }
-
-        for (int v = 0; v < 10; ++v) {
-            ev10[v] = elements[v][i];
-        }
-
-        element_assemble_matrix(ev10, fff, rowptr, colidx, values);
-    }
-
-    return 0;
-}
-
 int macro_tet4_laplacian_crs(const ptrdiff_t nelements,
                                           const ptrdiff_t nnodes,
                                           idx_t **const SFEM_RESTRICT elements,
@@ -502,28 +477,3 @@ int macro_tet4_laplacian_diag(const ptrdiff_t nelements,
     return 0;
 }
 
-int macro_tet4_laplacian_diag_opt(const ptrdiff_t nelements,
-                                  idx_t **const SFEM_RESTRICT elements,
-                                  const jacobian_t *const SFEM_RESTRICT fff_all,
-                                  real_t *const SFEM_RESTRICT diag) {
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[10];
-
-        scalar_t fff[6];
-        for(int k = 0; k < 6; k++) {
-            fff[k] = fff_all[i * 6 + k];
-        }
-
-        assert(tet4_det_fff(fff) > 0);
-
-#pragma unroll(10)
-        for (int v = 0; v < 10; ++v) {
-            ev[v] = elements[v][i];
-        }
-
-        element_assemble_matrix_diag(ev, fff, diag);
-    }
-
-    return 0;
-}

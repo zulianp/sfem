@@ -4,7 +4,7 @@ import cupy as cp
 import os
 import time
 
-output_path = os.path.join(os.environ['HOME'], 'git/sfem/workflows/resample/sdf.float32.raw')
+output_path = os.path.join(os.environ['HOME'], 'git/sfem/workflows/sdf/sdf.float32.raw')
 
 print("sdf_test_GPU.py: ==========================================")
 

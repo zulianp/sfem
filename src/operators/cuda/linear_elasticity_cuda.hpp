@@ -52,6 +52,9 @@ int cu_linear_elasticity_bsr(const smesh::ElemType                element_type,
                              void *const SFEM_RESTRICT          values,
                              void                              *stream);
 
+/// Whether cu_linear_elasticity_block_diag_sym_aos has a kernel for the element.
+bool cu_linear_elasticity_block_diag_sym_supported(const smesh::ElemType element_type);
+
 int cu_linear_elasticity_block_diag_sym_aos(const smesh::ElemType             element_type,
                                             const ptrdiff_t                 nelements,
                                             idx_t **const SFEM_RESTRICT     elements,

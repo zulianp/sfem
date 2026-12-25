@@ -62,7 +62,6 @@ int hex8_mooney_rivlin_active_strain_objective(const ptrdiff_t      nelements,
                                                geom_t **const       points,
                                                const real_t         mu,
                                                const real_t         lambda,
-                                               const real_t         lmda,
                                                const ptrdiff_t      Fa_stride,
                                                const real_t **const Fa,
                                                const ptrdiff_t      u_stride,
@@ -79,7 +78,8 @@ int hex8_mooney_rivlin_active_strain_objective(const ptrdiff_t      nelements,
     static const scalar_t *qx   = line_q2_x;
     static const scalar_t *qw   = line_q2_w;
 
-#pragma omp parallel for
+    scalar_t sum = 0;
+#pragma omp parallel for reduction(+ : sum)
     for (ptrdiff_t i = 0; i < nelements; ++i) {
         idx_t ev[8];
 
@@ -144,9 +144,9 @@ int hex8_mooney_rivlin_active_strain_objective(const ptrdiff_t      nelements,
                                                                      qx[ky],
                                                                      qx[kz],
                                                                      qw[kx] * qw[ky] * qw[kz],
-                                                                     lmda,
                                                                      lambda,
                                                                      mu,
+                                                                     lambda,
                                                                      Fa_inv,
                                                                      Ja,
                                                                      edispx,
@@ -161,10 +161,10 @@ int hex8_mooney_rivlin_active_strain_objective(const ptrdiff_t      nelements,
         if (is_element_wise) {
             out[i] = v;
         } else {
-#pragma omp atomic update
-            *out += v;
+            sum += v;
         }
     }
+    if (!is_element_wise) *out += sum;
 
     if (*out != *out) {
         *out = 1e10;
@@ -180,7 +180,6 @@ int hex8_mooney_rivlin_active_strain_objective_steps(const ptrdiff_t      neleme
                                                      geom_t **const       points,
                                                      const real_t         mu,
                                                      const real_t         lambda,
-                                                     const real_t         lmda,
                                                      const ptrdiff_t      Fa_stride,
                                                      const real_t **const Fa,
                                                      const ptrdiff_t      u_stride,
@@ -292,9 +291,9 @@ int hex8_mooney_rivlin_active_strain_objective_steps(const ptrdiff_t      neleme
                                                                              qx[ky],
                                                                              qx[kz],
                                                                              qw[kx] * qw[ky] * qw[kz],
-                                                                             lmda,
                                                                              lambda,
                                                                              mu,
+                                                                             lambda,
                                                                              Fa_inv,
                                                                              Ja,
                                                                              ux_s,
@@ -332,7 +331,6 @@ int hex8_mooney_rivlin_active_strain_gradient(const ptrdiff_t      nelements,
                                               geom_t **const       points,
                                               const real_t         mu,
                                               const real_t         lambda,
-                                              const real_t         lmda,
                                               const ptrdiff_t      Fa_stride,
                                               const real_t **const Fa,
                                               const ptrdiff_t      u_stride,
@@ -422,9 +420,9 @@ int hex8_mooney_rivlin_active_strain_gradient(const ptrdiff_t      nelements,
                                                           qx[ky],
                                                           qx[kz],
                                                           qw[kx] * qw[ky] * qw[kz],
-                                                          lmda,
                                                           lambda,
                                                           mu,
+                                                          lambda,
                                                           Fa_inv,
                                                           Ja,
                                                           edispx,
@@ -464,7 +462,6 @@ int hex8_mooney_rivlin_active_strain_hessian_partial_assembly(const ptrdiff_t   
                                                               geom_t **const         points,
                                                               const real_t           mu,
                                                               const real_t           lambda,
-                                                              const real_t           lmda,
                                                               const ptrdiff_t        Fa_stride,
                                                               const real_t **const   Fa,
                                                               const ptrdiff_t        u_stride,
@@ -558,9 +555,9 @@ int hex8_mooney_rivlin_active_strain_hessian_partial_assembly(const ptrdiff_t   
                                                                 qx[qz],
                                                                 qw[kx] * qw[ky] * qw[qz],
                                                                 F,
-                                                                lmda,
                                                                 lambda,
                                                                 mu,
+                                                                lambda,
                                                                 Fa_inv,
                                                                 Ja,
                                                                 S_ikmn);
@@ -677,7 +674,6 @@ int hex8_mooney_rivlin_active_strain_partial_assembly_diag(const ptrdiff_t      
                                                            geom_t **const       points,
                                                            const real_t         mu,
                                                            const real_t         lambda,
-                                                           const real_t         lmda,
                                                            const ptrdiff_t      Fa_stride,
                                                            const real_t **const Fa,
                                                            const ptrdiff_t      u_stride,
@@ -762,9 +758,9 @@ int hex8_mooney_rivlin_active_strain_partial_assembly_diag(const ptrdiff_t      
                                                       sampley,
                                                       samplez,
                                                       1,
-                                                      lmda,
                                                       lambda,
                                                       mu,
+                                                      lambda,
                                                       Fa_inv,
                                                       Ja,
                                                       element_ux,
@@ -873,7 +869,6 @@ int hex8_mooney_rivlin_active_strain_elasticity_diag(const ptrdiff_t      neleme
                                                      geom_t **const       points,
                                                      const real_t         mu,
                                                      const real_t         lambda,
-                                                     const real_t         lmda,
                                                      const ptrdiff_t      Fa_stride,
                                                      const real_t **const Fa,
                                                      const ptrdiff_t      u_stride,
@@ -963,9 +958,9 @@ int hex8_mooney_rivlin_active_strain_elasticity_diag(const ptrdiff_t      neleme
                                                                   qx[ky],
                                                                   qx[kz],
                                                                   qw[kx] * qw[ky] * qw[kz],
-                                                                  lmda,
                                                                   lambda,
                                                                   mu,
+                                                                  lambda,
                                                                   Fa_inv,
                                                                   Ja,
                                                                   edispx,
@@ -1005,7 +1000,6 @@ int hex8_mooney_rivlin_active_strain_bsr(const ptrdiff_t      nelements,
                                          geom_t **const       points,
                                          const real_t         mu,
                                          const real_t         lambda,
-                                         const real_t         lmda,
                                          const ptrdiff_t      Fa_stride,
                                          const real_t **const Fa,
                                          const ptrdiff_t      u_stride,
@@ -1090,9 +1084,9 @@ int hex8_mooney_rivlin_active_strain_bsr(const ptrdiff_t      nelements,
                                                                     qx[ky],
                                                                     qx[kz],
                                                                     qw[kx] * qw[ky] * qw[kz],
-                                                                    lmda,
                                                                     lambda,
                                                                     mu,
+                                                                    lambda,
                                                                     Fa_inv,
                                                                     Ja,
                                                                     edispx,
@@ -1110,42 +1104,3 @@ int hex8_mooney_rivlin_active_strain_bsr(const ptrdiff_t      nelements,
     return SFEM_SUCCESS;
 }
 
-int hex8_mooney_rivlin_active_strain_bcrs_sym(const ptrdiff_t      nelements,
-                                              const ptrdiff_t      stride,
-                                              idx_t **const        elements,
-                                              geom_t **const       points,
-                                              const real_t         mu,
-                                              const real_t         lambda,
-                                              const real_t         lmda,
-                                              const ptrdiff_t      Fa_stride,
-                                              const real_t **const Fa,
-                                              const ptrdiff_t      u_stride,
-                                              const real_t *const  ux,
-                                              const real_t *const  uy,
-                                              const real_t *const  uz,
-                                              const count_t *const rowptr,
-                                              const idx_t *const   colidx,
-                                              const ptrdiff_t      block_stride,
-                                              real_t **const       block_diag,
-                                              real_t **const       block_offdiag) {
-    SFEM_IMPLEMENT_ME();
-    (void)nelements;
-    (void)stride;
-    (void)elements;
-    (void)points;
-    (void)mu;
-    (void)lambda;
-    (void)lmda;
-    (void)Fa_stride;
-    (void)Fa;
-    (void)u_stride;
-    (void)ux;
-    (void)uy;
-    (void)uz;
-    (void)rowptr;
-    (void)colidx;
-    (void)block_stride;
-    (void)block_diag;
-    (void)block_offdiag;
-    return SFEM_FAILURE;
-}

@@ -69,29 +69,6 @@ int sshex8_linear_elasticity_element_matrix_to_category_stencils(
         const scalar_t *const SFEM_RESTRICT g_element_matrix,
         scalar_t *const SFEM_RESTRICT       g_category_stencils);
 
-int sshex8_linear_elasticity_category_stencils_to_tensor_coeffs(
-        const ptrdiff_t                     nelements,
-        const scalar_t *const SFEM_RESTRICT g_category_stencils,
-        scalar_t *const SFEM_RESTRICT       g_tensor_coeffs);
-
-int sshex8_linear_elasticity_element_matrix_to_tensor_coeffs(
-        const ptrdiff_t                     nelements,
-        const scalar_t *const SFEM_RESTRICT g_element_matrix,
-        scalar_t *const SFEM_RESTRICT       g_tensor_coeffs);
-
-int sshex8_stencil_element_matrix_apply3_hyteg(const int                           level,
-                                               const ptrdiff_t                     nelements,
-                                               idx_t **const SFEM_RESTRICT         elements,
-                                               const scalar_t *const SFEM_RESTRICT g_element_matrix,
-                                               const ptrdiff_t                     u_stride,
-                                               const real_t *const SFEM_RESTRICT   ux,
-                                               const real_t *const SFEM_RESTRICT   uy,
-                                               const real_t *const SFEM_RESTRICT   uz,
-                                               const ptrdiff_t                     out_stride,
-                                               real_t *const SFEM_RESTRICT         outx,
-                                               real_t *const SFEM_RESTRICT         outy,
-                                               real_t *const SFEM_RESTRICT         outz);
-
 int sshex8_stencil_element_matrix_apply3_hyteg_stencil_team(
         const int                           level,
         const ptrdiff_t                     nelements,
@@ -111,35 +88,6 @@ int sshex8_stencil_element_matrix_apply3_hyteg_stencil(
         const ptrdiff_t                     nelements,
         idx_t **const SFEM_RESTRICT         elements,
         const scalar_t *const SFEM_RESTRICT g_category_stencils,
-        const ptrdiff_t                     u_stride,
-        const real_t *const SFEM_RESTRICT   ux,
-        const real_t *const SFEM_RESTRICT   uy,
-        const real_t *const SFEM_RESTRICT   uz,
-        const ptrdiff_t                     out_stride,
-        real_t *const SFEM_RESTRICT         outx,
-        real_t *const SFEM_RESTRICT         outy,
-        real_t *const SFEM_RESTRICT         outz);
-
-int sshex8_stencil_element_matrix_apply3_hyteg_tensor_stencil(
-        const int                           level,
-        const ptrdiff_t                     nelements,
-        idx_t **const SFEM_RESTRICT         elements,
-        const scalar_t *const SFEM_RESTRICT g_category_stencils,
-        const scalar_t *const SFEM_RESTRICT g_tensor_coeffs,
-        const ptrdiff_t                     u_stride,
-        const real_t *const SFEM_RESTRICT   ux,
-        const real_t *const SFEM_RESTRICT   uy,
-        const real_t *const SFEM_RESTRICT   uz,
-        const ptrdiff_t                     out_stride,
-        real_t *const SFEM_RESTRICT         outx,
-        real_t *const SFEM_RESTRICT         outy,
-        real_t *const SFEM_RESTRICT         outz);
-
-int sshex8_stencil_element_matrix_apply3_hyteg_tensor(
-        const int                           level,
-        const ptrdiff_t                     nelements,
-        idx_t **const SFEM_RESTRICT         elements,
-        const scalar_t *const SFEM_RESTRICT g_tensor_coeffs,
         const ptrdiff_t                     u_stride,
         const real_t *const SFEM_RESTRICT   ux,
         const real_t *const SFEM_RESTRICT   uy,

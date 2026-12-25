@@ -4,6 +4,11 @@
 #include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <vector>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 #include "sfem_test.hpp"
 
@@ -158,12 +163,66 @@ int test_file_backed_initial_state() {
 
 #endif
 
+// The Dirichlet term of the energy merit, 1/2 sum (x - g)^2 over the constrained dofs: the same at one
+// point and along a line, for one value and for values per node, for any number of threads.
+int test_value_and_steps() {
+    constexpr real_t g    = 0.5;
+    auto             mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 4, 4, 0, 0, 0, 1, 1, 1);
+    auto             fs   = sfem::FunctionSpace::create(mesh, 3);
+    auto left = sfem::Sideset::create_from_selector(mesh,
+                                                    [](const geom_t x, const geom_t, const geom_t) -> bool { return x < 1e-5; });
+
+    sfem::DirichletConditions::Condition one_value{.sidesets = left, .value = g, .component = 1};
+    auto                                 constant = sfem::DirichletConditions::create(fs, {one_value});
+    const ptrdiff_t                      n_nodes  = constant->conditions()[0].nodeset->size();
+    SFEM_TEST_ASSERT(n_nodes == 25);
+
+    sfem::DirichletConditions::Condition per_node{.sidesets = left, .value = 0, .component = 1};
+    per_node.values = sfem::create_host_buffer<real_t>(n_nodes);
+    for (ptrdiff_t i = 0; i < n_nodes; ++i) per_node.values->data()[i] = g;
+    auto values = sfem::DirichletConditions::create(fs, {per_node});
+
+    // x = 0.1, h = 1: every constrained dof is 0.1 + s - g from its value.
+    std::vector<real_t> x(fs->n_dofs(), 0.1), h(fs->n_dofs(), 1);
+    const real_t        steps[3] = {0, 0.4, 1};
+
+#ifdef _OPENMP
+    const int max_threads = omp_get_max_threads();
+#endif
+    for (int threads = 1; threads <= 4; ++threads) {
+#ifdef _OPENMP
+        omp_set_num_threads(threads);
+#endif
+        for (auto &conditions : {constant, values}) {
+            real_t value = 0, along[3] = {0, 0, 0};
+            SFEM_TEST_ASSERT(conditions->value(x.data(), &value) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(conditions->value_steps(x.data(), h.data(), 3, steps, along) == SFEM_SUCCESS);
+            printf("  %d threads: value %g, along the line %g %g %g\n",
+                   threads,
+                   (double)value,
+                   (double)along[0],
+                   (double)along[1],
+                   (double)along[2]);
+            SFEM_TEST_ASSERT(std::abs(value - along[0]) < 1e-12);
+            for (int s = 0; s < 3; ++s) {
+                const real_t d = real_t(0.1) + steps[s] - g;
+                SFEM_TEST_ASSERT(std::abs(along[s] - n_nodes * d * d / 2) < 1e-12);
+            }
+        }
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(max_threads);
+#endif
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
 #ifdef SFEM_ENABLE_RYAML
     SFEM_RUN_TEST(test_dirichlet_conditions_read_yaml);
     SFEM_RUN_TEST(test_dirichlet_file_values_and_profiles);
     SFEM_RUN_TEST(test_file_backed_initial_state);
+    SFEM_RUN_TEST(test_value_and_steps);
 #endif
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

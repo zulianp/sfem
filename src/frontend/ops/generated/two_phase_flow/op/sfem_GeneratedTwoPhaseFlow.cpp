@@ -222,17 +222,6 @@ namespace sfem {
     }
 #endif  // SFEM_ENABLE_RYAML
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("GeneratedTwoPhaseFlow: mesh block pointer not found in mesh.blocks()\n");
-      return 0;
-    }
-
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian;
       std::shared_ptr<smesh::FFF> metric_soa;
@@ -262,22 +251,21 @@ namespace sfem {
                                   const bool requested_jacobian,
                                   const bool requested_metric_soa,
                                   const bool requested_metric_aos) {
-      auto mesh = space->mesh();
-      for (auto &entry : domains.domains()) {
-        const bool forced = geometry_is_forced_affine(entry.second.element_type);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested_jacobian || requested_metric_soa || requested_metric_aos || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(space->mesh(), needed, [&](OpDomain &domain,
+                                                               const std::shared_ptr<smesh::Mesh> &mesh,
+                                                               const smesh::block_idx_t block_id) {
+        const bool forced = geometry_is_forced_affine(domain.element_type);
         const bool needs_jacobian = requested_jacobian || forced;
         const bool needs_metric_soa = requested_metric_soa || (forced && false);
         const bool needs_metric_aos = requested_metric_aos || (forced && false);
-        if (!needs_jacobian && !needs_metric_soa && !needs_metric_aos) {
-          continue;
-        }
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
-            entry.second.user_data);
+            domain.user_data);
         if (!cache) {
           cache = std::make_shared<AffineGeometryCache>();
         }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
         if (needs_jacobian && !cache->jacobian) {
           cache->jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
               mesh, smesh::MEMORY_SPACE_HOST, block_id);
@@ -299,9 +287,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-        entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     void parameter_array(const Parameters &parameters,
@@ -582,8 +570,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GeneratedTwoPhaseFlow::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), EXECUTION_SPACE_HOST);
     seed_material(*impl_->domains);
     const bool needs_affine_jacobian =
         (impl_->residual_uses_affine && true) ||
@@ -804,7 +792,7 @@ namespace sfem {
   std::shared_ptr<Op> GeneratedTwoPhaseFlow::derefine(const std::shared_ptr<FunctionSpace> &space) {
     SFEM_TRACE_SCOPE("GeneratedTwoPhaseFlow::derefine");
     auto ret = std::make_shared<GeneratedTwoPhaseFlow>(space);
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,

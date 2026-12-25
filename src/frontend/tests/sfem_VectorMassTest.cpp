@@ -115,12 +115,24 @@ int test_tet10() {
     return SFEM_TEST_SUCCESS;
 }
 
+// "Mass" is the scalar one: on a vector space it is refused, not assembled into the wrong rows.
+int test_mass_is_scalar() {
+    auto mesh = sfem::Mesh::create_tri3_square(sfem::Communicator::self(), 2, 2, 0, 0, 1, 1);
+    for (const int block_size : {1, 2}) {
+        auto op = sfem::create_op(sfem::FunctionSpace::create(mesh, block_size), "Mass", sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op != nullptr);
+        SFEM_TEST_ASSERT((op->initialize() == SFEM_SUCCESS) == (block_size == 1));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_hex8);
     SFEM_RUN_TEST(test_tet4);
     SFEM_RUN_TEST(test_tet10);
     SFEM_RUN_TEST(test_semi_structured);
+    SFEM_RUN_TEST(test_mass_is_scalar);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

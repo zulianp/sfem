@@ -294,8 +294,7 @@ namespace sfem {
         template <typename S_t>
         void squared_norms_packed(const int                 n_terms,
                                   const PackedTensor *const H,
-                                  const int                 n_qp,
-                                  const int                 n_diagonal,
+                                  const TensorRows          tensor,
                                   const real_t *const       beta,
                                   const S_t *const          S_n,
                                   const S_t *const          ref,
@@ -310,7 +309,7 @@ namespace sfem {
                         const ptrdiff_t k = r * n + e;
                         real_t          v = H[i].value(r, e);
                         if (be != 0) v += be * (static_cast<real_t>(S_n[k]) - static_cast<real_t>(ref[k]));
-                        sum += (r / n_qp < n_diagonal ? 1 : 2) * v * v;
+                        sum += tensor.weight(r) * v * v;
                     }
                 }
                 out[i] = sum;

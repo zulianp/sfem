@@ -56,6 +56,33 @@ namespace sfem {
         // ExecutionSpace execution_space() const override { return data_->mem_space(); }
     };
 
+    /// The diagonal blocks of a shiftable preconditioner that carry a shift: none, all, or those of
+    /// an index set. A sparse update writes an index set's blocks only, and is a whole shift where
+    /// the others carry none.
+    class ShiftedBlocks {
+    public:
+        void none() {
+            all_ = false;
+            idx_.reset();
+        }
+        void all() {
+            all_ = true;
+            idx_.reset();
+        }
+        /// The next shift is on idx's blocks: whether every other block carries none.
+        bool only(const SharedBuffer<idx_t>& idx) {
+            const bool ret = !all_ && (!idx_ || idx_ == idx);
+            all_           = false;
+            idx_           = idx;
+            return ret;
+        }
+        bool on(const SharedBuffer<idx_t>& idx) const { return !all_ && idx_ == idx; }
+
+    private:
+        bool                all_{false};
+        SharedBuffer<idx_t> idx_;
+    };
+
     /// The blocks `data` at the nodes `idx`, both in one memory space: a kernel reads the two
     /// together, and a vector whose indices stay on the host while its blocks are on the device is
     /// one that a device kernel reads host memory through (mem_space() names the blocks').

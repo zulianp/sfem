@@ -59,7 +59,7 @@ namespace {
     }
 
     /// `noise` sets how far the elements are deformed: 0.01 keeps every J near 1, 0.3 inverts some.
-    int host_vs_device(const smesh::ElemType element, const real_t noise) {
+    int host_vs_device(const smesh::ElemType element, const real_t noise, const real_t limit = 1e-10) {
         const int n    = 4;
         auto      mesh = Mesh::create_tet4_cube(Communicator::self(), n, n, n, 0, 0, 0, 1, 1, 1);
         if (element == smesh::TET10) mesh = smesh::promote_to(smesh::TET10, mesh);
@@ -132,7 +132,7 @@ namespace {
             device_op->advance(un_d->data(), u_d->data());
         }
 
-        SFEM_TEST_ASSERT(worst < 1e-10);
+        SFEM_TEST_ASSERT(worst < limit);
         return SFEM_TEST_SUCCESS;
     }
 
@@ -143,7 +143,8 @@ int test_device_matches_host_tet10() { return host_vs_device(smesh::TET10, real_
 // The history is advanced at inverted states here too, which a run never does (a committed state
 // has J >= Jc); it is the same arithmetic on both sides all the same.
 int test_device_matches_host_through_inversion_tet4() { return host_vs_device(smesh::TET4, real_t(0.3)); }
-int test_device_matches_host_through_inversion_tet10() { return host_vs_device(smesh::TET10, real_t(0.15)); }
+// The results are known to 1e-10 only: so much they change, on either side, with the order of an element's corners.
+int test_device_matches_host_through_inversion_tet10() { return host_vs_device(smesh::TET10, real_t(0.15), real_t(1e-9)); }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);

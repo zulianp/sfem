@@ -19,7 +19,7 @@ mpiexec -n 4 build/playground case.yaml
 
 The mesh read from `mesh.path` is partitioned across the ranks; output is gathered by rank 0 onto
 the whole mesh, so `output.path` needs `mesh.path`. Under MPI the following are not available:
-`mesh.refine`, `mesh.promote_to_p2`, the `ssmgc` obstacle and `output.quantities`; initial
+`mesh.semistructured_level`, `mesh.promote_to_p2`, the `ssmgc` obstacle and `output.quantities`; initial
 conditions are given in the mesh file's node numbering. An SDF grid read from file under MPI is
 split into z-slabs; each rank gathers the slab its nodes need.
 

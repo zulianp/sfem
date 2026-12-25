@@ -1,6 +1,6 @@
 // contact.backend: ssmgc. The body's contact surface against a rigid obstacle's signed-distance
 // grid, solved by SSMGC (shifted-penalty multigrid on the semi-structured hierarchy, SSMGCStep).
-// Dynamic with Newmark (contact-stabilised), one rank, a refined mesh (mesh.refine >= 2) with the
+// Dynamic with Newmark (contact-stabilised), one rank, a semi-structured mesh (mesh.semistructured_level >= 2) with the
 // micro basis; one obstacle grid.
 //
 //   contact.ssmgc:
@@ -50,7 +50,7 @@ namespace sfem {
             return SFEM_FAILURE;
         }
         if (!fs->micro_elements()) {
-            fprintf(stderr, "Playground: the ssmgc contact needs a refined mesh (mesh.refine >= 2) with the micro basis\n");
+            fprintf(stderr, "Playground: the ssmgc contact needs a semi-structured mesh (mesh.semistructured_level >= 2) with the micro basis\n");
             return SFEM_FAILURE;
         }
 
@@ -137,10 +137,10 @@ namespace sfem {
         const ptrdiff_t n     = fs->n_dofs();
         auto            blas  = sfem::blas<real_t>(build.es);
         setup->fields.push_back({"gap", [step](const StepRecord &record, real_t *const out) { return step->gap_field(record.x, out); }});
-        setup->fields.push_back({"contact_force", [contact, blas, n, scale](const StepRecord &record, real_t *const out) {
+        setup->fields.push_back({"contact_force", [step, blas, n, scale](const StepRecord &record, real_t *const out) {
                                      blas->zeros(n, out);
                                      if (record.step == 0) return SFEM_SUCCESS;
-                                     contact->reaction(out);
+                                     if (step->reaction_field(record.x, out) != SFEM_SUCCESS) return SFEM_FAILURE;
                                      blas->scal(n, scale, out);
                                      return SFEM_SUCCESS;
                                  }});

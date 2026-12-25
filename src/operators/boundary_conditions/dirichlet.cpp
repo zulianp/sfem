@@ -60,14 +60,6 @@ void        constraint_nodes_to_values(const ptrdiff_t             n_dirichlet_n
     }
 }
 
-void constraint_nodes_copy(const ptrdiff_t n_dirichlet_nodes, const idx_t *dirichlet_nodes, const real_t *source, real_t *dest) {
-#pragma omp parallel for
-    for (ptrdiff_t node = 0; node < n_dirichlet_nodes; ++node) {
-        idx_t i = dirichlet_nodes[node];
-        dest[i] = source[i];
-    }
-}
-
 void        crs_constraint_nodes_to_identity(const ptrdiff_t n_dirichlet_nodes,
                                              const idx_t    *dirichlet_nodes,
                                              const real_t    diag_value,
@@ -155,6 +147,7 @@ void constraint_objective_nodes_to_value_vec_steps(const ptrdiff_t              
     {
         real_t *acc = (real_t *)calloc(nsteps, sizeof(real_t));
 
+#pragma omp for nowait
         for (ptrdiff_t node = 0; node < n_dirichlet_nodes; ++node) {
             ptrdiff_t i = (ptrdiff_t)dirichlet_nodes[node] * block_size + component;
             for (int s = 0; s < nsteps; s++) {
@@ -165,7 +158,7 @@ void constraint_objective_nodes_to_value_vec_steps(const ptrdiff_t              
 
         for (int s = 0; s < nsteps; s++) {
 #pragma omp atomic update
-            out[s] += acc[s];
+            out[s] += acc[s] / 2;
         }
 
         free(acc);
@@ -186,6 +179,7 @@ void constraint_objective_nodes_to_values_vec_steps(const ptrdiff_t             
     {
         real_t *acc = (real_t *)calloc(nsteps, sizeof(real_t));
 
+#pragma omp for nowait
         for (ptrdiff_t node = 0; node < n_dirichlet_nodes; ++node) {
             ptrdiff_t i = (ptrdiff_t)dirichlet_nodes[node] * block_size + component;
             for (int s = 0; s < nsteps; s++) {
@@ -196,7 +190,7 @@ void constraint_objective_nodes_to_values_vec_steps(const ptrdiff_t             
 
         for (int s = 0; s < nsteps; s++) {
 #pragma omp atomic update
-            out[s] += acc[s];
+            out[s] += acc[s] / 2;
         }
 
         free(acc);

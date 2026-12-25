@@ -1,93 +1,58 @@
 #ifndef SSTET4_LAPLACIAN_H
 #define SSTET4_LAPLACIAN_H
 
-// Adapted from Bole Ma implementation in https://github.com/zulianp/hpcfem
-
 #include <stddef.h>
+
 #include "sfem_base.hpp"
+#include "smesh_buffer.hpp"
 
-#ifdef __cplusplus
-extern "C" {
-#endif
+/// The Laplacian of an affine tetrahedron with the lattice of `level`: every entry of its matrix is one of
+/// a few weights, each a combination with integer coefficients of the six entries of the element's metric,
+/// weight w = (sum_d coeffs[6 w + d] fff[d]) / level. The table is that of the level, whatever the elements.
+struct SSTet4LaplacianStencil {
+    int                      level{0}, nxe{0}, n_weights{0};
+    smesh::SharedBuffer<int> rowptr;   ///< nxe + 1
+    smesh::SharedBuffer<int> entries;  ///< by row, column | weight << 16
+    smesh::SharedBuffer<int> diag;     ///< nxe: the weight on the diagonal
+    smesh::SharedBuffer<int> coeffs;   ///< 6 n_weights
 
-int sstet4_nxe(int level);
-int sstet4_txe(int level);
+    static int column(const int entry) { return entry & 0xffff; }
+    static int weight(const int entry) { return entry >> 16; }
+};
 
-int sstet4_laplacian_apply(const int                             level,
-                           const ptrdiff_t                       nelements,
-                           const jacobian_t *const SFEM_RESTRICT fff,
-                           const real_t *const SFEM_RESTRICT     u,
-                           real_t *const SFEM_RESTRICT           values);
+/// Made on the first call for a level; any thread of a region may make it.
+const SSTet4LaplacianStencil &sstet4_laplacian_stencil(const int level);
 
-int sstet4_laplacian_apply_elementwise(const int                             level,
-                                       const ptrdiff_t                       nelements,
-                                       const jacobian_t *const SFEM_RESTRICT fff,
-                                       const real_t *const SFEM_RESTRICT     u,
-                                       real_t *const SFEM_RESTRICT           values);
+/// The metric of each element from its four corners: fff[d][e * stride].
+int sstet4_macro_fff_fill(const int                              level,
+                          const ptrdiff_t                        nelements,
+                          idx_t **const SFEM_RESTRICT            elements,
+                          geom_t **const SFEM_RESTRICT           points,
+                          const ptrdiff_t                        stride,
+                          jacobian_t *const SFEM_RESTRICT *const fff);
 
-typedef struct sstet4_laplacian_stencil sstet4_laplacian_stencil_t;
-
-int sstet4_laplacian_stencil_create(const int                             level,
+/// values += A u with `fff` the elements' metrics, six by six.
+int sstet4_laplacian_apply_fff_team(const int                             level,
                                     const ptrdiff_t                       nelements,
+                                    idx_t **const SFEM_RESTRICT           elements,
                                     const jacobian_t *const SFEM_RESTRICT fff,
-                                    sstet4_laplacian_stencil_t **const    stencil);
+                                    const real_t *const SFEM_RESTRICT     u,
+                                    real_t *const SFEM_RESTRICT           values);
 
-int sstet4_laplacian_stencil_create_from_points(const int                         level,
-                                                const ptrdiff_t                   nelements,
-                                                idx_t **const SFEM_RESTRICT       elements,
-                                                geom_t **const SFEM_RESTRICT      points,
-                                                sstet4_laplacian_stencil_t **const stencil);
+int sstet4_laplacian_apply_fff(const int                             level,
+                               const ptrdiff_t                       nelements,
+                               idx_t **const SFEM_RESTRICT           elements,
+                               const jacobian_t *const SFEM_RESTRICT fff,
+                               const real_t *const SFEM_RESTRICT     u,
+                               real_t *const SFEM_RESTRICT           values);
 
-void sstet4_laplacian_stencil_destroy(sstet4_laplacian_stencil_t *stencil);
+int sstet4_laplacian_diag(const int                    level,
+                          const ptrdiff_t              nelements,
+                          idx_t **const SFEM_RESTRICT  elements,
+                          geom_t **const SFEM_RESTRICT points,
+                          real_t *const SFEM_RESTRICT  values);
 
-int sstet4_laplacian_stencil_nrows(const sstet4_laplacian_stencil_t *const stencil);
-int sstet4_laplacian_stencil_max_row_len(const sstet4_laplacian_stencil_t *const stencil);
-int sstet4_laplacian_stencil_max_slot_terms(const sstet4_laplacian_stencil_t *const stencil);
-int sstet4_laplacian_stencil_n_unique_stencils(const sstet4_laplacian_stencil_t *const stencil);
-
-int sstet4_laplacian_apply_stencil(const sstet4_laplacian_stencil_t *const stencil,
-                                   const ptrdiff_t                         nelements,
-                                   const real_t *const SFEM_RESTRICT       u,
-                                   real_t *const SFEM_RESTRICT             values);
-
-int sstet4_laplacian_apply_stencil_vectorized(const sstet4_laplacian_stencil_t *const stencil,
-                                              const ptrdiff_t                         nelements,
-                                              const real_t *const SFEM_RESTRICT       u,
-                                              real_t *const SFEM_RESTRICT             values);
-
-int sstet4_laplacian_apply_stencil_global(const sstet4_laplacian_stencil_t *const stencil,
-                                          const ptrdiff_t                         nelements,
-                                          idx_t **const SFEM_RESTRICT             elements,
-                                          const real_t *const SFEM_RESTRICT       u,
-                                          real_t *const SFEM_RESTRICT             values);
-
-int sstet4_laplacian_apply_stencil_global_vectorized(const sstet4_laplacian_stencil_t *const stencil,
-                                                     const ptrdiff_t                         nelements,
-                                                     idx_t **const SFEM_RESTRICT             elements,
-                                                     const real_t *const SFEM_RESTRICT       u,
-                                                     real_t *const SFEM_RESTRICT             values);
-
-int sstet4_laplacian_apply_stencil_global_range_team(const sstet4_laplacian_stencil_t *const stencil,
-                                                     const ptrdiff_t                         element_offset,
-                                                     const ptrdiff_t                         nelements,
-                                                     idx_t **const SFEM_RESTRICT             elements,
-                                                     const real_t *const SFEM_RESTRICT       u,
-                                                     real_t *const SFEM_RESTRICT             values);
-
-int sstet4_laplacian_apply_stencil_global_range(const sstet4_laplacian_stencil_t *const stencil,
-                                                const ptrdiff_t                         element_offset,
-                                                const ptrdiff_t                         nelements,
-                                                idx_t **const SFEM_RESTRICT             elements,
-                                                const real_t *const SFEM_RESTRICT       u,
-                                                real_t *const SFEM_RESTRICT             values);
-
-int sstet4_laplacian_apply_stencil_global_range_vectorized(const sstet4_laplacian_stencil_t *const stencil,
-                                                           const ptrdiff_t                         element_offset,
-                                                           const ptrdiff_t                         nelements,
-                                                           idx_t **const SFEM_RESTRICT             elements,
-                                                           const real_t *const SFEM_RESTRICT       u,
-                                                           real_t *const SFEM_RESTRICT             values);
-
+/// The same from the points, micro tetrahedron by micro tetrahedron: the elements may be curved.
 int sstet4_laplacian_apply_points_team(const int                         level,
                                        const ptrdiff_t                   nelements,
                                        idx_t **const SFEM_RESTRICT       elements,
@@ -102,13 +67,4 @@ int sstet4_laplacian_apply_points(const int                         level,
                                   const real_t *const SFEM_RESTRICT u,
                                   real_t *const SFEM_RESTRICT       values);
 
-int sstet4_laplacian_diag_points(const int                    level,
-                                 const ptrdiff_t              nelements,
-                                 idx_t **const SFEM_RESTRICT  elements,
-                                 geom_t **const SFEM_RESTRICT points,
-                                 real_t *const SFEM_RESTRICT  values);
-
-#ifdef __cplusplus
-}
-#endif
 #endif  // SSTET4_LAPLACIAN_H

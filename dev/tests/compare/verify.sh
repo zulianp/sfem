@@ -7,7 +7,6 @@ HERE=$PWD
 
 case_folder=./mesh-multi-outlet-better
 solver_exec="mpirun /home/zulian/utopia/utopia/build/utopia_exec"
-assemble="mpirun ../../../assemble"
 condense_matrix="mpirun ../../../condense_matrix"
 condense_vector="mpirun ../../../condense_vector"
 

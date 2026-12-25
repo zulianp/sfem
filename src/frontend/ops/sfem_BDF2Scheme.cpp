@@ -47,11 +47,16 @@ namespace sfem {
     BDF2Scheme::BDF2Scheme(const std::shared_ptr<FunctionSpace> &space, const ExecutionSpace es)
         : impl_(std::make_unique<Impl>(space, es)) {
         impl_->inertia = std::make_shared<InertiaPotential>(space, es);
+        // No step, no inertia: begin_step gives the step's coefficient.
+        impl_->inertia->set_alpha(0);
     }
 
     BDF2Scheme::~BDF2Scheme() = default;
 
     void BDF2Scheme::set_density(const real_t density) { impl_->inertia->set_density(density); }
+    void BDF2Scheme::set_density(const std::string &block_name, const real_t density) {
+        impl_->inertia->set_density(block_name, density);
+    }
     void BDF2Scheme::set_max_order(const int order) {
         if (order != 1 && order != 2) SFEM_ERROR("BDF2Scheme::set_max_order: order %d is not 1 or 2\n", order);
         impl_->max_order = order;

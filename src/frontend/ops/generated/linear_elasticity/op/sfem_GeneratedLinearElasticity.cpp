@@ -3,6 +3,7 @@
 #include "packed_thread_scratch.hpp"
 #include "smesh_env.hpp"
 
+#include "sfem_fixed_chunks.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
@@ -204,21 +205,12 @@ namespace sfem {
     }
 #endif  // SFEM_ENABLE_RYAML
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("GeneratedLinearElasticity: mesh block pointer not found in mesh.blocks()\n");
-      return 0;
-    }
-
-    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed,
-                                       const smesh::Mesh::Block &block) {
+    //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
+    //! semi-structured block, whose packs hold whole macro elements.
+    int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
+      if (domain.micro_element >= 0) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
-        if (packed.block_name(i) == block.name()) {
+        if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
         }
       }
@@ -268,12 +260,12 @@ namespace sfem {
       const bool needs_jacobian_aos =
           true ||
           true;
-      for (auto &entry : domains.domains()) {
-        if (!requested && !geometry_is_forced_affine(entry.second.element_type)) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(mesh, needed, [&](OpDomain &domain,
+                                                      const std::shared_ptr<smesh::Mesh> &mesh,
+                                                      const smesh::block_idx_t block_id) {
         auto cache = std::make_shared<AffineGeometryCache>();
         cache->jacobian_soa = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, smesh::MEMORY_SPACE_HOST, block_id);
@@ -287,9 +279,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-                entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     //! Where this build's kernels read the connectivity from.
@@ -620,8 +612,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GeneratedLinearElasticity::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), EXECUTION_SPACE_HOST);
     // Not only what the caller asked for.  An element whose geometry is
     // constant by construction has no isoparametric kernel, so the operator
     // takes the affine route for it either way and needs the cache either way.
@@ -715,7 +707,7 @@ namespace sfem {
             }
       if ((impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
         auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, *domain.block);
+        const int packed_block = packed_block_id_for_domain(*packed, domain);
         if (packed_block >= 0) {
           auto packed_elements = packed->elements(packed_block);
           auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
@@ -736,7 +728,7 @@ namespace sfem {
       }
       if (!(impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
         auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, *domain.block);
+        const int packed_block = packed_block_id_for_domain(*packed, domain);
         if (packed_block >= 0) {
           auto packed_elements = packed->elements(packed_block);
           auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
@@ -823,7 +815,7 @@ namespace sfem {
         if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
           if (scope == ElementScope::ALL && impl_->space->has_packed_mesh()) {
             const auto &packed = impl_->space->packed_mesh();
-            const int packed_block = packed_block_id_for_domain(*packed, *domain.block);
+            const int packed_block = packed_block_id_for_domain(*packed, domain);
             if (packed_block >= 0) {
               const auto &packed_elements = packed->elements(packed_block);
               const auto &owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
@@ -843,7 +835,7 @@ namespace sfem {
         }
         if (scope == ElementScope::ALL && impl_->space->has_packed_mesh()) {
           const auto &packed = impl_->space->packed_mesh();
-          const int packed_block = packed_block_id_for_domain(*packed, *domain.block);
+          const int packed_block = packed_block_id_for_domain(*packed, domain);
           if (packed_block >= 0) {
             const auto &packed_elements = packed->elements(packed_block);
             const auto &owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
@@ -888,7 +880,7 @@ namespace sfem {
     if (!impl_->inexact.assembled() && impl_->space->has_packed_mesh()) {
       auto mesh = impl_->space->packed_mesh();
       impl_->domains->iterate([&](const OpDomain &domain) {
-        const int block = packed_block_id_for_domain(*mesh, *domain.block);
+        const int block = packed_block_id_for_domain(*mesh, domain);
         if (block >= 0) impl_->inexact.packed_view(*mesh, block, 3);
         return SFEM_SUCCESS;
       });
@@ -961,13 +953,10 @@ namespace sfem {
         impl_->element_values.reset(new real_t[nvalues]);
         impl_->element_capacity = nvalues;
       }
-      std::fill(impl_->element_values.get(),
-                      impl_->element_values.get() + nvalues,
-                      real_t(0));
       int status = SFEM_FAILURE;
       if ((impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
         auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, *domain.block);
+        const int packed_block = packed_block_id_for_domain(*packed, domain);
         if (packed_block >= 0) {
           auto packed_elements = packed->elements(packed_block);
           auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
@@ -982,7 +971,7 @@ namespace sfem {
       }
       if (!(impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
         auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, *domain.block);
+        const int packed_block = packed_block_id_for_domain(*packed, domain);
         if (packed_block >= 0) {
           auto packed_elements = packed->elements(packed_block);
           auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
@@ -1017,14 +1006,7 @@ namespace sfem {
         }
       }
       if (status != SFEM_SUCCESS) return status;
-      for (int step = 0; step < nsteps; ++step) {
-        real_t sum = 0;
-#pragma omp simd reduction(+ : sum)
-        for (ptrdiff_t element = 0; element < nelements; ++element) {
-          sum += impl_->element_values[(ptrdiff_t)step * nelements + element];
-        }
-        out[step] += sum;
-      }
+      add_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);
       return SFEM_SUCCESS;
     });
   }
@@ -1204,7 +1186,7 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
-    if (ret->initialize() != SFEM_SUCCESS) return nullptr;
+    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,
@@ -1446,7 +1428,7 @@ namespace sfem {
       const inexact::PackedView *packed = nullptr;
       if (impl_->space->has_packed_mesh()) {
         const auto &mesh = impl_->space->packed_mesh();
-        const int block = packed_block_id_for_domain(*mesh, *domain.block);
+        const int block = packed_block_id_for_domain(*mesh, domain);
         if (block >= 0) {
           view = impl_->inexact.packed_view(*mesh, block, 3);
           packed = &view;
@@ -1466,9 +1448,9 @@ namespace sfem {
   }
   std::size_t GeneratedLinearElasticity::geometry_bytes() const {
     std::size_t bytes = 0;
-    for (const auto &entry : impl_->domains->domains()) {
-      if (auto cache = std::static_pointer_cast<AffineGeometryCache>(entry.second.user_data)) bytes += cache->bytes();
-    }
+    impl_->domains->each_geometry([&](const std::shared_ptr<void> &cache) {
+      bytes += std::static_pointer_cast<AffineGeometryCache>(cache)->bytes();
+    });
     return bytes;
   }
 

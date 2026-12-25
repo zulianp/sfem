@@ -127,7 +127,6 @@ namespace sfem {
                                         const real_t *const steps,
                                         real_t *const       out) override;
         int                 report(const real_t *const) override;
-        std::shared_ptr<Op> clone() const override;
 
         void set_value_in_block(const std::string &block_name, const std::string &var_name, const real_t value) override;
         void override_element_types(const std::vector<smesh::ElemType> &element_types) override;
@@ -139,13 +138,6 @@ namespace sfem {
                         const count_t *const rowptr,
                         const idx_t *const   colidx,
                         real_t *const        values) override;
-
-        int hessian_bcrs_sym(const real_t *const  x,
-                             const count_t *const rowptr,
-                             const idx_t *const   colidx,
-                             const ptrdiff_t      block_stride,
-                             real_t **const       diag_values,
-                             real_t **const       off_diag_values) override;
 
     private:
         /// out += H h over every pack: by the threads of the caller's region (TEAM) or opening its own.

@@ -69,6 +69,37 @@ int test_diagonal_and_row_sums() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The packed diagonal blocks are those the operator assembles by itself, away from the constrained
+// nodes, whose rows the constraints have changed in the tangent.
+int test_block_diagonal() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 3, real_t(0.1));
+
+    auto tangent = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST);
+    SFEM_TEST_ASSERT(tangent->assemble(p.x->data()) == SFEM_SUCCESS);
+    const ptrdiff_t     nrows = tangent->block_rows();
+    std::vector<real_t> packed(nrows * 6), expected(nrows * 6, 0), constrained(nrows * 3, 0);
+    SFEM_TEST_ASSERT(tangent->block_diagonal_sym(packed.data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(p.f->hessian_block_diag_sym(p.x->data(), expected.data()) == SFEM_SUCCESS);
+    p.f->set_value_to_constrained_dofs(1, constrained.data());
+
+    real_t scale = 0, coupling = 0, worst = 0;
+    int    compared = 0;
+    for (ptrdiff_t i = 0; i < nrows; ++i) {
+        if (constrained[i * 3] + constrained[i * 3 + 1] + constrained[i * 3 + 2] > 0) continue;
+        compared++;
+        for (int k = 0; k < 6; ++k) {
+            scale = std::max(scale, std::abs(expected[i * 6 + k]));
+            worst = std::max(worst, std::abs(packed[i * 6 + k] - expected[i * 6 + k]));
+        }
+        coupling = std::max({coupling, std::abs(expected[i * 6 + 1]), std::abs(expected[i * 6 + 2]), std::abs(expected[i * 6 + 4])});
+    }
+    printf("  %d free nodes, worst relative difference %.3g, largest coupling %.3g\n",
+           compared, (double)(worst / scale), (double)(coupling / scale));
+    SFEM_TEST_ASSERT(compared > 0 && coupling > 1e-3 * scale);
+    SFEM_TEST_ASSERT(worst <= 1e-12 * scale);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The operator is K on the free dofs and the identity on the constrained ones, and is the one
 // `sfem::hessian_bsr` hands out.
 int test_operator() {
@@ -305,20 +336,29 @@ int test_semi_structured_mesh_non_affine() {
     SFEM_TEST_ASSERT(action(fs_hex8, "GeneratedLinearElasticity", generated_hex8) == SFEM_TEST_SUCCESS);
     const std::vector<real_t> reference_blocks = blocks;
     SFEM_TEST_ASSERT(action(fs_hex8, "LinearElasticity", hand_hex8) == SFEM_TEST_SUCCESS);
+    const std::vector<real_t> &hand_hex8_blocks = blocks, &hand_hex8_diagonal = diagonal;
 
-    real_t block_scale = 0, e_blocks = 0, e_diagonal = 0;
+    real_t block_scale = 0, e_blocks = 0, e_diagonal = 0, e_hex8_blocks = 0, e_hex8_diagonal = 0;
     for (ptrdiff_t i = 0; i < n / 3; ++i) {
         for (int k = 0; k < 6; ++k) {
             block_scale = std::max(block_scale, std::abs(reference_blocks[i * 6 + k]));
             e_blocks    = std::max(e_blocks, std::abs(hand_micro_blocks[i * 6 + k] - reference_blocks[i * 6 + k]));
+            e_hex8_blocks = std::max(e_hex8_blocks, std::abs(hand_hex8_blocks[i * 6 + k] - reference_blocks[i * 6 + k]));
         }
         const int packed_diagonal[3] = {0, 3, 5};
         for (int d = 0; d < 3; ++d) {
-            e_diagonal = std::max(e_diagonal, std::abs(hand_micro_diagonal[i * 3 + d] - reference_blocks[i * 6 + packed_diagonal[d]]));
+            const real_t reference = reference_blocks[i * 6 + packed_diagonal[d]];
+            e_diagonal             = std::max(e_diagonal, std::abs(hand_micro_diagonal[i * 3 + d] - reference));
+            e_hex8_diagonal        = std::max(e_hex8_diagonal, std::abs(hand_hex8_diagonal[i * 3 + d] - reference));
         }
     }
     printf("  distorted: hand-written micro diagonal blocks against generated HEX8 %.3g, diagonal %.3g\n",
            (double)(e_blocks / block_scale), (double)(e_diagonal / block_scale));
+    printf("  distorted: hand-written HEX8 diagonal blocks against generated HEX8 %.3g, diagonal %.3g\n",
+           (double)(e_hex8_blocks / block_scale),
+           (double)(e_hex8_diagonal / block_scale));
+    SFEM_TEST_ASSERT(e_hex8_blocks <= 1e-6 * block_scale);
+    SFEM_TEST_ASSERT(e_hex8_diagonal <= 1e-6 * block_scale);
     SFEM_TEST_ASSERT(e_blocks <= 1e-6 * block_scale);
     SFEM_TEST_ASSERT(e_diagonal <= 1e-6 * block_scale);
 
@@ -335,17 +375,39 @@ int test_semi_structured_mesh_non_affine() {
     SFEM_TEST_ASSERT(e_micro <= 1e-12 * scale);
     SFEM_TEST_ASSERT(e_hand_micro <= 1e-6 * scale);
     SFEM_TEST_ASSERT(e_hand <= 1e-6 * scale);
+
+    // Its matrices take one Jacobian per element, which is another operator: refused.
+    for (const auto &space : {fs, fs_hex8}) {
+        auto op = sfem::create_op(space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
+        op->set_option("ASSUME_AFFINE", false);
+        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+        auto                graph = space->node_to_node_graph();
+        std::vector<real_t> values(graph->nnz() * 9, 0);
+        SFEM_TEST_ASSERT(op->hessian_bsr(nullptr, graph->rowptr()->data(), graph->colidx()->data(), values.data()) !=
+                         SFEM_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A format a vector problem does not have gives no operator; it once gave another format.
+int test_unavailable_formats() {
+    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0));
+    for (const char *format : {"BSR_SYM", "CRS_SYM", "bsr"}) {
+        SFEM_TEST_ASSERT(!sfem::create_linear_operator(format, p.f, nullptr, sfem::EXECUTION_SPACE_HOST));
+    }
     return SFEM_TEST_SUCCESS;
 }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_diagonal_and_row_sums);
+    SFEM_RUN_TEST(test_block_diagonal);
     SFEM_RUN_TEST(test_operator);
     SFEM_RUN_TEST(test_single_precision_storage);
     SFEM_RUN_TEST(test_accounted_bytes);
     SFEM_RUN_TEST(test_semi_structured_mesh);
     SFEM_RUN_TEST(test_semi_structured_mesh_non_affine);
+    SFEM_RUN_TEST(test_unavailable_formats);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

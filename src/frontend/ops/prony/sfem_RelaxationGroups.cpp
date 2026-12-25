@@ -62,15 +62,19 @@ namespace sfem {
         return it->second;
     }
 
-    void RelaxationGroups::add_block(const std::string &name, const ptrdiff_t n_elements, const int n_qp) {
+    void RelaxationGroups::add_block(const std::string &name,
+                                     const ptrdiff_t    n_elements,
+                                     const int          n_qp,
+                                     const int          n_micro_elements) {
         Block b;
         b.n_elements = n_elements;
         b.n_qp       = n_qp;
+        b.n_micro    = n_micro_elements;
         PronyRelaxation::Options options;
         options.execution_space = es_;
         options.stream          = stream_;
-        for (const auto &d : declarations_) {
-            b.groups.push_back(std::make_shared<PronyRelaxation>(PronySeries(), d.n_components, n_qp, n_elements, options));
+        for (size_t g = 0; g < declarations_.size(); g++) {
+            b.groups.push_back(std::make_shared<PronyRelaxation>(PronySeries(), n_components(b, g), n_qp, n_elements, options));
         }
         blocks_[name] = std::move(b);
     }
@@ -87,10 +91,16 @@ namespace sfem {
         for (auto &entry : blocks_) {
             if (!block_name.empty() && entry.first != block_name) continue;
             Block &b = entry.second;
+            if (b.n_micro > 1 && is_mean_deviation(placed.history_storage)) {
+                SFEM_ERROR(
+                        "RelaxationGroups: history storage %s on the micro elements of block \"%s\" is not "
+                        "implemented; use another storage or a HEX8 mesh\n",
+                        to_string(placed.history_storage),
+                        entry.first.c_str());
+            }
             // Released first, so the old state and the new are never held together.
             b.groups[g].reset();
-            b.groups[g] = std::make_shared<PronyRelaxation>(
-                    series, declarations_[g].n_components, b.n_qp, b.n_elements, placed);
+            b.groups[g] = std::make_shared<PronyRelaxation>(series, n_components(b, g), b.n_qp, b.n_elements, placed);
         }
         if (!block_name.empty()) block(block_name);  // an unknown name is an error, not a no-op
         norms_current_ = false;
@@ -120,11 +130,28 @@ namespace sfem {
     }
 
     real_t RelaxationGroups::gamma(const std::string &block_name, const std::string &group) const {
-        return relaxation(block_name, group).gamma();
+        return fine_ ? fine_->gamma(block_name, group) : relaxation(block_name, group).gamma();
     }
 
-    const real_t *RelaxationGroups::history(const std::string &block_name, const std::string &history_name) const {
-        return block(block_name).groups[history_index(history_name)]->history();
+    ptrdiff_t RelaxationGroups::offset(const Block &b, const size_t group, const int micro_element) const {
+        if (micro_element >= b.n_micro) {
+            SFEM_ERROR("RelaxationGroups: micro element %d of %d\n", micro_element, b.n_micro);
+        }
+        return micro_element <= 0
+                       ? 0
+                       : static_cast<ptrdiff_t>(micro_element) * declarations_[group].n_components * b.n_qp * b.n_elements;
+    }
+
+    int RelaxationGroups::n_micro_elements(const std::string &block_name) const { return block(block_name).n_micro; }
+
+    void RelaxationGroups::follow(const std::shared_ptr<const RelaxationGroups> &fine) { fine_ = fine; }
+
+    const real_t *RelaxationGroups::history(const std::string &block_name,
+                                            const std::string &history_name,
+                                            const int          micro_element) const {
+        const Block &b = block(block_name);
+        const int    g = history_index(history_name);
+        return b.groups[g]->history() + offset(b, g, micro_element);
     }
 
     void RelaxationGroups::set_stream(void *const stream) {
@@ -156,7 +183,7 @@ namespace sfem {
             if (b.stress.empty()) b.stress.assign(2, std::vector<Block::Slot>(declarations_.size()));
             b.scratch.assign(declarations_.size(), nullptr);
             for (size_t g = 0; g < declarations_.size(); g++) {
-                const ptrdiff_t n = static_cast<ptrdiff_t>(declarations_[g].n_components) * b.n_qp * b.n_elements;
+                const ptrdiff_t n = static_cast<ptrdiff_t>(n_components(b, g)) * b.n_qp * b.n_elements;
                 if (narrow(b, g)) {
                     b.stress[slot][g].narrow = prony::transient_buffer<float>(n, es_, stream_);
                     b.scratch[g]             = prony::transient_buffer<real_t>(n, es_, stream_);
@@ -196,7 +223,10 @@ namespace sfem {
         prony::release_transients(es_, stream_);
     }
 
-    real_t *RelaxationGroups::stress_scratch(const std::string &block_name, const std::string &stress_name, const int s) {
+    real_t *RelaxationGroups::stress_scratch(const std::string &block_name,
+                                             const std::string &stress_name,
+                                             const int          s,
+                                             const int          micro_element) {
         if (s < 0 || s > 1) {
             SFEM_ERROR("RelaxationGroups: there is no stress slot %d (0 and 1 exist)\n", s);
         }
@@ -205,7 +235,7 @@ namespace sfem {
         if (b.stress.empty() || (narrow(b, g) ? !b.scratch.size() || !b.scratch[g] : !b.stress[s][g].full)) {
             SFEM_ERROR("RelaxationGroups: a stress slot is written only while the stress is evaluated\n");
         }
-        return narrow(b, g) ? b.scratch[g]->data() : b.stress[s][g].full->data();
+        return (narrow(b, g) ? b.scratch[g]->data() : b.stress[s][g].full->data()) + offset(b, g, micro_element);
     }
 
     const real_t *RelaxationGroups::start(const real_t *const x_n, std::shared_ptr<Buffer<real_t>> &zeros) const {
@@ -428,14 +458,20 @@ namespace sfem {
 
     void RelaxationGroups::group_norms(const Block &b, const size_t g, const int slot_n, const int slot_prev, real_t *const out) const {
         const PronyRelaxation &r          = *b.groups[g];
-        const int              n_diagonal = diagonal_components(declarations_[g].n_components);
+        const int              nc         = declarations_[g].n_components;
+        const int              n_diagonal = diagonal_components(nc);
         const bool             prev       = !b.stress[slot_prev].empty() && (b.stress[slot_prev][g].full || b.stress[slot_prev][g].narrow);
         if (narrow(b, g)) {
 #if SFEM_REAL_T_IS_FLOAT64
-            r.squared_norms(b.stress[slot_n][g].narrow->data(), prev ? b.stress[slot_prev][g].narrow->data() : nullptr, n_diagonal, out);
+            r.squared_norms(b.stress[slot_n][g].narrow->data(),
+                            prev ? b.stress[slot_prev][g].narrow->data() : nullptr,
+                            n_diagonal,
+                            out,
+                            nc);
 #endif
         } else {
-            r.squared_norms(b.stress[slot_n][g].full->data(), prev ? b.stress[slot_prev][g].full->data() : nullptr, n_diagonal, out);
+            r.squared_norms(
+                    b.stress[slot_n][g].full->data(), prev ? b.stress[slot_prev][g].full->data() : nullptr, n_diagonal, out, nc);
         }
     }
 
@@ -456,7 +492,11 @@ namespace sfem {
             return;
         }
         if (!relaxes()) {
-            r.squared_norms(static_cast<const real_t *>(nullptr), static_cast<const real_t *>(nullptr), n_diagonal, out);
+            r.squared_norms(static_cast<const real_t *>(nullptr),
+                            static_cast<const real_t *>(nullptr),
+                            n_diagonal,
+                            out,
+                            declarations_[g].n_components);
             return;
         }
         std::shared_ptr<Buffer<real_t>> zeros;

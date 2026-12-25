@@ -54,15 +54,24 @@ namespace sfem {
         int initialize_packed_mesh();
         bool has_packed_mesh() const;
 
+        /// For every node of this rank, ghosts and aura included, its number in the mesh file: a
+        /// block-selective read, the ranks and packing each number the nodes anew. Null when the
+        /// mesh does not know.
+        SharedBuffer<idx_t> file_node_ids() const;
+
+        /// The identity as node_mapping of a mesh of one rank that has none, its nodes being numbered as in its file:
+        /// what then renumbers them moves it with them.
+        static void number_nodes_as_in_file(Mesh &mesh);
+
         /**
-         * @brief old node id -> new node id for the packed renumbering, or null
+         * @brief The nodes of this rank that a list of node numbers of the mesh file names
          *
-         * Building the packed mesh renumbers this space's mesh in place. Anything
-         * holding node ids from before -- a nodeset read from a file speaks the
-         * on-disk numbering -- has to come through here, or it names different
-         * nodes and says nothing about it.
+         * In the order of the list, without the nodes of other ranks and of blocks that were not
+         * read; `positions`, if given, is the entry of the list each came from. A number that is no
+         * node of a mesh read whole is an error. Collective.
          */
-        SharedBuffer<idx_t> packed_node_map() const;
+        SharedBuffer<idx_t>                nodes_from_file_ids(const SharedBuffer<idx_t> &ids,
+                                                               SharedBuffer<ptrdiff_t>   *positions = nullptr) const;
         const std::shared_ptr<PackedMesh> &packed_mesh();
 
         SharedBuffer<geom_t *> points();

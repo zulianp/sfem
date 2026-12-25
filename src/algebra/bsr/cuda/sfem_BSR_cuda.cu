@@ -38,6 +38,29 @@ namespace sfem {
         }
 
         template <typename R, typename C, typename TStorage, typename T>
+        __global__ void bsr_extract_block_diagonal_sym_kernel(const ptrdiff_t                     block_rows,
+                                                              const int                           block_size,
+                                                              const R* const SFEM_RESTRICT        rowptr,
+                                                              const C* const SFEM_RESTRICT        colidx,
+                                                              const TStorage* const SFEM_RESTRICT values,
+                                                              T* const SFEM_RESTRICT              out) {
+            const int sym_size = block_size * (block_size + 1) / 2;
+            for (ptrdiff_t row = blockIdx.x * blockDim.x + threadIdx.x; row < block_rows; row += blockDim.x * gridDim.x) {
+                const TStorage* B = nullptr;
+                for (R k = rowptr[row]; k < rowptr[row + 1]; ++k) {
+                    if ((ptrdiff_t)colidx[k] == row) {
+                        B = &values[(ptrdiff_t)k * block_size * block_size];
+                        break;
+                    }
+                }
+                T* to = &out[row * sym_size];
+                for (int r = 0; r < block_size; ++r) {
+                    for (int c = r; c < block_size; ++c) *to++ = B ? (T)B[r * block_size + c] : T(0);
+                }
+            }
+        }
+
+        template <typename R, typename C, typename TStorage, typename T>
         __global__ void bsr_max_abs_row_sum_kernel(const ptrdiff_t                     block_rows,
                                                    const int                           block_size,
                                                    const R* const SFEM_RESTRICT        rowptr,
@@ -223,7 +246,7 @@ namespace sfem {
             case 4: status = launch_group_size<4>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
             default: return SFEM_FAILURE;
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return status;
     }
 
@@ -247,7 +270,7 @@ namespace sfem {
         const ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (rows + kernel_block_size - 1) / kernel_block_size);
         bsr_spmv_kernel<R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
                 block_rows, block_size, rows_begin, rows_end, colidx, values, scale_output, x, y);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         return SFEM_SUCCESS;
     }
 
@@ -336,8 +359,7 @@ namespace sfem {
         const ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (block_rows + kernel_block_size - 1) / kernel_block_size);
         bsr_shift_diagonal_kernel<R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
                 block_rows, block_size, rowptr, colidx, factor, reference, values);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+        return sfem::launch_status(stream, __func__);
     }
 
     template <typename R, typename C, typename TStorage, typename T>
@@ -355,8 +377,25 @@ namespace sfem {
         bsr_extract_diagonal_kernel<R, C, TStorage, T>
                 <<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(block_rows, block_size, rowptr, colidx, values, out);
 
+        return sfem::launch_status(stream, __func__);
+    }
+
+    template <typename R, typename C, typename TStorage, typename T>
+    int d_bsr_extract_block_diagonal_sym(const ptrdiff_t                     block_rows,
+                                         const int                           block_size,
+                                         const R* const SFEM_RESTRICT        rowptr,
+                                         const C* const SFEM_RESTRICT        colidx,
+                                         const TStorage* const SFEM_RESTRICT values,
+                                         T* const SFEM_RESTRICT              out,
+                                         void* const                         stream) {
         SFEM_DEBUG_SYNCHRONIZE(stream);
-        return SFEM_SUCCESS;
+
+        const int       kernel_block_size = 128;
+        const ptrdiff_t n_blocks = std::max(ptrdiff_t(1), (block_rows + kernel_block_size - 1) / kernel_block_size);
+        bsr_extract_block_diagonal_sym_kernel<R, C, TStorage, T>
+                <<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(block_rows, block_size, rowptr, colidx, values, out);
+
+        return sfem::launch_status(stream, __func__);
     }
 
     // The tangent's values in real_t or, assembled in single precision, in float; the vectors in
@@ -408,6 +447,13 @@ namespace sfem {
                                                                         TStorage* const     SFEM_RESTRICT,     \
                                                                         void* const);                          \
     template int    d_bsr_extract_diagonal<count_t, idx_t, TStorage, real_t>(const ptrdiff_t,                     \
+                                                                          const int,                           \
+                                                                          const count_t* const  SFEM_RESTRICT, \
+                                                                          const idx_t* const    SFEM_RESTRICT, \
+                                                                          const TStorage* const SFEM_RESTRICT, \
+                                                                          real_t* const         SFEM_RESTRICT, \
+                                                                          void* const);                        \
+    template int    d_bsr_extract_block_diagonal_sym<count_t, idx_t, TStorage, real_t>(const ptrdiff_t,           \
                                                                           const int,                           \
                                                                           const count_t* const  SFEM_RESTRICT, \
                                                                           const idx_t* const    SFEM_RESTRICT, \

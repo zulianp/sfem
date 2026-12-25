@@ -787,7 +787,7 @@ namespace sfem {
     void d_al_copy_pairs(const ALPairsView& from, const ALPairsView& to, void* const stream) {
         if (from.size <= 0) return;
         copy_pairs_kernel<<<grid_for(from.size), BLOCK, 0, as_stream(stream)>>>(from, to);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_linearise(const ALPairsView&   pairs,
@@ -799,7 +799,7 @@ namespace sfem {
                         void* const          stream) {
         if (pairs.size <= 0) return;
         linearise_kernel<<<grid_for(pairs.size), BLOCK, 0, as_stream(stream)>>>(pairs, s, X, x, delta, lin);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     real_t d_al_energy(const ALLinView&    lin,
@@ -813,7 +813,7 @@ namespace sfem {
         const int  blocks  = reduction_grid(lin.size);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         AL_DISPATCH_NPP(lin.npp, SFEM_ERROR("energy_kernel: %d node slots\n", lin.npp), (energy_kernel<NPP_><<<blocks, BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, x, xn, y, scratch.device)));
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         real_t e, unused;
         finish2<Sum, Sum>(blocks, scratch, as_stream(stream), &e, &unused);
         return e;
@@ -831,13 +831,13 @@ namespace sfem {
                           void* const         stream) {
         if (lin.size <= 0) return;
         AL_DISPATCH_NPP(lin.npp, SFEM_ERROR("forces_kernel: %d node slots\n", lin.npp), (forces_kernel<NPP_><<<grid_for(lin.size), BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, all_pairs, x, xn, y, F, M3)));
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_gather_forces(const ALLinView& lin, const ALSlotsView& slots, const real_t* const F, real_t* const g, void* const stream) {
         if (slots.rows <= 0) return;
         gather_forces_kernel<<<grid_for(slots.rows), BLOCK, 0, as_stream(stream)>>>(lin, slots, F, g);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_pair_apply(const ALLinView&    lin,
@@ -857,7 +857,7 @@ namespace sfem {
         ALSlotsView        sv          = slots;
         sv.rows                        = rows;
         AL_DISPATCH_NPP(lin.npp, SFEM_ERROR("pair_apply_kernel: %d node slots\n", lin.npp), (pair_apply_kernel<NPP_><<<grid, BLOCK, 0, s>>>(lin, sv, M3, fixed, fixed_dofs, n_fixed_dofs, pair_blocks, x, y)));
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     ptrdiff_t d_al_fixed_dofs(const ptrdiff_t n, const char* const fixed, ALDeviceScratch& scratch, SharedBuffer<idx_t>& out, void* const stream) {
@@ -888,10 +888,10 @@ namespace sfem {
         const cudaStream_t s = as_stream(stream);
         if (lin.size > 0 && slots.rows > 0) {
             block_diag_pairs_kernel<<<grid_for(slots.rows), BLOCK, 0, s>>>(lin, slots, M3, D);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
         block_diag_fixed_kernel<<<grid_for(n_nodes), BLOCK, 0, s>>>(n_nodes, fixed, D);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_update_multipliers(const ALLinView&    lin,
@@ -909,14 +909,14 @@ namespace sfem {
         const int  blocks  = reduction_grid(lin.size);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         update_multipliers_kernel<<<blocks, BLOCK, 0, as_stream(stream)>>>(lin, mu, friction, x, xn, y, active, scratch.device);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         finish2<Max, Max>(blocks, scratch, as_stream(stream), dn, dt);
     }
 
     void d_al_store_multipliers(const ALLinView& lin, const int* const active, const real_t Gamma, const ALPairsView& pairs, void* const stream) {
         if (lin.size <= 0) return;
         store_multipliers_kernel<<<grid_for(lin.size), BLOCK, 0, as_stream(stream)>>>(lin, active, Gamma, pairs);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_gap_stats(const ALLinView&    lin,
@@ -933,7 +933,7 @@ namespace sfem {
         const int  blocks  = reduction_grid(lin.size);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         gap_stats_kernel<<<blocks, BLOCK, 0, as_stream(stream)>>>(lin, active, x, xn, y, scratch.device);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         real_t na;
         finish2<Sum, Min>(blocks, scratch, as_stream(stream), &na, cmin);
         *n_active = (ptrdiff_t)na;
@@ -949,7 +949,7 @@ namespace sfem {
         const int  blocks  = reduction_grid(n_elements);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         det_kernel<0><<<blocks, BLOCK, 0, as_stream(stream)>>>(n_elements, elements, Dinv, X, x, scratch.device);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         real_t m, inv;
         finish2<Min, Sum>(blocks, scratch, as_stream(stream), &m, &inv);
         if (n_inverted) *n_inverted = (ptrdiff_t)inv;
@@ -965,7 +965,7 @@ namespace sfem {
         const int  blocks  = reduction_grid(n_elements);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         det_kernel<1><<<blocks, BLOCK, 0, as_stream(stream)>>>(n_elements, elements, nullptr, X, x, scratch.device);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         real_t m, inv;
         finish2<Min, Sum>(blocks, scratch, as_stream(stream), &m, &inv);
         if (n_inverted) *n_inverted = (ptrdiff_t)inv;
@@ -982,7 +982,7 @@ namespace sfem {
                                 void* const          stream) {
         if (n_vertices <= 0) return;
         surface_positions_kernel<<<grid_for(n_vertices), BLOCK, 0, as_stream(stream)>>>(n_vertices, to_body, X, x0, x1, p0, p1);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     real_t d_al_max_abs(const ptrdiff_t n, const real_t* const x, void* const stream) {
@@ -990,7 +990,7 @@ namespace sfem {
         const int  blocks  = reduction_grid(n);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         max_abs_kernel<<<blocks, BLOCK, 0, as_stream(stream)>>>(n, x, scratch.device);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         real_t m, unused;
         finish2<Max, Max>(blocks, scratch, as_stream(stream), &m, &unused);
         return m;
@@ -1001,7 +1001,7 @@ namespace sfem {
         const int  blocks  = reduction_grid(n_nodes);
         const auto scratch = reduction_scratch<real_t>(2 * blocks);
         max_distance_kernel<<<blocks, BLOCK, 0, as_stream(stream)>>>(n_nodes, z, x, scratch.device);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         real_t m, unused;
         finish2<Max, Max>(blocks, scratch, as_stream(stream), &m, &unused);
         return std::sqrt(m);
@@ -1014,7 +1014,7 @@ namespace sfem {
             const int  blocks  = reduction_grid(n);
             const auto scratch = reduction_scratch<real_t>(2 * blocks);
             launch(blocks, as_stream(stream), scratch.device);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
             finish2<O0, O1>(blocks, scratch, as_stream(stream), a, b);
         }
     }  // namespace
@@ -1036,7 +1036,7 @@ namespace sfem {
         idx_t* const       iot = slot_of<idx_t>(scratch, 2, n_faces);
         idx_t* const       ord = slot_of<idx_t>(scratch, 3, n_faces);
         face_boxes_kernel<<<grid_for(n_faces), BLOCK, 0, cs>>>(s, n_faces, X, u, bx);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         // The sweep's axis: the largest variance of the boxes' centres (sccd's choice); it decides the work,
         // not the count
@@ -1062,7 +1062,7 @@ namespace sfem {
         size_t bytes = 0;
         SFEM_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(nullptr, bytes, lo, sm, iot, ord, (int)n_faces, 0, 8 * (int)sizeof(real_t), cs));
         SFEM_CUDA_CHECK(cub::DeviceRadixSort::SortPairs(scratch.get(6, bytes), bytes, lo, sm, iot, ord, (int)n_faces, 0, 8 * (int)sizeof(real_t), cs));
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         real_t count;
         reduce2<Sum, Sum>(n_edges, stream, &count, &unused, [&](const int g, const cudaStream_t st, real_t* const p) {
@@ -1105,7 +1105,7 @@ namespace sfem {
     void d_al_copy_fixed(const ptrdiff_t n, const char* const fixed, const real_t* const x, real_t* const y, void* const stream) {
         if (n <= 0) return;
         copy_fixed_kernel<<<grid_for(n), BLOCK, 0, as_stream(stream)>>>(n, fixed, x, y);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_eliminate_fixed_bsr(const ptrdiff_t      n_nodes,
@@ -1116,13 +1116,13 @@ namespace sfem {
                                   void* const          stream) {
         if (n_nodes <= 0) return;
         eliminate_fixed_bsr_kernel<<<grid_for(n_nodes), BLOCK, 0, as_stream(stream)>>>(n_nodes, rowptr, colidx, fixed, values);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     void d_al_fixed_from_values(const ptrdiff_t n, const real_t* const constrained, char* const fixed, void* const stream) {
         if (n <= 0) return;
         fixed_from_values_kernel<<<grid_for(n), BLOCK, 0, as_stream(stream)>>>(n, constrained, fixed);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     real_t d_al_max_block_diagonal(const ptrdiff_t n_nodes, const real_t* const D, void* const stream) {
@@ -1186,7 +1186,7 @@ namespace sfem {
         ukey_t* const    unique   = (ukey_t*)out.nodes->data();
 
         slot_entries_kernel<<<grid_for(E), BLOCK, 0, s>>>(lin, sentinel, keys_in, vals_in);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         // Stable: a node's slots stay in their increasing order
         size_t b_sort = 0, b_rle = 0, b_scan = 0;
@@ -1209,7 +1209,7 @@ namespace sfem {
             SFEM_CUDA_CHECK(cub::DeviceScan::InclusiveSum(nullptr, b_scan, counts, out.ptr->data() + 1, (int)out.rows, s));
             SFEM_CUDA_CHECK(cub::DeviceScan::InclusiveSum(scratch.get(6, b_scan), b_scan, counts, out.ptr->data() + 1, (int)out.rows, s));
         }
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
     }
 
     ptrdiff_t d_al_filter_impacts(const ALSurfaceView& s,
@@ -1238,12 +1238,12 @@ namespace sfem {
         long long* const d_info = slot_of<long long>(scratch, 5, 2);
 
         impact_flags_kernel<<<grid_for(N), BLOCK, 0, st>>>(s, n_vf, v, f, vf_toi, n_ee, e0, e1, ee_toi, typed, flags);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
         size_t bytes = 0;
         SFEM_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, bytes, flags, pos, (int)N, st));
         SFEM_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(scratch.get(6, bytes), bytes, flags, pos, (int)N, st));
         impact_scatter_kernel<<<grid_for(N), BLOCK, 0, st>>>(n_vf, v, f, vf_toi, n_ee, e0, e1, ee_toi, typed, flags, pos, kind, first, second, toi, d_info);
-        SFEM_DEBUG_SYNCHRONIZE(stream);
+        SFEM_CHECK_LAUNCH(stream);
 
         long long count;
         SFEM_CUDA_CHECK(cudaMemcpyAsync(&count, d_info, sizeof(long long), cudaMemcpyDeviceToHost, st));
@@ -1285,9 +1285,9 @@ namespace sfem {
         SFEM_CUDA_CHECK(cudaMemsetAsync(n_unique, 0, sizeof(int), st));
         if (n > 0) {
             fresh_kernel<<<grid_for(n), BLOCK, 0, st>>>(ov, s, n, kind, first, second, toi, fresh, vertex_toi);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
             taken_keys_kernel<<<grid_for(n), BLOCK, 0, st>>>(s, n, kind, first, second, toi, fresh, vertex_toi, all_impacts, keys);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
             size_t b_sort = 0, b_unique = 0;
             SFEM_CUDA_CHECK(cub::DeviceRadixSort::SortKeys(nullptr, b_sort, keys, fresh_keys, (int)n, 0, 64, st));
             SFEM_CUDA_CHECK(cub::DeviceSelect::Unique(nullptr, b_unique, fresh_keys, unique, n_unique, (int)n, st));
@@ -1303,7 +1303,7 @@ namespace sfem {
             SFEM_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(nullptr, bytes, flags, pos, (int)ov.size, st));
             SFEM_CUDA_CHECK(cub::DeviceScan::ExclusiveSum(scratch.get(6, bytes), bytes, flags, pos, (int)ov.size, st));
             kept_keys_kernel<<<grid_for(ov.size), BLOCK, 0, st>>>(ov, flags, pos, kept_keys);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
         merge_counts_kernel<<<1, 1, 0, st>>>(unique, n > 0 ? n_unique : nullptr, ov.size, flags, pos, d_info);
         long long info[2];
@@ -1316,11 +1316,11 @@ namespace sfem {
         const ALPairsView mv     = al_view(*merged);
         if (ov.size > 0) {
             merge_old_kernel<<<grid_for(ov.size), BLOCK, 0, st>>>(ov, flags, pos, unique, n_fresh, mv);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
         if (n_fresh > 0) {
             merge_fresh_kernel<<<grid_for(n_fresh), BLOCK, 0, st>>>(unique, n_fresh, kept_keys, n_kept, mv);
-            SFEM_DEBUG_SYNCHRONIZE(stream);
+            SFEM_CHECK_LAUNCH(stream);
         }
         *added = n_fresh;
         return merged;

@@ -477,7 +477,10 @@ static SFEM_INLINE void tet10_laplacian_apply_fff_soa(const scalar_t            
             fff0, fff1, fff2, fff3, fff4, fff5, u0, u1, u2, u3, u4, u5, u6, u7, u8, u9, e0, e1, e2, e3, e4, e5, e6, e7, e8, e9);
 }
 
-static SFEM_INLINE void tet10_laplacian_hessian_fff(const scalar_t *fff, accumulator_t *element_matrix) {
+// The coefficients of the two kernels below integrate over the reference element once more: `g` undoes the volume (1/6)
+// that the metric already carries.
+static SFEM_INLINE void tet10_laplacian_hessian_fff(const scalar_t *g, accumulator_t *element_matrix) {
+    const scalar_t fff[6] = {6 * g[0], 6 * g[1], 6 * g[2], 6 * g[3], 6 * g[4], 6 * g[5]};
     const scalar_t x0  = (1.0 / 10.0) * fff[0];
     const scalar_t x1  = (1.0 / 10.0) * fff[3];
     const scalar_t x2  = (1.0 / 10.0) * fff[5];
@@ -658,8 +661,9 @@ static SFEM_INLINE void tet10_laplacian_hessian_fff(const scalar_t *fff, accumul
     element_matrix[99] = x55 + x75;
 }
 
-static SFEM_INLINE void tet10_laplacian_diag_fff(const scalar_t *const SFEM_RESTRICT fff,
+static SFEM_INLINE void tet10_laplacian_diag_fff(const scalar_t *const SFEM_RESTRICT g,
                                                  accumulator_t *const SFEM_RESTRICT  element_vector) {
+    const scalar_t fff[6] = {6 * g[0], 6 * g[1], 6 * g[2], 6 * g[3], 6 * g[4], 6 * g[5]};
     const real_t x0   = (1.0 / 10.0) * fff[0];
     const real_t x1   = (1.0 / 10.0) * fff[3];
     const real_t x2   = (1.0 / 10.0) * fff[5];
@@ -686,111 +690,13 @@ static SFEM_INLINE void tet10_laplacian_diag_fff(const scalar_t *const SFEM_REST
 static SFEM_INLINE void tet10_laplacian_energy_fff(const scalar_t *const SFEM_RESTRICT fff,
                                                    const scalar_t *const SFEM_RESTRICT u,
                                                    accumulator_t *const SFEM_RESTRICT  element_scalar) {
-    const real_t x0  = (1.0 / 30.0) * fff[0];
-    const real_t x1  = u[0] * x0;
-    const real_t x2  = (2.0 / 15.0) * fff[0];
-    const real_t x3  = u[4] * x2;
-    const real_t x4  = u[1] * x0;
-    const real_t x5  = (4.0 / 15.0) * fff[0];
-    const real_t x6  = u[5] * u[6];
-    const real_t x7  = u[5] * u[7];
-    const real_t x8  = u[5] * u[8];
-    const real_t x9  = u[6] * u[7];
-    const real_t x10 = u[6] * u[8];
-    const real_t x11 = u[7] * u[8];
-    const real_t x12 = (1.0 / 30.0) * u[1];
-    const real_t x13 = fff[1] * u[0];
-    const real_t x14 = fff[1] * u[2];
-    const real_t x15 = (1.0 / 30.0) * u[0];
-    const real_t x16 = (1.0 / 6.0) * u[0];
-    const real_t x17 = fff[1] * u[4];
-    const real_t x18 = (1.0 / 15.0) * u[0];
-    const real_t x19 = fff[1] * u[5];
-    const real_t x20 = u[6] * x16;
-    const real_t x21 = fff[1] * u[7];
-    const real_t x22 = (1.0 / 30.0) * u[8];
-    const real_t x23 = u[9] * x15;
-    const real_t x24 = (1.0 / 10.0) * u[1];
-    const real_t x25 = u[9] * x12;
-    const real_t x26 = (1.0 / 10.0) * u[6];
-    const real_t x27 = (4.0 / 15.0) * fff[1];
-    const real_t x28 = u[5] * x27;
-    const real_t x29 = u[4] * u[6];
-    const real_t x30 = (2.0 / 15.0) * fff[1];
-    const real_t x31 = u[4] * u[7];
-    const real_t x32 = u[4] * u[8];
-    const real_t x33 = u[5] * u[9];
-    const real_t x34 = u[6] * u[9];
-    const real_t x35 = u[7] * u[9];
-    const real_t x36 = u[8] * u[9];
-    const real_t x37 = fff[2] * u[0];
-    const real_t x38 = fff[2] * u[3];
-    const real_t x39 = fff[2] * x16;
-    const real_t x40 = (1.0 / 30.0) * u[5];
-    const real_t x41 = fff[2] * x18;
-    const real_t x42 = fff[2] * x24;
-    const real_t x43 = (1.0 / 10.0) * u[3];
-    const real_t x44 = fff[2] * x43;
-    const real_t x45 = (2.0 / 15.0) * fff[2];
-    const real_t x46 = u[4] * u[5];
-    const real_t x47 = (4.0 / 15.0) * fff[2];
-    const real_t x48 = u[8] * x47;
-    const real_t x49 = (1.0 / 30.0) * fff[3];
-    const real_t x50 = u[0] * x49;
-    const real_t x51 = fff[3] * x40;
-    const real_t x52 = (2.0 / 15.0) * fff[3];
-    const real_t x53 = u[6] * x52;
-    const real_t x54 = u[2] * x49;
-    const real_t x55 = (4.0 / 15.0) * fff[3];
-    const real_t x56 = u[4] * u[9];
-    const real_t x57 = fff[4] * u[2];
-    const real_t x58 = (1.0 / 30.0) * u[3];
-    const real_t x59 = fff[4] * u[0];
-    const real_t x60 = fff[4] * x18;
-    const real_t x61 = fff[4] * x40;
-    const real_t x62 = fff[4] * u[7];
-    const real_t x63 = (4.0 / 15.0) * fff[4];
-    const real_t x64 = (2.0 / 15.0) * fff[4];
-    const real_t x65 = u[4] * x63;
-    const real_t x66 = fff[5] * x58;
-    const real_t x67 = fff[5] * u[4];
-    const real_t x68 = fff[5] * x15;
-    const real_t x69 = (2.0 / 15.0) * fff[5];
-    const real_t x70 = u[7] * x69;
-    const real_t x71 = fff[5] * x22;
-    const real_t x72 = (4.0 / 15.0) * fff[5];
-    const real_t x73 = POW2(u[0]);
-    const real_t x74 = (1.0 / 20.0) * fff[0];
-    const real_t x75 = POW2(u[4]);
-    const real_t x76 = POW2(u[5]);
-    const real_t x77 = POW2(u[6]);
-    const real_t x78 = POW2(u[7]);
-    const real_t x79 = POW2(u[8]);
-    const real_t x80 = (1.0 / 10.0) * x73;
-    const real_t x81 = (1.0 / 20.0) * fff[3];
-    const real_t x82 = POW2(u[9]);
-    const real_t x83 = (1.0 / 20.0) * fff[5];
-    element_scalar[0] =
-            -fff[1] * x20 + fff[1] * x23 - fff[1] * x25 + fff[1] * x80 + fff[2] * u[6] * x12 + fff[2] * x23 - fff[2] * x25 +
-            fff[2] * x80 + fff[4] * u[4] * x58 + fff[4] * u[9] * x43 - fff[4] * x20 + fff[4] * x80 - u[0] * x3 + u[0] * x51 -
-            u[0] * x53 + u[0] * x61 + u[0] * x66 - u[0] * x70 + u[0] * x71 + POW2(u[1]) * x74 + u[1] * x1 - u[1] * x3 +
-            POW2(u[2]) * x81 + u[2] * x50 - u[2] * x51 - u[2] * x53 + POW2(u[3]) * x83 - u[3] * x61 - u[3] * x70 - u[3] * x71 -
-            u[4] * x28 - u[4] * x39 - u[4] * x42 - u[4] * x48 - u[4] * x50 + u[4] * x54 + (1.0 / 30.0) * u[4] * x57 - u[4] * x60 +
-            u[5] * x1 + (1.0 / 10.0) * u[5] * x14 - u[5] * x4 - u[6] * x1 + (1.0 / 30.0) * u[6] * x38 + u[6] * x4 - u[6] * x41 -
-            u[6] * x48 + u[6] * x66 - u[6] * x68 - u[7] * x1 + (1.0 / 30.0) * u[7] * x14 - u[7] * x28 - u[7] * x39 + u[7] * x4 -
-            u[7] * x44 - u[7] * x50 + u[7] * x54 + u[8] * x1 - u[8] * x4 + u[8] * x41 + u[8] * x42 + u[8] * x44 - u[8] * x65 +
-            u[9] * x50 - u[9] * x54 + (1.0 / 10.0) * u[9] * x57 + u[9] * x60 - u[9] * x65 - u[9] * x66 + u[9] * x68 - x10 * x2 -
-            x10 * x69 - x11 * x27 - x11 * x47 - x11 * x5 - x11 * x64 + x12 * x13 - x12 * x14 + x12 * x21 + x12 * x37 - x12 * x38 +
-            x13 * x22 + x14 * x15 - x14 * x22 - x14 * x26 + x15 * x38 + x15 * x57 - x15 * x67 - x16 * x17 - x16 * x62 -
-            x17 * x24 + x18 * x19 - x18 * x21 + x19 * x24 - x2 * x7 + x2 * x75 + x2 * x76 + x2 * x77 + x2 * x78 + x2 * x79 +
-            x2 * x8 + x2 * x9 - x22 * x57 + x22 * x59 - x26 * x57 + x27 * x29 - x27 * x35 + x27 * x36 - x27 * x6 + x27 * x78 +
-            x29 * x45 + x29 * x64 + x29 * x69 + x30 * x31 - x30 * x32 + x30 * x33 - x30 * x34 + x30 * x75 + x30 * x76 +
-            x30 * x77 + x30 * x8 + x30 * x9 + x31 * x47 + x31 * x52 + x31 * x64 - x32 * x72 + x33 * x47 + x33 * x52 + x33 * x64 -
-            x34 * x47 - x34 * x63 - x34 * x72 - x35 * x45 - x35 * x55 - x35 * x63 + x36 * x45 + x36 * x64 + x36 * x69 +
-            x37 * x40 - x38 * x40 - x43 * x62 - x45 * x46 + x45 * x75 + x45 * x78 + x45 * x79 + x45 * x8 + x45 * x9 - x46 * x55 -
-            x46 * x63 - x47 * x6 + x47 * x77 - x5 * x6 - x52 * x56 - x52 * x7 + x52 * x75 + x52 * x76 + x52 * x77 + x52 * x78 +
-            x52 * x82 - x56 * x69 - x57 * x58 + x58 * x59 + x58 * x67 - x6 * x64 + x63 * x75 + x63 * x8 + x63 * x9 + x64 * x77 +
-            x64 * x78 + x64 * x82 + x69 * x75 + x69 * x77 + x69 * x78 + x69 * x79 + x69 * x82 + x73 * x74 + x73 * x81 + x73 * x83;
+    accumulator_t element_vector[10] = {0};
+    tet10_laplacian_apply_add_fff(fff, u, element_vector);
+    accumulator_t energy = 0;
+    for (int v = 0; v < 10; ++v) {
+        energy += u[v] * element_vector[v];
+    }
+    *element_scalar = energy / 2;
 }
 
 #endif  // TET10_LAPLACIAN_INLINE_CPU_HPP

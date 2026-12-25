@@ -14,23 +14,46 @@
 
 #include <string.h>
 
-int sshex8_neohookean_ogden_objective(int                               /*level*/,
-                                      const ptrdiff_t                   /*nelements*/,
-                                      const ptrdiff_t                   /*stride*/,
-                                      const ptrdiff_t                   /*nnodes*/,
-                                      idx_t **const SFEM_RESTRICT       /*elements*/,
-                                      geom_t **const SFEM_RESTRICT      /*points*/,
-                                      const real_t                      /*mu*/,
-                                      const real_t                      /*lambda*/,
-                                      const ptrdiff_t                   /*u_stride*/,
-                                      const real_t *const SFEM_RESTRICT /*ux*/,
-                                      const real_t *const SFEM_RESTRICT /*uy*/,
-                                      const real_t *const SFEM_RESTRICT /*uz*/,
-                                      const int                         /*is_element_wise*/,
+int sshex8_neohookean_ogden_objective(int                               level,
+                                      const ptrdiff_t                   nelements,
+                                      const ptrdiff_t                   stride,
+                                      const ptrdiff_t                   nnodes,
+                                      idx_t **const SFEM_RESTRICT       elements,
+                                      geom_t **const SFEM_RESTRICT      points,
+                                      const real_t                      mu,
+                                      const real_t                      lambda,
+                                      const ptrdiff_t                   u_stride,
+                                      const real_t *const SFEM_RESTRICT ux,
+                                      const real_t *const SFEM_RESTRICT uy,
+                                      const real_t *const SFEM_RESTRICT uz,
+                                      const int                         is_element_wise,
                                       real_t *const SFEM_RESTRICT       out) {
-    // FIXME
-    out[0] = 1;
-    return SFEM_SUCCESS;
+    if (is_element_wise) {
+        SFEM_ERROR("sshex8_neohookean_ogden_objective: no element-wise energy\n");
+        return SFEM_FAILURE;
+    }
+
+    // The step of length zero.
+    const real_t step = 0;
+    return sshex8_neohookean_ogden_objective_steps(level,
+                                                   nelements,
+                                                   stride,
+                                                   nnodes,
+                                                   elements,
+                                                   points,
+                                                   mu,
+                                                   lambda,
+                                                   u_stride,
+                                                   ux,
+                                                   uy,
+                                                   uz,
+                                                   u_stride,
+                                                   ux,
+                                                   uy,
+                                                   uz,
+                                                   1,
+                                                   &step,
+                                                   out);
 }
 
 int sshex8_neohookean_ogden_objective_steps(int                               level,
@@ -715,16 +738,13 @@ int sshex8_neohookean_ogden_hessian_partial_assembly(int                        
                                            F);
 
                                     scalar_t partial_assembly_local[HEX8_S_IKMN_SIZE] = {0};
-                                    hex8_S_ikmn_neohookean(sub_adjugate,
-                                                           sub_determinant,
-                                                           qx[kx],
-                                                           qx[ky],
-                                                           qx[kz],
-                                                           qw[kx] * qw[ky] * qw[kz],
-                                                           F,
-                                                           mu,
-                                                           lambda,
-                                                           partial_assembly_local);
+                                    neohookean_ogden_S_ikmn_add(sub_adjugate,
+                                                                sub_determinant,
+                                                                qw[kx] * qw[ky] * qw[kz],
+                                                                F,
+                                                                mu,
+                                                                lambda,
+                                                                partial_assembly_local);
 
                                     for (int d = 0; d < HEX8_S_IKMN_SIZE; d++) {
                                         pai[d] += partial_assembly_local[d] * h3;

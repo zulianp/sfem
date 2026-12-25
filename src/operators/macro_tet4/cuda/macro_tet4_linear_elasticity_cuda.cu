@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cmath>
 #include <cstddef>
+#include <type_traits>
 
 #include "macro_tet4_linear_elasticity_cuda.hpp"
 #include "sfem_base.hpp"
@@ -100,12 +101,30 @@ static inline __device__ __host__ void apply_micro_kernel(const scalar_t        
     }
 }
 
-static inline __device__ __host__ void diag_micro_kernel(const scalar_t                      /*mu*/,
-                                                         const scalar_t                      /*lambda*/,
-                                                         const scalar_t *const SFEM_RESTRICT /*adjugate*/,
-                                                         const scalar_t                      /*jacobian_determinant*/,
-                                                         accumulator_t *const SFEM_RESTRICT  /*diag*/) {
-    // TODO
+// The diagonal of apply_micro_kernel (jacobian_determinant = 1) on the sub-tet of the nodes i0, .., i3, added to diag:
+// the x components of the ten nodes, then the y, then the z.
+static inline __device__ void subtet_diag_add(const int                           i0,
+                                              const int                           i1,
+                                              const int                           i2,
+                                              const int                           i3,
+                                              const scalar_t                      mu,
+                                              const scalar_t                      lambda,
+                                              const scalar_t *const SFEM_RESTRICT adjugate,
+                                              accumulator_t *const SFEM_RESTRICT  diag) {
+    const int node[4] = {i0, i1, i2, i3};
+#pragma unroll
+    for (int v = 0; v < 4; ++v) {
+        scalar_t g[3];
+#pragma unroll
+        for (int d = 0; d < 3; ++d) {
+            g[d] = v == 0 ? -(adjugate[d] + adjugate[3 + d] + adjugate[6 + d]) : adjugate[3 * (v - 1) + d];
+        }
+        const scalar_t shear = mu * (g[0] * g[0] + g[1] * g[1] + g[2] * g[2]);
+#pragma unroll
+        for (int d = 0; d < 3; ++d) {
+            diag[10 * d + node[v]] += (shear + (mu + lambda) * g[d] * g[d]) * (scalar_t)(1.0 / 6);
+        }
+    }
 }
 
 static inline __device__ void sub_adj_0(const scalar_t *const SFEM_RESTRICT adjugate,
@@ -437,8 +456,7 @@ int cu_macro_tet4_linear_elasticity_apply_tpl(const ptrdiff_t                   
                                                                                                     outy,
                                                                                                     outz);
 
-    SFEM_DEBUG_SYNCHRONIZE(stream);
-    return SFEM_SUCCESS;
+    return sfem::launch_status(stream, __func__);
 }
 
 extern int cu_macro_tet4_linear_elasticity_apply(const ptrdiff_t                 nelements,
@@ -526,6 +544,7 @@ extern int cu_macro_tet4_linear_elasticity_apply(const ptrdiff_t                
 
 // ----- DIAG
 
+template <typename T>
 __global__ void cu_macro_tet4_linear_elasticity_diag_kernel(const ptrdiff_t                          nelements,
                                                             idx_t **const SFEM_RESTRICT              elements,
                                                             const ptrdiff_t                          jacobian_stride,
@@ -533,71 +552,114 @@ __global__ void cu_macro_tet4_linear_elasticity_diag_kernel(const ptrdiff_t     
                                                             const cu_jacobian_t *const SFEM_RESTRICT g_jacobian_determinant,
                                                             const scalar_t                           mu,
                                                             const scalar_t                           lambda,
-                                                            real_t *const SFEM_RESTRICT              values) {
+                                                            const ptrdiff_t                          diag_stride,
+                                                            T *const SFEM_RESTRICT                   diagx,
+                                                            T *const SFEM_RESTRICT                   diagy,
+                                                            T *const SFEM_RESTRICT                   diagz) {
     for (ptrdiff_t e = blockIdx.x * blockDim.x + threadIdx.x; e < nelements; e += blockDim.x * gridDim.x) {
-        idx_t ev[10];
-
-        // Sub-geometry
         scalar_t      adjugate[9];
-        accumulator_t element_vector[30] = {0};
+        scalar_t      sub_adjugate[9];
+        accumulator_t diag[30] = {0};
 
-        // Copy over jacobian adjugate
-        {
-            const cu_jacobian_t *const jacobian_adjugate = &g_jacobian_adjugate[e];
-            for (int i = 0; i < 9; i++) {
-                adjugate[i] = jacobian_adjugate[i * jacobian_stride];
-            }
+        for (int i = 0; i < 9; i++) {
+            adjugate[i] = g_jacobian_adjugate[i * jacobian_stride + e];
         }
 
-#pragma unroll(10)
-        for (int v = 0; v < 10; ++v) {
-            ev[v] = elements[v][e];
-        }
+        // Corner tets
+        sub_adj_0(adjugate, 1, sub_adjugate);
+        subtet_diag_add(0, 4, 6, 7, mu, lambda, sub_adjugate, diag);
+        subtet_diag_add(4, 1, 5, 8, mu, lambda, sub_adjugate, diag);
+        subtet_diag_add(6, 5, 2, 9, mu, lambda, sub_adjugate, diag);
+        subtet_diag_add(7, 8, 9, 3, mu, lambda, sub_adjugate, diag);
 
-        {  // TODO
-            diag_micro_kernel(mu, lambda, adjugate, (scalar_t)1.0, element_vector);
-        }
+        // Octahedron tets
+        sub_adj_4(adjugate, 1, sub_adjugate);
+        subtet_diag_add(4, 5, 6, 8, mu, lambda, sub_adjugate, diag);
+        sub_adj_5(adjugate, 1, sub_adjugate);
+        subtet_diag_add(7, 4, 6, 8, mu, lambda, sub_adjugate, diag);
+        sub_adj_6(adjugate, 1, sub_adjugate);
+        subtet_diag_add(6, 5, 9, 8, mu, lambda, sub_adjugate, diag);
+        sub_adj_7(adjugate, 1, sub_adjugate);
+        subtet_diag_add(7, 6, 9, 8, mu, lambda, sub_adjugate, diag);
 
-        //
-        {
-            // real_t use here instead of scalar_t to have division in full precision
-            const scalar_t jacobian_determinant = (scalar_t)g_jacobian_determinant[e] * 8;
-
-            for (int v = 0; v < 10; v++) {
-                atomicAdd(&values[ev[v] * 3], element_vector[v] / jacobian_determinant);
-            }
-
-            for (int v = 0; v < 10; v++) {
-                atomicAdd(&values[ev[v] * 3 + 1], element_vector[10 + v] / jacobian_determinant);
-            }
-
-            for (int v = 0; v < 10; v++) {
-                atomicAdd(&values[ev[v] * 3 + 2], element_vector[20 + v] / jacobian_determinant);
-            }
+        const scalar_t jacobian_determinant = (scalar_t)g_jacobian_determinant[e] * 8;
+        for (int v = 0; v < 10; v++) {
+            const ptrdiff_t i = elements[v][e] * diag_stride;
+            atomicAdd(&diagx[i], (T)(diag[v] / jacobian_determinant));
+            atomicAdd(&diagy[i], (T)(diag[10 + v] / jacobian_determinant));
+            atomicAdd(&diagz[i], (T)(diag[20 + v] / jacobian_determinant));
         }
     }
 }
 
-extern int cu_macro_tet4_linear_elasticity_diag(const ptrdiff_t                 /*nelements*/,
-                                                idx_t **const SFEM_RESTRICT     /*elements*/,
-                                                const ptrdiff_t                 /*jacobian_stride*/,
-                                                const void *const SFEM_RESTRICT /*jacobian_adjugate*/,
-                                                const void *const SFEM_RESTRICT /*jacobian_determinant*/,
-                                                const real_t                    /*mu*/,
-                                                const real_t                    /*lambda*/,
-                                                const enum smesh::PrimitiveType             real_type,
-                                                const ptrdiff_t                 /*diag_stride*/,
-                                                void *const SFEM_RESTRICT       /*diagx*/,
-                                                void *const SFEM_RESTRICT       /*diagy*/,
-                                                void *const SFEM_RESTRICT       /*diagz*/,
-                                                void                           * /*stream*/) {
+template <typename T>
+static int cu_macro_tet4_linear_elasticity_diag_tpl(const ptrdiff_t                          nelements,
+                                                    idx_t **const SFEM_RESTRICT              elements,
+                                                    const ptrdiff_t                          jacobian_stride,
+                                                    const cu_jacobian_t *const SFEM_RESTRICT jacobian_adjugate,
+                                                    const cu_jacobian_t *const SFEM_RESTRICT jacobian_determinant,
+                                                    const real_t                             mu,
+                                                    const real_t                             lambda,
+                                                    const ptrdiff_t                          diag_stride,
+                                                    T *const SFEM_RESTRICT                   diagx,
+                                                    T *const SFEM_RESTRICT                   diagy,
+                                                    T *const SFEM_RESTRICT                   diagz,
+                                                    void                                    *stream) {
+    const int       block_size = 128;
+    const ptrdiff_t n_blocks   = MAX(ptrdiff_t(1), (nelements + block_size - 1) / block_size);
+    cu_macro_tet4_linear_elasticity_diag_kernel<T><<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(nelements,
+                                                                                                      elements,
+                                                                                                      jacobian_stride,
+                                                                                                      jacobian_adjugate,
+                                                                                                      jacobian_determinant,
+                                                                                                      mu,
+                                                                                                      lambda,
+                                                                                                      diag_stride,
+                                                                                                      diagx,
+                                                                                                      diagy,
+                                                                                                      diagz);
+    return sfem::launch_status(stream, __func__);
+}
+
+extern int cu_macro_tet4_linear_elasticity_diag(const ptrdiff_t                 nelements,
+                                                idx_t **const SFEM_RESTRICT     elements,
+                                                const ptrdiff_t                 jacobian_stride,
+                                                const void *const SFEM_RESTRICT jacobian_adjugate,
+                                                const void *const SFEM_RESTRICT jacobian_determinant,
+                                                const real_t                    mu,
+                                                const real_t                    lambda,
+                                                const enum smesh::PrimitiveType real_type,
+                                                const ptrdiff_t                 diag_stride,
+                                                void *const SFEM_RESTRICT       diagx,
+                                                void *const SFEM_RESTRICT       diagy,
+                                                void *const SFEM_RESTRICT       diagz,
+                                                void                           *stream) {
+    const auto launch = [&](auto *const x) {
+        using T = std::remove_pointer_t<decltype(x)>;
+        return cu_macro_tet4_linear_elasticity_diag_tpl(nelements,
+                                                        elements,
+                                                        jacobian_stride,
+                                                        (const cu_jacobian_t *)jacobian_adjugate,
+                                                        (const cu_jacobian_t *)jacobian_determinant,
+                                                        mu,
+                                                        lambda,
+                                                        diag_stride,
+                                                        x,
+                                                        (T *)diagy,
+                                                        (T *)diagz,
+                                                        stream);
+    };
     switch (real_type) {
+        case smesh::SMESH_DEFAULT:
+            return launch((real_t *)diagx);
+        case smesh::SMESH_FLOAT32:
+            return launch((float *)diagx);
+        case smesh::SMESH_FLOAT64:
+            return launch((double *)diagx);
         default: {
-            SFEM_ERROR(
-                    "[Error] cu_macro_tet4_linear_elasticity_diag: not implemented for type %s "
-                    "(code %d)\n",
-                    smesh::to_string(real_type).data(),
-                    real_type);
+            SFEM_ERROR("[Error] cu_macro_tet4_linear_elasticity_diag: not implemented for type %s (code %d)\n",
+                       smesh::to_string(real_type).data(),
+                       real_type);
             return SFEM_FAILURE;
         }
     }

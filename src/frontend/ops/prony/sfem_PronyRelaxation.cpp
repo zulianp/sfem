@@ -577,24 +577,32 @@ namespace sfem {
     void PronyRelaxation::squared_norms(const real_t *const relaxed_stress_n,
                                         const real_t *const relaxed_stress_prev,
                                         const int           n_diagonal,
-                                        real_t *const       out) const {
-        squared_norms_typed(relaxed_stress_n, relaxed_stress_prev, n_diagonal, out);
+                                        real_t *const       out,
+                                        const int           n_tensor_components) const {
+        squared_norms_typed(relaxed_stress_n,
+                            relaxed_stress_prev,
+                            {n_qp_, n_diagonal, n_tensor_components ? n_tensor_components : n_components_},
+                            out);
     }
 
 #if SFEM_REAL_T_IS_FLOAT64
     void PronyRelaxation::squared_norms(const float *const relaxed_stress_n,
                                         const float *const relaxed_stress_prev,
                                         const int          n_diagonal,
-                                        real_t *const      out) const {
-        squared_norms_typed(relaxed_stress_n, relaxed_stress_prev, n_diagonal, out);
+                                        real_t *const      out,
+                                        const int          n_tensor_components) const {
+        squared_norms_typed(relaxed_stress_n,
+                            relaxed_stress_prev,
+                            {n_qp_, n_diagonal, n_tensor_components ? n_tensor_components : n_components_},
+                            out);
     }
 #endif
 
     template <typename S_t>
-    void PronyRelaxation::squared_norms_typed(const S_t *const relaxed_stress_n,
-                                              const S_t *const relaxed_stress_prev,
-                                              const int        n_diagonal,
-                                              real_t *const    out) const {
+    void PronyRelaxation::squared_norms_typed(const S_t *const        relaxed_stress_n,
+                                              const S_t *const        relaxed_stress_prev,
+                                              const prony::TensorRows tensor,
+                                              real_t *const           out) const {
         SFEM_TRACE_SCOPE("PronyRelaxation::squared_norms");
         const int n_terms = series_.n_terms();
         std::fill(out, out + n_terms, real_t(0));
@@ -617,8 +625,7 @@ namespace sfem {
             if ((n_live_ > 0 && is_packed(options_.history_storage) &&
                  cu_prony_packed_squared_norms(n_live_,
                                                packed.data(),
-                                               n_qp_,
-                                               n_diagonal,
+                                               tensor,
                                                slot_beta_.data(),
                                                (int)sizeof(S_t),
                                                relaxed_stress_n,
@@ -626,26 +633,25 @@ namespace sfem {
                                                norm_scratch_->data(),
                                                slots,
                                                options_.stream) != SFEM_SUCCESS) ||
-                (n_live_ > 0 && !is_packed(options_.history_storage) && cu_prony_squared_norms(options_.history_storage,
-                                                       n_live_,
-                                                       rows,
-                                                       n_elements_,
-                                                       n_qp_,
-                                                       n_diagonal,
-                                                       H_->raw(),
-                                                       H_->scales(),
-                                                       H_->means_view(),
-                                                       slot_beta_.data(),
-                                                       (int)sizeof(S_t),
-                                                       relaxed_stress_n,
-                                                       reference<S_t>(),
-                                                       norm_scratch_->data(),
-                                                       slots,
-                                                       options_.stream) != SFEM_SUCCESS) ||
+                (n_live_ > 0 && !is_packed(options_.history_storage) &&
+                 cu_prony_squared_norms(options_.history_storage,
+                                        n_live_,
+                                        rows,
+                                        n_elements_,
+                                        tensor,
+                                        H_->raw(),
+                                        H_->scales(),
+                                        H_->means_view(),
+                                        slot_beta_.data(),
+                                        (int)sizeof(S_t),
+                                        relaxed_stress_n,
+                                        reference<S_t>(),
+                                        norm_scratch_->data(),
+                                        slots,
+                                        options_.stream) != SFEM_SUCCESS) ||
                 (any_coefficient && cu_prony_squared_increment(rows,
                                                                n_elements_,
-                                                               n_qp_,
-                                                               n_diagonal,
+                                                               tensor,
                                                                (int)sizeof(S_t),
                                                                relaxed_stress_n,
                                                                relaxed_stress_prev,
@@ -662,15 +668,14 @@ namespace sfem {
                 std::vector<prony::PackedTensor> H(n_live_);
                 for (int s = 0; s < n_live_; s++) H[s] = H_->packed(s);
                 prony::squared_norms_packed(
-                        n_live_, H.data(), n_qp_, n_diagonal, slot_beta_.data(), relaxed_stress_n, reference<S_t>(), slots);
+                        n_live_, H.data(), tensor, slot_beta_.data(), relaxed_stress_n, reference<S_t>(), slots);
             } else if (n_live_ > 0) {
                 dispatch_history_codec(options_.history_storage, [&](auto h_codec) {
                     using HCodec = decltype(h_codec);
                     prony::squared_norms<HCodec>(n_live_,
                                                  rows,
                                                  n_elements_,
-                                                 n_qp_,
-                                                 n_diagonal,
+                                                 tensor,
                                                  H_->data<HCodec>(),
                                                  H_->scales(),
                                                  H_->means_view(),
@@ -682,7 +687,7 @@ namespace sfem {
                 });
             }
             if (any_coefficient) {
-                increment = prony::squared_increment(rows, n_elements_, n_qp_, n_diagonal, relaxed_stress_n, relaxed_stress_prev);
+                increment = prony::squared_increment(rows, n_elements_, tensor, relaxed_stress_n, relaxed_stress_prev);
             }
         }
         for (int i = 0; i < n_terms; i++) {

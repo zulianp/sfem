@@ -140,7 +140,7 @@ static SFEM_NOINLINE void apply_residual_ecolored_range(
             // whenever the Venkatakrishnan eps squared was zero, on the grounds that they specialise
             // the limiter where the hand-written kernel selects inside the vector body. Grace job
             // 4981920 measured the two against each other for the first time and the hand-written one
-            // wins all seven pairs (0.775x to 0.976x), so the generated family is in subpar/ and this
+            // wins all seven pairs (0.775x to 0.976x), so the generated family is gone and this
             // is the only arm left.
             cvfem_hex8_ns_upwind_residual_sumfact_simd(rho, mu, cof0, cof1, cof2, cof3, cof4, cof5,
                                                        cof6, cof7, cof8, detv, in, outp,
