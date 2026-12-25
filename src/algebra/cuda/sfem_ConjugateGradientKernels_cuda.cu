@@ -196,7 +196,7 @@ namespace sfem {
         }
 
         // The loop's stop: |r|_M below atol or rtol relative to the first, or max_it iterations. The
-        // iteration count is the loop's (the index of the stopping iteration, max_it without a stop).
+        // iteration count is that of the steps taken, the one before the loop included.
         // rtz = rtz_new here, after its last reader, and rtz_new zeroed for the next r.z.
         template <typename T>
         __global__ void run_decide_kernel(T* const SFEM_RESTRICT s, const T rtz0, const T atol, const T rtol, const int max_it) {
@@ -206,11 +206,11 @@ namespace sfem {
             s[RUN_RTZ_NEW]  = T(0);
             const T anorm = sqrt(rtz);
             const T rnorm = anorm / sqrt(rtz0);
+            s[RUN_ITER] += T(1);
             if (anorm < atol || rnorm < rtol) {
                 s[RUN_STOP] = T(1);
                 return;
             }
-            s[RUN_ITER] += T(1);
             if (s[RUN_ITER] >= T(max_it)) s[RUN_STOP] = T(2);
         }
 
@@ -343,11 +343,11 @@ namespace sfem {
             s[RUN_RTZ_NEXT] = T(0);
             const T anorm = sqrt(rtz);
             const T rnorm = anorm / sqrt(rtz0);
+            s[RUN_ITER] += T(1);
             if (anorm < atol || rnorm < rtol) {
                 s[RUN_STOP] = T(1);
                 return;
             }
-            s[RUN_ITER] += T(1);
             if (s[RUN_ITER] >= T(max_it)) s[RUN_STOP] = T(2);
         }
 
@@ -472,7 +472,7 @@ namespace sfem {
                 return copied;
             };
 
-            const T start[RUN_N] = {run.rtz, T(0), T(0), T(0), T(0), T(0)};
+            const T start[RUN_N] = {run.rtz, T(0), T(0), T(1), T(0), T(0)};
             SFEM_CUDA_CHECK(cudaMemcpyAsync(s, start, RUN_N * sizeof(T), cudaMemcpyHostToDevice, stream));
             // The first z += M r adds into zeros; each Ap is zeroed by the p update before it.
             SFEM_CUDA_CHECK(cudaMemsetAsync(run.z, 0, allocation * sizeof(T), stream));
