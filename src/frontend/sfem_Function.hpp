@@ -45,6 +45,8 @@ namespace sfem {
         ~Output();
         void set_output_dir(const smesh::Path &path);
         int  write(const char *name, const real_t *const x);
+        /// The fields of one time, and their components, share a number; it goes up with a new time,
+        /// or with a field that this time has already.
         int  write_time_step(const char *name, const real_t t, const real_t *const x);
         /// Every component of every field written at one step shares the step's index.
         int  write_step(const char *name, const size_t step, const real_t *const x);
@@ -60,7 +62,7 @@ namespace sfem {
         int  continue_time_log(const size_t entries);
 
     private:
-        int write_numbered(const char *name, const real_t *const x, const std::function<size_t()> &next_index);
+        int write_numbered(const char *name, const real_t *const x, const size_t index);
 
         class Impl;
         std::unique_ptr<Impl> impl_;

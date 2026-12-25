@@ -86,6 +86,9 @@ namespace sfem {
         std::string                    file_format{"%s/%s.%s"};
         std::string                    time_dependent_file_format{"%s/%s.%09d.%s"};
         size_t                         export_counter{0};
+        // write_time_step: the time of the last number, and what has it
+        real_t                         export_time{0};
+        std::vector<std::string>       exported;
         Logger                         time_logger;
     };
 
@@ -103,7 +106,10 @@ namespace sfem {
 
     Output::~Output() = default;
 
-    void Output::clear() { impl_->export_counter = 0; }
+    void Output::clear() {
+        impl_->export_counter = 0;
+        impl_->exported.clear();
+    }
 
     void Output::set_output_dir(const smesh::Path &path) {
         impl_->smesh_output = smesh::Output::create(impl_->space->mesh(), smesh::Path(path));
@@ -177,17 +183,24 @@ namespace sfem {
         return impl_->time_logger.open_file(path, "a");
     }
 
-    int Output::write_time_step(const char *name, const real_t /*t*/, const real_t *const x) {
+    int Output::write_time_step(const char *name, const real_t t, const real_t *const x) {
         SFEM_TRACE_SCOPE("Output::write_time_step");
-        return write_numbered(name, x, [this]() { return impl_->export_counter++; });
+        auto &names = impl_->exported;
+        if (!names.empty() && (t != impl_->export_time || std::find(names.begin(), names.end(), name) != names.end())) {
+            impl_->export_counter++;
+            names.clear();
+        }
+        names.push_back(name);
+        impl_->export_time = t;
+        return write_numbered(name, x, impl_->export_counter);
     }
 
     int Output::write_step(const char *name, const size_t step, const real_t *const x) {
         SFEM_TRACE_SCOPE("Output::write_step");
-        return write_numbered(name, x, [step]() { return step; });
+        return write_numbered(name, x, step);
     }
 
-    int Output::write_numbered(const char *name, const real_t *const x, const std::function<size_t()> &next_index) {
+    int Output::write_numbered(const char *name, const real_t *const x, const size_t index) {
         auto      space      = impl_->space;
         const int block_size = space->block_size();
 
@@ -213,7 +226,7 @@ namespace sfem {
                          impl_->time_dependent_file_format.c_str(),
                          impl_->output_dir.c_str(),
                          b_name,
-                         (int)next_index(),
+                         (int)index,
                          smesh::str(smesh::TypeToEnum<real_t>::value()).c_str());
 
                 if (buff->to_file(smesh::Path(path))) {
@@ -227,7 +240,7 @@ namespace sfem {
                      impl_->time_dependent_file_format.c_str(),
                      impl_->output_dir.c_str(),
                      name,
-                     (int)next_index(),
+                     (int)index,
                      smesh::str(smesh::TypeToEnum<real_t>::value()).c_str());
 
             auto out = Buffer<real_t>::wrap(space->n_dofs(), const_cast<real_t *>(x));
