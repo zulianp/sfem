@@ -3,14 +3,16 @@
 #include <stddef.h>
 #include <algorithm>
 #include <cstddef>
+#include <limits>
 #include <memory>
 
-#include "sfem_aliases.hpp"
 #include "sfem_MemoryLedger.hpp"
+#include "sfem_MultiDomainOp.hpp"
+#include "sfem_aliases.hpp"
 #include "smesh_exchange.hpp"
 #include "smesh_mesh.hpp"
-#include "smesh_packed_mesh.hpp"
 #include "smesh_multiblock_graph.hpp"
+#include "smesh_packed_mesh.hpp"
 
 namespace sfem {
 
@@ -126,12 +128,64 @@ namespace sfem {
             return true;
         }
 
-        int initialize_node_to_node_graph() {
-            if (node_to_node_graph) return SFEM_SUCCESS;
-            if (mesh && mesh_all_semistructured(*mesh)) {
+        /// Couples the nodes of every element, the elements given by groups of one type. Null on a failure.
+        static std::shared_ptr<CRSGraph> create_graph(const std::vector<smesh::ElemType>      &types,
+                                                      const std::vector<ptrdiff_t>            &n_elements,
+                                                      const std::vector<const idx_t *const *> &elements,
+                                                      const ptrdiff_t                          n_nodes) {
+            count_t *rowptr{nullptr};
+            idx_t   *colidx{nullptr};
+            if (smesh::create_multiblock_crs_graph<idx_t, count_t>(static_cast<smesh::block_idx_t>(types.size()),
+                                                                   types.data(),
+                                                                   n_elements.data(),
+                                                                   elements.data(),
+                                                                   n_nodes,
+                                                                   &rowptr,
+                                                                   &colidx) != SFEM_SUCCESS) {
+                return nullptr;
+            }
+            return std::make_shared<CRSGraph>(smesh::Buffer<count_t>::own(n_nodes + 1, rowptr, free, smesh::MEMORY_SPACE_HOST),
+                                              smesh::Buffer<idx_t>::own(rowptr[n_nodes], colidx, free, smesh::MEMORY_SPACE_HOST));
+        }
+
+        /// The couplings of a semi-structured mesh's micro elements. smesh has them for one block of hexahedra;
+        /// of other meshes it couples all the nodes of a macro element.
+        int initialize_micro_element_graph() {
+            const auto n_blocks   = static_cast<smesh::block_idx_t>(mesh->n_blocks());
+            bool       hex_or_tet = true;
+            for (smesh::block_idx_t b = 0; b < n_blocks; ++b) {
+                const auto type = mesh->element_type(b);
+                hex_or_tet      = hex_or_tet && (smesh::is_hex_ss_family(type) || smesh::is_tet_ss_family(type));
+            }
+            if (!hex_or_tet || (n_blocks == 1 && smesh::is_hex_ss_family(mesh->element_type(0)))) {
                 node_to_node_graph = mesh->node_to_node_graph();
                 return SFEM_SUCCESS;
             }
+
+            std::vector<smesh::ElemType>       types;
+            std::vector<ptrdiff_t>             n_elements;
+            std::vector<const idx_t *const *>  elements;
+            std::vector<SharedBuffer<idx_t *>> rows;
+            for (smesh::block_idx_t b = 0; b < n_blocks; ++b) {
+                const auto type = mesh->element_type(b);
+                for (int m = 0; m < micro_elements_per_element(type); ++m) {
+                    rows.push_back(micro_element_rows(type, m, mesh->elements(b)));
+                    types.push_back(micro_element_type(type));
+                    n_elements.push_back(mesh->n_elements(b));
+                    elements.push_back(rows.back()->data());
+                }
+            }
+            if (types.size() > std::numeric_limits<smesh::block_idx_t>::max()) {
+                SFEM_ERROR("FunctionSpace: %zu groups of micro elements, too many for a matrix graph\n", types.size());
+                return SFEM_FAILURE;
+            }
+            node_to_node_graph = create_graph(types, n_elements, elements, mesh->n_nodes());
+            return node_to_node_graph ? SFEM_SUCCESS : SFEM_FAILURE;
+        }
+
+        int initialize_node_to_node_graph() {
+            if (node_to_node_graph) return SFEM_SUCCESS;
+            if (mesh && mesh_all_semistructured(*mesh)) return initialize_micro_element_graph();
 
             // This is for nodal discretizations (CG)
             bool types_match_mesh = true;
@@ -199,17 +253,7 @@ namespace sfem {
             n_elements[b] = mesh.n_elements(b);
             elements[b]   = mesh.elements(b)->data();
         }
-        count_t *rowptr{nullptr};
-        idx_t   *colidx{nullptr};
-        if (smesh::create_multiblock_crs_graph<idx_t, count_t>(
-                    n_blocks, types.data(), n_elements.data(), elements.data(), mesh.n_nodes(), &rowptr, &colidx) !=
-            SFEM_SUCCESS) {
-            return nullptr;
-        }
-        const ptrdiff_t n = mesh.n_nodes();
-        impl_->element_node_graph =
-                std::make_shared<CRSGraph>(smesh::Buffer<count_t>::own(n + 1, rowptr, free, smesh::MEMORY_SPACE_HOST),
-                                           smesh::Buffer<idx_t>::own(rowptr[n], colidx, free, smesh::MEMORY_SPACE_HOST));
+        impl_->element_node_graph = Impl::create_graph(types, n_elements, elements, mesh.n_nodes());
         return impl_->element_node_graph;
     }
 

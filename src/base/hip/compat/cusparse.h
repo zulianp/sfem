@@ -12,6 +12,7 @@
 #define cusparseStatus_t hipsparseStatus_t
 #define cusparseCreate hipsparseCreate
 #define cusparseDestroy hipsparseDestroy
+#define cusparseSetStream hipsparseSetStream
 #define cusparseGetErrorString hipsparseGetErrorString
 
 #define cusparseSpMatDescr_t hipsparseSpMatDescr_t

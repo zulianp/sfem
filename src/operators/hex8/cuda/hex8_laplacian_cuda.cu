@@ -2,6 +2,7 @@
 
 #include "hex8_laplacian_inline_cuda.hpp"
 #include "sfem_cuda_base.hpp"
+#include "sshex8_inline_cuda.hpp"
 
 #ifndef MAX
 #define MAX(a, b) ((a) >= (b) ? (a) : (b))
@@ -236,6 +237,104 @@ extern int cu_affine_hex8_laplacian_crs_sym(const ptrdiff_t                    n
                     "%d)\n",
                     smesh::to_string(real_type).data(),
                     real_type);
+            return SFEM_FAILURE;
+        }
+    }
+}
+
+// Without a level the elements are HEX8, else the micro elements of semi-structured ones, whose metric is their
+// element's over the level.
+template <typename T>
+__global__ void cu_affine_hex8_laplacian_crs_kernel(const int                                level,
+                                                    const ptrdiff_t                          nelements,
+                                                    idx_t **const SFEM_RESTRICT              elements,
+                                                    const ptrdiff_t                          fff_stride,
+                                                    const cu_jacobian_t *const SFEM_RESTRICT g_fff,
+                                                    const count_t *const SFEM_RESTRICT       rowptr,
+                                                    const idx_t *const SFEM_RESTRICT         colidx,
+                                                    T *const SFEM_RESTRICT                   values) {
+    const ptrdiff_t n = level ? nelements * level * level * level : nelements;
+    for (ptrdiff_t k = blockIdx.x * (ptrdiff_t)blockDim.x + threadIdx.x; k < n; k += blockDim.x * (ptrdiff_t)gridDim.x) {
+        const ptrdiff_t e = k % nelements;
+        const int       m = k / nelements;
+
+        idx_t ev[8];
+        for (int v = 0; v < 8; ++v) {
+            int row = v;
+            if (level) {
+                const int x = m % level + ((v & 3) == 1 || (v & 3) == 2);
+                const int y = (m / level) % level + ((v & 3) >= 2);
+                const int z = m / (level * level) + (v >= 4);
+                row         = cu_sshex8_lidx(level, x, y, z);
+            }
+            ev[v] = elements[row][e];
+        }
+
+        scalar_t fff[6];
+        for (int d = 0; d < 6; d++) {
+            fff[d] = scalar_t(g_fff[d * fff_stride + e]) / (level ? level : 1);
+        }
+
+        T element_matrix[8 * 8];
+        cu_hex8_laplacian_matrix_fff_integral(fff, element_matrix);
+
+        for (int i = 0; i < 8; ++i) {
+            for (count_t c = rowptr[ev[i]]; c < rowptr[ev[i] + 1]; ++c) {
+                for (int j = 0; j < 8; ++j) {
+                    if (colidx[c] == ev[j]) {
+                        atomicAdd(&values[c], element_matrix[i * 8 + j]);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+}
+
+template <typename T>
+static int cu_affine_hex8_laplacian_crs_tpl(const int                                level,
+                                            const ptrdiff_t                          nelements,
+                                            idx_t **const SFEM_RESTRICT              elements,
+                                            const ptrdiff_t                          fff_stride,
+                                            const cu_jacobian_t *const SFEM_RESTRICT fff,
+                                            const count_t *const SFEM_RESTRICT       rowptr,
+                                            const idx_t *const SFEM_RESTRICT         colidx,
+                                            T *const SFEM_RESTRICT                   values,
+                                            void                                    *stream) {
+    if (nelements == 0) return SFEM_SUCCESS;
+    const int       block_size = 128;
+    const ptrdiff_t n          = level ? nelements * level * level * level : nelements;
+    const ptrdiff_t n_blocks   = (n + block_size - 1) / block_size;
+    cu_affine_hex8_laplacian_crs_kernel<<<n_blocks, block_size, 0, (cudaStream_t)stream>>>(
+            level, nelements, elements, fff_stride, fff, rowptr, colidx, values);
+    return sfem::launch_status(stream, __func__);
+}
+
+extern int cu_affine_hex8_laplacian_crs(const int                          level,
+                                        const ptrdiff_t                    nelements,
+                                        idx_t **const SFEM_RESTRICT        elements,
+                                        const ptrdiff_t                    fff_stride,
+                                        const void *const SFEM_RESTRICT    fff,
+                                        const count_t *const SFEM_RESTRICT rowptr,
+                                        const idx_t *const SFEM_RESTRICT   colidx,
+                                        const enum smesh::PrimitiveType    real_type,
+                                        void *const SFEM_RESTRICT          values,
+                                        void                              *stream) {
+    const auto *const g = (const cu_jacobian_t *)fff;
+    switch (real_type) {
+        case smesh::SMESH_DEFAULT:
+            return cu_affine_hex8_laplacian_crs_tpl(
+                    level, nelements, elements, fff_stride, g, rowptr, colidx, (real_t *)values, stream);
+        case smesh::SMESH_FLOAT32:
+            return cu_affine_hex8_laplacian_crs_tpl(
+                    level, nelements, elements, fff_stride, g, rowptr, colidx, (float *)values, stream);
+        case smesh::SMESH_FLOAT64:
+            return cu_affine_hex8_laplacian_crs_tpl(
+                    level, nelements, elements, fff_stride, g, rowptr, colidx, (double *)values, stream);
+        default: {
+            SFEM_ERROR("cu_affine_hex8_laplacian_crs: not implemented for type %s (code %d)\n",
+                       smesh::to_string(real_type).data(),
+                       real_type);
             return SFEM_FAILURE;
         }
     }

@@ -146,6 +146,7 @@ if(SFEM_ENABLE_CUDA)
         operators/hex8/cuda
         operators/macro_tet4/cuda
         operators/sshex8/cuda
+        operators/sstet4/cuda
         operators/tet10/cuda
         operators/tet4/cuda
         ssmg/cuda

@@ -203,17 +203,6 @@ namespace sfem {
     }
 #endif  // SFEM_ENABLE_RYAML
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("GeneratedStableNeoHookean: mesh block pointer not found in mesh.blocks()\n");
-      return 0;
-    }
-
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
@@ -267,12 +256,12 @@ namespace sfem {
       const bool needs_jacobian_aos =
           false ||
           false;
-      for (auto &entry : domains.domains()) {
-        if (!requested && !geometry_is_forced_affine(entry.second.element_type)) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(mesh, needed, [&](OpDomain &domain,
+                                                      const std::shared_ptr<smesh::Mesh> &mesh,
+                                                      const smesh::block_idx_t block_id) {
         auto cache = std::make_shared<AffineGeometryCache>();
         cache->jacobian_soa = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, smesh::MEMORY_SPACE_HOST, block_id);
@@ -286,9 +275,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-                entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     //! Where this build's kernels read the connectivity from.
@@ -570,8 +559,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GeneratedStableNeoHookean::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), EXECUTION_SPACE_HOST);
     // Not only what the caller asked for.  An element whose geometry is
     // constant by construction has no isoparametric kernel, so the operator
     // takes the affine route for it either way and needs the cache either way.
@@ -1391,9 +1380,9 @@ namespace sfem {
   }
   std::size_t GeneratedStableNeoHookean::geometry_bytes() const {
     std::size_t bytes = 0;
-    for (const auto &entry : impl_->domains->domains()) {
-      if (auto cache = std::static_pointer_cast<AffineGeometryCache>(entry.second.user_data)) bytes += cache->bytes();
-    }
+    impl_->domains->each_geometry([&](const std::shared_ptr<void> &cache) {
+      bytes += std::static_pointer_cast<AffineGeometryCache>(cache)->bytes();
+    });
     return bytes;
   }
 

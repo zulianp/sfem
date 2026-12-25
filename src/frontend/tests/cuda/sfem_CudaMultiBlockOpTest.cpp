@@ -316,7 +316,7 @@ int test_macro_tet4_vs_host() {
     return SFEM_TEST_SUCCESS;
 }
 
-// A linear problem is assembled without a state, on the device as on the host.
+// A linear problem is assembled without a state, on the device as on the host (whose geometry is not in float32).
 int test_crs_without_a_state() {
 #ifdef SFEM_ENABLE_CUSPARSE
     auto                            fs = FunctionSpace::create(Mesh::create_hex8_cube(Communicator::self(), 3, 2, 2), 1);
@@ -333,7 +333,7 @@ int test_crs_without_a_state() {
         y[device] = create_buffer<real_t>(fs->n_dofs(), es);
         SFEM_TEST_ASSERT(A->apply(device ? smesh::to_device(x)->data() : x->data(), y[device]->data()) == SFEM_SUCCESS);
     }
-    SFEM_TEST_ASSERT(compare_host_device("CRS without a state", y[0], y[1], 1e-10) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(compare_host_device("CRS without a state", y[0], y[1], 1e-6) == SFEM_TEST_SUCCESS);
 #endif
     return SFEM_TEST_SUCCESS;
 }

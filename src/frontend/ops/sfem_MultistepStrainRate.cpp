@@ -74,9 +74,11 @@ namespace sfem {
             const std::string block = blk->name();
             PointFields::View H;
             if (fields->point_field(FIELD, block, H) != SFEM_SUCCESS) continue;
-            // A semi-structured block: its micro elements, HEX8, one of every element at a time
+            // A semi-structured block: its micro elements, one of every element at a time
             const int             n_micro = H.n_micro_elements;
-            const smesh::ElemType type    = n_micro > 1 ? smesh::HEX8 : blk->element_type();
+            const bool            micro   = smesh::is_semistructured_type(blk->element_type()) &&
+                               n_micro == micro_elements_per_element(blk->element_type());
+            const smesh::ElemType type    = micro ? micro_element_type(blk->element_type()) : blk->element_type();
             if (H.n_components != 6 || !(type == smesh::TET4 || (type == smesh::HEX8 && H.n_qp == 8))) {
                 fprintf(stderr, "set_multistep_strain_rate: block %s: TET4, HEX8 or its micro elements only\n", block.c_str());
                 return SFEM_FAILURE;
@@ -97,7 +99,7 @@ namespace sfem {
 
             int err = 0;
             for (int m = 0; m < n_micro; ++m) {
-                const auto rows = n_micro > 1 ? micro_element_rows(blk->element_type(), m, elements) : elements;
+                const auto rows = micro ? micro_element_rows(blk->element_type(), m, elements) : elements;
                 v.ev            = rows->data();
                 v.H             = H.data + (ptrdiff_t)m * H.n_components * H.n_qp * H.n_elements;
                 if (device) {

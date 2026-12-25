@@ -12,17 +12,17 @@
 static const char *const operator_consistency_table = R"table(
 Laplacian TRI3 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 Laplacian TRI6 apply=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
-Laplacian QUAD4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort CRS=abort SELL=abort CRS_SYM=abort COO_SYM=abort SPLITCRS=abort
+Laplacian QUAD4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=abort SELL=abort CRS_SYM=abort COO_SYM=abort SPLITCRS=abort
 Laplacian QUAD9 create=abort
 Laplacian TET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 Laplacian TET10 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
-Laplacian HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort CRS=ok SELL=ok CRS_SYM=ok COO_SYM=ok SPLITCRS=ok
+Laplacian HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=ok COO_SYM=ok SPLITCRS=ok
 Laplacian HEX27 create=abort
-Laplacian SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort derefine_to_2=ok derefine_to_1=ok CRS=abort SELL=abort CRS_SYM=abort COO_SYM=abort SPLITCRS=abort
-Laplacian SSTET4 apply=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort CRS=abort SELL=abort CRS_SYM=abort COO_SYM=abort SPLITCRS=abort
-Laplacian MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
-Laplacian TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort CRS=ok SELL=ok CRS_SYM=ok COO_SYM=ok SPLITCRS=ok
-Laplacian SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=abort derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=abort SELL=abort CRS_SYM=abort COO_SYM=abort SPLITCRS=abort
+Laplacian SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
+Laplacian SSTET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
+Laplacian MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
+Laplacian TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=ok COO_SYM=ok SPLITCRS=ok
+Laplacian SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 PackedLaplacian TRI3 create=abort
 PackedLaplacian TRI6 create=abort
 PackedLaplacian QUAD4 create=abort
@@ -123,7 +123,7 @@ LinearElasticity TET10 apply=ok reference=ok reference_gradient=ok adds=ok symme
 LinearElasticity HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 LinearElasticity HEX27 create=abort
 LinearElasticity SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=abort derefine_to_2=ok derefine_to_1=ok BSR=ok
-LinearElasticity SSTET4 apply=ok adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=abort BSR=abort
+LinearElasticity SSTET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=abort derefine_to_2=ok derefine_to_1=ok BSR=abort
 LinearElasticity MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 LinearElasticity TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 LinearElasticity SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=ok packed_value=abort derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -149,7 +149,7 @@ em:LinearElasticity TET10 create=refused
 em:LinearElasticity HEX8 create=refused
 em:LinearElasticity HEX27 create=refused
 em:LinearElasticity SSHEX8 apply=abort reference=ok reference_gradient=abort adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=abort packed_value=abort derefine_to_2=ok derefine_to_1=ok BSR=abort
-em:LinearElasticity SSTET4 apply=abort reference_gradient=abort adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=abort packed_value=abort BSR=abort
+em:LinearElasticity SSTET4 apply=abort reference=ok reference_gradient=abort adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=abort packed_value=abort derefine_to_2=ok derefine_to_1=ok BSR=abort
 em:LinearElasticity MIXED create=refused
 em:LinearElasticity TWOBLOCK create=refused
 em:LinearElasticity SSTWOBLOCK apply=abort reference=ok reference_gradient=abort adds=ok symmetry=ok value=abort steps=abort diag=ok block_diag=ok packed_apply=ok packed_gradient=abort packed_value=abort derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=abort
@@ -227,7 +227,7 @@ GeneratedLaplace TET10 apply=ok reference=ok reference_gradient=ok adds=ok symme
 GeneratedLaplace HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 GeneratedLaplace HEX27 apply=refused reference=abort reference_gradient=abort adds=refused symmetry=refused value=refused steps=refused diag=refused packed_apply=refused packed_gradient=refused packed_value=refused CRS=refused SELL=refused CRS_SYM=abort COO_SYM=abort SPLITCRS=refused
 GeneratedLaplace SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
-GeneratedLaplace SSTET4 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=refused packed_apply=refused packed_gradient=refused packed_value=refused derefine_to_2=refused derefine_to_1=refused CRS=refused SELL=refused CRS_SYM=abort COO_SYM=abort SPLITCRS=refused
+GeneratedLaplace SSTET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 GeneratedLaplace MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 GeneratedLaplace TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
 GeneratedLaplace SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok CRS=ok SELL=ok CRS_SYM=abort COO_SYM=abort SPLITCRS=ok
@@ -240,7 +240,7 @@ GeneratedVectorMass TET10 apply=ok adds=ok symmetry=ok diag=abort packed_apply=o
 GeneratedVectorMass HEX8 apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedVectorMass HEX27 apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedVectorMass SSHEX8 apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedVectorMass SSTET4 apply=refused adds=refused symmetry=refused diag=abort packed_apply=refused packed_gradient=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedVectorMass SSTET4 apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedVectorMass MIXED apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedVectorMass TWOBLOCK apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedVectorMass SSTWOBLOCK apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -253,7 +253,7 @@ GeneratedLinearElasticity TET10 apply=ok reference=ok reference_gradient=ok adds
 GeneratedLinearElasticity HEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedLinearElasticity HEX27 apply=ok reference=abort reference_gradient=abort adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedLinearElasticity SSHEX8 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedLinearElasticity SSTET4 apply=refused reference=refused reference_gradient=refused adds=refused symmetry=refused value=refused steps=refused diag=abort block_diag=refused packed_apply=refused packed_gradient=refused packed_value=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedLinearElasticity SSTET4 apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedLinearElasticity MIXED apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedLinearElasticity TWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedLinearElasticity SSTWOBLOCK apply=ok reference=ok reference_gradient=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -266,7 +266,7 @@ GeneratedLinearKelvinVoigt TET10 apply=ok adds=ok symmetry=ok diag=abort inexact
 GeneratedLinearKelvinVoigt HEX8 apply=ok adds=ok symmetry=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedLinearKelvinVoigt HEX27 apply=ok adds=ok symmetry=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedLinearKelvinVoigt SSHEX8 apply=ok adds=ok symmetry=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedLinearKelvinVoigt SSTET4 apply=refused adds=refused symmetry=refused diag=abort packed_apply=refused packed_gradient=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedLinearKelvinVoigt SSTET4 apply=ok adds=ok symmetry=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedLinearKelvinVoigt MIXED apply=ok adds=ok symmetry=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedLinearKelvinVoigt TWOBLOCK apply=ok adds=ok symmetry=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedLinearKelvinVoigt SSTWOBLOCK apply=ok adds=ok symmetry=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -279,7 +279,7 @@ GeneratedNeoHookeanOgden TET10 apply=ok adds=ok symmetry=ok value=ok steps=ok di
 GeneratedNeoHookeanOgden HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanOgden HEX27 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanOgden SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedNeoHookeanOgden SSTET4 apply=refused adds=refused symmetry=refused value=refused steps=refused diag=abort block_diag=refused packed_apply=refused packed_gradient=refused packed_value=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedNeoHookeanOgden SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedNeoHookeanOgden MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanOgden TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanOgden SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -292,7 +292,7 @@ GeneratedStableNeoHookean TET10 apply=ok adds=ok symmetry=ok value=ok steps=ok d
 GeneratedStableNeoHookean HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedStableNeoHookean HEX27 apply=refused adds=refused symmetry=refused value=refused steps=refused diag=abort block_diag=refused packed_apply=refused packed_gradient=refused packed_value=refused BSR=refused
 GeneratedStableNeoHookean SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedStableNeoHookean SSTET4 apply=refused adds=refused symmetry=refused value=refused steps=refused diag=abort block_diag=refused packed_apply=refused packed_gradient=refused packed_value=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedStableNeoHookean SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedStableNeoHookean MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedStableNeoHookean TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedStableNeoHookean SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -305,7 +305,7 @@ GeneratedSaintVenantKirchhoff TET10 apply=ok adds=ok symmetry=ok value=ok steps=
 GeneratedSaintVenantKirchhoff HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedSaintVenantKirchhoff HEX27 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedSaintVenantKirchhoff SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedSaintVenantKirchhoff SSTET4 apply=refused adds=refused symmetry=refused value=refused steps=refused diag=abort block_diag=refused packed_apply=refused packed_gradient=refused packed_value=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedSaintVenantKirchhoff SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedSaintVenantKirchhoff MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedSaintVenantKirchhoff TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedSaintVenantKirchhoff SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -318,7 +318,7 @@ GeneratedModifiedMooneyRivlin TET10 apply=ok adds=ok symmetry=ok value=ok steps=
 GeneratedModifiedMooneyRivlin HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedModifiedMooneyRivlin HEX27 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedModifiedMooneyRivlin SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedModifiedMooneyRivlin SSTET4 apply=refused adds=refused symmetry=refused value=refused steps=refused diag=abort block_diag=refused packed_apply=refused packed_gradient=refused packed_value=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedModifiedMooneyRivlin SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedModifiedMooneyRivlin MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedModifiedMooneyRivlin TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedModifiedMooneyRivlin SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -331,7 +331,7 @@ GeneratedMooneyRivlinProny TET10 apply=ok adds=ok symmetry=ok value=ok steps=ok 
 GeneratedMooneyRivlinProny HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedMooneyRivlinProny HEX27 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedMooneyRivlinProny SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedMooneyRivlinProny SSTET4 create=abort
+GeneratedMooneyRivlinProny SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedMooneyRivlinProny MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedMooneyRivlinProny TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedMooneyRivlinProny SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -344,7 +344,7 @@ GeneratedContinuedMooneyRivlinProny TET10 apply=ok adds=ok symmetry=ok value=ok 
 GeneratedContinuedMooneyRivlinProny HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedContinuedMooneyRivlinProny HEX27 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedContinuedMooneyRivlinProny SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedContinuedMooneyRivlinProny SSTET4 create=abort
+GeneratedContinuedMooneyRivlinProny SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedContinuedMooneyRivlinProny MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedContinuedMooneyRivlinProny TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedContinuedMooneyRivlinProny SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok inexact=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -357,7 +357,7 @@ GeneratedNeoHookeanKelvinVoigt TET10 apply=ok adds=ok symmetry=ok value=ok steps
 GeneratedNeoHookeanKelvinVoigt HEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanKelvinVoigt HEX27 create=abort
 GeneratedNeoHookeanKelvinVoigt SSHEX8 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedNeoHookeanKelvinVoigt SSTET4 create=abort
+GeneratedNeoHookeanKelvinVoigt SSTET4 apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedNeoHookeanKelvinVoigt MIXED apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanKelvinVoigt TWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok BSR=ok
 GeneratedNeoHookeanKelvinVoigt SSTWOBLOCK apply=ok adds=ok symmetry=ok value=ok steps=ok diag=abort block_diag=ok packed_apply=ok packed_gradient=ok packed_value=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok
@@ -370,7 +370,7 @@ GeneratedMooneyRivlinKelvinVoigt TET10 apply=ok adds=ok diag=abort inexact=ok pa
 GeneratedMooneyRivlinKelvinVoigt HEX8 apply=ok adds=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedMooneyRivlinKelvinVoigt HEX27 apply=refused adds=refused diag=abort packed_apply=refused packed_gradient=refused BSR=refused
 GeneratedMooneyRivlinKelvinVoigt SSHEX8 apply=ok adds=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
-GeneratedMooneyRivlinKelvinVoigt SSTET4 apply=refused adds=refused diag=abort packed_apply=refused packed_gradient=refused derefine_to_2=refused derefine_to_1=refused BSR=refused
+GeneratedMooneyRivlinKelvinVoigt SSTET4 apply=ok adds=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok BSR=ok
 GeneratedMooneyRivlinKelvinVoigt MIXED apply=ok adds=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedMooneyRivlinKelvinVoigt TWOBLOCK apply=ok adds=ok diag=abort inexact=ok packed_apply=ok packed_gradient=ok BSR=ok
 GeneratedMooneyRivlinKelvinVoigt SSTWOBLOCK apply=ok adds=ok diag=abort packed_apply=ok packed_gradient=ok derefine_to_2=ok derefine_to_1=ok derefine_block=ok BSR=ok

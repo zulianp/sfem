@@ -26,6 +26,18 @@ int cu_affine_hex8_laplacian_diag(const ptrdiff_t                 nelements,
                                   void *const SFEM_RESTRICT       diag,
                                   void                           *stream);
 
+/// values += A; with a level the elements are semi-structured, and A is that of their micro elements.
+int cu_affine_hex8_laplacian_crs(const int                          level,
+                                 const ptrdiff_t                    nelements,
+                                 idx_t **const SFEM_RESTRICT        elements,
+                                 const ptrdiff_t                    fff_stride,
+                                 const void *const SFEM_RESTRICT    fff,
+                                 const count_t *const SFEM_RESTRICT rowptr,
+                                 const idx_t *const SFEM_RESTRICT   colidx,
+                                 const enum smesh::PrimitiveType    real_type,
+                                 void *const SFEM_RESTRICT          values,
+                                 void                              *stream);
+
 int cu_affine_hex8_laplacian_crs_sym(const ptrdiff_t                    nelements,
                                      idx_t **const SFEM_RESTRICT        elements,
                                      const ptrdiff_t                    fff_stride,

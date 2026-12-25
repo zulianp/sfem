@@ -52,22 +52,28 @@ __global__ void cu_affine_sshex8_laplacian_apply_kernel_warp(const ptrdiff_t    
         T element_vector[8] = {0};
         if (is_element) {
             // gather
-            T element_u[8] = {x_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y, threadIdx.z)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y, threadIdx.z)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y + 1, threadIdx.z)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y + 1, threadIdx.z)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y, threadIdx.z + 1)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y, threadIdx.z + 1)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y + 1, threadIdx.z + 1)],
-                              x_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y + 1, threadIdx.z + 1)]};
+            const int ev[8]        = {lidx,
+                                      lidx + 1,
+                                      lidx + 1 + BLOCK_SIZE,
+                                      lidx + BLOCK_SIZE,
+                                      lidx + BLOCK_SIZE_2,
+                                      lidx + 1 + BLOCK_SIZE_2,
+                                      lidx + 1 + BLOCK_SIZE + BLOCK_SIZE_2,
+                                      lidx + BLOCK_SIZE + BLOCK_SIZE_2};
+            T         element_u[8] = {x_block[ev[0]],
+                                      x_block[ev[1]],
+                                      x_block[ev[2]],
+                                      x_block[ev[3]],
+                                      x_block[ev[4]],
+                                      x_block[ev[5]],
+                                      x_block[ev[6]],
+                                      x_block[ev[7]]};
 
 #ifdef CU_SSHEX8_WARP_USE_ELEMENTAL_MATRIX
             for (int i = 0; i < 8; i++) {
                 const T *const row = &laplacian_matrix[i * 8];
                 const T        ui  = element_u[i];
-                assert(ui == ui);
                 for (int j = 0; j < 8; j++) {
-                    assert(row[j] == row[j]);
                     element_vector[j] += ui * row[j];
                 }
             }
@@ -76,14 +82,14 @@ __global__ void cu_affine_sshex8_laplacian_apply_kernel_warp(const ptrdiff_t    
 #endif
 
             // TODO With stencil version atomics can be avoided
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y, threadIdx.z)], element_vector[0]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y, threadIdx.z)], element_vector[1]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y + 1, threadIdx.z)], element_vector[2]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y + 1, threadIdx.z)], element_vector[3]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y, threadIdx.z + 1)], element_vector[4]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y, threadIdx.z + 1)], element_vector[5]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x + 1, threadIdx.y + 1, threadIdx.z + 1)], element_vector[6]);
-            atomicAdd(&y_block[cu_sshex8_lidx(LEVEL, threadIdx.x, threadIdx.y + 1, threadIdx.z + 1)], element_vector[7]);
+            atomicAdd(&y_block[ev[0]], element_vector[0]);
+            atomicAdd(&y_block[ev[1]], element_vector[1]);
+            atomicAdd(&y_block[ev[2]], element_vector[2]);
+            atomicAdd(&y_block[ev[3]], element_vector[3]);
+            atomicAdd(&y_block[ev[4]], element_vector[4]);
+            atomicAdd(&y_block[ev[5]], element_vector[5]);
+            atomicAdd(&y_block[ev[6]], element_vector[6]);
+            atomicAdd(&y_block[ev[7]], element_vector[7]);
         }
 
         const int interior = threadIdx.x > 0 && threadIdx.y > 0 && threadIdx.z > 0 && threadIdx.x < LEVEL &&

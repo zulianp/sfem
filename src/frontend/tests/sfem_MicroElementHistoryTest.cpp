@@ -1,6 +1,6 @@
 // Integration-point state on a semi-structured mesh whose operators integrate over its micro
-// elements: every micro element has its own. The reference is the same mesh written out as HEX8,
-// on the same nodes: relaxation (energy, force, tangent, blocks, norms, decoded terms) and the
+// elements: every micro element has its own. The reference is the same mesh written out as HEX8 or
+// TET4, on the same nodes: relaxation (energy, force, tangent, blocks, norms, decoded terms) and the
 // strain-rate history of the Kelvin-Voigt material, on the host and, where there is one, the device.
 
 #include <algorithm>
@@ -19,7 +19,9 @@
 #include "sfem_RelaxationGroups.hpp"
 #include "sfem_TimeScheme.hpp"
 #include "sfem_test.hpp"
+#include "hierarchy/sstet4/smesh_sstet4_transfer.impl.hpp"
 #include "smesh_sshex8.hpp"
+#include "smesh_sstet4.hpp"
 
 using namespace sfem;
 
@@ -33,26 +35,55 @@ namespace {
 #endif
     }
 
-    // A distorted box of `level`^3 micro elements a hexahedron, and the same elements as HEX8
+    // A distorted box of `level`^3 micro elements an element, and the same elements as HEX8 or TET4
     struct Meshes {
-        std::shared_ptr<Mesh> refined, hex8;
+        std::shared_ptr<Mesh> refined, plain;
         ptrdiff_t             n_macro{0};
         int                   level{1};
     };
 
-    Meshes meshes(const int level) {
-        Meshes ret;
-        ret.level   = level;
-        auto box    = Mesh::create_hex8_cube(Communicator::self(), 3, 2, 2, 0, 0, 0, 1.5, 1, 1);
-        ret.refined = smesh::to_semistructured(level, box, true, false);
-        ret.n_macro = ret.refined->n_elements();
-        auto p      = ret.refined->points()->data();
-        for (ptrdiff_t i = 0; i < ret.refined->n_nodes(); ++i) {
+    void distort(Mesh &mesh) {
+        auto p = mesh.points()->data();
+        for (ptrdiff_t i = 0; i < mesh.n_nodes(); ++i) {
             const real_t x = p[0][i], y = p[1][i], z = p[2][i];
             p[0][i] += geom_t(0.05 * std::sin(3 * y + z));
             p[1][i] += geom_t(0.05 * std::sin(2 * x - z));
             p[2][i] += geom_t(0.05 * x * y);
         }
+    }
+
+    // `curved`: the nodes are moved after the refinement, and the micro elements of a macro element have
+    // each their own Jacobian; before it, the macro tetrahedra stay affine.
+    Meshes tetrahedra(const int level, const bool curved) {
+        Meshes ret;
+        ret.level = level;
+        auto box  = Mesh::create_tet4_cube(Communicator::self(), 2, 1, 1, 0, 0, 0, 1.5, 1, 1);
+        if (!curved) distort(*box);
+        ret.refined = smesh::to_semistructured(level, box, true, false);
+        if (curved) distort(*ret.refined);
+        ret.n_macro = ret.refined->n_elements();
+
+        const ptrdiff_t n_micro = level * level * level;
+        auto            rows    = create_host_buffer<idx_t>(4, ret.n_macro * n_micro);
+        auto            macro   = ret.refined->elements(0)->data();
+        int             m       = 0;
+        smesh::sstet4_transfer::for_each_microtet(level, [&](const int *const ev) {
+            for (ptrdiff_t e = 0; e < ret.n_macro; ++e) {
+                for (int v = 0; v < 4; ++v) rows->data()[v][e * n_micro + m] = macro[ev[v]][e];
+            }
+            ++m;
+        });
+        ret.plain = std::make_shared<Mesh>(Communicator::self(), smesh::TET4, rows, ret.refined->points());
+        return ret;
+    }
+
+    Meshes hexahedra(const int level) {
+        Meshes ret;
+        ret.level   = level;
+        auto box    = Mesh::create_hex8_cube(Communicator::self(), 3, 2, 2, 0, 0, 0, 1.5, 1, 1);
+        ret.refined = smesh::to_semistructured(level, box, true, false);
+        ret.n_macro = ret.refined->n_elements();
+        distort(*ret.refined);
 
         static const int corner[8][3] = {{0, 0, 0}, {1, 0, 0}, {1, 1, 0}, {0, 1, 0}, {0, 0, 1}, {1, 0, 1}, {1, 1, 1}, {0, 1, 1}};
         const ptrdiff_t  n_micro      = level * level * level;
@@ -67,8 +98,24 @@ namespace {
                 }
             }
         }
-        ret.hex8 = std::make_shared<Mesh>(Communicator::self(), smesh::HEX8, rows, ret.refined->points());
+        ret.plain = std::make_shared<Mesh>(Communicator::self(), smesh::HEX8, rows, ret.refined->points());
         return ret;
+    }
+
+    enum class Elements { HEXAHEDRA, TETRAHEDRA, CURVED_TETRAHEDRA };
+
+    Meshes meshes(const int level, const Elements elements = Elements::HEXAHEDRA) {
+        return elements == Elements::HEXAHEDRA ? hexahedra(level) : tetrahedra(level, elements == Elements::CURVED_TETRAHEDRA);
+    }
+
+    // The metric of a tetrahedron is of single precision, and that of a micro element is taken in another order of
+    // its corners than the plain mesh has.
+    real_t rounding(const Elements elements) { return elements == Elements::HEXAHEDRA ? 1e-11 : 1e-5; }
+
+    const char *to_string(const Elements elements) {
+        return elements == Elements::HEXAHEDRA    ? "HEX8"
+               : elements == Elements::TETRAHEDRA ? "TET4"
+                                                  : "curved TET4";
     }
 
     void displacement(const Mesh &mesh, const real_t amplitude, real_t *const u) {
@@ -165,14 +212,18 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
-    int relaxation(const char *const name, const int level, const HistoryStorage storage, const real_t tol) {
-        const Meshes m = meshes(level);
+    int relaxation(const char *const    name,
+                   const int            level,
+                   const HistoryStorage storage,
+                   const real_t         tol,
+                   const Elements       elements = Elements::HEXAHEDRA) {
+        const Meshes m = meshes(level, elements);
         Outcome      host;
         for (const ExecutionSpace es : spaces()) {
             if (storage == HistoryStorage::QUANT_GRID && es == EXECUTION_SPACE_DEVICE) continue;  // host only
             Outcome out[2], parent;
             for (int s = 0; s < 2; ++s) {
-                const auto &mesh = s ? m.hex8 : m.refined;
+                const auto &mesh = s ? m.plain : m.refined;
                 auto        op   = create(mesh, name, es);
                 SFEM_TEST_ASSERT(op != nullptr);
                 auto history = std::dynamic_pointer_cast<HistoryDependent>(op);
@@ -197,7 +248,8 @@ namespace {
             // The history has to matter for its place to be tested
             SFEM_TEST_ASSERT(relative_difference(out[1].gradient->data(), parent.gradient->data(), out[1].gradient->size()) >
                              1e-2);
-            const std::string what = std::string(name) + ", level " + std::to_string(level) + ", " + to_string(storage) +
+            const std::string what = std::string(name) + ", " + to_string(elements) + " level " + std::to_string(level) + ", " +
+                                     to_string(storage) +
                                      (es == EXECUTION_SPACE_DEVICE ? ", device" : "");
             SFEM_TEST_ASSERT(compare(what.c_str(), out[0], out[1], tol) == SFEM_TEST_SUCCESS);
             if (es == EXECUTION_SPACE_HOST) {
@@ -242,7 +294,10 @@ namespace {
 
 int test_relaxation_of_the_micro_elements() {
     for (const int level : {2, 3, 4}) {
-        SFEM_TEST_ASSERT(relaxation("GeneratedMooneyRivlinProny", level, HistoryStorage::FULL, 1e-11) == SFEM_TEST_SUCCESS);
+        for (const Elements elements : {Elements::HEXAHEDRA, Elements::TETRAHEDRA, Elements::CURVED_TETRAHEDRA}) {
+            SFEM_TEST_ASSERT(relaxation("GeneratedMooneyRivlinProny", level, HistoryStorage::FULL, rounding(elements), elements) ==
+                             SFEM_TEST_SUCCESS);
+        }
     }
     return relaxation("GeneratedContinuedMooneyRivlinProny", 2, HistoryStorage::FULL, 1e-11);
 }
@@ -265,13 +320,22 @@ int test_reduced_storages_of_the_micro_elements() {
 }
 
 int test_strain_rate_history_of_the_micro_elements() {
-    for (const int level : {2, 3}) {
-        const Meshes m = meshes(level);
+    static const struct {
+        int      level;
+        Elements elements;
+    } cases[] = {{2, Elements::HEXAHEDRA},
+                 {3, Elements::HEXAHEDRA},
+                 {2, Elements::TETRAHEDRA},
+                 {3, Elements::TETRAHEDRA},
+                 {4, Elements::CURVED_TETRAHEDRA}};
+    for (const auto &c : cases) {
+        const int    level = c.level;
+        const Meshes m     = meshes(level, c.elements);
         Outcome      host;
         for (const ExecutionSpace es : spaces()) {
             Outcome out[2], without;
             for (int s = 0; s < 2; ++s) {
-                const auto &mesh = s ? m.hex8 : m.refined;
+                const auto &mesh = s ? m.plain : m.refined;
                 auto        op   = create(mesh, "GeneratedNeoHookeanKelvinVoigt", es);
                 SFEM_TEST_ASSERT(op != nullptr);
                 const std::string block = mesh->block(0)->name();
@@ -295,13 +359,14 @@ int test_strain_rate_history_of_the_micro_elements() {
                 PointFields::View view;
                 auto             *fields = dynamic_cast<PointFields *>(op.get());
                 SFEM_TEST_ASSERT(fields && fields->point_field("kv_rate_offset", block, view) == SFEM_SUCCESS);
-                SFEM_TEST_ASSERT(view.n_micro_elements * view.n_elements == m.hex8->n_elements());
+                SFEM_TEST_ASSERT(view.n_micro_elements * view.n_elements == m.plain->n_elements());
             }
             SFEM_TEST_ASSERT(relative_difference(out[1].gradient->data(), without.gradient->data(), out[1].gradient->size()) >
                              1e-2);
-            const std::string what = "GeneratedNeoHookeanKelvinVoigt, level " + std::to_string(level) +
+            const std::string what = std::string("GeneratedNeoHookeanKelvinVoigt, ") + to_string(c.elements) + " level " +
+                                     std::to_string(level) +
                                      (es == EXECUTION_SPACE_DEVICE ? ", device" : "");
-            SFEM_TEST_ASSERT(compare(what.c_str(), out[0], out[1], 1e-11) == SFEM_TEST_SUCCESS);
+            SFEM_TEST_ASSERT(compare(what.c_str(), out[0], out[1], rounding(c.elements)) == SFEM_TEST_SUCCESS);
             if (es == EXECUTION_SPACE_HOST) {
                 host = out[0];
             } else {
@@ -312,12 +377,13 @@ int test_strain_rate_history_of_the_micro_elements() {
     return SFEM_TEST_SUCCESS;
 }
 
-// Terms decoded for output: micro element m of element e at [m][c][q][e] is element e * L^3 + m of the HEX8 mesh
-int test_the_decoded_history_is_ordered_by_micro_element() {
-    const Meshes        m = meshes(2);
+// Terms decoded for output: micro element m of element e at [m][c][q][e] is element e * L^3 + m of the mesh
+// written out
+int decoded_history(const Elements elements) {
+    const Meshes        m = meshes(2, elements);
     std::vector<real_t> values[2];
     for (int s = 0; s < 2; ++s) {
-        const auto &mesh    = s ? m.hex8 : m.refined;
+        const auto &mesh    = s ? m.plain : m.refined;
         auto        op      = create(mesh, "GeneratedMooneyRivlinProny", EXECUTION_SPACE_HOST);
         auto        history = std::dynamic_pointer_cast<HistoryDependent>(op);
         SFEM_TEST_ASSERT(history != nullptr);
@@ -332,7 +398,7 @@ int test_the_decoded_history_is_ordered_by_micro_element() {
         groups.decode_history(block, "iso", 1, x_n->data(), values[s].data());
     }
     SFEM_TEST_ASSERT(values[0].size() == values[1].size());
-    const ptrdiff_t     n_micro = 8, n_elements = m.hex8->n_elements(), per_micro = (ptrdiff_t)values[0].size() / n_micro;
+    const ptrdiff_t     n_micro = 8, n_elements = m.plain->n_elements(), per_micro = (ptrdiff_t)values[0].size() / n_micro;
     const ptrdiff_t     rows = per_micro / m.n_macro;
     std::vector<real_t> reordered(values[0].size());
     for (ptrdiff_t i = 0; i < n_micro; ++i) {
@@ -343,9 +409,14 @@ int test_the_decoded_history_is_ordered_by_micro_element() {
         }
     }
     const real_t e = relative_difference(reordered.data(), values[1].data(), (ptrdiff_t)reordered.size());
-    printf("  decoded term against HEX8: %.1e\n", (double)e);
-    SFEM_TEST_ASSERT(e < 1e-11);
+    printf("  decoded term against %s: %.1e\n", to_string(elements), (double)e);
+    SFEM_TEST_ASSERT(e < rounding(elements));
     return SFEM_TEST_SUCCESS;
+}
+
+int test_the_decoded_history_is_ordered_by_micro_element() {
+    SFEM_TEST_ASSERT(decoded_history(Elements::HEXAHEDRA) == SFEM_TEST_SUCCESS);
+    return decoded_history(Elements::TETRAHEDRA);
 }
 
 // The coarse operator of a multigrid hierarchy relaxes as the fine one does in the step it is in

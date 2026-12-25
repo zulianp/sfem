@@ -22,6 +22,8 @@
 #include "sshex8.hpp"
 #include "sshex8_linear_elasticity.hpp"
 #include "sshex8_linear_elasticity_cuda.hpp"
+#include "sstet4_laplacian.hpp"
+#include "sstet4_laplacian_cuda.hpp"
 
 // GPU
 #include "boundary_condition_cuda.hpp"
@@ -33,6 +35,7 @@
 
 // C++ includes
 #include "sfem_Function.hpp"
+#include "sfem_Laplacian.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_blas_factory.hpp"
@@ -424,6 +427,8 @@ namespace sfem {
             smesh::ElemType                     element_type{smesh::INVALID};
             std::shared_ptr<Buffer<idx_t *>>    elements;
             std::shared_ptr<Buffer<jacobian_t>> fff;
+            /// Of semi-structured tetrahedra, the table of their level, on the device.
+            std::shared_ptr<SSTet4LaplacianStencil> stencil;
 
             ptrdiff_t n_elements() const {
                 assert(elements);
@@ -436,6 +441,15 @@ namespace sfem {
             }
         };
 
+        static std::shared_ptr<SSTet4LaplacianStencil> to_device(const SSTet4LaplacianStencil &stencil) {
+            auto ret     = std::make_shared<SSTet4LaplacianStencil>(stencil);
+            ret->rowptr  = smesh::to_device(stencil.rowptr);
+            ret->entries = smesh::to_device(stencil.entries);
+            ret->diag    = smesh::to_device(stencil.diag);
+            ret->coeffs  = smesh::to_device(stencil.coeffs);
+            return ret;
+        }
+
         static real_t diffusion(const OpDomain &domain) { return domain.parameters->require_real_value("k"); }
 
         //! The metric of a block times its diffusion coefficient `k`.
@@ -444,8 +458,8 @@ namespace sfem {
                                                                             const real_t                          k) {
             constexpr ptrdiff_t fff_size = 6;
 
-            auto fff_src = smesh::FFF::create_SoA(space->mesh(), smesh::MEMORY_SPACE_HOST, block_id);
-            if (!fff_src || !fff_src->fff_SoA()) {
+            auto rows = laplacian_metric(space->mesh(), block_id);
+            if (!rows) {
                 return nullptr;
             }
 
@@ -453,7 +467,7 @@ namespace sfem {
             auto       flat_fff  = sfem::create_host_buffer<jacobian_t>(fff_size * nelements);
 
             auto *const       dst = flat_fff->data();
-            const auto *const src = fff_src->fff_SoA()->data();
+            const auto *const src = rows->data();
             for (ptrdiff_t d = 0; d < fff_size; d++) {
 #pragma omp parallel for
                 for (ptrdiff_t e = 0; e < nelements; e++) {
@@ -472,6 +486,9 @@ namespace sfem {
 
             const auto block_id = block_id_for_domain(*space->mesh(), *domain.block);
             ret->fff            = create_gpu_laplacian_fff(space, block_id, diffusion(domain));
+            if (sfem::is_semistructured_type(domain.element_type) && smesh::is_tet_ss_family(domain.element_type)) {
+                ret->stencil = to_device(sstet4_laplacian_stencil(smesh::semistructured_level(domain.element_type)));
+            }
             return ret;
         }
 
@@ -734,7 +751,7 @@ namespace sfem {
             domains->set_value_in_block("", "k", 1);
             if (domains->require_supported_types("gpu:Laplacian", [](const smesh::ElemType et) {
                     if (sfem::is_semistructured_type(et)) {
-                        return smesh::is_hex_ss_family(et);
+                        return smesh::is_hex_ss_family(et) || smesh::is_tet_ss_family(et);
                     }
                     return et == smesh::TET4 || et == smesh::TET10 || et == smesh::MACRO_TET4 || et == smesh::HEX8;
                 }) != SFEM_SUCCESS) {
@@ -802,9 +819,22 @@ namespace sfem {
                         real_t *const        values) override {
             return iterate([&](const OpDomain &domain) {
                 auto op_data = std::static_pointer_cast<GPULaplacianOpData>(domain.user_data);
-                if (is_semistructured_type(domain.element_type)) {
-                    SFEM_IMPLEMENT_ME();
-                    return SFEM_FAILURE;
+                if (op_data->stencil) {
+                    const auto &s = *op_data->stencil;
+                    return cu_sstet4_laplacian_crs(s.level,
+                                                   s.nxe,
+                                                   s.rowptr->data(),
+                                                   s.entries->data(),
+                                                   s.coeffs->data(),
+                                                   op_data->n_elements(),
+                                                   op_data->elements->data(),
+                                                   op_data->n_elements(),
+                                                   op_data->fff_data(),
+                                                   rowptr,
+                                                   colidx,
+                                                   real_type,
+                                                   values,
+                                                   stream);
                 }
 
                 return cu_laplacian_crs(domain.element_type,
@@ -823,6 +853,20 @@ namespace sfem {
         int hessian_diag(const real_t *const /*x*/, real_t *const values) override {
             return iterate([&](const OpDomain &domain) {
                 auto op_data = std::static_pointer_cast<GPULaplacianOpData>(domain.user_data);
+                if (op_data->stencil) {
+                    const auto &s = *op_data->stencil;
+                    return cu_sstet4_laplacian_diag(s.level,
+                                                    s.nxe,
+                                                    s.diag->data(),
+                                                    s.coeffs->data(),
+                                                    op_data->n_elements(),
+                                                    op_data->elements->data(),
+                                                    op_data->n_elements(),
+                                                    op_data->fff_data(),
+                                                    real_type,
+                                                    values,
+                                                    stream);
+                }
                 return cu_laplacian_diag(domain.element_type,
                                          op_data->n_elements(),
                                          op_data->elements->data(),
@@ -871,6 +915,23 @@ namespace sfem {
             const int                            nxe   = static_cast<int>(op_data->elements->extent(0));
             std::shared_ptr<Buffer<idx_t *>>     owned_view;
             idx_t **const                        view  = device_element_soa_view(elems, nxe, range.begin, owned_view);
+            if (op_data->stencil) {
+                const auto &s = *op_data->stencil;
+                return cu_sstet4_laplacian_apply(s.level,
+                                                 s.nxe,
+                                                 s.n_weights,
+                                                 s.rowptr->data(),
+                                                 s.entries->data(),
+                                                 s.coeffs->data(),
+                                                 ne,
+                                                 view,
+                                                 n_block,
+                                                 op_data->fff_data() + range.begin,
+                                                 real_type,
+                                                 in,
+                                                 out,
+                                                 stream);
+            }
             return cu_laplacian_apply(domain.element_type,
                                       ne,
                                       view,
@@ -923,6 +984,14 @@ namespace sfem {
                                             stream);
             });
         }
+
+#ifdef SFEM_ENABLE_RYAML
+        std::shared_ptr<Op> create_from_yaml(const std::shared_ptr<FunctionSpace> &function_space,
+                                             const ryml::ConstNodeRef             &node) override {
+            auto ret = std::make_shared<GPULaplacian>(function_space);
+            return laplacian_from_yaml(*ret, node) == SFEM_SUCCESS ? ret : nullptr;
+        }
+#endif
 
         int            report(const real_t *const) override { return SFEM_SUCCESS; }
         ExecutionContext execution_context() const override { return ExecutionContext(EXECUTION_SPACE_DEVICE, stream); }

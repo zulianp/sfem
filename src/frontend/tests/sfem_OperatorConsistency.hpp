@@ -607,6 +607,12 @@ namespace {
 #else
     constexpr bool with_assertions = true;
 #endif
+    // And of one without cuSPARSE, where the device refuses the format CRS. With it, all but a wrong matrix will do.
+#ifdef SFEM_ENABLE_CUSPARSE
+    constexpr bool with_cusparse = true;
+#else
+    constexpr bool with_cusparse = false;
+#endif
 
     // Word by word; "WRONG|CRASH" in the table stands for a check that reads out of bounds and may do either.
     bool matches(const std::string &recorded, const std::string &now) {
@@ -622,6 +628,7 @@ namespace {
             }
             if (!has_x || !has_y) return has_x == has_y;
             if (x == y || (with_assertions && x == name + "refused" && y == name + "abort")) continue;
+            if (with_cusparse && x == "CRS=refused" && (y == "CRS=ok" || y == "CRS=abort")) continue;
             if (x != name + "WRONG|CRASH" || (y != name + "WRONG" && y != name + "CRASH")) return false;
         }
     }

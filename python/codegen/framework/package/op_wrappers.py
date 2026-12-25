@@ -749,9 +749,9 @@ def _geometry_bytes_definition(op_name):
     return """
   std::size_t %(op)s::geometry_bytes() const {
     std::size_t bytes = 0;
-    for (const auto &entry : impl_->domains->domains()) {
-      if (auto cache = std::static_pointer_cast<AffineGeometryCache>(entry.second.user_data)) bytes += cache->bytes();
-    }
+    impl_->domains->each_geometry([&](const std::shared_ptr<void> &cache) {
+      bytes += std::static_pointer_cast<AffineGeometryCache>(cache)->bytes();
+    });
     return bytes;
   }
 """ % {"op": op_name}
@@ -1876,17 +1876,6 @@ namespace sfem {
 
 %(yaml_helpers)s
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("%(op)s: mesh block pointer not found in mesh.blocks()\\n");
-      return 0;
-    }
-
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
@@ -1938,12 +1927,12 @@ namespace sfem {
       const bool needs_jacobian_aos =
           %(gradient_affine_uses_jacobian_aos)s ||
           %(apply_affine_uses_jacobian_aos)s;
-      for (auto &entry : domains.domains()) {
-        if (!requested && !geometry_is_forced_affine(entry.second.element_type)) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(mesh, needed, [&](OpDomain &domain,
+                                                      const std::shared_ptr<smesh::Mesh> &mesh,
+                                                      const smesh::block_idx_t block_id) {
         auto cache = std::make_shared<AffineGeometryCache>();
         cache->jacobian_soa = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, %(geometry_memory_space)s, block_id);
@@ -1957,9 +1946,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-%(metric_cache_setup)s                entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+%(metric_cache_setup)s        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     //! Where this build's kernels read the connectivity from.
@@ -2097,8 +2086,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     // Not only what the caller asked for.  An element whose geometry is
     // constant by construction has no isoparametric kernel, so the operator
     // takes the affine route for it either way and needs the cache either way.
@@ -3509,17 +3498,6 @@ namespace sfem {
 
 %(yaml_helpers)s
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("%(op)s: mesh block pointer not found in mesh.blocks()\\n");
-      return 0;
-    }
-
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
@@ -3557,22 +3535,21 @@ namespace sfem {
                                   const bool requested_jacobian,
                                   const bool requested_metric_soa,
                                   const bool requested_metric_aos) {
-      auto mesh = space->mesh();
-      for (auto &entry : domains.domains()) {
-        const bool forced = geometry_is_forced_affine(entry.second.element_type);
+      const auto needed = [&](const smesh::ElemType element_type) {
+        return requested_jacobian || requested_metric_soa || requested_metric_aos || geometry_is_forced_affine(element_type);
+      };
+      return domains.cache_geometry(space->mesh(), needed, [&](OpDomain &domain,
+                                                               const std::shared_ptr<smesh::Mesh> &mesh,
+                                                               const smesh::block_idx_t block_id) {
+        const bool forced = geometry_is_forced_affine(domain.element_type);
         const bool needs_jacobian = requested_jacobian || forced;
         const bool needs_metric_soa = requested_metric_soa || (forced && %(forced_affine_uses_metric_soa)s);
         const bool needs_metric_aos = requested_metric_aos || (forced && %(forced_affine_uses_metric_aos)s);
-        if (!needs_jacobian && !needs_metric_soa && !needs_metric_aos) {
-          continue;
-        }
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
-            entry.second.user_data);
+            domain.user_data);
         if (!cache) {
           cache = std::make_shared<AffineGeometryCache>();
         }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
         if (needs_jacobian && !cache->jacobian) {
           cache->jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
               mesh, %(geometry_memory_space)s, block_id);
@@ -3594,9 +3571,9 @@ namespace sfem {
             return SFEM_FAILURE;
           }
         }
-        entry.second.user_data = std::static_pointer_cast<void>(cache);
-      }
-      return SFEM_SUCCESS;
+        domain.user_data = std::static_pointer_cast<void>(cache);
+        return SFEM_SUCCESS;
+      });
     }
 
     void parameter_array(const Parameters &parameters,%(scheme_parameter)s
@@ -3740,8 +3717,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
 %(load_reset)s    impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     seed_material(*impl_->domains);
     const bool needs_affine_jacobian =
         (impl_->residual_uses_affine && %(residual_affine_uses_jacobian)s) ||
@@ -5154,8 +5131,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     seed_material(*impl_->domains);
     return SFEM_SUCCESS;
   }
@@ -5503,34 +5480,19 @@ namespace sfem {
 
 %(yaml_helpers)s
 
-    smesh::block_idx_t block_id_for_domain(const smesh::Mesh &mesh,
-                                               const smesh::Mesh::Block &block) {
-      for (size_t i = 0; i < mesh.n_blocks(); ++i) {
-        if (mesh.block(i).get() == &block) {
-          return static_cast<smesh::block_idx_t>(i);
-        }
-      }
-      SFEM_ERROR("%(op)s: mesh block pointer not found in mesh.blocks()\\n");
-      return 0;
-    }
-
     int cache_affine_geometry(const std::shared_ptr<FunctionSpace> &space,
                                   MultiDomainOp &domains) {
-      auto mesh = space->mesh();
-      for (auto &entry : domains.domains()) {
-        if (entry.second.user_data) {
-          continue;
-        }
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
+      const auto every = [](const smesh::ElemType) { return true; };
+      return domains.cache_geometry(space->mesh(), every, [](OpDomain &domain,
+                                                             const std::shared_ptr<smesh::Mesh> &mesh,
+                                                             const smesh::block_idx_t block_id) {
+        if (domain.user_data) return SFEM_SUCCESS;
         auto jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
             mesh, %(geometry_memory_space)s, block_id);
-        if (!jacobian) {
-          return SFEM_FAILURE;
-        }
-        entry.second.user_data = std::static_pointer_cast<void>(jacobian);
-      }
-      return SFEM_SUCCESS;
+        if (!jacobian) return SFEM_FAILURE;
+        domain.user_data = std::static_pointer_cast<void>(jacobian);
+        return SFEM_SUCCESS;
+      });
     }
 
     void parameter_array(const Parameters &parameters,%(scheme_parameter)s
@@ -5681,8 +5643,8 @@ namespace sfem {
     SFEM_TRACE_SCOPE("%(op)s::initialize");
     impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
     // A micro-element space hands each semi-structured macro element over as its micro
-    // elements, which these kernels assemble as HEX8.
-    impl_->domains->set_micro_elements(impl_->space->micro_elements());
+    // elements, which these kernels assemble as HEX8 or TET4.
+    impl_->domains->set_micro_elements(impl_->space->micro_elements(), %(execution_space)s);
     seed_material(*impl_->domains);
     auto mesh = impl_->space->mesh();
     const bool needs_affine_geometry =
@@ -5694,17 +5656,8 @@ namespace sfem {
     for (auto &entry : impl_->domains->domains()) {
       impl_->element_capacity =
           std::max(impl_->element_capacity, entry.second.block->n_elements());
-      if (needs_affine_geometry) {
-        const smesh::block_idx_t block_id =
-            block_id_for_domain(*mesh, *entry.second.block);
-        auto jacobian = smesh::JacobianAdjugateAndDeterminant::create_SoA(
-            mesh, %(geometry_memory_space)s, block_id);
-        if (!jacobian) {
-          return SFEM_FAILURE;
-        }
-        entry.second.user_data = std::static_pointer_cast<void>(jacobian);
-      }
     }
+    if (needs_affine_geometry && cache_affine_geometry(impl_->space, *impl_->domains) != SFEM_SUCCESS) return SFEM_FAILURE;
 %(element_scratch_alloc)s
     return SFEM_SUCCESS;
   }
@@ -7375,7 +7328,7 @@ def _relaxation_fragments(
       const int n_micro = impl_->domains->n_micro_elements(entry.second);
       impl_->relaxation->add_block(entry.second.block->name(),
                                    entry.second.block->n_elements(),
-                                   quadrature_points(n_micro > 1 ? smesh::HEX8 : entry.second.element_type),
+                                   quadrature_points(impl_->domains->iterated_type(entry.second)),
                                    n_micro);
     }
     impl_->relaxation->set_stress_evaluation(
@@ -7562,7 +7515,7 @@ def _point_field_fragments(material, elements, point_fields, quadrature_points):
     setup = """    impl_->point_fields.clear();
     for (auto &entry : impl_->domains->domains()) {
       const int n_micro = impl_->domains->n_micro_elements(entry.second);
-      const int n_qp = point_field_points(n_micro > 1 ? smesh::HEX8 : entry.second.element_type);
+      const int n_qp = point_field_points(impl_->domains->iterated_type(entry.second));
       const ptrdiff_t n_elements = entry.second.block->n_elements();
       auto &fields = impl_->point_fields[entry.second.block->name()];
       for (const auto &declaration : point_field_declarations(impl_->space->mesh()->spatial_dimension())) {

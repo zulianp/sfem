@@ -5,6 +5,7 @@
 #include "smesh_mesh.hpp"
 #include "smesh_semistructured.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <memory>
 #include <vector>
@@ -599,6 +600,69 @@ int test_hex8_tet4_ss_vs_split_blocks() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Restriction is the transpose of prolongation, and the device computes what the host does: between any two
+// levels of a hierarchy, for a scalar and a vector field.
+int test_transfers_between_levels() {
+    const struct {
+        const char                  *name;
+        std::shared_ptr<smesh::Mesh> mesh;
+    } cases[] = {{"HEX8", sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 1, 1)},
+                 {"TET4", sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 1, 1)},
+                 {"TET4, two blocks", create_two_block_tet4_cube(2, 2, 1)}};
+    const int levels[][2] = {{2, 1}, {4, 2}, {8, 4}, {3, 1}, {6, 3}};
+
+    for (const auto &c : cases) {
+        for (const auto &level : levels) {
+            for (const int block_size : {1, 3}) {
+                auto mesh   = smesh::to_semistructured(level[0], c.mesh, true, false);
+                auto fine   = sfem::FunctionSpace::create(mesh, block_size);
+                auto coarse = fine->derefine(level[1]);
+
+                const ptrdiff_t n_fine = fine->n_dofs(), n_coarse = coarse->n_dofs();
+                auto            u_c = sfem::create_host_buffer<real_t>(n_coarse), u_f = sfem::create_host_buffer<real_t>(n_fine);
+                auto            v_f = sfem::create_host_buffer<real_t>(n_fine), v_c = sfem::create_host_buffer<real_t>(n_coarse);
+                for (ptrdiff_t i = 0; i < n_coarse; ++i) u_c->data()[i] = std::sin(real_t(0.37) * (i + 1));
+                for (ptrdiff_t i = 0; i < n_fine; ++i) v_f->data()[i] = std::cos(real_t(0.73) * (i + 1));
+
+                const auto host = sfem::EXECUTION_SPACE_HOST;
+                SFEM_TEST_ASSERT(sfem::create_hierarchical_prolongation(coarse, fine, host)->apply(u_c->data(), u_f->data()) ==
+                                 SFEM_SUCCESS);
+                SFEM_TEST_ASSERT(sfem::create_hierarchical_restriction(fine, coarse, host)->apply(v_f->data(), v_c->data()) ==
+                                 SFEM_SUCCESS);
+                real_t on_fine = 0, on_coarse = 0, scale = 0;
+                for (ptrdiff_t i = 0; i < n_fine; ++i) on_fine += u_f->data()[i] * v_f->data()[i];
+                for (ptrdiff_t i = 0; i < n_coarse; ++i) on_coarse += u_c->data()[i] * v_c->data()[i];
+                for (ptrdiff_t i = 0; i < n_fine; ++i) scale += std::fabs(u_f->data()[i] * v_f->data()[i]);
+                double off_device = 0;
+
+#ifdef SFEM_ENABLE_CUDA
+                const auto device = sfem::EXECUTION_SPACE_DEVICE;
+                auto       du_f = sfem::create_buffer<real_t>(n_fine, device), dv_c = sfem::create_buffer<real_t>(n_coarse, device);
+                auto       p = sfem::create_hierarchical_prolongation(coarse, fine, device);
+                auto       r = sfem::create_hierarchical_restriction(fine, coarse, device);
+                SFEM_TEST_ASSERT(p->apply(smesh::to_device(u_c)->data(), du_f->data()) == SFEM_SUCCESS);
+                SFEM_TEST_ASSERT(r->apply(smesh::to_device(v_f)->data(), dv_c->data()) == SFEM_SUCCESS);
+                auto hu_f = smesh::to_host(du_f), hv_c = smesh::to_host(dv_c);
+                for (ptrdiff_t i = 0; i < n_fine; ++i)
+                    off_device = std::max(off_device, (double)std::fabs(hu_f->data()[i] - u_f->data()[i]));
+                for (ptrdiff_t i = 0; i < n_coarse; ++i)
+                    off_device = std::max(off_device, (double)std::fabs(hv_c->data()[i] - v_c->data()[i]));
+#endif
+                printf("  %s, level %d to %d, %d per node: transpose %.1e, device %.1e\n",
+                       c.name,
+                       level[0],
+                       level[1],
+                       block_size,
+                       (double)(std::fabs(on_fine - on_coarse) / scale),
+                       off_device);
+                SFEM_TEST_ASSERT(std::fabs(on_fine - on_coarse) <= val_tol() * scale);
+                SFEM_TEST_ASSERT(off_device <= 10 * val_tol());
+            }
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
 
@@ -608,6 +672,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_two_block_quad4_vs_square);
     SFEM_RUN_TEST(test_two_block_tet4_vs_cube);
     SFEM_RUN_TEST(test_hex8_tet4_ss_vs_split_blocks);
+    SFEM_RUN_TEST(test_transfers_between_levels);
 
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

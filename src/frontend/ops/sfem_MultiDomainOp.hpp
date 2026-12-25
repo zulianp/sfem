@@ -36,14 +36,23 @@ namespace sfem {
         int micro_element{-1};           ///< Which micro-element view of its block this is, -1 for the whole block
     };
 
-    /// The micro elements of an element: L^3 of a semi-structured hexahedron of level L, else 1.
+    /// The micro elements of an element: L^3 of a semi-structured hexahedron or tetrahedron of level L,
+    /// else 1.
     int micro_elements_per_element(const smesh::ElemType type);
 
-    /// The eight node rows of micro element `micro_element` = x + L (y + L z) of every element of a
-    /// semi-structured hexahedral block, in HEX8 order: they view `elements`, on the host or the device.
+    /// Their type: HEX8 or TET4; `type` itself where there are none.
+    smesh::ElemType micro_element_type(const smesh::ElemType type);
+
+    /// The node rows of one micro element of every element of a semi-structured block, in HEX8 or TET4
+    /// order: they view `elements`, on the host or the device. Of a hexahedron, micro element (x, y, z)
+    /// is x + L (y + L z); of a tetrahedron, they go as smesh::sstet4_to_standard_tet4_mesh writes them.
     SharedBuffer<idx_t *> micro_element_rows(const smesh::ElemType        type,
                                              const int                    micro_element,
                                              const SharedBuffer<idx_t *> &elements);
+
+    /// Whether the nodes of every macro element of the mesh, hexahedra and tetrahedra, are where the affine map
+    /// of its corners puts them, on all the ranks: what the kernels of macro elements with one metric need.
+    bool affine_macro_elements(const smesh::Mesh &mesh);
 
     /**
      * @brief Manages multiple domains for operators that work across multiple mesh blocks
@@ -80,22 +89,40 @@ namespace sfem {
         void prepare_views();
 
         /**
-         * @brief Hand a semi-structured hex domain to `iterate` as its micro elements
+         * @brief Hand a semi-structured hex or tet domain to `iterate` as its micro elements
          *
          * For an operator whose kernels are elements, not semi-structured macro elements (the
          * generated ones), on a space whose basis is micro-element (FunctionSpace::micro_elements).
-         * A level-L domain is then L^3 HEX8 domains: micro position (i, j, k) of every macro
-         * element at once, its eight node rows the macro connectivity's rows at the micro element's
-         * corners -- views, nothing copied -- with the domain's parameters and no user data, so the
-         * kernels read their geometry from the micro nodes. Level-1 domains are HEX8 already.
+         * A level-L domain is then L^3 HEX8 or TET4 domains: one micro element of every macro
+         * element at once, its node rows the macro connectivity's rows at the micro element's
+         * corners -- views, nothing copied, on the device either (es) -- with the domain's parameters
+         * and no user data but cache_geometry's: the kernels read their geometry from the micro
+         * nodes.
          */
-        void set_micro_elements(bool micro);
+        void set_micro_elements(bool micro, ExecutionSpace es = EXECUTION_SPACE_HOST);
         bool micro_elements() const { return micro_; }
         /// Whether `iterate` hands `domain` over as micro-element views. They share the block's
         /// name: what is stored per block takes `OpDomain::micro_element` besides it.
         bool splits(const OpDomain &domain) const;
         /// How many views `iterate` makes of `domain`: 1 for a whole block.
         int n_micro_elements(const OpDomain &domain) const;
+        /// The element type `iterate` hands `domain` over with.
+        smesh::ElemType iterated_type(const OpDomain &domain) const;
+
+        /// Sets a domain's user data from its elements, block `block_id` of `mesh`.
+        using GeometryOf = std::function<int(OpDomain &domain, const std::shared_ptr<smesh::Mesh> &mesh, smesh::block_idx_t block_id)>;
+        /**
+         * @brief What the domains keep of their elements' geometry, for the element types that need it
+         *
+         * `fill` is called for every whole block, and for the views of one per Jacobian: micro
+         * tetrahedra that are translates of each other have one where the macro elements are affine,
+         * and share what it sets. The mesh it gets for a view holds that view alone.
+         */
+        int cache_geometry(const std::shared_ptr<smesh::Mesh>         &mesh,
+                           const std::function<bool(smesh::ElemType)> &needed,
+                           const GeometryOf                           &fill);
+        /// Everything cache_geometry made, once each.
+        void each_geometry(const std::function<void(const std::shared_ptr<void> &)> &func) const;
 
         /**
          * @brief Abort if any selected domain has no operator kernel
@@ -159,9 +186,10 @@ namespace sfem {
     private:
         std::map<std::string, OpDomain> domains_;  ///< Map of domain name to domain info
         bool                            micro_{false};
+        ExecutionSpace                  es_{EXECUTION_SPACE_HOST};
         /// The micro-element views of each semi-structured domain, built on first use.
         std::map<std::string, std::vector<OpDomain>> micro_views_;
-        const std::vector<OpDomain>                 &micro_views(const std::string &name, const OpDomain &domain);
+        std::vector<OpDomain>                       &micro_views(const std::string &name, const OpDomain &domain);
     };
 
 } // namespace sfem 

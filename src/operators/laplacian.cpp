@@ -229,7 +229,7 @@ int laplacian_diag(smesh::ElemType              element_type,
             return ssquad4_laplacian_diag(level, nelements, elements, points, values);
         }
         if (smesh::is_tet_ss_family(element_type)) {
-            return sstet4_laplacian_diag_points(level, nelements, elements, points, values);
+            return sstet4_laplacian_diag(level, nelements, elements, points, values);
         }
 
         return laplacian_error_unsupported("laplacian_diag", element_type);
@@ -281,19 +281,7 @@ static int laplacian_apply_opt_dispatch(smesh::ElemType                       el
             return SFEM_TEAM_KERNEL(TEAM, affine_sshex8_laplacian_stencil_apply_fff)(level, nelements, elements, fff, u, values);
         }
         if (smesh::is_tet_ss_family(element_type)) {
-            // The stencil is built for the call: by every thread of a team it would be built,
-            // and applied, once per thread. A team takes a stencil built beforehand
-            // (sstet4_laplacian_apply_stencil_global_range).
-            if constexpr (TEAM) return laplacian_error_unsupported("laplacian_apply_opt_team", element_type);
-            sstet4_laplacian_stencil_t *stencil = nullptr;
-            int err = sstet4_laplacian_stencil_create(level, nelements, fff, &stencil);
-            if (err != SFEM_SUCCESS) {
-                return err;
-            }
-
-            err = sstet4_laplacian_apply_stencil_global(stencil, nelements, elements, u, values);
-            sstet4_laplacian_stencil_destroy(stencil);
-            return err;
+            return SFEM_TEAM_KERNEL(TEAM, sstet4_laplacian_apply_fff)(level, nelements, elements, fff, u, values);
         }
 
         return laplacian_error_unsupported("laplacian_apply_opt", element_type);
