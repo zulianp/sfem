@@ -96,8 +96,8 @@ Each name appears only at its own declaration and definition, checked across C/C
 
 - [ ] `ContactConditions::create_from_env` (`frontend/sfem_ContactConditions.cpp:591`, `.hpp:87`): no caller.
 - [ ] `NeumannConditions::create_from_env` (`frontend/sfem_NeumannConditions.cpp:289`, `.hpp:48`): its only user is `drivers/assemble.exe.cpp:40`, which scripts still use (see "Checked, still used"), so assemble.exe must be migrated first.
-- [ ] `DirichletConditions::create_from_env` (`frontend/sfem_DirichletConditions.cpp:283`, `.hpp:47`): used by `drivers/assemble.exe.cpp:37` and by `create_dirichlet_conditions_from_env` (`frontend/sfem_DirichletConditions.cpp:781`). That wrapper is called by drivers obstacle.exe, sdf_obstacle.exe, test_galerkin_assembly, mgsolve and steady_state_sim, which must be migrated first.
-- [ ] `AxisAlignedContactConditions::create_from_env` (`frontend/sfem_ContactConditions.cpp:169`, `.hpp:18`), called through `create_contact_conditions_from_env` (`frontend/sfem_ContactConditions.cpp:990`): the only caller is `drivers/obstacle.exe.cpp`.
+- [ ] `DirichletConditions::create_from_env` (`frontend/sfem_DirichletConditions.cpp:283`, `.hpp:47`): used by `drivers/assemble.exe.cpp:37` and by `create_dirichlet_conditions_from_env` (`frontend/sfem_DirichletConditions.cpp:781`). That wrapper is called by drivers sdf_obstacle.exe, test_galerkin_assembly and steady_state_sim, which must be migrated first.
+- [ ] `AxisAlignedContactConditions::create_from_env` (`frontend/sfem_ContactConditions.cpp:169`, `.hpp:18`), called through `create_contact_conditions_from_env` (`frontend/sfem_ContactConditions.cpp:990`): no caller, and it ends in `SFEM_ERROR("REFACTOR ME!")`.
 - For information only: `smesh::SFC::create_from_env` lives in smesh. It is used by 7 drivers/bench, `bench/cuda/bench_packed_laplacian.cpp`, `drivers/simulations/poisson.exe.cpp`, `frontend/tests/sfem_MatrixFormatsTest.cpp` and 5 spike drivers.
 
 ## Legacy implementations and drivers
@@ -243,6 +243,7 @@ The items ticked after the audit are removed on branch `audit-tests`, one commit
 - `gap_from_sdf` and `geometry_aware_gap_from_sdf` were built with the old resampling module but use `sresample`. They are now built with it, so by default.
 - `operators/tet4/vectorized` was wrong, not only unused: with `SFEM_ENABLE_V=1` the Laplacian on TET4 has a relative error of 1.0. `SFEM_ENABLE_EXPLICIT_VECTORIZATION` switched nothing else and goes with it.
 - Scripts that only ran a removed driver are gone (`dev/gpu_test/`, `dev/perf/compare_perf.sh`, `dev/matlab/square/create_problem.sh`, six under `dev/tests/`, seven under `data/benchmarks/`). `dev/benchmark/initialize.sh`, `data/benchmarks/1_darcy_cube/post_process.sh`, `dev/tests/hex8_laplacian/hex8_solve.sh` and `dev/tests/compare/verify.sh` lose that one step.
+- Not of the lists above: the drivers `mgsolve`, `multiblock_ssgmg_poisson` and `obstacle` are gone, their problems being cases of `poisson` and `playground` (`obstacle` ended in "REFACTOR ME!"), with the scripts that did nothing but run them: `dev/tests/hex8_obstacle/`, `dev/tests/pump/`, `dev/tests/hex8_laplacian/hex8_solve.sh`, `dev/tests/steady_state/steady_state_mg.sh` and `dev/tests/test_linear_elasticity_cuda.sh`.
 - Headers and documents that name a removed generator script give the commit that has it (`d6460d82f`).
 - `spikes/cvfem/subpar/README.md` is now `spikes/cvfem/docs/RETIRED_VARIANTS.md`: the measurements that decided against each variant stay. The options `CVFEM_ENABLE_SUBPAR`, `CVFEM_ENABLE_SUBPAR_EM` and `CVFEM_ENABLE_BLAS` are gone, and the generator no longer writes the third header. `--partial-assembly`, whose kernels are not in `subpar/`, runs again instead of being refused.
 
@@ -250,3 +251,4 @@ Left over by these removals:
 
 - [ ] Functions whose last caller was a removed driver: `cvfem_tri3_diffusion_assemble_hessian` (`operators/cvfem/cvfem_tri3_diffusion.*`), `laplacian_is_opt` (`operators/laplacian.*`), `tet4_fff_create` and `tet4_fff_destroy`.
 - [ ] `dev/tests/ref/oracle.py`, `dev/tests/skewed/oracle.py`, `dev/perf/usolve.sh` and `dev/tests/macro_fem/macro_fem.sh`: the scripts beside them are gone.
+- [ ] `data/vtk/joint-hex.sh`, `data/benchmarks/meshes/create_cyclic_ss_mesh.sh` and `data/exodus/LeakageTest_Fluid*.sh`: they made the meshes of the removed `obstacle` and `mgsolve` scripts.
