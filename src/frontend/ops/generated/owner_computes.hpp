@@ -19,7 +19,7 @@ namespace sfem {
 namespace codegen {
 
 // body(element, owned): owned has bit a set where node a of the element is a row of the calling thread.
-// The elements of a node are ascending in n2e_idx.
+// The elements of a node are ascending in n2e_idx, one that has the node twice (a wedge as HEX8) is there twice.
 template <int NS, typename C, typename I, typename E, typename Body>
 inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, const C *const RSTR rowptr,
                            const C *const RSTR n2e_ptr, const E *const RSTR n2e_idx, Body &&body) {
@@ -105,12 +105,15 @@ inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, cons
             if (!is_mine(row) || (ptrdiff_t)starts[row - r0] != e) continue;
             last = n2e_idx + n2e_ptr[row + 1];
             if (!gaps && (ptrdiff_t)last[-1] < e1) continue;
+            bool again = false;
+            for (int b = 0; b < a; ++b) again = again || (ptrdiff_t)elements[b][e] == row;
+            if (again) continue;
             p = n2e_idx + n2e_ptr[row];
             if (!gaps) p = std::lower_bound(p, last, (E)e1);
           }
-          for (; p < last; ++p) {
+          for (const E *const first = p; p < last; ++p) {
             const ptrdiff_t element = (ptrdiff_t)*p;
-            if (a >= 0 && is_walked(element)) continue;
+            if (a >= 0 && (is_walked(element) || (p != first && p[-1] == *p))) continue;
             uint64_t owned = 0;
             bool least = true;  // An element that is not walked is visited at its least row.
             for (int b = 0; b < NS; ++b) {

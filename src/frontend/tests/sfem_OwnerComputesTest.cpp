@@ -126,6 +126,13 @@ int test_every_row_gets_its_elements_once() {
         for (ptrdiff_t e = 0; e < ne; ++e) shuffled->data()[a][e] = hex->elements(0)->data()[a][order[(size_t)e]];
     SFEM_TEST_ASSERT(check<8>("HEX8, random order", ne, hex->n_nodes(), shuffled->data()) == SFEM_TEST_SUCCESS);
     SFEM_TEST_ASSERT(check<8>("HEX8, a block", part, hex->n_nodes(), hex->elements(0)->data()) == SFEM_TEST_SUCCESS);
+
+    // Wedges and tetrahedra as HEX8 with repeated nodes: the node's list has the element twice, or more often
+    const int as_hex8[3][8] = {{0, 1, 2, 2, 4, 5, 6, 6}, {0, 2, 3, 3, 4, 6, 7, 7}, {0, 1, 3, 3, 4, 4, 4, 4}};
+    auto      repeated      = create_host_buffer<idx_t>(8, ne);
+    for (int i = 0; i < 8; ++i)
+        for (ptrdiff_t e = 0; e < ne; ++e) repeated->data()[i][e] = hex->elements(0)->data()[as_hex8[e % 3][i]][e];
+    SFEM_TEST_ASSERT(check<8>("HEX8, repeated nodes", ne, hex->n_nodes(), repeated->data()) == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;
 }
 
