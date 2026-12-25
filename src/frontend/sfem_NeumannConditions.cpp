@@ -285,20 +285,21 @@ namespace sfem {
         const int       nxs     = smesh::elem_num_nodes(c.element_type);
         const ptrdiff_t n_nodes = space.mesh()->n_nodes();
         int             err     = SFEM_SUCCESS;
+#pragma omp parallel reduction(| : err)
         each_micro_face(c, [&](const int *const l) {
             idx_t *nodes[6];
             for (int v = 0; v < nxs; ++v) nodes[v] = c.surface->data()[l[v]];
-            err |= c.values ? integrate_values(c.element_type,
-                                               n,
-                                               n_nodes,
-                                               nodes,
-                                               points,
-                                               scale,
-                                               c.values->data(),
-                                               space.block_size(),
-                                               c.component,
-                                               out)
-                            : integrate_value(
+            err |= c.values ? integrate_values_team(c.element_type,
+                                                    n,
+                                                    n_nodes,
+                                                    nodes,
+                                                    points,
+                                                    scale,
+                                                    c.values->data(),
+                                                    space.block_size(),
+                                                    c.component,
+                                                    out)
+                            : integrate_value_team(
                                       c.element_type, n, n_nodes, nodes, points, scale, space.block_size(), c.component, out);
         });
         return err;

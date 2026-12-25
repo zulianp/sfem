@@ -56,19 +56,19 @@ static SFEM_INLINE void quadshell_4_integrate(const scalar_t  px0,
     }
 }
 
-int quadshell4_integrate_value(const ptrdiff_t              nelements,
-                               const ptrdiff_t              /*nnodes*/,
-                               idx_t **const SFEM_RESTRICT  elements,
-                               geom_t **const SFEM_RESTRICT points,
-                               const real_t                 value,
-                               const int                    block_size,
-                               const int                    component,
-                               real_t *const SFEM_RESTRICT  out) {
+int quadshell4_integrate_value_team(const ptrdiff_t nelements,
+                                    const ptrdiff_t /*nnodes*/,
+                                    idx_t **const SFEM_RESTRICT  elements,
+                                    geom_t **const SFEM_RESTRICT points,
+                                    const real_t                 value,
+                                    const int                    block_size,
+                                    const int                    component,
+                                    real_t *const SFEM_RESTRICT  out) {
     const geom_t *const x = points[0];
     const geom_t *const y = points[1];
     const geom_t *const z = points[2];
 
-#pragma omp parallel for
+#pragma omp for schedule(static) nowait
     for (idx_t e = 0; e < nelements; ++e) {
         scalar_t element_vector[4] = {0};
 
@@ -103,20 +103,20 @@ int quadshell4_integrate_value(const ptrdiff_t              nelements,
     return SFEM_SUCCESS;
 }
 
-int quadshell4_integrate_values(const ptrdiff_t                   nelements,
-                                const ptrdiff_t                   /*nnodes*/,
-                                idx_t **const SFEM_RESTRICT       elements,
-                                geom_t **const SFEM_RESTRICT      points,
-                                const real_t                      scale_factor,
-                                const real_t *const SFEM_RESTRICT values,
-                                const int                         block_size,
-                                const int                         component,
-                                real_t *const SFEM_RESTRICT       out) {
+int quadshell4_integrate_values_team(const ptrdiff_t nelements,
+                                     const ptrdiff_t /*nnodes*/,
+                                     idx_t **const SFEM_RESTRICT       elements,
+                                     geom_t **const SFEM_RESTRICT      points,
+                                     const real_t                      scale_factor,
+                                     const real_t *const SFEM_RESTRICT values,
+                                     const int                         block_size,
+                                     const int                         component,
+                                     real_t *const SFEM_RESTRICT       out) {
     const geom_t *const x = points[0];
     const geom_t *const y = points[1];
     const geom_t *const z = points[2];
 
-#pragma omp parallel for
+#pragma omp for schedule(static) nowait
     for (idx_t e = 0; e < nelements; ++e) {
         scalar_t element_vector[4] = {0, 0, 0, 0};
 
