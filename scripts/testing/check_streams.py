@@ -20,6 +20,7 @@ EXCLUDED = {
     "external": "submodules, gated in their own repositories",
     "spikes": "separate projects, built and gated on their own",
     "dev": "development notes and lab experiments, not in the build",
+    "cuda": "standalone micro-tests outside the build (DEAD.md)",
 }
 SUFFIXES = (".cu", ".cuh", ".cpp", ".hpp", ".h", ".c")
 RETIRED = re.compile(r"\b(launch_stream\s*\(|LaunchStreamScope|current_launch_stream|SFEM_DEFAULT_STREAM)\b|SFEM_DEBUG_SYNCHRONIZE\(\s*\)")

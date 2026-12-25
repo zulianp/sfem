@@ -34,7 +34,7 @@ Evidence verified with grep/find on commit `717c5cfbf` (branch tight-api; build*
 - [x] `drivers/metis/partition_mesh_based_on_operator.exe.cpp`: `metis` is missing from SFEM_DRIVER_MODULES (`CMakeLists.txt:350`). Its only caller, `workflows/decomposition/partition_mesh_based_on_operator.sh:33`, is therefore already broken (the call in `test/test.sh:46` is commented out).
 - [x] `examples/` (run_poisson.cpp, run_poisson_cuda.cpp, run_convection_diffusion.cpp and 3 .sh): the driver glob covers `drivers/examples`, which does not exist, and nothing globs top-level `examples/`. Only its own .sh files use these.
 - [x] `viz/` (`quad4_viz.exe.cpp`, `run.sh`): in no CMake list. Only its own run.sh uses it.
-- [ ] `cuda/shuffles/width.cu`, `cuda/tensorcore/{mma_fp64_test.cu,mma_fp64_test.py,wmma_example.cu}`: standalone micro-tests. No CMake or script references them.
+- [ ] `cuda/shuffles/width.cu`, `cuda/tensorcore/{mma_fp64_test.cu,mma_fp64_test.py,wmma_example.cu}`: standalone micro-tests. Nothing references them except the exclusion in `check_streams.py`. Kept on purpose.
 - [x] `resampling/test_grid/`: a standalone experiment built by its own Makefile (`CC = g++-13`), outside CMake. It also commits `perf.data` and `perf.data.old`.
 - [x] `notebook/symbtrafo/main.cpp`, `matlab/projectedSSOR.cpp`: loose sources that no build or script references.
 - [x] CMake entries for directories that do not exist: SFEM_MODULES `operators/hierarchical` (`:69`) and `graphs` (`:142`, METIS); SFEM_UNIT_TESTS `operators/ssquad4/tests`, `operators/sshex8/tests`, `mesh/tests` (`:450-453`); SFEM_DRIVER_MODULES `mesh examples mesh_functions sdf` (`:351`).
