@@ -35,9 +35,12 @@ namespace sfem {
         FunctionSpace::SemiStructuredBasis basis{FunctionSpace::SemiStructuredBasis::MICRO};
         /// mesh.promote_to_p2: the promoted mesh has no file ids (node_mapping) for its nodes.
         bool promoted{false};
-        bool refined{false};          ///< by mesh.refine or mesh.promote_to_p2
+        bool refined{false};          ///< by mesh.semistructured_level or mesh.promote_to_p2
         bool reordered{false};        ///< by mesh.reorder
         bool selected_blocks{false};  ///< mesh.blocks
+        /// Set before read_mesh by a problem whose output is written from every rank
+        /// (FieldExport::write_from_every_rank): mesh.semistructured_level on several ranks.
+        bool semistructured_distributed{false};
 
         /// The reason of a failure is on stderr.
         int read_mesh(const std::shared_ptr<Communicator> &comm, const CaseFile &config);

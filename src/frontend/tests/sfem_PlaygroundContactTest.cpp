@@ -309,7 +309,7 @@ int test_composed_tangent_fallback() {
 // does with node_sdf, the two obstacle steps solving the same unconstrained problem.
 int test_ssmgc_free_flight_matches_node_sdf() {
     const std::vector<std::string> linear = {"material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
-                                             "mesh.refine=2",
+                                             "mesh.semistructured_level=2",
                                              "time.t_end=0.05",
                                              "output.probes=[{type: control_point, at: [1, 0.5, 0.05]}]"};
     double uz[2] = {0, 0};
@@ -336,7 +336,7 @@ int test_ssmgc_free_flight_matches_node_sdf() {
 // the host's.
 int test_ssmgc_device_matches_host() {
     const std::vector<std::string> linear = {"material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
-                                             "mesh.refine=2",
+                                             "mesh.semistructured_level=2",
                                              "contact.backend=ssmgc",
                                              "time.t_end=0.15"};
     double              impulse[2] = {0, 0};
@@ -367,10 +367,10 @@ int test_ssmgc_device_matches_host() {
 // SSMGC coarsens the material and the mesh: a nonlinear material, a mesh that is not refined, or
 // the high-order basis is refused.
 int test_ssmgc_refusals() {
-    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "mesh.semistructured_level=2",
                                      "material={type: GeneratedNeoHookeanOgden, mu: 12000, lmbda: 152000}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}", "mesh.semistructured_level=2",
                                      "mesh.basis=high_order"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
@@ -705,10 +705,10 @@ output:
 int test_obstacle_needs_newmark() {
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2"}) != nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=backward_euler"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2", "contact.backend=ssmgc", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2", "contact.backend=ssmgc", "mesh.semistructured_level=2",
                                      "material={type: GeneratedLinearElasticity}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static"}) != nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static", "contact.backend=ssmgc", "mesh.refine=2",
+    SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static", "contact.backend=ssmgc", "mesh.semistructured_level=2",
                                      "material={type: GeneratedLinearElasticity}"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
@@ -740,7 +740,7 @@ int test_contact_force_field_is_the_reaction() {
     const std::string out = "test_contact_force_field", csv = out + ".csv";
     for (const char *fields : {"[contact_force]", "[gap, contact_force]"}) {
         auto pg = assemble(DROP,
-                           {"mesh={box: {n: [4, 4, 4], min: [0, 0, 0.005], max: [2, 1, 1]}, refine: 2, packed: false}",
+                           {"mesh={box: {n: [4, 4, 4], min: [0, 0, 0.005], max: [2, 1, 1]}, semistructured_level: 2, packed: false}",
                             "material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
                             "loads.body_force.g=[6, 0, -9.81]",
                             "contact.backend=ssmgc",

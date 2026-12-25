@@ -3,11 +3,10 @@
 # V-cycle.
 mesh:
   box: {type: HEX8, checkerboard: true, n: [8, 8, 8], min: [0, 0, 0], max: [1, 1, 1]}
-  refine: 8
+  semistructured_level: 8
   sidesets:
     - {name: bottom, plane: {axis: z, at: min}}
 material:
-  type: GeneratedLaplace
   blocks: [{name: white, kappa: 1}, {name: black, kappa: 10}]
 loads:
   source: {value: 0, blocks: [{name: white, value: 1}]}

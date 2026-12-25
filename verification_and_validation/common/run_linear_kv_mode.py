@@ -47,7 +47,7 @@ def generated_material(material):
 
 def mode_case(args, material, density, output, dirichlet, dt=None, steps=None, initial=None):
     case = {
-        "mesh": {"path": str(args.mesh), "refine": args.refine, "packed": False},
+        "mesh": {"path": str(args.mesh), "semistructured_level": args.refine, "packed": False},
         "material": material,
         "regime": "dynamic",
         # The consistent mass, as the hand-written operator this case was written against had.

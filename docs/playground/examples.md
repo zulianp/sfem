@@ -15,7 +15,7 @@ build in `build64/` unless `SFEM_BUILD_DIR` names another, and skip building wit
 
 | Case | What it shows |
 |---|---|
-| `workflows/elastodynamics/case.yaml` | A linear elastic block falling under gravity onto a hemisphere: semi-structured refinement (`mesh.refine: 4`), the `ssmgc` obstacle, Newmark, every output field and the contact probe. The header notes host and GH200 timings. |
+| `workflows/elastodynamics/case.yaml` | A linear elastic block falling under gravity onto a hemisphere: semi-structured refinement (`mesh.semistructured_level: 4`), the `ssmgc` obstacle, Newmark, every output field and the contact probe. The header notes host and GH200 timings. |
 | `workflows/mooney_rivlin_gravity/contact.yaml` | A viscoelastic block dropped onto a hemisphere with the `node_sdf` obstacle and the contact-stabilised Newmark scheme; `gap` and `contact_force` output. The folder's README explains the contact method. |
 | `workflows/mooney_rivlin_gravity/cantilever.yaml` | A Prony Mooney-Rivlin cantilever under gravity (`run.sh cantilever`). |
 | `workflows/kelvin_voigt/case.yaml` | Linear Kelvin-Voigt viscoelasticity, Newmark with the consistent mass, a traction, a control-point probe. |

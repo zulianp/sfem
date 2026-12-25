@@ -229,6 +229,53 @@ int test_power_method_scale() {
     return SFEM_TEST_SUCCESS;
 }
 
+// With the Jacobi preconditioner Chebyshev does not see a scaling of the unknowns: on S L S it takes the
+// iterates of L, whose diagonal is constant, times S^-1.
+int test_chebyshev_preconditioned() {
+    const ptrdiff_t n = 60;
+    const V         L = laplacian(n);
+    V               A(L), s(n), b(n), sb(n), diag(n);
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        s[i]    = std::pow(real_t(10), real_t(i % 4));
+        b[i]    = std::sin(real_t(0.7) * (i + 1));
+        sb[i]   = s[i] * b[i];
+        diag[i] = 2 * s[i] * s[i];
+    }
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        for (ptrdiff_t j = 0; j < n; ++j) A[i * n + j] *= s[i] * s[j];
+    }
+    auto jacobi = sfem::create_shiftable_jacobi(buffer(diag), H);
+    jacobi->set_relaxation_parameter(1);
+
+    auto plain  = sfem::create_cheb3<real_t>(dense(L, n), H);
+    auto scaled = sfem::create_cheb3<real_t>(dense(A, n), H);
+    scaled->set_preconditioner_op(jacobi);
+    for (auto &cheb : {plain, scaled}) {
+        cheb->verbose = false;
+        cheb->set_max_it(7);
+        SFEM_TEST_ASSERT(cheb->init_with_ones() == SFEM_SUCCESS);
+    }
+    const real_t exact = 4 * std::pow(std::cos(M_PI / 2 / (n + 1)), 2);
+    SFEM_TEST_ASSERT(std::abs(plain->eig_max / exact - 1) < 1e-2);
+    SFEM_TEST_ASSERT(std::abs(scaled->eig_max / (exact / 2) - 1) < 1e-2);
+    plain->eig_max  = exact;
+    scaled->eig_max = exact / 2;
+
+    for (const bool zero_guess : {true, false}) {
+        V x(n, zero_guess ? 0 : 1), y(n);
+        for (ptrdiff_t i = 0; i < n; ++i) y[i] = x[i] / s[i];
+        plain->set_initial_guess_zero(zero_guess);
+        scaled->set_initial_guess_zero(zero_guess);
+        SFEM_TEST_ASSERT(plain->apply(b.data(), x.data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(scaled->apply(sb.data(), y.data()) == SFEM_SUCCESS);
+        for (ptrdiff_t i = 0; i < n; ++i) y[i] *= s[i];
+        const real_t difference = max_difference(x, y);
+        printf("  Chebyshev with Jacobi, %s guess: difference %.1e\n", zero_guess ? "zero" : "given", (double)difference);
+        SFEM_TEST_ASSERT(difference < (sizeof(real_t) == 8 ? 1e-10 : 1e-3));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_not_finite_stops() {
     const ptrdiff_t n = 40;
     const V         A = laplacian(n), b(n, 1), bad = nan_at_7(b), ub(n, 1);
@@ -483,6 +530,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_mprgp_box);
     SFEM_RUN_TEST(test_power_method_scale);
+    SFEM_RUN_TEST(test_chebyshev_preconditioned);
     SFEM_RUN_TEST(test_not_finite_stops);
     SFEM_RUN_TEST(test_cg_exact_preconditioner);
     SFEM_RUN_TEST(test_shifted_penalty_reused);

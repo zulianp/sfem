@@ -3,6 +3,7 @@
 
 #include <memory>
 
+#include "sfem_ForwardDeclarations.hpp"
 #include "sfem_PoissonCase.hpp"
 #include "sfem_aliases.hpp"
 
@@ -25,6 +26,7 @@ namespace sfem {
         int run();
 
         std::shared_ptr<Function> function() const;
+        std::shared_ptr<Op>       material() const;  ///< the operator of the case's material
         SharedBuffer<real_t>      solution() const;  ///< in the case's execution space
         int                       iterations() const;
         real_t                    relative_residual() const;  ///< ||r(u)|| / ||r(u_0)||, r of the free dofs

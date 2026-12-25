@@ -57,9 +57,10 @@ namespace sfem {
 
         ExecutionContext execution_context() const override { return blas_ ? blas_->context() : ExecutionContext(EXECUTION_SPACE_INVALID); }
 
-        /// SFEM_SUCCESS where a cycle saw the residual below atol, or where no tolerance is set
-        /// (atol 0: max_it cycles were asked for) and the residuals stayed finite. The residual is
-        /// tested in each cycle, before its coarse correction, and not after the last one.
+        /// SFEM_SUCCESS where a cycle saw the residual below atol, or below rtol times that of the x it
+        /// started from, or where no tolerance is set (both 0: max_it cycles were asked for) and the
+        /// residuals stayed finite. The residual is tested in each cycle, before its coarse correction,
+        /// and not after the last one. With a tolerance, STALLED cycles that do not lower it are the end.
         int apply(const T* const rhs, T* const x) override {
             SFEM_TRACE_SCOPE("Multigrid::apply");
 
@@ -150,6 +151,9 @@ namespace sfem {
         void set_max_it(const int val) { max_it_ = val; }
 
         void set_atol(const T val) { atol_ = val; }
+
+        /// Relative to the residual of the x apply is called with: one operator application more.
+        void set_rtol(const T val) { rtol_ = val; }
 
         // The caller promises that x is zero when apply is called, as it is for a
         // preconditioner inside a Krylov method. Coarse levels need no promise: the cycle
@@ -250,6 +254,7 @@ namespace sfem {
         int       status_{SFEM_FAILURE};
         CycleType cycle_type_{CycleType::V};
         T         atol_{1e-10};
+        T         rtol_{0};
         bool      initial_guess_zero_{false};
 
         static std::shared_ptr<TeamOperator<T>> team_operator(const std::shared_ptr<Operator<T>>& op) {
@@ -271,7 +276,11 @@ namespace sfem {
             int it{0};
             T   norm0{1};
             T   previous{1};
+            T   target{0};    // the tolerance
+            T   lowest{0};
+            int stalled{0};   // cycles since the lowest
         };
+        static constexpr int STALLED = 10;
 
         // A level's executor over the threads of the region: the level's rows split among the same
         // threads (thread 0 takes none under MPI), its sums over the ranks.
@@ -397,6 +406,14 @@ namespace sfem {
             RunState        s;
             int             it  = 0;
             CycleReturnCode ret = CYCLE_CONTINUE;
+            s.target            = atol_;
+            if (rtol_ > 0) {
+                auto  lv   = levels.make(finest_level());
+                T*    work = memory_[finest_level()]->work->data();
+                lv.e.apply(levels.op(finest_level()), x, work, false);
+                lv.e.axpby(1, b, -1, work);
+                s.target = std::max(atol_, rtol_ * norm2(lv.e, work));
+            }
             for (; it < max_it_; it++) {
                 s.it = it;
                 ret  = cycle(levels, finest_level(), b, x, s);
@@ -405,7 +422,7 @@ namespace sfem {
             auto lv = levels.make(finest_level());
             if (lv.e.leader()) {
                 iterations_ = it;
-                status_     = ret == CYCLE_CONVERGED || (ret == CYCLE_CONTINUE && !(atol_ > 0)) ? SFEM_SUCCESS : SFEM_FAILURE;
+                status_     = ret == CYCLE_CONVERGED || (ret == CYCLE_CONTINUE && !(atol_ > 0) && !(rtol_ > 0)) ? SFEM_SUCCESS : SFEM_FAILURE;
             }
         }
 
@@ -477,10 +494,18 @@ namespace sfem {
                         }
 
                         s.previous = norm_residual;
-                        if (norm_residual < atol_) {
+                        if (norm_residual < s.target || norm_residual == 0) {
                             return CYCLE_CONVERGED;
                         }
                         if (!std::isfinite(norm_residual)) return CYCLE_FAILURE;
+                        if (s.target > 0 && k == 0) {
+                            if (s.it == 0 || norm_residual < s.lowest) {
+                                s.lowest  = norm_residual;
+                                s.stalled = 0;
+                            } else if (++s.stalled == STALLED) {
+                                return CYCLE_FAILURE;
+                            }
+                        }
                     }
                 }
 

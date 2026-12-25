@@ -32,4 +32,4 @@ do
 	run "TET10 packed=$packed" "mesh.packed=$packed" "mesh.box.n=[$((N / 2)),$((N / 2)),$((N / 2))]" mesh.box.type=TET4 mesh.promote_to_p2=true
 done
 
-run "HEX8 in macro elements of 8^3" "mesh.box.n=[$((N / 8)),$((N / 8)),$((N / 8))]" mesh.refine=8
+run "HEX8 in macro elements of 8^3" "mesh.box.n=[$((N / 8)),$((N / 8)),$((N / 8))]" mesh.semistructured_level=8

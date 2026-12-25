@@ -130,6 +130,10 @@ namespace sfem {
         std::vector<real_t>           all;
         ptrdiff_t                     n_serial_values{0};
 
+        // write_from_every_rank
+        bool                           from_every_rank{false};
+        std::shared_ptr<smesh::Output> files;
+
         // The files are written by a thread of their own, in step order, from host copies of an
         // export's values taken at the step: the solver goes on meanwhile. At most `depth`
         // exports are in flight; a failed write is returned by the next export.
@@ -164,9 +168,9 @@ namespace sfem {
         const char *name(const size_t k) const { return k == 0 ? solution_name.c_str() : fields[k - 1].name.c_str(); }
 
         /// What failed in the output. Gathered, rank 0 writes alone and the other ranks cannot be
-        /// told: the whole job stops.
+        /// told: the whole job stops. So it does where every rank writes.
         int failed_to(const char *const what) const {
-            if (gathered) SFEM_ERROR("FieldExport: failed to %s\n", what);
+            if (gathered || from_every_rank) SFEM_ERROR("FieldExport: failed to %s\n", what);
             return SFEM_FAILURE;
         }
 
@@ -244,8 +248,40 @@ namespace sfem {
             }
         }
 
+        int write_files_of_every_rank(const StepRecord &record) {
+            const ExecutionSpace es      = f->execution_space();
+            const int            bs      = f->space()->block_size();
+            const ptrdiff_t      n_dofs  = f->space()->n_dofs();
+            const ptrdiff_t      n_nodes = n_dofs / bs;
+            auto                 values  = create_host_buffer<real_t>(n_nodes);
+            char                 number[32];
+            snprintf(number, sizeof(number), ".%09zu", index);
+
+            int status = SFEM_SUCCESS;
+            for (size_t k = 0; k <= fields.size(); ++k) {
+                // A field a rank could not fill goes as zeros: its peers are writing theirs.
+                if (k > 0 && fields[k - 1].fill(record, scratch->data()) != SFEM_SUCCESS) {
+                    status = SFEM_FAILURE;
+                    sfem::blas<real_t>(es)->zeros(n_dofs, scratch->data());
+                }
+                const auto host = on_host(es, k == 0 ? record.x : scratch->data(), n_dofs);
+                for (int d = 0; d < bs; ++d) {
+#pragma omp parallel for
+                    for (ptrdiff_t i = 0; i < n_nodes; ++i) values->data()[i] = host->data()[i * bs + d];
+                    const std::string file = std::string(name(k)) + (bs > 1 ? "." + std::to_string(d) : "") + number;
+                    if (files->write_nodal(file, smesh::TypeToEnum<real_t>::value(), values->data()) != SFEM_SUCCESS) {
+                        return failed_to("write the output");
+                    }
+                }
+            }
+            if (output) output->log_time(record.t);
+            index++;
+            return status;
+        }
+
         int write(const StepRecord &record) {
             SFEM_TRACE_SCOPE("FieldExport::write");
+            if (from_every_rank) return write_files_of_every_rank(record);
             const ExecutionSpace es = f->execution_space();
             if (output && acquire(staged) != SFEM_SUCCESS) return failed_to("write an earlier export");
 
@@ -298,6 +334,8 @@ namespace sfem {
         if (!impl_->scratch) impl_->scratch = create_buffer<real_t>(impl_->f->space()->n_dofs(), impl_->f->execution_space());
         impl_->fields.push_back({name, fill});
     }
+
+    void FieldExport::write_from_every_rank() { impl_->from_every_rank = true; }
 
     int FieldExport::gather_to(const std::shared_ptr<Mesh> &serial_mesh) {
         auto &impl = *impl_;
@@ -387,16 +425,23 @@ namespace sfem {
 
         smesh::create_directory(impl.path);
         if (!restarted) {
-            if (fs->has_semi_structured_mesh()) {
-                smesh::semistructured_export_as_standard(fs->mesh(), impl.path / "mesh");
-            } else {
-                fs->mesh()->write(impl.path / "mesh");
-            }
+            const int written = fs->has_semi_structured_mesh()
+                                        ? smesh::semistructured_export_as_standard(fs->mesh(), impl.path / "mesh")
+                                        : fs->mesh()->write(impl.path / "mesh");
+            if (written != SFEM_SUCCESS) return impl.failed_to("write the mesh");
         }
 
-        impl.output = impl.f->output();
-        impl.output->set_output_dir(impl.path / "out");
-        impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
+        if (impl.from_every_rank) {
+            impl.files = smesh::Output::create(fs->mesh(), impl.path / "out");
+            smesh::create_directory(impl.path / "out");
+        }
+        // Of these ranks, one keeps the times.
+        if (!impl.from_every_rank || fs->mesh()->comm()->rank() == 0) {
+            impl.output = impl.f->output();
+            impl.output->set_output_dir(impl.path / "out");
+            impl.output->enable_AoS_to_SoA(fs->block_size() > 1);
+        }
+        if (restarted && !impl.output) return SFEM_SUCCESS;
         if (restarted) {
             return impl.output->continue_time_log(impl.index) == SFEM_SUCCESS ? SFEM_SUCCESS : impl.failed_to("continue time.txt");
         }

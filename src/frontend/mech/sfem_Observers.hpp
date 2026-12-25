@@ -45,6 +45,11 @@ namespace sfem {
         /// Collective.
         int gather_to(const std::shared_ptr<Mesh> &serial_mesh);
 
+        /// Under MPI, in place of gather_to: the ranks write the function's own mesh, a refined one as its
+        /// micro elements, and their owned values into one file per field, by the nodes' global ids.
+        /// Collective, and done when the export returns.
+        void write_from_every_rank();
+
         /// Writes from a thread of its own (see Impl); the last step and a failed one wait for
         /// the files.
         int initial(const StepRecord &record) override;

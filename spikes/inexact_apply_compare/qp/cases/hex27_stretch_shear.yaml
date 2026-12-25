@@ -3,7 +3,7 @@
 mesh:
   box: {n: [8, 8, 8], min: [0, 0, 0], max: [1, 1, 1]}
   reorder: morton3
-  refine: 2              # one triquadratic (PROTEUS_HEX27) element per box cell
+  semistructured_level: 2  # one triquadratic (PROTEUS_HEX27) element per box cell
   basis: high_order
   sidesets:
     - {name: left, plane: {axis: x, at: min}}

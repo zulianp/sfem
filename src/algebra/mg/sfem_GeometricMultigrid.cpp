@@ -2,6 +2,7 @@
 
 #include "sfem_aliases.hpp"
 
+#include "sfem_Chebyshev3.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
@@ -19,27 +20,36 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <cstdio>
 
 namespace sfem {
 
     namespace {
-        /// The largest eigenvalue of D^-1 A: power iterations from a vector with every frequency, and a
-        /// tenth more for what so few leave out.
+        /// Fixed pseudo-random signs, a vector with every frequency: the same estimates at every run.
+        SharedBuffer<real_t> power_start(const ptrdiff_t n, const ptrdiff_t size, const ExecutionSpace es) {
+            auto start = create_host_buffer<real_t>(size);
+            for (ptrdiff_t i = 0; i < n; ++i) start->data()[i] = ((uint32_t)i * 2654435761u) >> 31 ? 1 : -1;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return smesh::to_device(start);
+#endif
+            return start;
+        }
+
+        /// Power iterations, and a tenth more for what so few leave out.
+        constexpr int    POWER_ITERATIONS = 14;
+        constexpr real_t POWER_MARGIN     = 1.1;
+
+        /// The largest eigenvalue of D^-1 A.
         real_t largest_eigenvalue(Operator<real_t> &A, Operator<real_t> &D_inv, const ExecutionSpace es) {
             SFEM_TRACE_SCOPE("largest_eigenvalue");
             const auto      span = SolveSpan<real_t>::of(A);
             const ptrdiff_t n    = A.rows();
             const ptrdiff_t size = span.size(n);
 
-            // Fixed pseudo-random signs: the same estimate at every run.
-            auto start = create_host_buffer<real_t>(size);
-            for (ptrdiff_t i = 0; i < n; ++i) start->data()[i] = ((uint32_t)i * 2654435761u) >> 31 ? 1 : -1;
-#ifdef SFEM_ENABLE_CUDA
-            if (es == EXECUTION_SPACE_DEVICE) start = smesh::to_device(start);
-#endif
-            auto next = create_buffer<real_t>(size, es);
-            auto Ax   = create_buffer<real_t>(size, es);
-            auto blas = sfem::blas<real_t>(es);
+            auto start = power_start(n, size, es);
+            auto next  = create_buffer<real_t>(size, es);
+            auto Ax    = create_buffer<real_t>(size, es);
+            auto blas  = sfem::blas<real_t>(es);
 
             PowerMethod<real_t> power;
             power.norm2      = [&](const ptrdiff_t m, const real_t *const x) { return std::sqrt(span.sum(blas->dot(m, x, x))); };
@@ -50,11 +60,30 @@ namespace sfem {
                 A.apply(x, Ax->data());
                 D_inv.apply(Ax->data(), y);
             };
-            const real_t lambda = power.max_eigen_value(apply, 14, 0, n, start->data(), next->data());
+            const real_t lambda = power.max_eigen_value(apply, POWER_ITERATIONS, 0, n, start->data(), next->data());
             if (!(lambda > 0) || !std::isfinite(lambda)) {
                 SFEM_ERROR("create_gmg_default_smoothers_and_solver: the largest eigenvalue of D^-1 A is %g\n", (double)lambda);
             }
-            return real_t(1.1) * lambda;
+            return POWER_MARGIN * lambda;
+        }
+
+        std::shared_ptr<MatrixFreeLinearSolver<real_t>> create_chebyshev(Function                                &f,
+                                                                         const std::shared_ptr<Operator<real_t>> &op,
+                                                                         const std::shared_ptr<Operator<real_t>> &D_inv,
+                                                                         const int                                steps,
+                                                                         const ExecutionSpace                     es) {
+            auto cheb                 = create_cheb3<real_t>(op, es);
+            cheb->verbose             = false;
+            cheb->eigen_solver_max_it = POWER_ITERATIONS;
+            cheb->eigen_solver_tol    = 0;
+            cheb->scale_eig_max       = POWER_MARGIN;
+            cheb->set_max_it(steps);
+            cheb->set_preconditioner_op(D_inv);
+            // The constrained rows are the identity, whose 1 is not of the spectrum to smooth.
+            auto start = power_start(op->rows(), f.space()->n_dofs(), es);
+            f.set_value_to_constrained_dofs(0, start->data());
+            if (cheb->init(start->data()) != SFEM_SUCCESS) SFEM_ERROR("create_gmg_default_smoothers_and_solver: no Chebyshev bounds\n");
+            return cheb;
         }
     }  // namespace
 
@@ -113,6 +142,11 @@ namespace sfem {
             auto fs_next = f_prev->space()->derefine(levels[l]);
             data->functions.push_back(f_prev->derefine(fs_next, true));
         }
+        if (nlevels > 1 && data->functions.back()->space()->n_dofs_global() == f->space()->n_dofs_global() && ssmesh.comm()->rank() == 0) {
+            fprintf(stderr,
+                    "[Warning] create_gmg_data: every level has the size of the finest, whose numbering does not begin with the nodes of "
+                    "the coarser ones (a mesh packed after its refinement?)\n");
+        }
 
         auto create_r = [&](const int i) -> std::shared_ptr<Operator<real_t>> {
             auto fine   = data->functions[i];
@@ -139,12 +173,15 @@ namespace sfem {
     }
 
     std::vector<std::shared_ptr<Operator<real_t>>> create_gmg_operators(const std::shared_ptr<MultigridData> &data,
-                                                                        const OperatorType                    op_type) {
+                                                                        const OperatorType                    op_type,
+                                                                        const OperatorType                    coarse_op_type) {
         std::vector<std::shared_ptr<Operator<real_t>>> operators;
-        for (int i = 0; i < (int)data->functions.size(); i++) {
-            auto f  = data->functions[i];
-            auto op = sfem::create_linear_operator(op_type, f, nullptr, f->execution_space());
-            if (!op) SFEM_ERROR("create_gmg_operators: no operator of format %s\n", op_type);
+        const int                                      n = data->functions.size();
+        for (int i = 0; i < n; i++) {
+            auto       f      = data->functions[i];
+            const auto format = i == n - 1 && coarse_op_type ? coarse_op_type : op_type;
+            auto       op     = sfem::create_linear_operator(format, f, nullptr, f->execution_space());
+            if (!op) SFEM_ERROR("create_gmg_operators: no operator of format %s\n", format);
             operators.push_back(op);
         }
         return operators;
@@ -154,7 +191,8 @@ namespace sfem {
             const std::shared_ptr<MultigridData>           &data,
             std::vector<std::shared_ptr<Operator<real_t>>> &ops,
             const int                                       smoothing_steps,
-            const bool                                      enable_mixed_precision) {
+            const bool                                      enable_mixed_precision,
+            const GMGSmoother                               type) {
         std::vector<std::shared_ptr<MatrixFreeLinearSolver<real_t>>> smoothers;
 
         if (data->functions.empty()) {
@@ -173,6 +211,7 @@ namespace sfem {
         const real_t given_omega = smesh::Env::read("SFEM_MG_JACOBI_RELAXATION", real_t(0));
         auto         damp        = [&](auto &jacobi, const std::shared_ptr<Operator<real_t>> &op) {
             jacobi.set_relaxation_parameter(1);
+            if (type == GMGSmoother::CHEBYSHEV) return;  // it has its own bounds
             jacobi.set_relaxation_parameter(given_omega > 0 ? given_omega : 4 / (3 * largest_eigenvalue(*op, jacobi, es)));
         };
 
@@ -211,7 +250,11 @@ namespace sfem {
         };
 
         for (int i = 0; i < nlevels - 1; i++) {
-            auto f        = data->functions[i];
+            auto f = data->functions[i];
+            if (type == GMGSmoother::CHEBYSHEV) {
+                smoothers.push_back(create_chebyshev(*f, ops[i], create_jacobi(f, ops[i]), smoothing_steps, es));
+                continue;
+            }
             auto smoother = sfem::create_stationary<real_t>(ops[i], create_jacobi(f, ops[i]), es);
             smoother->set_max_it(smoothing_steps);
             smoothers.push_back(smoother);

@@ -124,7 +124,7 @@ namespace {
     int check_refined() {
         for (const char *packed : {"false", "true"}) {
             auto config = ElasticityCase::parse(
-                    "mesh: {path: " + folder + "/bar, refine: 2, packed: " + packed + "}\n" +
+                    "mesh: {path: " + folder + "/bar, semistructured_level: 2, packed: " + packed + "}\n" +
                             "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +
                             "dirichlet_conditions:\n  - {format: file, path: " + folder +
                             "/nodes.raw, component: 0, value: {path: " + folder + "/values.raw}}\n",
@@ -169,7 +169,7 @@ int test_one_block() {
 // Meshes that do not keep the numbers of the file: refused, not guessed.
 int test_lost_numbers() {
     if (Communicator::world()->size() > 1) return SFEM_TEST_SUCCESS;
-    for (const char *options : {"blocks: [default], refine: 2", "reorder: hilbert3"}) {
+    for (const char *options : {"blocks: [default], semistructured_level: 2", "reorder: hilbert3"}) {
         auto config =
                 ElasticityCase::parse("mesh: {path: " + folder + "/bar, " + options + "}\n" +
                                               "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +

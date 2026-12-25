@@ -704,7 +704,7 @@ int test_multigrid_follows_the_time_step() {
     auto              pg  = assemble(R"(
 mesh:
   box: {n: [4, 4, 4]}
-  refine: 4
+  semistructured_level: 4
   packed: false
   sidesets: [{name: left, plane: {axis: x, at: min}}]
 material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 1}

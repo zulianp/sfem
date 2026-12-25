@@ -45,7 +45,11 @@ namespace sfem {
             if (!path.empty()) {
                 const Match m = match(schema, path);
                 if (m == Match::NONE) {
-                    fprintf(stderr, "%s: unknown key \"%s\"\n", schema.name, path.c_str());
+                    fprintf(stderr,
+                            "%s: unknown key \"%s\"%s\n",
+                            schema.name,
+                            path.c_str(),
+                            path == "mesh.refine" ? " (it is mesh.semistructured_level)" : "");
                     return SFEM_FAILURE;
                 }
                 if (m == Match::SUBTREE || m == Match::LEAF) return SFEM_SUCCESS;

@@ -6,6 +6,7 @@
 
 #include "sfem_InexactOptions.hpp"
 #include "sfem_LinearizedStep.hpp"
+#include "sfem_SSGMGOptions.hpp"
 #include "sfem_defs.hpp"
 
 namespace sfem {
@@ -16,7 +17,9 @@ namespace sfem {
         /// "cg", "bcgs", or "cholmod": the sparse direct solver (SFEM_ENABLE_CHOLMOD), on format BSR
         /// stored in real_t, host, one rank. It factorises each linearisation (supernodal LL^T; an
         /// indefinite tangent is reported as negative curvature and solved by LDL^T if it can be),
-        /// so `preconditioner`, `rtol`, `atol` and `max_it` do not apply.
+        /// so `preconditioner`, `rtol`, `atol` and `max_it` do not apply. "multigrid" cycles over the
+        /// levels of a semi-structured mesh (create_ssgmg) until the residual meets the tolerance, for a
+        /// linear problem in format MF, without a preconditioner.
         std::string type{"cg"};
         /// An `op_type`: "BSR" assembles into one `BSRTangent`, "MF" applies the function,
         /// "INEXACT" applies the stored tangent `Function::inexact_update` builds, and the other
@@ -28,10 +31,13 @@ namespace sfem {
         /// `Function::hessian_diag` for the other formats. Block Jacobi inverts the 3 x 3 diagonal
         /// blocks, which hold the couplings of a node's displacements: those of the BSR tangent, or
         /// `Function::hessian_block_diag_sym` for the other formats (the materials that generate
-        /// it). It needs 3 dofs per node. Multigrid is one V-cycle over the levels of a semi-structured
+        /// it). It needs 3 dofs per node. Multigrid is one cycle over the levels of a semi-structured
         /// mesh (create_ssgmg, matrix-free), for a linear problem: it is built at the first
         /// linearisation, and again where the constrained dofs have changed.
         std::string preconditioner{"auto"};
+        /// The levels of type or preconditioner multigrid (`solver.linear.multigrid`): the smoother, its
+        /// steps, the cycle and the coarsest operator's format. The tolerances are those below.
+        SSGMGOptions multigrid;
         /// Inexact Newton: the step needs no more accuracy than the Newton direction has.
         real_t rtol{real_t(1e-3)};
         real_t atol{real_t(1e-16)};

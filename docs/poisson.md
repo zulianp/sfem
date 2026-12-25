@@ -19,7 +19,7 @@ mesh:
   sidesets:
     - {name: bottom, plane: {axis: z, at: min}}
     - {name: top, plane: {axis: z, at: max}}
-material: {type: GeneratedLaplace, kappa: 2}
+material: {kappa: 2}
 loads:
   source: {value: 1}
   neumann:
@@ -40,7 +40,7 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 
 | Key | Default | Meaning |
 |---|---|---|
-| `material.type` | `GeneratedLaplace` | An operator of a scalar field. |
+| `material.type` | by the mesh | An operator of a scalar field. On a semi-structured mesh `Laplacian`, which works on the macro elements, where these are affine and `format` is `MF`; else `GeneratedLaplace`. |
 | `material.kappa` | `1` | The coefficient. |
 | `material.blocks` | | `[{name, kappa}]`: the coefficient per block. Every block of the mesh is listed; one without `kappa` takes `material.kappa`. |
 | `loads.source.value` | `0` | `s`, constant. |
@@ -50,14 +50,41 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 | `solver.linear.format` | `MF` | An assembled format (`CRS`, `SELL`, `DIA`, ...) runs on one rank and on the host; on the device only `CRS`, in a build with `SFEM_ENABLE_CUSPARSE`. |
 | `solver.linear.rtol` | `1e-8` | On the residual, relative to that of the prescribed values alone. |
 | `solver.linear.max_it` | `10000` | |
-| `output.path` | none | `<path>/mesh` and `<path>/out/u.000000000.float64`. Under MPI for a mesh read from a `path`. |
+| `output.path` | none | `<path>/mesh` and `<path>/out/u.000000000.float64`: on a semi-structured mesh its micro elements; on several ranks one mesh and one field, written by all. |
 
 The run prints the elements, dofs, iterations, the relative residual, and the times of the set-up and
 the solve. It fails where the solver stops short of its tolerance; the output is written all the same.
 
-A refined mesh (`mesh.refine`) is of HEX8 elements with `mesh.basis: micro`: `GeneratedLaplace` has no
-kernels for refined TET4 or for `high_order`.
+A semi-structured mesh (`mesh.semistructured_level`) is not a refined one: its elements are those of
+`mesh.box` or `mesh.path`, HEX8 or TET4, each with a lattice of nodes, and the operator works on them as
+a whole. The number of dofs is that of the lattices. `mesh.basis` is `micro`; it runs on several ranks.
 
-`preconditioner: multigrid` (one V-cycle over the levels of the macro elements) needs `mesh.refine`.
-On cubes its iterations do not grow with the refinement, where Jacobi's double with each halving of the
-element size. On flat elements they grow, more slowly than Jacobi's.
+Geometric multigrid over the levels of the lattice solves the problem by itself, or preconditions CG
+with one cycle:
+
+```yaml
+mesh: {box: {type: HEX8, n: [20, 20, 20]}, semistructured_level: 8}
+solver:
+  linear:
+    type: multigrid              # or: type: cg, preconditioner: multigrid
+    rtol: 1e-8
+    multigrid: {smoother: chebyshev, smoothing_steps: 5, cycle: V, coarse_format: MF}
+```
+
+Iterations of 4 x 4 x 4 cells with a lattice of the level in each, `rtol` 1e-8. The box is a unit cube or a
+quarter as high; `u` is 0 on two of its faces, with a source and fluxes on two others:
+
+| Elements | Solver | Cube, level 2 | 4 | 8 | 16 | Flat, level 2 | 4 | 8 | 16 |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| HEX8 | CG, `jacobi` | 31 | 61 | 120 | 240 | 76 | 158 | 320 | 643 |
+| HEX8 | `multigrid` | 5 | 5 | 5 | 5 | 8 | 10 | 11 | 11 |
+| HEX8 | `multigrid`, `smoother: jacobi` | 5 | 5 | 6 | 6 | 30 | 35 | 37 | 37 |
+| HEX8 | CG, `multigrid` | 3 | 3 | 3 | 3 | 5 | 6 | 6 | 6 |
+| TET4 | CG, `jacobi` | 71 | 149 | 318 | 685 | 112 | 243 | 524 | 1124 |
+| TET4 | `multigrid` | 6 | 7 | 8 | 11 | 9 | 17 | 24 | 32 |
+| TET4 | `multigrid`, `smoother: jacobi` | 8 | 10 | 14 | 21 | 27 | 41 | 53 | 71 |
+| TET4 | CG, `multigrid` | 4 | 4 | 5 | 6 | 6 | 8 | 10 | 12 |
+
+On tetrahedra the cycles grow with the level: their micro elements get flatter. CG with a multigrid cycle is
+then the better choice. The levels end at the elements of the mesh itself, which CG solves:
+`mesh.box.n` or the mesh in `path` should be coarse, and `semistructured_level` a power of two.

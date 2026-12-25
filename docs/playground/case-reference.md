@@ -44,10 +44,10 @@ in the subtrees marked *passed through* below, which their own readers interpret
 | `box.checkerboard` | bool | `false` | HEX8 cells that alternate between two blocks, `white` and `black`; `n` is even. |
 | `box.min`, `box.max` | `[x, y, z]` | `[0, 0, 0]`, `[1, 1, 1]` | The box's corners. |
 | `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve. The numbers of the mesh file are lost: sidesets are planes then, and lists of nodes or sidesets from files are refused. |
-| `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `refine`; one rank only. |
-| `refine` | int | `0` | Semi-structured refinement level; one rank only. |
+| `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `semistructured_level`; one rank only. |
+| `semistructured_level` | int | `0` | `L > 0`: a semi-structured mesh, whose elements stay those of the mesh and hold a lattice of `L`³ micro elements each (HEX8 or TET4); the connectivity is that of the macro elements, not of a refined mesh. One rank only (not in [`poisson`](../poisson.md)). |
 | `basis` | `micro`, `high_order` | `micro` | On a refined mesh: trilinear micro elements, or one Lagrange element of the level per macro element. |
-| `packed` | bool | `true` | The packed element layout (faster operators). |
+| `packed` | bool | `true` | The packed element layout (faster operators). Not for `semistructured_level` with the basis `micro`, whose elements have no packs. |
 | `renumber` | bool | `true` | Packing renumbers the nodes; `false` keeps the numbering of the file, for results compared node by node with it (refused if packing would have to move nodes). |
 | `sidesets` | list | | Named boundaries for conditions, constraints and the obstacle; see below. |
 
@@ -328,7 +328,7 @@ Its history columns (`output.probes: [{type: contact}]`): `al_outer`, `al_newton
 Where each backend applies:
 
 - `node_sdf`: every regime. In `dynamic`, with Newmark or BDF2.
-- `ssmgc`: `dynamic` with Newmark, one rank, `mesh.refine >= 2` with the `micro` basis, and a
+- `ssmgc`: `dynamic` with Newmark, one rank, `mesh.semistructured_level >= 2` with the `micro` basis, and a
   linear material.
 - `al_self`: `dynamic` with `bdf2` (`max_order: 1` for backward Euler) and the lumped mass, one
   rank, TET4 (triangle skin) or HEX8 (quad skin: vertex-quad, edge-edge, edge-face and face-face pairs on
@@ -374,9 +374,13 @@ contact:
 | `newton.line_search.nonmonotone` | `5` | Where no step of the schedule decreases the merit, Armijo against the largest merit of the step's last this-many iterates (Grippo-Lampariello-Lucidi); every other step is the monotone rule's. `1` is the monotone rule. |
 | `newton.line_search.batched` | `true` | |
 | `newton.line_search.rule` | `armijo` | Or `damped`: `damping` (in (0, 1]) times the step, shortened only past an inverted element. |
-| `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. |
+| `linear.type` | `cg` | Or `bcgs`, or `cholmod`: the sparse direct solver (SFEM built with `SFEM_ENABLE_CHOLMOD`), on `format: BSR` with `storage_bytes: 8`, host, one rank. Each linearisation is factorised (supernodal Cholesky; an indefinite tangent counts as negative curvature for `tangent_projection: on_failure` and is solved by LDLᵀ where it can be); `preconditioner`, `rtol`, `atol` and `max_it` do not apply. Or `multigrid`: cycles over the levels of a mesh with `mesh.semistructured_level` (`linear.multigrid`) to `rtol` or `atol`, for a linear problem, with `format: MF` and no preconditioner. |
 | `linear.format` | `BSR` | The tangent's format: `MF` (matrix-free), `BSR`, `CRS`, `CRS_SYM`, `SPLITCRS`, `ALIGNEDCRS`, `DIA`, `COO_SYM`, `SPLITDACRS`, `SELL`, `INEXACT`. `SELL` on a vector problem is the assembled tangent in SELL-C-σ of 3×3 blocks (`linear.sell`), in the difference form: host C = 16, σ = 512 (a symmetric tangent's pairs stored once), device C = 32, σ = 1024; on a scalar problem the scalar SELL-C. |
-| `linear.preconditioner` | `auto` | `auto`: `block_jacobi` for 3 dofs per node, `jacobi` otherwise and where the format is not `BSR` and an operator does not generate its diagonal blocks. `block_jacobi`: the inverses of the 3 × 3 diagonal blocks. `jacobi`: the diagonal. `multigrid`: one V-cycle over the levels of a mesh with `mesh.refine`, for a linear problem. `none`. |
+| `linear.preconditioner` | `auto` | `auto`: `block_jacobi` for 3 dofs per node, `jacobi` otherwise and where the format is not `BSR` and an operator does not generate its diagonal blocks. `block_jacobi`: the inverses of the 3 × 3 diagonal blocks. `jacobi`: the diagonal. `multigrid`: one cycle over the levels of a mesh with `mesh.semistructured_level` (`linear.multigrid`), for a linear problem. `none`. |
+| `linear.multigrid.smoother` | `chebyshev` | `chebyshev`: the Chebyshev polynomial of the operator with Jacobi as its preconditioner (`block_jacobi` for 3 dofs per node). `jacobi`: these sweeps, damped by the largest eigenvalue estimated on each level. |
+| `linear.multigrid.smoothing_steps` | `5` | Before and after each coarse correction. |
+| `linear.multigrid.cycle` | `V` | Or `W`. |
+| `linear.multigrid.coarse_format` | `MF` | The operator of the coarsest level, the mesh's own elements, which CG solves: a `linear.format` other than `INEXACT`. The finer levels are matrix-free. |
 | `linear.rtol` | `1e-3` (nonlinear), `newton.rtol` (linear) | |
 | `linear.atol` | `1e-16` | |
 | `linear.max_it` | `2000` | |
@@ -497,7 +501,7 @@ Every `profile` (and `loads.profile`, `contact.node_sdf.release`) is a map with 
 
 **Under MPI** (more than one rank):
 
-- `mesh.refine` and `mesh.promote_to_p2` are not available;
+- `mesh.semistructured_level` and `mesh.promote_to_p2` are not available;
 - `contact.backend: ssmgc` is not available;
 - `output.path` needs `mesh.path`, because rank 0 gathers the fields onto the file's mesh;
 - `output.quantities` is not available;

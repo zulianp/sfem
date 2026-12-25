@@ -4,7 +4,7 @@ mesh:
   sidesets:
     - {name: bottom, plane: {axis: z, at: min}}
     - {name: top, plane: {axis: z, at: max}}
-material: {type: GeneratedLaplace, kappa: 1}
+material: {kappa: 1}
 dirichlet_conditions:
   - {type: sideset, format: name, name: bottom, value: -1, component: 0}
   - {type: sideset, format: name, name: top, value: 1, component: 0}

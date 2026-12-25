@@ -15,6 +15,7 @@
 
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
+#include "sfem_GeometricMultigrid.hpp"
 #include "sfem_Poisson.hpp"
 #include "sfem_PoissonCase.hpp"
 #include "sfem_test.hpp"
@@ -23,6 +24,12 @@ namespace {
     using Overrides = std::vector<std::string>;
 
     std::string space = "host";
+
+#ifdef SFEM_ENABLE_CUSPARSE
+    constexpr bool DEVICE_CRS = true;
+#else
+    constexpr bool DEVICE_CRS = false;
+#endif
 
     // u = 0 on the four sides that y runs along.
     const char *const SQUARE = R"(
@@ -50,7 +57,7 @@ mesh:
   sidesets:
     - {name: bottom, plane: {axis: z, at: min}}
     - {name: top, plane: {axis: z, at: max}}
-material: {type: GeneratedLaplace, kappa: 4}
+material: {kappa: 4}
 loads:
   neumann:
     - {type: sideset, format: name, name: top, value: 3, component: 0}
@@ -130,7 +137,9 @@ int test_order() {
             {"HEX8", {}, 8, 1.9, false},
             {"TET4", {"mesh.box.type=TET4"}, 8, 1.9, false},
             {"TET10", {"mesh.box.type=TET4", "mesh.promote_to_p2=true"}, 4, 2.7, true},  // 3 without the corners
-            {"HEX8 in macro elements of 4", {"mesh.refine=4"}, 4, 1.9, true},
+            {"HEX8 in macro elements of 4", {"mesh.semistructured_level=4"}, 4, 1.9, false},
+            {"TET4 in macro elements of 4", {"mesh.box.type=TET4", "mesh.semistructured_level=4"}, 4, 1.9, false},
+            {"TET4 in macro elements of 3", {"mesh.box.type=TET4", "mesh.semistructured_level=3"}, 4, 1.85, false},
     };
     for (const auto &c : cases) {
         if (c.one_rank && distributed()) continue;
@@ -176,33 +185,142 @@ int test_formats() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Without a type, a semi-structured mesh takes the operator of its macro elements, which has the solution and
+// the iterations of the one by micro elements; an assembled matrix and another mesh take GeneratedLaplace.
+int test_operators() {
+    const auto name = [](const Overrides &o) {
+        auto p = assemble(SQUARE, o);
+        return p ? std::string(p->material()->name()) : std::string();
+    };
+    const std::string macro = space == "host" ? "Laplacian" : "gpu:Laplacian";
+    for (const char *const type : {"HEX8", "TET4"}) {
+        const Overrides o{std::string("mesh.box.type=") + type, "mesh.semistructured_level=4", "material={kappa: 2}"};
+        Overrides       micro = o;
+        micro.push_back("material={type: GeneratedLaplace, kappa: 2}");
+        SFEM_TEST_ASSERT(name(o) == macro && name(micro) != macro);
+        SFEM_TEST_ASSERT(name({std::string("mesh.box.type=") + type}) != macro);
+
+        int          its[2];
+        const double a = square_error(o, &its[0]), b = square_error(micro, &its[1]);
+        SFEM_TEST_ASSERT(a > 0 && std::abs(a - b) < 1e-5 * a && std::abs(its[0] - its[1]) <= 1);
+    }
+    SFEM_TEST_ASSERT(distributed() || name({"mesh.semistructured_level=4", "solver.linear.format=CRS"}) != macro);
+    return SFEM_TEST_SUCCESS;
+}
+
 // One V-cycle per iteration: on cubes they do not grow with the level, where Jacobi's double. On flat
 // elements, where an undamped smoother amplifies, they grow (a point smoother) but stay the fewer.
 int test_multigrid() {
-    if (distributed()) return SFEM_TEST_SUCCESS;
     for (const double thickness : {0.5, 0.125, 0.05}) {
         int mg[2], jacobi[2];
         for (int k = 0; k < 2; ++k) {
             const Overrides o{"mesh.box={n: [4, 2, 4], max: [1, " + std::to_string(thickness) + ", 1]}",
-                              "mesh.refine=" + std::to_string(2 << k)};
+                              "mesh.semistructured_level=" + std::to_string(2 << k)};
             Overrides       cycle = o;
             cycle.push_back("solver.linear.preconditioner=multigrid");
             const double a = square_error(o, &jacobi[k]);
             const double b = square_error(cycle, &mg[k]);
             SFEM_TEST_ASSERT(a > 0 && std::abs(a - b) < 1e-5 * a);
         }
-        printf("%s thickness %g, iterations at levels 2 and 4: jacobi %d %d, multigrid %d %d\n",
-               space.c_str(),
-               thickness,
-               jacobi[0],
-               jacobi[1],
-               mg[0],
-               mg[1]);
+        if (root()) {
+            printf("%s thickness %g, iterations at levels 2 and 4: jacobi %d %d, multigrid %d %d\n",
+                   space.c_str(),
+                   thickness,
+                   jacobi[0],
+                   jacobi[1],
+                   mg[0],
+                   mg[1]);
+        }
         SFEM_TEST_ASSERT(3 * mg[1] < jacobi[1]);
-        if (thickness == 0.5) SFEM_TEST_ASSERT(mg[1] <= mg[0] + 1);
+        // The default smoother, a polynomial of as many products, is no worse than the damped sweeps.
+        int             sweeps;
+        const Overrides smoothed{"mesh.box={n: [4, 2, 4], max: [1, " + std::to_string(thickness) + ", 1]}",
+                                 "mesh.semistructured_level=4",
+                                 "solver.linear.preconditioner=multigrid",
+                                 "solver.linear.multigrid.smoother=jacobi"};
+        SFEM_TEST_ASSERT(square_error(smoothed, &sweeps) > 0);
+        if (root()) printf("%s thickness %g, level 4: multigrid with Jacobi %d\n", space.c_str(), thickness, sweeps);
+        SFEM_TEST_ASSERT(mg[1] <= sweeps + 1);
+        if (thickness == 0.5) SFEM_TEST_ASSERT(mg[1] <= mg[0] + 2);
     }
+    if (distributed()) return SFEM_TEST_SUCCESS;  // a failed set-up ends the job there
     // It needs the levels of a semi-structured mesh.
     SFEM_TEST_ASSERT(assemble(SQUARE, {"solver.linear.preconditioner=multigrid"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The cycles alone, without a Krylov method around them: as few on every level, whatever their settings, and
+// the solution of CG with Jacobi.
+int test_multigrid_solver() {
+    const Overrides solver{"solver.linear.type=multigrid", "solver.linear.max_it=60"};
+    struct {
+        const char *what;
+        Overrides   overrides;
+        bool        one_rank, host;
+    } const cases[] = {
+            {"HEX8", {}, false, false},
+            {"TET4", {"mesh.box.type=TET4"}, false, false},
+            {"checkerboard", {"mesh.box.checkerboard=true"}, false, false},
+            {"W-cycle", {"solver.linear.multigrid.cycle=W"}, false, false},
+            {"3 sweeps", {"solver.linear.multigrid.smoothing_steps=3"}, false, false},
+            {"Jacobi", {"solver.linear.multigrid.smoother=jacobi"}, false, false},
+            {"coarsest level CRS", {"solver.linear.multigrid.coarse_format=CRS"}, true, !DEVICE_CRS},
+            {"TET4, coarsest level CRS",
+             {"mesh.box.type=TET4", "solver.linear.multigrid.coarse_format=CRS"},
+             true,
+             !DEVICE_CRS},
+    };
+    for (const auto &c : cases) {
+        if ((c.one_rank && distributed()) || (c.host && space != "host")) continue;
+        int cycles[3];
+        for (int k = 0; k < 3; ++k) {
+            Overrides reference{"mesh.box={n: [4, 2, 4], max: [1, 0.5, 1]}", "mesh.semistructured_level=" + std::to_string(2 << k)};
+            for (const auto &o : c.overrides) {
+                if (o.compare(0, 5, "mesh.") == 0) reference.push_back(o);
+            }
+            Overrides o = reference;
+            o.insert(o.end(), solver.begin(), solver.end());
+            o.insert(o.end(), c.overrides.begin(), c.overrides.end());
+            const double a = square_error(reference);
+            const double b = square_error(o, &cycles[k]);
+            if (root()) printf("%s %s level %d: %d cycles, error %.6e, CG %.6e\n", space.c_str(), c.what, 2 << k, cycles[k], b, a);
+            SFEM_TEST_ASSERT(a > 0 && std::abs(a - b) < 1e-5 * a);
+        }
+        // The lattice's micro tetrahedra get flatter with every level.
+        const int grow = std::string(c.what).compare(0, 4, "TET4") == 0 ? 6 : 2;
+        SFEM_TEST_ASSERT(cycles[2] <= cycles[1] + grow && cycles[2] < 25);
+    }
+
+    // The coarsest level is the mesh before its refinement.
+    for (const char *const type : {"HEX8", "TET4"}) {
+        const std::string box = std::string("mesh.box={type: ") + type + ", n: [4, 2, 4]}";
+        auto              p = assemble(SQUARE, {box, "mesh.semistructured_level=4"}), unrefined = assemble(SQUARE, {box});
+        SFEM_TEST_ASSERT(p && unrefined);
+        auto levels = sfem::create_gmg_data(p->function());
+        SFEM_TEST_ASSERT(levels && levels->functions.size() == 3);
+        const auto dofs = [&](const int l) { return levels->functions[l]->space()->n_dofs_global(); };
+        if (root()) printf("%s %s levels of %ld, %ld and %ld dofs\n", space.c_str(), type, (long)dofs(0), (long)dofs(1), (long)dofs(2));
+        SFEM_TEST_ASSERT(dofs(2) == unrefined->function()->space()->n_dofs_global());
+        SFEM_TEST_ASSERT(dofs(0) > 5 * dofs(1) && dofs(1) > 4 * dofs(2));
+    }
+
+    // Too few cycles are a failure.
+    auto p = assemble(SQUARE, {"mesh.semistructured_level=2", "solver.linear.type=multigrid", "solver.linear.max_it=2"});
+    SFEM_TEST_ASSERT(p && p->run() != SFEM_SUCCESS);
+    if (distributed()) return SFEM_TEST_SUCCESS;  // a failed set-up ends the job there
+
+    // What it does not go with.
+    const Overrides wrong[] = {{},
+                               {"mesh.semistructured_level=2", "solver.linear.format=CRS"},
+                               {"mesh.semistructured_level=2", "solver.linear.preconditioner=jacobi"},
+                               {"mesh.semistructured_level=2", "solver.linear.multigrid.cycle=F"},
+                               {"mesh.semistructured_level=2", "solver.linear.multigrid.smoother=ilu"},
+                               {"mesh.semistructured_level=2", "solver.linear.multigrid.smoothing_steps=0"},
+                               {"mesh.semistructured_level=2", "solver.linear.multigrid.coarse_format=CSR"}};
+    for (Overrides o : wrong) {
+        o.push_back("solver.linear.type=multigrid");
+        SFEM_TEST_ASSERT(assemble(SQUARE, o) == nullptr);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -213,13 +331,16 @@ int test_flux() {
                 error(COLUMN, {std::string("mesh.box.type=") + type}, [](real_t, real_t, real_t z) { return 5 + 0.75 * z; });
         SFEM_TEST_ASSERT(e >= 0 && e < 1e-6);
     }
-    if (distributed()) return SFEM_TEST_SUCCESS;
     // On a refined mesh too, which the multigrid needs.
-    for (const char *const preconditioner : {"jacobi", "multigrid"}) {
-        const double e = error(COLUMN,
-                               {"mesh.refine=4", std::string("solver.linear.preconditioner=") + preconditioner},
-                               [](real_t, real_t, real_t z) { return 5 + 0.75 * z; });
-        SFEM_TEST_ASSERT(e >= 0 && e < 1e-6);
+    for (const char *const type : {"HEX8", "TET4"}) {
+        for (const char *const preconditioner : {"jacobi", "multigrid"}) {
+            const double e = error(COLUMN,
+                                   {std::string("mesh.box.type=") + type,
+                                    "mesh.semistructured_level=4",
+                                    std::string("solver.linear.preconditioner=") + preconditioner},
+                                   [](real_t, real_t, real_t z) { return 5 + 0.75 * z; });
+            SFEM_TEST_ASSERT(e >= 0 && e < 1e-6);
+        }
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -258,12 +379,49 @@ int test_file_sidesets() {
                              d + "/top}]}";
     const std::string own   = "loads.neumann=[{type: sideset, format: file, path: " + d + "/top, value: 3, component: 0}]";
     const auto        exact = [](const real_t z0) { return [z0](real_t, real_t, real_t z) { return 5 + 0.75 * (z - z0); }; };
-    const double      e[4]  = {error(COLUMN, {whole}, exact(0)),
-                               error(COLUMN, {whole, own}, exact(0)),
-                               error(COLUMN, {part}, exact(1)),
-                               error(COLUMN, {part, own}, exact(1))};
-    if (root()) printf("%s errors: whole %g %g, upper block %g %g\n", space.c_str(), e[0], e[1], e[2], e[3]);
+    // Refined, the elements keep their numbers and the file's nodes theirs: 0 to 24 are the bottom's.
+    std::string bottom = "dirichlet_conditions=[{type: nodeset, component: 0, value: 5, nodes: [0";
+    for (int i = 1; i < 25; ++i) bottom += ", " + std::to_string(i);
+    bottom += "]}]";
+    const std::string mg   = "solver.linear.type=multigrid";
+    const std::string fine = "mesh.semistructured_level=2";
+    const double      e[6] = {error(COLUMN, {whole}, exact(0)),
+                              error(COLUMN, {whole, own}, exact(0)),
+                              error(COLUMN, {part}, exact(1)),
+                              error(COLUMN, {part, own}, exact(1)),
+                              error(COLUMN, {whole, own, fine, mg}, exact(0)),
+                              error(COLUMN, {whole, bottom}, exact(0))};
+    if (root()) {
+        printf("%s errors: whole %g %g, upper block %g %g, refined %g, listed nodes %g\n",
+               space.c_str(),
+               e[0],
+               e[1],
+               e[2],
+               e[3],
+               e[4],
+               e[5]);
+    }
     for (const double error : e) SFEM_TEST_ASSERT(error >= 0 && error < 1e-6);
+
+    {
+        auto            column  = sfem::Mesh::create_from_file(sfem::Communicator::self(), smesh::Path(d) / "column");
+        auto            p       = assemble(COLUMN, {whole, fine});
+        SFEM_TEST_ASSERT(column && p);
+        auto            fs      = p->function()->space();
+        auto            ids     = fs->file_node_ids();
+        const ptrdiff_t n_owned = fs->n_dofs_owned();
+        ptrdiff_t       of_file = 0;
+        SFEM_TEST_ASSERT(ids != nullptr);
+        for (ptrdiff_t i = 0; i < fs->mesh()->n_nodes(); ++i) {
+            const ptrdiff_t id = ids->data()[i];
+            if (id >= column->n_nodes()) continue;
+            of_file += i < n_owned;
+            for (int k = 0; k < 3; ++k) {
+                SFEM_TEST_ASSERT(std::abs(fs->mesh()->points()->data()[k][i] - column->points()->data()[k][id]) < 1e-6);
+            }
+        }
+        SFEM_TEST_ASSERT(comm->sum(of_file) == column->n_nodes());
+    }
 
     if (!distributed()) {  // a failed set-up ends the job there
         SFEM_TEST_ASSERT(assemble(COLUMN, {whole, "mesh.reorder=hilbert3"}) == nullptr);
@@ -282,16 +440,16 @@ int test_blocks() {
     // The same value in both blocks is the uniform problem.
     const Overrides board{box(8), "mesh.box.checkerboard=true"};
     Overrides       same = board, twice = board, half = board;
-    same.push_back("material={type: GeneratedLaplace, blocks: [{name: white, kappa: 1}, {name: black, kappa: 1}]}");
+    same.push_back("material={blocks: [{name: white, kappa: 1}, {name: black, kappa: 1}]}");
     const double uniform = square_error({box(8)});
     const double e       = square_error(same);
     SFEM_TEST_ASSERT(uniform > 0 && std::abs(e - uniform) < 1e-5 * uniform);
 
     // kappa and s doubled in one block, and halved in the other: the blocks' values reach the blocks
     // they name, and the two problems, one twice the other, have one solution.
-    twice.push_back("material={type: GeneratedLaplace, kappa: 1, blocks: [{name: white, kappa: 2}, {name: black}]}");
+    twice.push_back("material={kappa: 1, blocks: [{name: white, kappa: 2}, {name: black}]}");
     twice.push_back("loads.source={value: 1, blocks: [{name: white, value: 2}]}");
-    half.push_back("material={type: GeneratedLaplace, kappa: 1, blocks: [{name: white}, {name: black, kappa: 0.5}]}");
+    half.push_back("material={kappa: 1, blocks: [{name: white}, {name: black, kappa: 0.5}]}");
     half.push_back("loads.source={value: 1, blocks: [{name: black, value: 0.5}]}");
     auto a = assemble(SQUARE, twice);
     auto b = assemble(SQUARE, half);
@@ -311,26 +469,51 @@ int test_blocks() {
     if (distributed()) return SFEM_TEST_SUCCESS;  // a failed set-up ends the job there
     SFEM_TEST_ASSERT(assemble(SQUARE,
                               {"mesh.box.checkerboard=true",
-                               "material={type: GeneratedLaplace, blocks: [{name: white, kappa: 2}]}"}) == nullptr);
+                               "material={blocks: [{name: white, kappa: 2}]}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(SQUARE, {"loads.source={value: 1, blocks: [{name: red, value: 2}]}"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
 
+// The files of a run on any number of ranks: a mesh, whole, and the solution at its nodes.
 int test_output() {
-    if (distributed()) return SFEM_TEST_SUCCESS;
-    const auto dir = std::filesystem::temp_directory_path() / ("sfem_poisson_" + space + "_" + std::to_string(getpid()));
-    auto       p   = assemble(SQUARE, {"output.path=" + dir.string()});
-    SFEM_TEST_ASSERT(p && p->run() == SFEM_SUCCESS);
-    auto                u = on_host(*p);
-    std::vector<double> written(u->size());
-    FILE               *file = fopen((dir / "out" / "u.000000000.float64").c_str(), "rb");
-    SFEM_TEST_ASSERT(file != nullptr);
-    const size_t read = fread(written.data(), sizeof(double), written.size(), file);
-    fclose(file);
-    const bool mesh = std::filesystem::exists(dir / "mesh" / "meta.yaml");
-    std::filesystem::remove_all(dir);
-    SFEM_TEST_ASSERT(mesh && read == written.size());
-    for (size_t i = 0; i < written.size(); ++i) SFEM_TEST_ASSERT(written[i] == (double)u->data()[i]);
+    auto comm  = sfem::Communicator::world();
+    int  token = int(std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
+    comm->broadcast(&token, 1, 0);
+    const auto dir = std::filesystem::temp_directory_path() / ("sfem_poisson_" + space + "_" + std::to_string(token));
+    struct {
+        const char *type;
+        int         refine;
+        ptrdiff_t   nodes;
+    } const cases[] = {{"HEX8", 0, 125}, {"HEX8", 2, 729}, {"TET4", 2, 0}};
+    for (const auto &c : cases) {
+        auto p = assemble(COLUMN,
+                          {"output.path=" + dir.string(),
+                           std::string("mesh.box.type=") + c.type,
+                           "mesh.semistructured_level=" + std::to_string(c.refine)});
+        SFEM_TEST_ASSERT(p && p->run() == SFEM_SUCCESS);
+        auto            fs      = p->function()->space();
+        const ptrdiff_t n_nodes = comm->sum(fs->n_dofs_owned());
+        const ptrdiff_t n_macro = comm->sum(distributed() ? fs->mesh()->distributed()->n_elements_owned() : fs->mesh()->n_elements());
+        SFEM_TEST_ASSERT(!c.nodes || n_nodes == c.nodes);
+        double worst = 0;
+        if (root()) {
+            auto                mesh = sfem::Mesh::create_from_file(sfem::Communicator::self(), smesh::Path((dir / "mesh").string()));
+            std::vector<double> u(n_nodes + 1);
+            FILE               *file = fopen((dir / "out" / "u.000000000.float64").c_str(), "rb");
+            SFEM_TEST_ASSERT(mesh && file != nullptr);
+            const size_t read = fread(u.data(), sizeof(double), u.size(), file);
+            fclose(file);
+            SFEM_TEST_ASSERT(read == size_t(n_nodes) && mesh->n_nodes() == n_nodes);
+            SFEM_TEST_ASSERT(std::filesystem::exists(dir / "out" / "time.txt"));
+            for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+                worst = std::max(worst, std::abs(u[i] - (5 + 0.75 * mesh->points()->data()[2][i])));
+            }
+            SFEM_TEST_ASSERT(mesh->n_elements() == n_macro * (c.refine ? c.refine * c.refine * c.refine : 1));
+            std::filesystem::remove_all(dir);
+        }
+        comm->barrier();
+        SFEM_TEST_ASSERT(comm->max(worst) < 1e-6);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -371,7 +554,9 @@ int main(int argc, char *argv[]) {
         space = s;
         SFEM_RUN_TEST(test_order);
         SFEM_RUN_TEST(test_formats);
+        SFEM_RUN_TEST(test_operators);
         SFEM_RUN_TEST(test_multigrid);
+        SFEM_RUN_TEST(test_multigrid_solver);
         SFEM_RUN_TEST(test_flux);
         SFEM_RUN_TEST(test_file_sidesets);
         SFEM_RUN_TEST(test_blocks);

@@ -12,6 +12,7 @@
 #include "sfem_CaseRead.hpp"
 #include "sfem_DirichletConditions.hpp"
 #include "sfem_Function.hpp"
+#include "sfem_MultiDomainOp.hpp"
 #include "sfem_NeumannConditions.hpp"
 #include "sfem_Observers.hpp"
 #include "sfem_OpFactory.hpp"
@@ -33,6 +34,7 @@ namespace sfem {
         ExecutionSpace                     es{EXECUTION_SPACE_HOST};
         std::shared_ptr<FunctionSpace>     fs;
         std::shared_ptr<Function>          f;
+        std::shared_ptr<Op>                material;
         std::shared_ptr<UnconstrainedStep> step;
         std::shared_ptr<FieldExport>       output;
         SharedBuffer<real_t>               u;
@@ -64,6 +66,16 @@ namespace sfem {
             return true;
         }
 
+        /// The operator of a material without a type. A semi-structured mesh has one of its own, over the macro
+        /// elements, each with one metric: it needs them affine. GeneratedLaplace takes the others by their micro
+        /// elements, and assembles, as an assembled matrix is that of the micro elements.
+        const char *default_operator(const PoissonCase &config) const {
+            const auto linear   = child(child(config.root(), "solver"), "linear");
+            const bool assembled = read_string(linear, "format", op_type::MATRIX_FREE) != op_type::MATRIX_FREE;
+            const bool macro    = fs->has_semi_structured_mesh() && fs->micro_elements() && affine_macro_elements(*mesh);
+            return macro && !assembled ? "Laplacian" : "GeneratedLaplace";
+        }
+
         int build_function(const PoissonCase &config) {
             auto root = config.root();
 
@@ -74,15 +86,18 @@ namespace sfem {
             std::shared_ptr<Op> op;
             if (has(root, "material")) {
                 if (!covers_every_block(root["material"])) return SFEM_FAILURE;
-                op = create_op_from_yaml(fs, root["material"], es);
+                const auto name = read_string(root["material"], "type", default_operator(config));
+                op              = create_op(fs, name.c_str(), es);
+                if (op) op = op->create_from_yaml(fs, root["material"]);
             } else {
-                op = create_op(fs, "GeneratedLaplace", es);
+                op = create_op(fs, default_operator(config), es);
                 if (op && op->initialize() != SFEM_SUCCESS) op = nullptr;
             }
             if (!op) {
                 fprintf(stderr, "Poisson: unable to create the material\n");
                 return SFEM_FAILURE;
             }
+            material = op;
             f->add_operator(op);
 
             auto loads = child(root, "loads");
@@ -143,10 +158,8 @@ namespace sfem {
             if (path.empty()) return SFEM_SUCCESS;
             output = std::make_shared<FieldExport>(f, smesh::Path(config.resolve(path)), 1);
             output->set_solution_name("u");
-            if (mesh->comm()->size() == 1) return SFEM_SUCCESS;
-            std::shared_ptr<Mesh> serial;
-            if (read_serial_mesh(config, serial) != SFEM_SUCCESS) return SFEM_FAILURE;
-            return output->gather_to(serial);
+            if (mesh->comm()->size() > 1) output->write_from_every_rank();
+            return SFEM_SUCCESS;
         }
     };
 
@@ -174,7 +187,8 @@ namespace sfem {
             return nullptr;
         }
 
-        past_settings = true;
+        past_settings            = true;
+        impl.semistructured_distributed = true;
         if (impl.read_mesh(comm, config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_function(config) != SFEM_SUCCESS) return nullptr;
         if (impl.build_solver(config) != SFEM_SUCCESS) return nullptr;
@@ -254,6 +268,7 @@ namespace sfem {
     }
 
     std::shared_ptr<Function> Poisson::function() const { return impl_->f; }
+    std::shared_ptr<Op>       Poisson::material() const { return impl_->material; }
     SharedBuffer<real_t>      Poisson::solution() const { return impl_->u; }
     int                       Poisson::iterations() const { return impl_->step->iterations(); }
     real_t                    Poisson::relative_residual() const { return impl_->relative_residual; }

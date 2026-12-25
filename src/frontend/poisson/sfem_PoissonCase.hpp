@@ -15,13 +15,12 @@ namespace sfem {
     /// execution_space: host                  # host | device
     /// mesh:
     ///   box: {type: HEX8, checkerboard: true, n: [20, 20, 20], min: [0, 0, 0], max: [1, 1, 1]}
-    ///   refine: 4                            # semi-structured: what preconditioner multigrid needs
+    ///   semistructured_level: 4              # macro elements of 4^3 micro elements: the levels of multigrid
     ///   sidesets:
     ///     - {name: bottom, plane: {axis: z, at: min}}
     ///     - {name: top, plane: {axis: z, at: max}}
-    /// material:                              # an operator of a scalar field and its parameters; with
-    ///   type: GeneratedLaplace               # blocks, every block of the mesh is listed
-    ///   kappa: 1
+    /// material:                              # with blocks, every block of the mesh is listed; `type` names
+    ///   kappa: 1                             # the operator of a scalar field, by default that of the mesh
     ///   blocks: [{name: white}, {name: black, kappa: 10}]
     /// loads:
     ///   source: {value: 1, blocks: [{name: white, value: 0}]}    # s, constant in each block
@@ -30,7 +29,9 @@ namespace sfem {
     /// dirichlet_conditions:                  # or {file: dirichlet.yaml}
     ///   - {type: sideset, format: name, name: bottom, value: 0, component: 0}
     /// solver:
-    ///   linear: {type: cg, format: MF, preconditioner: auto, rtol: 1e-8, max_it: 10000}
+    ///   linear:                              # type: cg | bcgs | multigrid
+    ///     {type: cg, format: MF, preconditioner: auto, rtol: 1e-8, max_it: 10000,
+    ///      multigrid: {smoother: chebyshev, smoothing_steps: 5, cycle: V, coarse_format: MF}}
     /// output: {path: output_poisson}         # none without a path
     /// ```
     class PoissonCase final : public CaseFile {

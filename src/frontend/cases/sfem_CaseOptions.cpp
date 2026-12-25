@@ -79,6 +79,15 @@ namespace sfem {
         options.max_it         = read<int>(ln, "max_it", options.max_it);
         options.storage_bytes  = read<int>(ln, "storage_bytes", options.storage_bytes);
         options.error_probe    = read<bool>(ln, "error_probe", options.error_probe);
+        // Its levels; its tolerances are the solver's.
+        {
+            const auto mg                     = child(ln, "multigrid");
+            options.multigrid.smoother        = read_string(mg, "smoother", options.multigrid.smoother);
+            options.multigrid.smoothing_steps = read<int>(mg, "smoothing_steps", options.multigrid.smoothing_steps);
+            options.multigrid.coarse_format   = read_string(mg, "coarse_format", options.multigrid.coarse_format);
+            const auto cycle                  = read_string(mg, "cycle", options.multigrid.cycle == 2 ? "W" : "V");
+            options.multigrid.cycle           = cycle == "V" ? 1 : cycle == "W" ? 2 : 0;
+        }
         if (has(ln, "inexact")) options.inexact = inexact_options_from_yaml(ln["inexact"]);
         // Format SELL's values (SELLTangent): the bsr store's encodings.
         {

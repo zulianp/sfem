@@ -167,7 +167,12 @@ int test_team_preconditioned_cg() {
     cheb->set_max_it(3);
     cheb->set_initial_guess_zero(true);
     cheb->init_with_ones();
-    return compare("Chebyshev(3)", p, cheb);
+    if (compare("Chebyshev(3)", p, cheb) != SFEM_TEST_SUCCESS) return SFEM_TEST_FAILURE;
+
+    jacobi->set_relaxation_parameter(1);
+    cheb->set_preconditioner_op(jacobi);
+    cheb->init_with_ones();
+    return compare("Chebyshev(3) with Jacobi", p, cheb);
 }
 
 // A Jacobi smoother's sweeps (StationaryIteration) in one region against the same sweeps over

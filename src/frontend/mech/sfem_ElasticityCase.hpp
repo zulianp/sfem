@@ -24,7 +24,7 @@ namespace sfem {
     ///                                        # id in path
     ///   reorder: none                        # none | hilbert3 | morton3, before the sidesets are read
     ///   promote_to_p2: false                 # TET4 to TET10
-    ///   refine: 0                            # semi-structured refinement level
+    ///   semistructured_level: 0              # > 0: macro elements of level^3 micro elements
     ///   basis: micro                         # refined: trilinear micro elements, or high_order (one
     ///                                        # Lagrange element of the level per macro element)
     ///   packed: true                         # the packed element layout

@@ -82,22 +82,22 @@ namespace sfem {
             reordered = true;
             if (sfc.reorder(*mesh) != SFEM_SUCCESS) return SFEM_FAILURE;
         }
-        const int refine = read<int>(node, "refine", 0);
+        const int level  = read<int>(node, "semistructured_level", 0);
         selected_blocks  = !blocks.empty();
-        if (comm->size() > 1 && (refine > 0 || read<bool>(node, "promote_to_p2", false))) {
-            fprintf(stderr, "mesh: mesh.refine and mesh.promote_to_p2 run on one rank\n");
+        if (comm->size() > 1 && ((level > 0 && !semistructured_distributed) || read<bool>(node, "promote_to_p2", false))) {
+            fprintf(stderr, "mesh: %s on one rank\n", semistructured_distributed ? "mesh.promote_to_p2 runs" : "mesh.semistructured_level and mesh.promote_to_p2 run");
             return SFEM_FAILURE;
         }
         if (read<bool>(node, "promote_to_p2", false)) {
-            if (refine > 0) {
-                fprintf(stderr, "mesh: mesh.promote_to_p2 and mesh.refine exclude each other\n");
+            if (level > 0) {
+                fprintf(stderr, "mesh: mesh.promote_to_p2 and mesh.semistructured_level exclude each other\n");
                 return SFEM_FAILURE;
             }
             mesh     = smesh::promote_to(smesh::TET10, mesh);
             promoted = true;
             refined  = true;
-        } else if (refine > 0) {
-            mesh    = smesh::to_semistructured(refine, mesh, true, false);
+        } else if (level > 0) {
+            mesh    = smesh::to_semistructured(level, mesh, true, false);
             refined = true;
         }
         packed                = read<bool>(node, "packed", true);
@@ -196,7 +196,11 @@ namespace sfem {
 
     std::shared_ptr<FunctionSpace> CaseMesh::create_space(const int n_components) const {
         std::shared_ptr<FunctionSpace> fs;
-        if (packed && !renumber) {
+        // The micro elements of a semi-structured mesh have no packs, and the packs' numbering would scatter
+        // the nodes of the coarser levels, which come first: each level would be as large as the finest.
+        const bool micro = basis == FunctionSpace::SemiStructuredBasis::MICRO && smesh::is_semistructured_type(mesh->element_type(0));
+        const bool packs = packed && !micro;
+        if (packs && !renumber) {
             // Packed in the numbering on disk, for cases that bring per-node data of their own.
             auto packed_mesh = FunctionSpace::PackedMesh::create(mesh, {}, false);
             if (!packed_mesh) return nullptr;
@@ -216,7 +220,7 @@ namespace sfem {
             fs = FunctionSpace::create(packed_mesh, n_components);
         } else {
             fs = FunctionSpace::create(mesh, n_components);
-            if (packed && fs->initialize_packed_mesh() != SFEM_SUCCESS) return nullptr;
+            if (packs && fs->initialize_packed_mesh() != SFEM_SUCCESS) return nullptr;
         }
         fs->set_semi_structured_basis(basis);
         return fs;
@@ -236,7 +240,7 @@ namespace sfem {
             fprintf(stderr,
                     "mesh: a list of nodes names them by their numbers in the mesh file, which %s does not keep; use a "
                     "sideset\n",
-                    reordered ? "mesh.reorder" : "mesh.blocks with mesh.refine or mesh.promote_to_p2");
+                    reordered ? "mesh.reorder" : "mesh.blocks with mesh.semistructured_level or mesh.promote_to_p2");
             return false;
         }
         return true;
