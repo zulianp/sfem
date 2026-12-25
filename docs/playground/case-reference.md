@@ -43,7 +43,7 @@ in the subtrees marked *passed through* below, which their own readers interpret
 | `box.type` | `HEX8`, `TET4` | `HEX8` | Its elements. |
 | `box.checkerboard` | bool | `false` | HEX8 cells that alternate between two blocks, `white` and `black`; `n` is even. |
 | `box.min`, `box.max` | `[x, y, z]` | `[0, 0, 0]`, `[1, 1, 1]` | The box's corners. |
-| `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve. The numbers of the mesh file are lost: sidesets are planes then, and lists of nodes or sidesets from files are refused. |
+| `reorder` | `none`, `hilbert3`, `morton3` | `none` | Reorder elements and nodes along a space-filling curve. The nodes keep their numbers in the mesh file, for lists of nodes and `initial_conditions`; the elements do not: sidesets are planes then, and those from files are refused. With `semistructured_level` or `promote_to_p2` lists of nodes are refused too. |
 | `promote_to_p2` | bool | `false` | TET4 to TET10. Not with `semistructured_level`; one rank only. |
 | `semistructured_level` | int | `0` | `L > 0`: a semi-structured mesh, whose elements stay those of the mesh and hold a lattice of `L`³ micro elements each (HEX8 or TET4); the connectivity is that of the macro elements, not of a refined mesh. One rank only (not in [`poisson`](../poisson.md)). |
 | `basis` | `micro`, `high_order` | `micro` | On a refined mesh: trilinear micro elements, or one Lagrange element of the level per macro element. |

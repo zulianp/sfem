@@ -1,6 +1,6 @@
 // Dirichlet conditions given by lists of nodes (`nodes:`, `format: file`, SFEM_DIRICHLET_NODESET) name
 // the nodes by their number in the mesh file: the same nodes must be constrained, each by its own value,
-// when the mesh is read whole, by blocks, packed, and on several ranks.
+// when the mesh is read whole, by blocks, packed, reordered, and on several ranks.
 #include <unistd.h>
 
 #include <cmath>
@@ -166,10 +166,20 @@ int test_one_block() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The nodes of a reordered mesh keep their numbers in the file.
+int test_reordered() {
+    const std::string reorder = "mesh.reorder=hilbert3";
+    for (const char *packed : {"mesh.packed=false", "mesh.packed=true"}) {
+        SFEM_TEST_ASSERT(check({reorder, packed}, 18) == SFEM_TEST_SUCCESS);
+        SFEM_TEST_ASSERT(check({"mesh.blocks=[near]", reorder, packed}, 9) == SFEM_TEST_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // Meshes that do not keep the numbers of the file: refused, not guessed.
 int test_lost_numbers() {
     if (Communicator::world()->size() > 1) return SFEM_TEST_SUCCESS;
-    for (const char *options : {"blocks: [default], semistructured_level: 2", "reorder: hilbert3"}) {
+    for (const char *options : {"blocks: [default], semistructured_level: 2", "reorder: hilbert3, semistructured_level: 2"}) {
         auto config =
                 ElasticityCase::parse("mesh: {path: " + folder + "/bar, " + options + "}\n" +
                                               "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +
@@ -194,6 +204,7 @@ int main(int argc, char *argv[]) {
 
     SFEM_RUN_TEST(test_whole_mesh);
     SFEM_RUN_TEST(test_one_block);
+    SFEM_RUN_TEST(test_reordered);
     SFEM_RUN_TEST(test_lost_numbers);
 
     comm->barrier();

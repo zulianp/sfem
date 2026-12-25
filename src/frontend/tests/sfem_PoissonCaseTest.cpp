@@ -443,7 +443,8 @@ int test_flux() {
 
 // The column in two blocks, lower and upper, written to a file with its sidesets: read whole, and the
 // upper block alone, whose sideset then has another block number than in the file. A sideset names its faces by
-// the elements' numbers in the file, so mesh.reorder refuses it.
+// the elements' numbers in the file, so mesh.reorder refuses it; the nodes keep theirs, but for the new ones of a
+// refined mesh.
 int test_file_sidesets() {
     auto comm  = sfem::Communicator::world();
     int  token = int(std::chrono::steady_clock::now().time_since_epoch().count() % 1000000007);
@@ -519,13 +520,19 @@ int test_file_sidesets() {
         SFEM_TEST_ASSERT(comm->sum(of_file) == column->n_nodes());
     }
 
+    const std::string planes = "mesh={path: " + d +
+                               "/column, reorder: hilbert3, sidesets: [{name: bottom, plane: {axis: z, at: min}}, "
+                               "{name: top, plane: {axis: z, at: max}}]}";
+    const std::string plain  = "mesh.packed=false";
+    for (const Overrides &o : {Overrides{planes}, Overrides{planes, bottom}, Overrides{planes, bottom, plain}}) {
+        const double reordered = error(COLUMN, o, exact(0));
+        if (root()) printf("%s errors: reordered %g\n", space.c_str(), reordered);
+        SFEM_TEST_ASSERT(reordered >= 0 && reordered < 1e-6);
+    }
     if (!distributed()) {  // a failed set-up ends the job there
         SFEM_TEST_ASSERT(assemble(COLUMN, {whole, "mesh.reorder=hilbert3"}) == nullptr);
-        const std::string planes = "mesh={path: " + d + "/column, reorder: hilbert3, sidesets: [{name: bottom, plane: {axis: z, at: min}}, "
-                                   "{name: top, plane: {axis: z, at: max}}]}";
-        const double reordered = error(COLUMN, {planes}, exact(0));
-        SFEM_TEST_ASSERT(reordered >= 0 && reordered < 1e-6);
         SFEM_TEST_ASSERT(assemble(COLUMN, {planes, own}) == nullptr);
+        SFEM_TEST_ASSERT(assemble(COLUMN, {planes, bottom, fine}) == nullptr);
     }
     comm->barrier();
     if (root()) std::filesystem::remove_all(dir);

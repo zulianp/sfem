@@ -1622,6 +1622,51 @@ int test_first_material_reaction() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Initial values are in the numbering of the mesh file, whatever mesh.reorder and the packing make of the nodes.
+int test_initial_conditions_of_a_reordered_mesh() {
+    namespace fs             = std::filesystem;
+    const std::string folder = "test_initial_conditions_of_a_reordered_mesh";
+    fs::create_directories(folder);
+    const auto initial = [](geom_t *const *const xyz, const ptrdiff_t i, const int d) {
+        return real_t(1e-3) * (xyz[d][i] + 2 * xyz[(d + 1) % 3][i] + 4 * xyz[(d + 2) % 3][i]);
+    };
+    {
+        auto cube = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
+        SFEM_TEST_ASSERT(cube->write(smesh::Path(folder) / "cube") == SFEM_SUCCESS);
+        std::ofstream f(folder + "/u.raw", std::ios::binary);
+        for (ptrdiff_t i = 0; i < cube->n_nodes(); ++i) {
+            for (int d = 0; d < 3; ++d) {
+                const real_t u = initial(cube->points()->data(), i, d);
+                f.write(reinterpret_cast<const char *>(&u), sizeof(u));
+            }
+        }
+    }
+    for (const std::string reorder : {"none", "hilbert3"}) {
+        for (const std::string packed : {"false", "true"}) {
+            auto pg = assemble(
+                    "material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}\n"
+                    "regime: dynamic\ntime: {dt: 0.1, steps: 1}\ndynamics: {scheme: bdf2, density: 1}\n"
+                    "solver: {newton: {verbose: false}}\n",
+                    {"mesh={path: " + folder + "/cube, reorder: " + reorder + ", packed: " + packed + "}",
+                     "initial_conditions={displacement: {file: " + folder + "/u.raw}}"});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            auto      mesh  = pg->function()->space()->mesh();
+            ptrdiff_t wrong = 0;
+            for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                for (int d = 0; d < 3; ++d) wrong += pg->solution()->data()[3 * i + d] != initial(mesh->points()->data(), i, d);
+            }
+            printf("  reorder %s, packed %s: %td of %td initial values at another node\n",
+                   reorder.c_str(),
+                   packed.c_str(),
+                   wrong,
+                   3 * mesh->n_nodes());
+            SFEM_TEST_ASSERT(wrong == 0);
+        }
+    }
+    fs::remove_all(folder);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_steady_linear_patch);
@@ -1650,6 +1695,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_torque_control_through_zero);
     SFEM_RUN_TEST(test_torque_control_fixed_iterations);
     SFEM_RUN_TEST(test_first_material_reaction);
+    SFEM_RUN_TEST(test_initial_conditions_of_a_reordered_mesh);
     SFEM_RUN_TEST(test_prony_starts_relaxed);
     SFEM_RUN_TEST(test_restart_matches_straight_run);
     SFEM_RUN_TEST(test_checkpoint_stops_and_restarts);

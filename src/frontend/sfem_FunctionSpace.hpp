@@ -59,6 +59,10 @@ namespace sfem {
         /// mesh does not know.
         SharedBuffer<idx_t> file_node_ids() const;
 
+        /// The identity as node_mapping of a mesh of one rank that has none, its nodes being numbered as in its file:
+        /// what then renumbers them moves it with them.
+        static void number_nodes_as_in_file(Mesh &mesh);
+
         /**
          * @brief The nodes of this rank that a list of node numbers of the mesh file names
          *

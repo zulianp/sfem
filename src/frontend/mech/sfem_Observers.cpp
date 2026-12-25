@@ -376,11 +376,7 @@ namespace sfem {
             // none, and gets the identity, written with it: the output says which node of the file
             // each is, whatever an earlier run left in the folder.
             const ptrdiff_t n_serial = serial_mesh->n_nodes();
-            if (!serial_mesh->node_mapping()) {
-                auto identity = create_host_buffer<idx_t>(n_serial);
-                for (ptrdiff_t i = 0; i < n_serial; ++i) identity->data()[i] = (idx_t)i;
-                serial_mesh->set_node_mapping(identity);
-            }
+            FunctionSpace::number_nodes_as_in_file(*serial_mesh);
             auto                                      file_ids = serial_mesh->node_mapping();
             std::unordered_map<smesh::large_idx_t, ptrdiff_t> at;
             at.reserve(n_serial);

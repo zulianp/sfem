@@ -49,9 +49,9 @@ namespace sfem {
         std::shared_ptr<FunctionSpace> create_space(const int n_components) const;
 
         /// Whether the nodes and the elements the conditions name by number, in lists and sidesets of their
-        /// own, are still those of the mesh file. What makes a new mesh does not keep the numbers of the
-        /// nodes, mesh.reorder those of the elements either; refined whole, a mesh keeps its nodes first and
-        /// in order.
+        /// own, are still those of the mesh file. mesh.reorder does not keep the numbers of the elements. A
+        /// refined mesh has its nodes first and in order: it keeps their numbers where these are those of the
+        /// file, so not after mesh.blocks or mesh.reorder.
         bool keeps_file_numbers(const ryml::ConstNodeRef &conditions) const;
 
         /// The `blocks: [{name, <key>}]` of `node`, called `path` in the messages: the blocks whose

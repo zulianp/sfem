@@ -77,8 +77,9 @@ namespace sfem {
 
         const auto reorder = read_string(node, "reorder", "none");
         if (reorder != "none") {
-            // Sidesets and nodesets read from files name the numbering on disk: reorder only
-            // meshes whose sets are given by selectors here (refused below and in keeps_file_numbers).
+            // The nodes keep their numbers on disk in node_mapping, which moves with them. The elements have
+            // no such thing: a sideset from a file is refused (below and in keeps_file_numbers).
+            if (comm->size() == 1) FunctionSpace::number_nodes_as_in_file(*mesh);
             smesh::SFC sfc(reorder);
             reordered = true;
             if (sfc.reorder(*mesh) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -228,7 +229,8 @@ namespace sfem {
     }
 
     bool CaseMesh::keeps_file_numbers(const ryml::ConstNodeRef &conditions) const {
-        if (!reordered && !(refined && selected_blocks)) return true;
+        const bool nodes_keep_theirs = !(refined && (reordered || selected_blocks));
+        if (!reordered && nodes_keep_theirs) return true;
         for (auto c : conditions.children()) {
             const auto type = read_string(c, "type", "");
             if (type == "sideset" || type == "pressure") {
@@ -238,10 +240,11 @@ namespace sfem {
                         "mesh.reorder does not keep; use a plane of mesh.sidesets\n");
                 return false;
             }
+            if (nodes_keep_theirs) continue;
             fprintf(stderr,
-                    "mesh: a list of nodes names them by their numbers in the mesh file, which %s does not keep; use a "
-                    "sideset\n",
-                    reordered ? "mesh.reorder" : "mesh.blocks with mesh.semistructured_level or mesh.promote_to_p2");
+                    "mesh: a list of nodes names them by their numbers in the mesh file, which %s with "
+                    "mesh.semistructured_level or mesh.promote_to_p2 does not keep; use a sideset\n",
+                    reordered ? "mesh.reorder" : "mesh.blocks");
             return false;
         }
         return true;

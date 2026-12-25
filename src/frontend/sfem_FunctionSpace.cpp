@@ -385,13 +385,15 @@ namespace sfem {
         return ret;
     }
 
+    void FunctionSpace::number_nodes_as_in_file(Mesh &mesh) {
+        if (!mesh.node_mapping()) mesh.set_node_mapping(identity_ids(mesh.n_nodes()));
+    }
+
     int FunctionSpace::initialize_packed_mesh() {
         // The renumbering moves the mesh's node_mapping with the nodes. A mesh read whole has none;
         // give it the identity, so that a written mesh still says which node of its file each of
         // its nodes is (a block-selective read already set one).
-        if (impl_->mesh->comm()->size() == 1 && !impl_->mesh->node_mapping()) {
-            impl_->mesh->set_node_mapping(identity_ids(impl_->mesh->n_nodes()));
-        }
+        if (impl_->mesh->comm()->size() == 1) number_nodes_as_in_file(*impl_->mesh);
 
         impl_->packed_mesh = FunctionSpace::PackedMesh::create(impl_->mesh, {}, true);
         if (!impl_->packed_mesh) return SFEM_FAILURE;
