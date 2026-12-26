@@ -30,7 +30,10 @@ from codegen.framework.emitters.quadrature_codegen import (
     cpp_scalar_literal,
     reference_header_path,
 )
-from codegen.framework.plans.form_transformations import stabilise_constant_cancellation
+from codegen.framework.plans.form_transformations import (
+    kernel_arithmetic,
+    stabilise_constant_cancellation,
+)
 from codegen.framework.plans.inexact_element import (
     full_components,
     inexact_plans,
@@ -157,7 +160,8 @@ def _assignment_lines(assignments, prefix, indent="  "):
         return []
     symbols = [symbol for symbol, _expression in assignments]
     expressions = [
-        stabilise_constant_cancellation(expression) for _symbol, expression in assignments
+        kernel_arithmetic(stabilise_constant_cancellation(expression))
+        for _symbol, expression in assignments
     ]
     temporaries, reduced = sp.cse(expressions, symbols=sp.numbered_symbols("%s_t" % prefix))
     lines = [

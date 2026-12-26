@@ -205,6 +205,7 @@ from codegen.framework.plans.form_transformations import (
     constant_p1_simplex_reference_gradients,
     constant_p1_simplex_shape_values,
     constant_p1_simplex_weight,
+    kernel_arithmetic,
     simplex_gradient_metric_transformation,
     symmetric_metric_component_count,
     symmetric_metric_component_index,
@@ -3832,7 +3833,8 @@ def _tangent_evaluation_nodes(system, coefficients, block, dependencies, dim, co
     if not expressions:
         return [], ()
     temporaries, reduced = sp.cse(
-        expressions, symbols=sp.numbered_symbols("tangent_tmp")
+        [kernel_arithmetic(expression) for expression in expressions],
+        symbols=sp.numbered_symbols("tangent_tmp"),
     )
     temporaries = _prune_dead_cse_intermediates(temporaries, reduced)
     nodes = [
@@ -4542,7 +4544,8 @@ def _closed_form_element_matrix_nodes(
     # each column its own temporaries and share nothing between them, which is
     # the loop shape written out flat rather than the closed form.
     temporaries, reduced = sp.cse(
-        entries, symbols=sp.numbered_symbols("element_matrix_tmp")
+        [kernel_arithmetic(entry) for entry in entries],
+        symbols=sp.numbered_symbols("element_matrix_tmp"),
     )
     temporaries = _prune_dead_cse_intermediates(temporaries, reduced)
     body.extend(
@@ -6398,7 +6401,7 @@ def _coefficient_evaluation_nodes(system, coefficients, dependencies=None):
     if not expressions:
         return []
     temporaries, reduced = sp.cse(
-        expressions,
+        [kernel_arithmetic(expression) for expression in expressions],
         symbols=sp.numbered_symbols("residual_tmp"),
     )
     temporaries = _prune_dead_cse_intermediates(temporaries, reduced)

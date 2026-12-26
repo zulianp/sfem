@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import SimpleNamespace
 
 import sympy as sp
@@ -445,6 +445,50 @@ def _cancel_constants(expression):
     if not replacements:
         return expression
     return expression.xreplace(replacements)
+
+
+def cube_roots_once(expression):
+    """`J**(p/3)` as whole powers of `J` and of `sfem_rcbrt(J) = J**(-1/3)`.
+
+    The isochoric invariants bring `J**(-2/3)` and `J**(-4/3)`, their derivatives the thirds
+    below.  Each was a `pow` of its own, a call no vector form exists for, so one of them kept a
+    whole loop scalar.  The root is one common subexpression and vectorizes.  At most its square
+    is taken, the rest are whole powers of `J`: `r**4` has 5 ulp of error, `r / J` less than 2.
+    """
+
+    def replacement(power):
+        base, thirds = power.base, 3 * power.exp
+        whole = sp.ceiling(power.exp)
+        return base**whole * sp.Function("sfem_rcbrt")(base) ** (3 * whole - thirds)
+
+    if not hasattr(expression, "replace"):
+        return expression
+    return expression.replace(
+        lambda node: node.is_Pow and node.exp.is_Rational and node.exp.q == 3, replacement
+    )
+
+
+def kernel_arithmetic(expression):
+    """What an emitter does to an expression before it eliminates common subexpressions."""
+    return cube_roots_once(stabilise_logs_near_one(expression))
+
+
+def cancel_residual_constants(coefficients):
+    """The residual's coefficients without the constants that cancel at rest.
+
+    `J - 1` and the like: against 113-bit arithmetic the Kelvin-Voigt residual of a TET4 had a
+    relative error of 1e-12 at a strain of 1e-4 and 4e-9 at 1e-8, and has 3e-16 at any.  Not for
+    the tangent, which is not small at rest: it has 2e-16 either way, and its product took 3 to
+    5 % longer on Grace.
+    """
+    return tuple(
+        replace(
+            coefficient,
+            value=_cancel_constants(coefficient.value),
+            gradient=tuple(_cancel_constants(entry) for entry in coefficient.gradient),
+        )
+        for coefficient in coefficients
+    )
 
 
 def stabilise_constant_cancellation(expression):

@@ -162,6 +162,83 @@ static SFEM_INLINE float sfem_log1p(const float x) {
   return result;
 #endif
 }
+
+// x^(-1/3), from which J^(-2/3), J^(-4/3) and their derivatives are made: a loop with
+// pow stays scalar.  Two corrections r (1 + e/3 + 2/9 e^2 + 14/81 e^3), e = 1 - x r^3,
+// of an estimate from the bits; before the second, r is rounded to 17 bits (float: 8),
+// whose cube is exact.  Not a number for x < 0, as pow: det F < 0 must not
+// give a finite energy, which a cube root would.  For normal numbers, 0.6 ulp.
+static SFEM_INLINE double sfem_rcbrt(const double x) {
+#if defined(__CUDACC__)
+  return x < double(0) ? double(NAN) : ::rcbrt(x);
+#else
+  int64_t xbits;
+  __builtin_memcpy(&xbits, &x, sizeof(x));
+  int64_t bits = (int64_t)((uint64_t)xbits >> 32) | 0x4330000000000000ll;
+  double upper;
+  __builtin_memcpy(&upper, &bits, sizeof(upper));
+  upper -= 4503599627370496.0;
+  const double estimate = 4503601057558096.0 - upper * (1.0 / 3.0);
+  __builtin_memcpy(&bits, &estimate, sizeof(estimate));
+  bits = (int64_t)((uint64_t)bits << 32);
+  double r;
+  __builtin_memcpy(&r, &bits, sizeof(r));
+  double e = 1.0 - x * SFEM_AS_WRITTEN(r * r * r);
+  r += SFEM_AS_WRITTEN(r * (e * (1.0 / 3.0 + e * (2.0 / 9.0 + e * (14.0 / 81.0)))));
+
+  __builtin_memcpy(&bits, &r, sizeof(r));
+  bits = (bits + 0x0000000800000000ll) & (int64_t)0xfffffff000000000ull;
+  __builtin_memcpy(&r, &bits, sizeof(r));
+  e = 1.0 - SFEM_AS_WRITTEN(x * SFEM_AS_WRITTEN(r * r * r));
+  r += SFEM_AS_WRITTEN(r * (e * (1.0 / 3.0 + e * (2.0 / 9.0 + e * (14.0 / 81.0)))));
+
+  // not a number below 0, inf at 0, 0 at inf, not a number as it came
+  __builtin_memcpy(&bits, &r, sizeof(r));
+  const int64_t regular = -(int64_t)((xbits > 0) & (xbits < 0x7ff0000000000000ll));
+  const int64_t special = (-(int64_t)(xbits < 0) & 0x7ff8000000000000ll) | (-(int64_t)(xbits == 0) & 0x7ff0000000000000ll) |
+                          (-(int64_t)(xbits > 0x7ff0000000000000ll) & xbits);
+  bits = (bits & regular) | (special & ~regular);
+  double result;
+  __builtin_memcpy(&result, &bits, sizeof(result));
+  return result;
+#endif
+}
+
+static SFEM_INLINE float sfem_rcbrt(const float x) {
+#if defined(__CUDACC__)
+  return x < float(0) ? float(NAN) : ::rcbrt(x);
+#else
+  int32_t xbits;
+  __builtin_memcpy(&xbits, &x, sizeof(x));
+  int32_t bits = (int32_t)((uint32_t)xbits >> 8) | 0x4b000000;
+  float upper;
+  __builtin_memcpy(&upper, &bits, sizeof(upper));
+  upper -= 8388608.0f;
+  const float estimate = 13935133.0f - upper * (1.0f / 3.0f);
+  __builtin_memcpy(&bits, &estimate, sizeof(estimate));
+  bits = (int32_t)((uint32_t)bits << 8);
+  float r;
+  __builtin_memcpy(&r, &bits, sizeof(r));
+  float e = 1.0f - x * SFEM_AS_WRITTEN(r * r * r);
+  r += SFEM_AS_WRITTEN(r * (e * (1.0f / 3.0f + e * (2.0f / 9.0f + e * (14.0f / 81.0f)))));
+
+  __builtin_memcpy(&bits, &r, sizeof(r));
+  bits = (bits + 0x00008000) & (int32_t)0xffff0000u;
+  __builtin_memcpy(&r, &bits, sizeof(r));
+  e = 1.0f - SFEM_AS_WRITTEN(x * SFEM_AS_WRITTEN(r * r * r));
+  r += SFEM_AS_WRITTEN(r * (e * (1.0f / 3.0f + e * (2.0f / 9.0f + e * (14.0f / 81.0f)))));
+
+  // not a number below 0, inf at 0, 0 at inf, not a number as it came
+  __builtin_memcpy(&bits, &r, sizeof(r));
+  const int32_t regular = -(int32_t)((xbits > 0) & (xbits < 0x7f800000));
+  const int32_t special = (-(int32_t)(xbits < 0) & 0x7fc00000) | (-(int32_t)(xbits == 0) & 0x7f800000) |
+                          (-(int32_t)(xbits > 0x7f800000) & xbits);
+  bits = (bits & regular) | (special & ~regular);
+  float result;
+  __builtin_memcpy(&result, &bits, sizeof(result));
+  return result;
+#endif
+}
 SFEM_PRECISE_FP_END
 
 // The continuation of J^(-m) below Jc for a Mooney-Rivlin energy that stays
