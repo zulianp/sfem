@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <vector>
 
 #include "sfem_Checkpoint.hpp"
@@ -194,7 +195,9 @@ namespace sfem {
         // remainders (target - t) carry rounding, and growth by max_growth doubles it on every
         // remainder-and-grow cycle: after ~100 cycles a step falls short of the grid by ~1e-12 s and
         // the next would be that sliver, which Newton cannot take (LDP24T, 2026-11-20).
-        const real_t snap  = real_t(1e-6) * opts.dt;
+        // Never below the rounding of the times themselves, which float32 reaches at 10 steps already.
+        const real_t snap  = std::max(real_t(1e-6) * opts.dt,
+                                     4 * std::numeric_limits<real_t>::epsilon() * std::max(std::abs(opts.t0), std::abs(t_end)));
 
         // From the start, or from where a checkpoint left the run (read_state).
         if (!impl.restarted) {
@@ -250,7 +253,7 @@ namespace sfem {
             const real_t target  = opts.t0 + (grid + 1) * opts.dt;
             const real_t allowed = std::min(opts.dt, opts.max_growth * last_dt);
             const real_t rest    = target - t;
-            real_t       dt      = levels ? at_level(rest) : rest / std::max(real_t(1), std::ceil(rest / allowed - real_t(1e-6)));
+            real_t       dt      = levels ? at_level(rest) : rest / std::max(real_t(1), std::ceil(rest / allowed - snap / opts.dt));
             // On the grid with a full step allowed, the step is dt itself. rest carries the rounding
             // of t0 + k dt and of t, so its length would differ from dt in the last bits from one
             // step to the next, and what is set up per step length would follow that noise: the
