@@ -3,8 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "utils.h"
-
 #include "sfem_base.hpp"
 
 #include "tet4_l2_projection_p0_p1.hpp"

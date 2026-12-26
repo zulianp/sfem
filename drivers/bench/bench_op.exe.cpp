@@ -2,7 +2,6 @@
 #include "smesh_base.hpp"
 #include "sfem_Function.hpp"
 
-#include "matrixio_array.h"
 #include "sfem_CRS.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"

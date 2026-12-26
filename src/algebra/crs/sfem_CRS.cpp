@@ -1,7 +1,9 @@
 #include "sfem_CRS.hpp"
 
-#include "matrixio_crs.h"
 #include "sfem_base.hpp"
+
+#ifdef SFEM_ENABLE_MPI
+#include "matrixio_crs.h"
 #include "smesh_glob.hpp"
 
 namespace sfem {
@@ -25,3 +27,4 @@ namespace sfem {
     }
 
 }  // namespace sfem
+#endif

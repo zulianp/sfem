@@ -64,8 +64,6 @@ int test_stencil2() {
 }
 
 int test_stencil3_against_original() {
-    auto blas = sfem::blas<real_t>(sfem::EXECUTION_SPACE_HOST);
-
     scalar_t x[8] = {0, 1, 1.5, 0, 0, 1, 1.5, 0};
     scalar_t y[8] = {0, 0, 1, 1,  0, 0, 2, 1};
     scalar_t z[8] = {0, 0, 0, 0,  1, 1, 1, 2};
@@ -75,7 +73,7 @@ int test_stencil3_against_original() {
     scalar_t element_matrix[8 * 8];
     hex8_laplacian_matrix_fff_integral(fff, element_matrix);
 
-    real_t stencil[3 * 3 * 3];
+    scalar_t stencil[3 * 3 * 3];
     hex8_matrix_to_stencil(element_matrix, stencil);
 
     ptrdiff_t level = 16;
@@ -83,8 +81,7 @@ int test_stencil3_against_original() {
     ptrdiff_t yc    = level + 1;
     ptrdiff_t xc    = level + 1;
 
-    auto in = sfem::create_host_buffer<real_t>(xc * yc * zc);
-    blas->values(in->size(), 1, in->data());
+    auto in = sfem::create_host_buffer<scalar_t>(xc * yc * zc);
 
     for (ptrdiff_t zi = 0; zi < zc; zi++) {
         for (ptrdiff_t yi = 0; yi < yc; yi++) {
@@ -96,8 +93,8 @@ int test_stencil3_against_original() {
         }
     }
 
-    auto out          = sfem::create_host_buffer<real_t>(xc * yc * zc);
-    auto out_original = sfem::create_host_buffer<real_t>(xc * yc * zc);
+    auto out          = sfem::create_host_buffer<scalar_t>(xc * yc * zc);
+    auto out_original = sfem::create_host_buffer<scalar_t>(xc * yc * zc);
 
     double tick = smesh::time_seconds();
     
@@ -132,7 +129,7 @@ int test_stencil3_against_original() {
 
                 const real_t actual   = o[zi * zstride + yi * ystride + xi];
                 const real_t expected = oo[zi * zstride + yi * ystride + xi];
-                SFEM_TEST_APPROXEQ(actual, expected, sizeof(real_t) == 4 ? 1e-2 : 1e-8);
+                SFEM_TEST_APPROXEQ(actual, expected, sizeof(scalar_t) == 4 ? 1e-2 : 1e-8);
             }
         }
     }
@@ -141,9 +138,7 @@ int test_stencil3_against_original() {
 }
 
 int test_stencil3() {
-    auto blas = sfem::blas<real_t>(sfem::EXECUTION_SPACE_HOST);
-
-    real_t stencil[3 * 3 * 3] = {0, 0,  0, 0,  -1, 0,  0, 0,  0,  //
+    scalar_t stencil[3 * 3 * 3] = {0, 0,  0, 0,  -1, 0,  0, 0,  0,  //
                                  0, -1, 0, -1, 6,  -1, 0, -1, 0,  //
                                  0, 0,  0, 0,  -1, 0,  0, 0,  0};
 
@@ -152,7 +147,7 @@ int test_stencil3() {
     scalar_t element_matrix[8 * 8];
     hex8_laplacian_matrix_fff_integral(fff, element_matrix);
 
-    if (sizeof(real_t) == 8) {
+    if (sizeof(scalar_t) == 8) {
         hex8_matrix_to_stencil(element_matrix, stencil);
     }
 #endif
@@ -165,8 +160,7 @@ int test_stencil3() {
     ptrdiff_t yc = 259;
     ptrdiff_t xc = 257;
 
-    auto in = sfem::create_host_buffer<real_t>(xc * yc * zc);
-    blas->values(in->size(), 1, in->data());
+    auto in = sfem::create_host_buffer<scalar_t>(xc * yc * zc);
 
     for (ptrdiff_t zi = 0; zi < zc; zi++) {
         for (ptrdiff_t yi = 0; yi < yc; yi++) {
@@ -178,7 +172,7 @@ int test_stencil3() {
         }
     }
 
-    auto out = sfem::create_host_buffer<real_t>(xc * yc * zc);
+    auto out = sfem::create_host_buffer<scalar_t>(xc * yc * zc);
 
     double tick = smesh::time_seconds();
 
@@ -210,7 +204,7 @@ int test_stencil3() {
                 const ptrdiff_t ystride = xc;
 
                 const real_t val = o[zi * zstride + yi * ystride + xi];
-                SFEM_TEST_APPROXEQ(-6 * repeat, val, sizeof(real_t) == 4 ? 1e-6 : 1e-8);
+                SFEM_TEST_APPROXEQ(-6 * repeat, val, sizeof(scalar_t) == 4 ? 1e-6 : 1e-8);
             }
         }
     }

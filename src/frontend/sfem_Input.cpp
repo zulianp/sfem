@@ -14,8 +14,6 @@
 #include <type_traits>
 #include <vector>
 
-#include <mpi.h>
-
 static const char *ws = " \t\n\r\f\v";
 
 // trim from end of string (right)

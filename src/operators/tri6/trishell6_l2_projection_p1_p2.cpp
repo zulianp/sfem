@@ -3,7 +3,6 @@
 
 #include <assert.h>
 #include <math.h>
-#include <mpi.h>
 #include <stdio.h>
 #include <string.h>
 

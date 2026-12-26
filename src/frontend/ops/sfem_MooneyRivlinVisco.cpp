@@ -21,7 +21,6 @@
 #include "smesh_glob.hpp"
 
 #include <math.h>
-#include <mpi.h>
 #include <vector>
 #include <sstream>
 #include <string>

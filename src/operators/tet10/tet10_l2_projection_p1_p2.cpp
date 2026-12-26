@@ -2,7 +2,6 @@
 #include "smesh_base.hpp"
 
 #include <assert.h>
-#include <mpi.h>
 #include <stdio.h>
 #include <string.h>
 

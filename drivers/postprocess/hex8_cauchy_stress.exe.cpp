@@ -9,9 +9,8 @@
 // sqrt("cauchy_stress.0" * "cauchy_stress.0" + 2 * "cauchy_stress.1" * "cauchy_stress.1" + 2 * "cauchy_stress.2" * "cauchy_stress.2" +  "cauchy_stress.3" * "cauchy_stress.3" +  2 * "cauchy_stress.4" * "cauchy_stress.4" +"cauchy_stress.5" * "cauchy_stress.5")
 
 int main(int argc, char *argv[]) {
-    MPI_Init(&argc, &argv);
-
-    auto comm = sfem::Communicator::world();
+    auto ctx  = sfem::initialize(argc, argv);
+    auto comm = ctx->communicator();
 
     if (argc != 8) {
         if (!comm->rank()) {
@@ -80,5 +79,5 @@ int main(int argc, char *argv[]) {
 
     std::string path_output_format = std::string(output_prefix) + ".%d." + std::string(smesh::TypeToString<real_t>::value());
     stress->to_files(smesh::Path(path_output_format));
-    return MPI_Finalize();
+    return EXIT_SUCCESS;
 }

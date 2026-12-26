@@ -45,9 +45,10 @@ endif()
 
 # smesh provides matrixio (fetched when SMESH_ENABLE_MPI=ON) but links it
 # privately, so link it here as well. Fall back to a local matrix.io checkout.
+# Its interface is MPI's: a build without MPI has none.
 if(TARGET matrixio::matrixio)
     list(APPEND SFEM_SUBMODULES matrixio::matrixio)
-else()
+elseif(SFEM_ENABLE_MPI)
     find_package(MatrixIO REQUIRED)
 endif()
 
@@ -64,7 +65,6 @@ set(SFEM_MODULES
     algebra/mg
     algebra/openmp
     algebra/parallel
-    mesh
     operators 
     operators/beam2 
     operators/boundary_conditions
@@ -90,13 +90,17 @@ set(SFEM_MODULES
     operators/tri6
     operators/trishell3
     operators/trishell6
-    pizzastack 
     solver
     ssmg
 )
 
 if(SFEM_ENABLE_AMG)
     list(APPEND SFEM_MODULES amg)
+endif()
+
+if(SFEM_ENABLE_MPI)
+    # Their interfaces take MPI communicators.
+    list(APPEND SFEM_MODULES mesh pizzastack)
 endif()
 
 list(APPEND SFEM_MODULES 
@@ -193,6 +197,11 @@ endforeach(MODULE)
 if(NOT SFEM_ENABLE_CHOLMOD)
     list(FILTER SFEM_SOURCES EXCLUDE REGEX "/sfem_ALSelfContact\\.cpp$")
     list(FILTER SFEM_HEADERS EXCLUDE REGEX "/sfem_ALSelfContact\\.hpp$")
+endif()
+
+if(NOT SFEM_ENABLE_MPI)
+    list(FILTER SFEM_SOURCES EXCLUDE REGEX "/boundary_condition_io\\.cpp$")
+    list(FILTER SFEM_HEADERS EXCLUDE REGEX "/boundary_condition_io\\.hpp$")
 endif()
 
 file(GLOB_RECURSE SFEM_GENERATED_SOURCES CONFIGURE_DEPENDS
@@ -384,11 +393,6 @@ if(NOT SFEM_ENABLE_MINIMAL)
     endforeach()
 
     set(DRIVERS "${C_DRIVERS};${CPP_DRIVERS}")
-
-    if(${SFEM_SCALAR_TYPE} STREQUAL "float32")
-        # FIXME this executable needs to be fixed when compiling with real_t=float32
-        list (APPEND SFEM_EXCLUDED_EXEC taylor_hood_navier_stokes)
-    endif()
 
     if(NOT SFEM_ENABLE_MPI)
         # These drivers depend on distributed/MPI-only headers (e.g. smesh_distributed_aura.hpp)

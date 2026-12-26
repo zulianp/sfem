@@ -10,6 +10,11 @@
 #include "smesh_semistructured.hpp"
 #include "sshex8_vector_laplacian.hpp"
 
+int vector_laplacian_has_kernel(smesh::ElemType element_type) {
+    return element_type == smesh::HEX8 ||
+           (sfem::is_semistructured_type(element_type) && smesh::is_hex_ss_family(element_type));
+}
+
 template <bool TEAM>
 static int vector_laplacian_apply_dispatch(smesh::ElemType              element_type,
                            const ptrdiff_t              nelements,

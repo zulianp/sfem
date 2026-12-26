@@ -49,9 +49,12 @@ llvm)/bin/clang -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++`) works w
 | `SFEM_ENABLE_AVX2`, `SFEM_ENABLE_AVX512` | OFF | x86 intrinsics. |
 | `BUILD_SHARED_LIBS` | ON | libsfem and the libraries built with it (smesh, sresample, SCCD, SSDF, RapidYAML) are shared; executables load them at run time. OFF links everything statically into each executable. |
 
-Number types: `SFEM_REAL_TYPE` (float64), `SFEM_GEOM_TYPE` (float32), `SFEM_IDX_TYPE` (int32),
-and `SFEM_SCALAR_TYPE`, `SFEM_COUNT_TYPE`, `SFEM_ELEMENT_IDX_TYPE`, `SFEM_LOCAL_IDX_TYPE`
-(`cmake/SFEMNumbers.cmake`).
+Number types: `SFEM_REAL_TYPE` (float64: vectors and matrices), `SFEM_SCALAR_TYPE` (as
+`SFEM_REAL_TYPE`: the arithmetic of the hand-written kernels; `SFEM_ACCUMULATOR_TYPE` follows it),
+`SFEM_GEOM_TYPE` (float32), `SFEM_IDX_TYPE` (int32), and `SFEM_COUNT_TYPE`,
+`SFEM_ELEMENT_IDX_TYPE`, `SFEM_LOCAL_IDX_TYPE` (`cmake/SFEMNumbers.cmake`). `float32` builds
+without CUDA, for both or for `SFEM_SCALAR_TYPE` alone. Tolerances in the settings and in the tests
+are float64's: a solver asked for 1e-10 stalls above it in float32.
 
 CUDA: `CMAKE_CUDA_ARCHITECTURES` (default 90), `SFEM_CUDA_MEMORY` (`host`, `managed` or
 `unified`).

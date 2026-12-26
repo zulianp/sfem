@@ -3,9 +3,6 @@
 #include "sfem_cg.hpp"
 #include "sfem_defs.hpp"
 
-#include "matrixio_array.h"
-
-#include <mpi.h>
 #include <stdio.h>
 // #include <sys/stat.h>
 
@@ -378,15 +375,9 @@ int nitsche_BC_apply(const ptrdiff_t nx,
 }
 
 int main(int argc, char *argv[]) {
-    MPI_Init(&argc, &argv);
+    auto ctx = sfem::initialize(argc, argv);
 
-    MPI_Comm comm = MPI_COMM_WORLD;
-
-    int rank, size;
-    MPI_Comm_rank(comm, &rank);
-    MPI_Comm_size(comm, &size);
-
-    if (size != 1) {
+    if (ctx->communicator()->size() != 1) {
         fprintf(stderr, "Parallel execution not supported!\n");
         return EXIT_FAILURE;
     }
@@ -409,8 +400,10 @@ int main(int argc, char *argv[]) {
     smesh::create_directory(output_folder);
 
     const ptrdiff_t ndofs = (nx + 1) * (ny + 1);
-    real_t *u = (real_t *)calloc(ndofs, sizeof(real_t));
-    real_t *rhs = (real_t *)calloc(ndofs, sizeof(real_t));
+    auto u_buffer = sfem::create_host_buffer<real_t>(ndofs);
+    auto rhs_buffer = sfem::create_host_buffer<real_t>(ndofs);
+    real_t *u = u_buffer->data();
+    real_t *rhs = rhs_buffer->data();
 
     bool use_nitsche = true;
 
@@ -441,14 +434,11 @@ int main(int argc, char *argv[]) {
     solver->set_op(op);
     solver->apply(rhs, u);
 
-    char path[1024 * 10];
-    snprintf(path, sizeof(path), "%s/u.raw", output_folder);
-    array_write(comm, path, SFEM_MPI_REAL_T, u, ndofs, ndofs);
+    if (u_buffer->to_file(smesh::Path(output_folder) / "u.raw") != SFEM_SUCCESS ||
+        rhs_buffer->to_file(smesh::Path(output_folder) / "rhs.raw") != SFEM_SUCCESS) {
+        fprintf(stderr, "Failed to write to %s\n", output_folder);
+        return EXIT_FAILURE;
+    }
 
-    snprintf(path, sizeof(path), "%s/rhs.raw", output_folder);
-    array_write(comm, path, SFEM_MPI_REAL_T, rhs, ndofs, ndofs);
-
-    free(u);
-    free(rhs);
-    return MPI_Finalize();
+    return EXIT_SUCCESS;
 }

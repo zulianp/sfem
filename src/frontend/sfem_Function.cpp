@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <vector>
 
-#include "utils.h"
-
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_MemoryLedger.hpp"
 #include "sfem_blas_factory.hpp"
@@ -22,7 +20,6 @@
 #endif
 
 #include "boundary_condition.hpp"
-#include "boundary_condition_io.hpp"
 
 #include "dirichlet.hpp"
 #include "integrate_values.hpp"

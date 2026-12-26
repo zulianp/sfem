@@ -9,7 +9,6 @@
 #include "smesh_kernel_data.hpp"
 #include "smesh_mesh.hpp"
 #include "vector_laplacian.hpp"
-#include "laplacian.hpp"
 #include "sfem_team.h"
 
 #include <map>
@@ -170,7 +169,7 @@ namespace sfem {
     int VectorLaplacian::initialize(const std::vector<std::string> &block_names) {
         SFEM_TRACE_SCOPE("VectorLaplacian::initialize");
         impl_->domains = std::make_shared<MultiDomainOp>(impl_->space, block_names);
-        if (impl_->domains->require_supported_types("VectorLaplacian", laplacian_has_kernel) != SFEM_SUCCESS) {
+        if (impl_->domains->require_supported_types("VectorLaplacian", vector_laplacian_has_kernel) != SFEM_SUCCESS) {
             return SFEM_FAILURE;
         }
 

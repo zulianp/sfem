@@ -1,7 +1,6 @@
 // Mooney-Rivlin (active strain) smesh::HEX8 implementations
 #include <assert.h>
 #include <math.h>
-#include <mpi.h>
 #include <stdio.h>
 
 #include "hex8_inline_cpu.hpp"

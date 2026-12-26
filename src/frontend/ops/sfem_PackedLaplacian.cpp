@@ -56,12 +56,12 @@ using PackedIdxType = sfem::FunctionSpace::PackedIdxType;
 struct PackedLaplacianScratch {
     struct ThreadData {
         ptrdiff_t max_nodes_per_pack;
-        real_t   *in;
-        real_t   *out;
+        scalar_t *in;
+        scalar_t *out;
 
         ThreadData(const ptrdiff_t max_nodes_per_pack) : max_nodes_per_pack(max_nodes_per_pack) {
-            in  = (real_t *)malloc(max_nodes_per_pack * sizeof(real_t));
-            out = (real_t *)calloc(max_nodes_per_pack, sizeof(real_t));
+            in  = (scalar_t *)malloc(max_nodes_per_pack * sizeof(scalar_t));
+            out = (scalar_t *)calloc(max_nodes_per_pack, sizeof(scalar_t));
         }
 
         ~ThreadData() {
@@ -69,13 +69,13 @@ struct PackedLaplacianScratch {
             free(out);
         }
 
-        void reset() { memset(out, 0, max_nodes_per_pack * sizeof(real_t)); }
+        void reset() { memset(out, 0, max_nodes_per_pack * sizeof(scalar_t)); }
     };
 
     std::vector<std::unique_ptr<ThreadData>> thread_data;
 
-    real_t *in(int thread_id) { return thread_data[thread_id]->in; }
-    real_t *out(int thread_id) { return thread_data[thread_id]->out; }
+    scalar_t *in(int thread_id) { return thread_data[thread_id]->in; }
+    scalar_t *out(int thread_id) { return thread_data[thread_id]->out; }
 
     void reset() {
 #ifdef _OPENMP
@@ -142,9 +142,9 @@ struct PackedLaplacianApply {
             int thread_id = 0;
 #endif
 
-            real_t *in  = scratch.in(thread_id);
-            real_t *out = scratch.out(thread_id);
-            memset(out, 0, max_nodes_per_pack * sizeof(real_t));
+            scalar_t *in  = scratch.in(thread_id);
+            scalar_t *out = scratch.out(thread_id);
+            memset(out, 0, max_nodes_per_pack * sizeof(scalar_t));
 
 #pragma omp for schedule(static)
             for (ptrdiff_t p = 0; p < n_packs; p++) {
@@ -157,7 +157,7 @@ struct PackedLaplacianApply {
                 const auto      ghosts       = &ghost_idx[ghost_ptr[p]];
                 scalar_t *const g_out        = &out[n_contiguous];
 
-                memcpy(in, &u[owned_nodes_ptr[p]], n_contiguous * sizeof(real_t));
+                std::copy_n(&u[owned_nodes_ptr[p]], n_contiguous, in);
 
                 for (ptrdiff_t k = 0; k < n_ghost; ++k) {
                     in[n_contiguous + k] = u[ghosts[k]];
@@ -229,9 +229,9 @@ struct PackedLaplacianApply {
             int thread_id = 0;
 #endif
 
-            real_t *in  = scratch.in(thread_id);
-            real_t *out = scratch.out(thread_id);
-            memset(out, 0, max_nodes_per_pack * sizeof(real_t));
+            scalar_t *in  = scratch.in(thread_id);
+            scalar_t *out = scratch.out(thread_id);
+            memset(out, 0, max_nodes_per_pack * sizeof(scalar_t));
 
 #pragma omp for schedule(static)
             for (ptrdiff_t p = 0; p < n_packs; p++) {
@@ -242,7 +242,7 @@ struct PackedLaplacianApply {
                 const auto      ghosts       = &ghost_idx[ghost_ptr[p]];
                 scalar_t *const g_out        = &out[n_contiguous];
 
-                memcpy(in, &u[owned_nodes_ptr[p]], n_contiguous * sizeof(real_t));
+                std::copy_n(&u[owned_nodes_ptr[p]], n_contiguous, in);
 
                 for (ptrdiff_t k = 0; k < n_ghost; ++k) {
                     in[n_contiguous + k] = u[ghosts[k]];

@@ -2,7 +2,6 @@
 #include "tet4_l2_projection_p0_p1.hpp"
 #include "smesh_base.hpp"
 
-#include <mpi.h>
 #include <string.h>
 #include <stdio.h>
 

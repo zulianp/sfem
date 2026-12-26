@@ -4,8 +4,6 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#include <mpi.h>
-
 #include "tet10_div.hpp"
 #include "tet4_div.hpp"
 

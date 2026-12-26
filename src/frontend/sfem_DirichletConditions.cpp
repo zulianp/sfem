@@ -9,7 +9,6 @@
 #include "sfem_Function.hpp"
 #include "smesh_prolongation.hpp"
 #include "smesh_restriction.hpp"
-#include "utils.h"
 
 #include "sfem_ConditionItem.hpp"
 #include "sfem_defs.hpp"
@@ -45,10 +44,6 @@
 
 #include "smesh_path.hpp"
 #include "smesh_sideset.hpp"
-
-#ifdef SFEM_ENABLE_MPI
-#include <mpi.h>
-#endif
 
 #ifdef SFEM_ENABLE_RYAML
 

@@ -1,7 +1,6 @@
 #ifndef SFEM_FUNCTION_HPP
 #define SFEM_FUNCTION_HPP
 
-#include <mpi.h>
 #include <algorithm>
 #include <cstddef>
 #include <functional>

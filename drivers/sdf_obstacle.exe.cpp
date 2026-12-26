@@ -18,7 +18,6 @@
 #include "sshex8_linear_elasticity.hpp"
 
 #include "boundary_condition.hpp"
-#include "boundary_condition_io.hpp"
 #include "dirichlet.hpp"
 
 #include "sfem_SSMultigrid.hpp"

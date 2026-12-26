@@ -1,7 +1,6 @@
 #ifndef SFEM_DIRICHLET_CONDITIONS_HPP
 #define SFEM_DIRICHLET_CONDITIONS_HPP
 
-#include <mpi.h>
 #include <cstddef>
 #include <functional>
 #include <memory>

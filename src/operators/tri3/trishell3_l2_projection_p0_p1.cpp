@@ -5,8 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <mpi.h>
-
 #define POW2(a) ((a) * (a))
 
 static SFEM_INLINE void surface_projection_p0_to_p1_kernel(const real_t px0,

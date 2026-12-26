@@ -5,7 +5,6 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#include <mpi.h>
 
 
 #include "sfem_sortreduce.hpp"

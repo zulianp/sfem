@@ -8,7 +8,6 @@
 #include "array_dtof.h"
 #include "matrixio_array.h"
 #include "matrixio_crs.h"
-#include "utils.h"
 
 
 

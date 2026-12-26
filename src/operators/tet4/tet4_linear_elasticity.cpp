@@ -2,8 +2,6 @@
 #include <math.h>
 #include <stdio.h>
 
-#include <mpi.h>
-
 #include "sfem_sortreduce.hpp"
 
 #include "hex8_linear_elasticity_inline_cpu.hpp"

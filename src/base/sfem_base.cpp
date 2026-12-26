@@ -1,6 +1,8 @@
 #include "sfem_base.hpp"
 
+#ifdef SFEM_ENABLE_MPI
 #include <mpi.h>
+#endif
 
 #include <cassert>
 #include <atomic>
@@ -24,10 +26,12 @@ void sfem_abort(){
 	// MPI_Initialized and MPI_Finalized may be called from any thread. MPI_Abort may then be called
 	// from a thread other than the main one under MPI_THREAD_FUNNELED (an error raised in a parallel
 	// region): the accepted exception, as smesh's set-up thread makes, since the job ends anyway.
+#ifdef SFEM_ENABLE_MPI
 	int initialized = 0, finalized = 0;
 	MPI_Initialized(&initialized);
 	MPI_Finalized(&finalized);
 	if (initialized && !finalized) MPI_Abort(MPI_COMM_WORLD, SFEM_FAILURE);
+#endif
 	// Without MPI: a debug build stops where a debugger catches it. Not exit(): it may be called
 	// from exit's own destructors (an error while a static is freed), and it would run them while
 	// other threads still work.

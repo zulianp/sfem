@@ -4,8 +4,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include "utils.h"
-
 #include "sfem_base.hpp"
 #include "sfem_defs.hpp"
 

@@ -1,7 +1,6 @@
 #include "sfem_ContactConditions.hpp"
 
 #include "boundary_condition.hpp"
-#include "boundary_condition_io.hpp"
 #include "dirichlet.hpp"
 
 #include "sfem_Input.hpp"

@@ -4,7 +4,6 @@
 
 #include "sfem_sortreduce.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 static SFEM_INLINE void cvfem_tri3_diffusion_hessian_kernel(const real_t px0,

@@ -19,7 +19,6 @@
 
 #include "sfem_defs.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 int laplacian_is_opt(smesh::ElemType element_type) {

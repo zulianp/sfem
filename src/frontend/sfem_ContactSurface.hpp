@@ -7,7 +7,6 @@
 #include "sfem_ForwardDeclarations.hpp"
 #include "smesh_grid.hpp"
 
-#include <mpi.h>
 #include <memory>
 
 namespace sfem {

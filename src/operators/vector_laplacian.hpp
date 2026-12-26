@@ -9,6 +9,9 @@
 extern "C" {
 #endif
 
+/// HEX8, plain or refined
+int vector_laplacian_has_kernel(smesh::ElemType element_type);
+
 int vector_laplacian_apply(smesh::ElemType               element_type,
                            const ptrdiff_t               nelements,
                            const ptrdiff_t               nnodes,

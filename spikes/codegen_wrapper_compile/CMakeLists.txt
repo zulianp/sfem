@@ -81,7 +81,7 @@ _collect_include_dirs(SFEM_INCLUDE_DIRS
     "${SFEM_ROOT}/src/solver"
     "${SFEM_ROOT}/external/smesh/src"
     "${SFEM_BUILD_DIR}/_deps/ryml-src/src"
-    "${SFEM_BUILD_DIR}/_deps/ryml-src/ext/c4core/src"   # c4core is vendored inside ryml
+    "${SFEM_BUILD_DIR}/_deps/ryml-src/ext/c4core.src"   # c4core is vendored inside ryml
     "${GENERATED_DIR}"
 )
 # Configured headers -- sfem_config.h and friends -- sit at the build root.

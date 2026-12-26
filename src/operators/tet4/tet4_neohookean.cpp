@@ -5,8 +5,6 @@
 #include <math.h>
 #include <stdio.h>
 
-#include <mpi.h>
-
 #include "tet4_neohookean_ogden_inline_cpu.hpp"
 
 #include "sfem_vec.hpp"

@@ -6,8 +6,6 @@
 #include <cstring>
 #include <memory>
 
-#include <mpi.h>
-
 #include "sfem_API.hpp"
 #include "sfem_BSR.hpp"
 #include "sfem_BSRSoA.hpp"

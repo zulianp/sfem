@@ -9,7 +9,6 @@
 #include "tet10_linear_elasticity_cuda.hpp"
 #include "tet4_linear_elasticity_cuda.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 extern int cu_linear_elasticity_apply(const smesh::ElemType           element_type,
