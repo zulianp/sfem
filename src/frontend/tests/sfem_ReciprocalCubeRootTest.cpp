@@ -60,25 +60,35 @@ namespace {
     }
 
     /// det F <= 0: an inverted element must not give a finite energy, a line search rejects the
-    /// step by it. On the bits, since fast-math lets the compiler drop `isnan`.
+    /// step by it. Nor one that is not a number. On the bits, since fast-math lets the compiler drop
+    /// `isnan`.
     template <typename T, typename Bits>
     int inverted_elements_are_not_finite(const Bits exponent) {
-        volatile T opaque[4] = {T(0), T(-1e-3), T(-1), T(-1e30)};
-        T          in[4], out[4];
-        for (int i = 0; i < 4; ++i) {
+        const T    nan       = std::numeric_limits<T>::quiet_NaN();
+        volatile T opaque[6] = {T(0), T(-1e-3), T(-1), T(-1e30), nan, -nan};
+        T          in[6], out[6];
+        for (int i = 0; i < 6; ++i) {
             in[i] = opaque[i];
         }
 
 #pragma omp simd
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 6; ++i) {
             out[i] = sfem::codegen::sfem_rcbrt(in[i]);
         }
 
-        for (int i = 0; i < 4; ++i) {
+        for (int i = 0; i < 6; ++i) {
             Bits bits;
             std::memcpy(&bits, &out[i], sizeof(bits));
             SFEM_TEST_ASSERT((bits & exponent) == exponent);
         }
+        return SFEM_TEST_SUCCESS;
+    }
+
+    int test_rcbrt_of_infinity() {
+        volatile double inf  = std::numeric_limits<double>::infinity();
+        volatile float  inff = std::numeric_limits<float>::infinity();
+        SFEM_TEST_ASSERT(sfem::codegen::sfem_rcbrt(static_cast<double>(inf)) == 0.0);
+        SFEM_TEST_ASSERT(sfem::codegen::sfem_rcbrt(static_cast<float>(inff)) == 0.0f);
         return SFEM_TEST_SUCCESS;
     }
 
@@ -94,6 +104,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_rcbrt_is_the_cube_root);
     SFEM_RUN_TEST(test_rcbrt_of_one);
+    SFEM_RUN_TEST(test_rcbrt_of_infinity);
     SFEM_RUN_TEST(test_rcbrt_of_an_inverted_element);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

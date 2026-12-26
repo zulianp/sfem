@@ -192,11 +192,12 @@ static SFEM_INLINE double sfem_rcbrt(const double x) {
   e = 1.0 - SFEM_AS_WRITTEN(x * SFEM_AS_WRITTEN(r * r * r));
   r += SFEM_AS_WRITTEN(r * (e * (1.0 / 3.0 + e * (2.0 / 9.0 + e * (14.0 / 81.0)))));
 
-  // not a number below 0, inf at 0, 0 at inf, not a number as it came
+  // Not a number below 0 or for one, inf at 0, 0 at inf.  Constants behind the masks: gcc makes
+  // a product of `-(x > y) & x`, and NEON has none of 64-bit integers.
   __builtin_memcpy(&bits, &r, sizeof(r));
   const int64_t regular = -(int64_t)((xbits > 0) & (xbits < 0x7ff0000000000000ll));
-  const int64_t special = (-(int64_t)(xbits < 0) & 0x7ff8000000000000ll) | (-(int64_t)(xbits == 0) & 0x7ff0000000000000ll) |
-                          (-(int64_t)(xbits > 0x7ff0000000000000ll) & xbits);
+  const int64_t special = (-(int64_t)((xbits < 0) | (xbits > 0x7ff0000000000000ll)) & 0x7ff8000000000000ll) |
+                          (-(int64_t)(xbits == 0) & 0x7ff0000000000000ll);
   bits = (bits & regular) | (special & ~regular);
   double result;
   __builtin_memcpy(&result, &bits, sizeof(result));
@@ -228,11 +229,12 @@ static SFEM_INLINE float sfem_rcbrt(const float x) {
   e = 1.0f - SFEM_AS_WRITTEN(x * SFEM_AS_WRITTEN(r * r * r));
   r += SFEM_AS_WRITTEN(r * (e * (1.0f / 3.0f + e * (2.0f / 9.0f + e * (14.0f / 81.0f)))));
 
-  // not a number below 0, inf at 0, 0 at inf, not a number as it came
+  // Not a number below 0 or for one, inf at 0, 0 at inf.  Constants behind the masks: gcc makes
+  // a product of `-(x > y) & x`, and NEON has none of 64-bit integers.
   __builtin_memcpy(&bits, &r, sizeof(r));
   const int32_t regular = -(int32_t)((xbits > 0) & (xbits < 0x7f800000));
-  const int32_t special = (-(int32_t)(xbits < 0) & 0x7fc00000) | (-(int32_t)(xbits == 0) & 0x7f800000) |
-                          (-(int32_t)(xbits > 0x7f800000) & xbits);
+  const int32_t special = (-(int32_t)((xbits < 0) | (xbits > 0x7f800000)) & 0x7fc00000) |
+                          (-(int32_t)(xbits == 0) & 0x7f800000);
   bits = (bits & regular) | (special & ~regular);
   float result;
   __builtin_memcpy(&result, &bits, sizeof(result));
