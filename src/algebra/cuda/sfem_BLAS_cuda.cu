@@ -103,6 +103,14 @@ public:
         return ret;
     }
 
+    // Into device memory: in device pointer mode, which does not wait for the result and a graph can capture.
+    static void dot(const ptrdiff_t n, const double *const l, const double *const r, double *const result, cudaStream_t stream) {
+        sfem_blas_init(stream);
+        CHECK_CUBLAS(cublasSetPointerMode(cublas_handle, CUBLAS_POINTER_MODE_DEVICE));
+        CHECK_CUBLAS(cublasDdot(cublas_handle, n, l, 1, r, 1, result));
+        CHECK_CUBLAS(cublasSetPointerMode(cublas_handle, CUBLAS_POINTER_MODE_HOST));
+    }
+
     static void axpy(const ptrdiff_t n, const double alpha, const double *const x, double *const y, cudaStream_t stream) {
         sfem_blas_init(stream);
         CHECK_CUBLAS(cublasDaxpy(cublas_handle, n, &alpha, x, 1, y, 1));
@@ -159,6 +167,14 @@ public:
         float ret = 0;
         CHECK_CUBLAS(cublasSdot(cublas_handle, n, l, 1, r, 1, &ret));
         return ret;
+    }
+
+    // Into device memory: in device pointer mode, which does not wait for the result and a graph can capture.
+    static void dot(const ptrdiff_t n, const float *const l, const float *const r, float *const result, cudaStream_t stream) {
+        sfem_blas_init(stream);
+        CHECK_CUBLAS(cublasSetPointerMode(cublas_handle, CUBLAS_POINTER_MODE_DEVICE));
+        CHECK_CUBLAS(cublasSdot(cublas_handle, n, l, 1, r, 1, result));
+        CHECK_CUBLAS(cublasSetPointerMode(cublas_handle, CUBLAS_POINTER_MODE_HOST));
     }
 
     static void axpy(const ptrdiff_t n, const float alpha, const float *const x, float *const y, cudaStream_t stream) {
@@ -533,6 +549,9 @@ namespace sfem {
                    cudaMemPoolSetAttribute(pool, cudaMemPoolAttrReleaseThreshold, &keep) == cudaSuccess;
         }();
         (void)kept;
+#ifdef SFEM_ENABLE_CUBLAS
+        sfem_blas_init(cudaStreamPerThread);  // now: cuBLAS creates no handle while a graph captures
+#endif
     }
 
     template <typename T>
@@ -599,12 +618,7 @@ namespace sfem {
 
     template <typename T>
     void GPUBLAS<T>::dot(const ptrdiff_t n, const T *const l, const T *const r, T *const result) {
-#ifdef SFEM_ENABLE_CUBLAS
-        // cuBLAS reduces into device memory in device pointer mode; the kernel path is the one built.
-        SFEM_ERROR("GPUBLAS::dot into device memory needs the kernel path (SFEM_ENABLE_CUBLAS is on)\n");
-#else
         CUDA_BLAS_Impl<T>::dot(n, l, r, result, stream_of(*this));
-#endif
     }
 
     template <typename T>
