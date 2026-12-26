@@ -9,13 +9,16 @@
 #include <cstring>
 #include <initializer_list>
 #include <mutex>
-#include <mpi.h>
 #include <memory>
 #include <stdexcept>
 #include <type_traits>
 
 #include "sfem_Function.hpp"
 #include "sfem_base.hpp"
+
+#ifdef SFEM_ENABLE_MPI
+#include <mpi.h>
+#endif
 
 #include "sfem_Chebyshev3.hpp"
 #include "sfem_Multigrid.hpp"
@@ -41,6 +44,7 @@
 namespace nb = nanobind;
 
 void SFEM_init() {
+#ifdef SFEM_ENABLE_MPI
     char   name[] = "SFEM_init";
     char **argv   = (char **)malloc(sizeof(char *));
     argv[0]       = name;
@@ -49,9 +53,14 @@ void SFEM_init() {
     MPI_Init(&argc, (char ***)&argv);
 
     free(argv);
+#endif
 }
 
-void SFEM_finalize() { MPI_Finalize(); }
+void SFEM_finalize() {
+#ifdef SFEM_ENABLE_MPI
+    MPI_Finalize();
+#endif
+}
 
 template <typename T>
 static nb::ndarray<nb::numpy, T> numpy_view_owned(const std::shared_ptr<sfem::Buffer<T>> &buf) {
@@ -162,7 +171,7 @@ NB_MODULE(pysfem, m) {
     nb::class_<Grid_t>(m, "Grid")
             .def_static("create_from_file",
                         [](const std::string &path) {
-                            return Grid_t::create_from_file(sfem::Communicator::wrap(MPI_COMM_WORLD), path);
+                            return Grid_t::create_from_file(sfem::Communicator::world(), path);
                         })
             .def_static("create",
                         [](const ptrdiff_t nx,
@@ -175,7 +184,7 @@ NB_MODULE(pysfem, m) {
                            const geom_t    ymax,
                            const geom_t    zmax) {
                             return Grid_t::create(
-                                    sfem::Communicator::wrap(MPI_COMM_WORLD), nx, ny, nz, xmin, ymin, zmin, xmax, ymax, zmax);
+                                    sfem::Communicator::world(), nx, ny, nz, xmin, ymin, zmin, xmax, ymax, zmax);
                  })
             .def("to_file", &Grid_t::to_file)
             .def("extent", &Grid_t::extent)
@@ -196,11 +205,11 @@ NB_MODULE(pysfem, m) {
     nb::class_<Sideset>(m, "Sideset")
             .def_static("create_from_file",
                         [](const std::string &path) {
-                            return Sideset::create_from_file(sfem::Communicator::wrap(MPI_COMM_WORLD), smesh::Path(path));
+                            return Sideset::create_from_file(sfem::Communicator::world(), smesh::Path(path));
                         })
             .def_static("create",
                         [](const std::shared_ptr<Buffer<element_idx_t>> &parent, const std::shared_ptr<Buffer<int16_t>> &lfi) {
-                            return Sideset::create(sfem::Communicator::wrap(MPI_COMM_WORLD), parent, lfi);
+                            return Sideset::create(sfem::Communicator::world(), parent, lfi);
                         })
             .def_static("create_from_selector",
                         [](const std::shared_ptr<Mesh> &mesh, nb::callable selector, const std::vector<std::string> &block_names) {
@@ -293,7 +302,7 @@ NB_MODULE(pysfem, m) {
     m.def("blas", [](const enum ExecutionSpace es) -> std::shared_ptr<BLAS<real_t>> { return sfem::blas<real_t>(es); });
 
     auto mesh_read = [](const std::string &path) {
-        auto mesh = std::make_shared<Mesh>(sfem::Communicator::wrap(MPI_COMM_WORLD));
+        auto mesh = std::make_shared<Mesh>(sfem::Communicator::world());
         mesh->read(smesh::Path(path));
         return mesh;
     };

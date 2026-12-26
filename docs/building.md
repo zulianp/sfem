@@ -53,7 +53,8 @@ Number types: `SFEM_REAL_TYPE` (float64: vectors and matrices), `SFEM_SCALAR_TYP
 `SFEM_REAL_TYPE`: the arithmetic of the hand-written kernels; `SFEM_ACCUMULATOR_TYPE` follows it),
 `SFEM_GEOM_TYPE` (float32), `SFEM_IDX_TYPE` (int32), and `SFEM_COUNT_TYPE`,
 `SFEM_ELEMENT_IDX_TYPE`, `SFEM_LOCAL_IDX_TYPE` (`cmake/SFEMNumbers.cmake`). `float32` builds
-without CUDA, for both or for `SFEM_SCALAR_TYPE` alone. Tolerances in the settings and in the tests
+without CUDA, for both or for `SFEM_SCALAR_TYPE` alone; with CUDA, for `SFEM_REAL_TYPE` with
+`SFEM_SCALAR_TYPE=float64`. Tolerances in the settings and in the tests
 are float64's: a solver asked for 1e-10 stalls above it in float32.
 
 CUDA: `CMAKE_CUDA_ARCHITECTURES` (default 90), `SFEM_CUDA_MEMORY` (`host`, `managed` or
