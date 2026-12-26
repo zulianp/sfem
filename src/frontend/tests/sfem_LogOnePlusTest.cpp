@@ -5,7 +5,7 @@
 // logarithm discards everything below eps relative to 1.  `sfem_log1p` recovers
 // it from the part of `x` that `1 + x` rounded away -- arithmetic that
 // `-ffast-math`, which this project builds with, is entitled to fold to zero.
-// A `float_control` / `GCC optimize` fence stops it.
+// `float_control` / `__builtin_assoc_barrier` stop it.
 //
 // The failure mode this test exists for is silent.  A compiler that does not
 // recognise the fence, or a build that inlines through it, leaves a function
@@ -19,6 +19,8 @@
 #include "kernel_math.hpp"
 
 #include <cmath>
+#include <cstdint>
+#include <cstring>
 
 namespace {
 
@@ -56,6 +58,55 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
+    /// float has coefficients of its own.
+    int test_log1p_in_float() {
+        constexpr int n = sizeof(kProbes) / sizeof(kProbes[0]);
+        float         in[n], out[n];
+        for (int i = 0; i < n; ++i) {
+            in[i] = static_cast<float>(kProbes[i]);
+        }
+
+#pragma omp simd
+        for (int i = 0; i < n; ++i) {
+            out[i] = sfem::codegen::sfem_log1p(in[i]);
+        }
+
+        for (int i = 0; i < n; ++i) {
+            const double reference = std::log1p(static_cast<double>(in[i]));
+            SFEM_TEST_ASSERT(std::abs(out[i] - reference) <= 2e-7 * std::abs(reference));
+        }
+        return SFEM_TEST_SUCCESS;
+    }
+
+    /// det F <= 0: an inverted element must not give a finite energy, a line search rejects the
+    /// step by it. On the bits, since fast-math lets the compiler drop `isnan`.
+    template <typename T, typename Bits>
+    int inverted_elements_are_not_finite(const Bits exponent) {
+        volatile T opaque[4] = {T(-1), T(-1.5), T(-100), T(-1e30)};
+        T          in[4], out[4];
+        for (int i = 0; i < 4; ++i) {
+            in[i] = opaque[i];
+        }
+
+#pragma omp simd
+        for (int i = 0; i < 4; ++i) {
+            out[i] = sfem::codegen::sfem_log1p(in[i]);
+        }
+
+        for (int i = 0; i < 4; ++i) {
+            Bits bits;
+            std::memcpy(&bits, &out[i], sizeof(bits));
+            SFEM_TEST_ASSERT((bits & exponent) == exponent);
+        }
+        return SFEM_TEST_SUCCESS;
+    }
+
+    int test_log1p_of_an_inverted_element() {
+        SFEM_TEST_ASSERT(inverted_elements_are_not_finite<double>(uint64_t(0x7ff0000000000000ull)) == SFEM_TEST_SUCCESS);
+        SFEM_TEST_ASSERT(inverted_elements_are_not_finite<float>(uint32_t(0x7f800000u)) == SFEM_TEST_SUCCESS);
+        return SFEM_TEST_SUCCESS;
+    }
+
     /// And that it is doing something a plain logarithm does not.
     ///
     /// Without this the two tests above would pass on a build where the fence
@@ -83,6 +134,8 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_log1p_matches_the_library);
     SFEM_RUN_TEST(test_log1p_survives_a_vectorized_loop);
+    SFEM_RUN_TEST(test_log1p_in_float);
+    SFEM_RUN_TEST(test_log1p_of_an_inverted_element);
     SFEM_RUN_TEST(test_a_plain_logarithm_would_fail_these);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

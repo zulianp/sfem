@@ -90,6 +90,111 @@ def _sfem_pow_product_expression(exponent):
     return " * ".join("x" for _ in range(exponent))
 
 
+#: `log(1 + f)` on [sqrt(1/2), sqrt(2)] and `ln 2` in two parts, from FreeBSD's msun
+#: (`e_log.c`, `e_logf.c`; Sun Microsystems 1993, freely redistributable): `2 s + s R(s^2)` with
+#: `s = f / (2 + f)`, R from the coefficients in order.
+_LOG1P_FORMATS = (
+    {
+        "scalar": "double",
+        "suffix": "",
+        "integer": "int64_t",
+        "unsigned": "uint64_t",
+        "mantissa_bits": 52,
+        "bias": 1023,
+        "one_minus_sqrt_half": "0x00095f619980c433ull",
+        "integer_in_mantissa": "0x4330000000000000ll",
+        "two_to_mantissa_bits": "4503599627370496.0",
+        "infinity": "0x7ff0000000000000ll",
+        "not_a_number": "0x7ff8000000000000ll",
+        "minus_infinity": "0xfff0000000000000ull",
+        "ln2": ("6.93147180369123816490e-01", "1.90821492927058770002e-10"),
+        "coefficients": (
+            "6.666666666666735130e-01",
+            "3.999999999940941908e-01",
+            "2.857142874366239149e-01",
+            "2.222219843214978396e-01",
+            "1.818357216161805012e-01",
+            "1.531383769920937332e-01",
+            "1.479819860511658591e-01",
+        ),
+    },
+    {
+        "scalar": "float",
+        "suffix": "f",
+        "integer": "int32_t",
+        "unsigned": "uint32_t",
+        "mantissa_bits": 23,
+        "bias": 127,
+        "one_minus_sqrt_half": "0x004afb0du",
+        "integer_in_mantissa": "0x4b000000",
+        "two_to_mantissa_bits": "8388608.0",
+        "infinity": "0x7f800000",
+        "not_a_number": "0x7fc00000",
+        "minus_infinity": "0xff800000u",
+        "ln2": ("6.9313812256e-01", "9.0580006145e-06"),
+        "coefficients": ("0.66666662693", "0.40000972152", "0.28498786688", "0.24279078841"),
+    },
+)
+
+
+def _horner(variable, coefficients, suffix):
+    text = coefficients[-1] + suffix
+    for coefficient in reversed(coefficients[:-1]):
+        text = "%s%s + %s * (%s)" % (coefficient, suffix, variable, text)
+    return text
+
+
+def _sfem_log1p_lines(inline_qualifier, number):
+    """`sfem_log1p` for one floating-point format (`_LOG1P_FORMATS`)."""
+    n = dict(number, inline=inline_qualifier)
+    n["even"] = _horner("w", number["coefficients"][1::2], number["suffix"])
+    n["odd"] = _horner("w", number["coefficients"][0::2], number["suffix"])
+    n["ln2_high"], n["ln2_low"] = (part + number["suffix"] for part in number["ln2"])
+    n["twice_bias"] = 2 * number["bias"]
+    text = """\
+static %(inline)s %(scalar)s sfem_log1p(const %(scalar)s x) {
+#if defined(__CUDACC__)
+  // Device code is SIMT, so the library function costs nothing here.
+  return ::log1p(x);
+#else
+  // 1 + x = 2^k (1 + f) with 1 + f in [sqrt(1/2), sqrt(2)); biased = k + %(bias)d
+  const %(scalar)s u = 1.0%(suffix)s + x;
+  %(integer)s ubits;
+  __builtin_memcpy(&ubits, &u, sizeof(u));
+  const %(integer)s biased = (%(integer)s)(((%(unsigned)s)ubits + %(one_minus_sqrt_half)s) >> %(mantissa_bits)d);
+  const %(integer)s scale_bits = (%(integer)s)((%(unsigned)s)(%(twice_bias)d - biased) << %(mantissa_bits)d);
+  const %(integer)s k_bits = biased | %(integer_in_mantissa)s;
+  %(scalar)s scale, k;
+  __builtin_memcpy(&scale, &scale_bits, sizeof(scale));
+  __builtin_memcpy(&k, &k_bits, sizeof(k));
+  k = SFEM_AS_WRITTEN(k - (%(two_to_mantissa_bits)s%(suffix)s + %(bias)d.0%(suffix)s));
+  const %(scalar)s f = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(scale * x) + SFEM_AS_WRITTEN(scale - 1.0%(suffix)s));
+
+  const %(scalar)s s = f / (2.0%(suffix)s + f);
+  const %(scalar)s z = s * s;
+  const %(scalar)s w = z * z;
+  const %(scalar)s even = w * (%(even)s);
+  const %(scalar)s odd = z * (%(odd)s);
+  const %(scalar)s half_square = 0.5%(suffix)s * f * f;
+  const %(scalar)s tail = SFEM_AS_WRITTEN(s * (half_square + (even + odd)) + k * %(ln2_low)s);
+  const %(scalar)s value = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(tail - half_square) + f) + k * %(ln2_high)s);
+
+  // log(0) = -inf, not a number below, inf and not a number as they came
+  %(integer)s bits;
+  __builtin_memcpy(&bits, &value, sizeof(value));
+  const %(integer)s regular = -(%(integer)s)((ubits > 0) & (ubits < %(infinity)s));
+  const %(integer)s special = ubits | (-(%(integer)s)(ubits < 0) & %(not_a_number)s) |
+                          (-(%(integer)s)(ubits == 0) & (%(integer)s)%(minus_infinity)s);
+  bits = (bits & regular) | (special & ~regular);
+  %(scalar)s result;
+  __builtin_memcpy(&result, &bits, sizeof(result));
+  return result;
+#endif
+}
+""" % n
+    return text.splitlines()
+
+
 def _sfem_math_function_lines(inline_qualifier="SFEM_INLINE"):
     lines = [
         "// log(1 + x) without forming 1 + x and losing the small part of x.",
@@ -100,51 +205,46 @@ def _sfem_math_function_lines(inline_qualifier="SFEM_INLINE"):
         "// against exact arithmetic that is 5.5e-14 relative at x ~ 1e-3, and it",
         "// is what puts a floor under an energy-based line search.",
         "//",
-        "// libm log1p is accurate but is a call with no vector form, so a loop",
-        "// containing it is rejected under -Werror=pass-failed.  This is built",
-        "// from log and arithmetic instead, and holds 2.5e-16 or better over",
-        "// x in [-0.9, 9].",
-        "//",
-        "// (T(1) - u) + x is the part of x that the addition rounded away, and",
-        "// (T(2) - u) is one Newton step for 1/u about u = 1 -- exact to",
-        "// O((u-1)^2) precisely where the correction matters, which is why no",
-        "// division is needed.  Beyond |x| = 1/2 the correction is both",
-        "// unnecessary and badly scaled, so it is dropped: log(1 + x) has",
-        "// nothing to cancel there.",
+        "// libm log1p is accurate but is a call with no vector form.  This one is",
+        "// arithmetic only and vectorizes in a simd loop: FreeBSD's log on",
+        "// f = 2^-k x + (2^-k - 1), both terms exact and f = x for k = 0.  Below",
+        "// 0.8 ulp in double and 1.4 in float (1.5 with fast-math).  The selection at the end",
+        "// is made with masks: gcc moves the sums behind a `?:`, and a loop with",
+        "// arithmetic that may trap in a branch stays scalar.",
         "//",
         "// The arithmetic depends on IEEE semantics that -ffast-math is allowed",
-        "// to optimise away -- it would fold (T(1) - u) + x to zero -- so it is",
+        "// to optimise away -- it would turn f into (1 + x) 2^-k - 1 -- so it is",
         "// fenced.  Without the fence the function silently degrades to plain",
-        "// log(1 + x); sfem_LogOnePlusTest is what catches that.",
-        "#if defined(__CUDACC__)",
-        "#define SFEM_PRECISE_FP_BEGIN",
-        "#define SFEM_PRECISE_FP_END",
-        "#elif defined(__clang__)",
+        "// log(1 + x); sfem_LogOnePlusTest is what catches that.  GCC's `optimize`",
+        "// pragma keeps the function out of its callers' loops: only where fast-math is",
+        "// on and GCC, before 12, has no barrier of its own.",
+        "//",
+        "// Coefficients: FreeBSD msun, e_log.c and e_logf.c, Copyright (C) 1993 by Sun",
+        "// Microsystems, Inc. All rights reserved. Permission to use, copy, modify, and",
+        "// distribute this software is freely granted, provided that this notice is",
+        "// preserved.",
+        "#if defined(__clang__) && !defined(__CUDACC__)",
         "#define SFEM_PRECISE_FP_BEGIN _Pragma(\"float_control(push)\") _Pragma(\"float_control(precise, on)\")",
         "#define SFEM_PRECISE_FP_END _Pragma(\"float_control(pop)\")",
-        "#elif defined(__GNUC__)",
+        "#elif defined(__FAST_MATH__) && defined(__GNUC__) && __GNUC__ < 12 && !defined(__CUDACC__)",
         "#define SFEM_PRECISE_FP_BEGIN _Pragma(\"GCC push_options\") _Pragma(\"GCC optimize (\\\"no-fast-math\\\")\")",
         "#define SFEM_PRECISE_FP_END _Pragma(\"GCC pop_options\")",
         "#else",
         "#define SFEM_PRECISE_FP_BEGIN",
         "#define SFEM_PRECISE_FP_END",
         "#endif",
+        "#if defined(__FAST_MATH__) && defined(__GNUC__) && __GNUC__ >= 12 && !defined(__clang__) && !defined(__CUDACC__)",
+        "#define SFEM_AS_WRITTEN(expression) __builtin_assoc_barrier(expression)",
+        "#else",
+        "#define SFEM_AS_WRITTEN(expression) (expression)",
+        "#endif",
         "",
         "SFEM_PRECISE_FP_BEGIN",
-        "template <typename T>",
-        "static %s T sfem_log1p(const T x) {" % inline_qualifier,
-        "#if defined(__CUDACC__)",
-        "  // Device code is SIMT, so the library function costs nothing here.",
-        "  return ::log1p(x);",
-        "#else",
-        "  const T u = T(1) + x;",
-        "  const T e = (T(1) - u) + x;",
-        "  return std::log(u) + (T(2) * std::fabs(x) < T(1) ? e * (T(2) - u) : T(0));",
-        "#endif",
-        "}",
-        "SFEM_PRECISE_FP_END",
-        "",
     ]
+    for number in _LOG1P_FORMATS:
+        lines.extend(_sfem_log1p_lines(inline_qualifier, number))
+        lines.append("")
+    lines[-1:] = ["SFEM_PRECISE_FP_END", ""]
     lines.extend(_sfem_continued_power_lines(inline_qualifier))
     for exponent in range(2, _SFEM_SPECIALIZED_POW_MAX_EXPONENT + 1):
         lines.extend(
@@ -272,9 +372,9 @@ def _sfem_math_header_source(
         "#ifndef %s" % guard,
         "#define %s" % guard,
         "",
-        # `sfem_log1p` calls `std::log` and `std::fabs`.  At file scope, above
-        # the namespaces the functions themselves are emitted into.
+        # At file scope, above the namespaces the functions themselves are emitted into.
         "#include <cmath>",
+        "#include <cstdint>",
         "",
     ]
     if define_sfem_inline:

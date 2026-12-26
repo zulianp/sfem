@@ -2,6 +2,7 @@
 #define SFEM_CODEGEN_KERNEL_MATH_CUH
 
 #include <cmath>
+#include <cstdint>
 
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
@@ -43,46 +44,118 @@ namespace codegen {
 // against exact arithmetic that is 5.5e-14 relative at x ~ 1e-3, and it
 // is what puts a floor under an energy-based line search.
 //
-// libm log1p is accurate but is a call with no vector form, so a loop
-// containing it is rejected under -Werror=pass-failed.  This is built
-// from log and arithmetic instead, and holds 2.5e-16 or better over
-// x in [-0.9, 9].
-//
-// (T(1) - u) + x is the part of x that the addition rounded away, and
-// (T(2) - u) is one Newton step for 1/u about u = 1 -- exact to
-// O((u-1)^2) precisely where the correction matters, which is why no
-// division is needed.  Beyond |x| = 1/2 the correction is both
-// unnecessary and badly scaled, so it is dropped: log(1 + x) has
-// nothing to cancel there.
+// libm log1p is accurate but is a call with no vector form.  This one is
+// arithmetic only and vectorizes in a simd loop: FreeBSD's log on
+// f = 2^-k x + (2^-k - 1), both terms exact and f = x for k = 0.  Below
+// 0.8 ulp in double and 1.4 in float (1.5 with fast-math).  The selection at the end
+// is made with masks: gcc moves the sums behind a `?:`, and a loop with
+// arithmetic that may trap in a branch stays scalar.
 //
 // The arithmetic depends on IEEE semantics that -ffast-math is allowed
-// to optimise away -- it would fold (T(1) - u) + x to zero -- so it is
+// to optimise away -- it would turn f into (1 + x) 2^-k - 1 -- so it is
 // fenced.  Without the fence the function silently degrades to plain
-// log(1 + x); sfem_LogOnePlusTest is what catches that.
-#if defined(__CUDACC__)
-#define SFEM_PRECISE_FP_BEGIN
-#define SFEM_PRECISE_FP_END
-#elif defined(__clang__)
+// log(1 + x); sfem_LogOnePlusTest is what catches that.  GCC's `optimize`
+// pragma keeps the function out of its callers' loops: only where fast-math is
+// on and GCC, before 12, has no barrier of its own.
+//
+// Coefficients: FreeBSD msun, e_log.c and e_logf.c, Copyright (C) 1993 by Sun
+// Microsystems, Inc. All rights reserved. Permission to use, copy, modify, and
+// distribute this software is freely granted, provided that this notice is
+// preserved.
+#if defined(__clang__) && !defined(__CUDACC__)
 #define SFEM_PRECISE_FP_BEGIN _Pragma("float_control(push)") _Pragma("float_control(precise, on)")
 #define SFEM_PRECISE_FP_END _Pragma("float_control(pop)")
-#elif defined(__GNUC__)
+#elif defined(__FAST_MATH__) && defined(__GNUC__) && __GNUC__ < 12 && !defined(__CUDACC__)
 #define SFEM_PRECISE_FP_BEGIN _Pragma("GCC push_options") _Pragma("GCC optimize (\"no-fast-math\")")
 #define SFEM_PRECISE_FP_END _Pragma("GCC pop_options")
 #else
 #define SFEM_PRECISE_FP_BEGIN
 #define SFEM_PRECISE_FP_END
 #endif
+#if defined(__FAST_MATH__) && defined(__GNUC__) && __GNUC__ >= 12 && !defined(__clang__) && !defined(__CUDACC__)
+#define SFEM_AS_WRITTEN(expression) __builtin_assoc_barrier(expression)
+#else
+#define SFEM_AS_WRITTEN(expression) (expression)
+#endif
 
 SFEM_PRECISE_FP_BEGIN
-template <typename T>
-static __host__ __device__ __forceinline__ T sfem_log1p(const T x) {
+static __host__ __device__ __forceinline__ double sfem_log1p(const double x) {
 #if defined(__CUDACC__)
   // Device code is SIMT, so the library function costs nothing here.
   return ::log1p(x);
 #else
-  const T u = T(1) + x;
-  const T e = (T(1) - u) + x;
-  return std::log(u) + (T(2) * std::fabs(x) < T(1) ? e * (T(2) - u) : T(0));
+  // 1 + x = 2^k (1 + f) with 1 + f in [sqrt(1/2), sqrt(2)); biased = k + 1023
+  const double u = 1.0 + x;
+  int64_t ubits;
+  __builtin_memcpy(&ubits, &u, sizeof(u));
+  const int64_t biased = (int64_t)(((uint64_t)ubits + 0x00095f619980c433ull) >> 52);
+  const int64_t scale_bits = (int64_t)((uint64_t)(2046 - biased) << 52);
+  const int64_t k_bits = biased | 0x4330000000000000ll;
+  double scale, k;
+  __builtin_memcpy(&scale, &scale_bits, sizeof(scale));
+  __builtin_memcpy(&k, &k_bits, sizeof(k));
+  k = SFEM_AS_WRITTEN(k - (4503599627370496.0 + 1023.0));
+  const double f = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(scale * x) + SFEM_AS_WRITTEN(scale - 1.0));
+
+  const double s = f / (2.0 + f);
+  const double z = s * s;
+  const double w = z * z;
+  const double even = w * (3.999999999940941908e-01 + w * (2.222219843214978396e-01 + w * (1.531383769920937332e-01)));
+  const double odd = z * (6.666666666666735130e-01 + w * (2.857142874366239149e-01 + w * (1.818357216161805012e-01 + w * (1.479819860511658591e-01))));
+  const double half_square = 0.5 * f * f;
+  const double tail = SFEM_AS_WRITTEN(s * (half_square + (even + odd)) + k * 1.90821492927058770002e-10);
+  const double value = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(tail - half_square) + f) + k * 6.93147180369123816490e-01);
+
+  // log(0) = -inf, not a number below, inf and not a number as they came
+  int64_t bits;
+  __builtin_memcpy(&bits, &value, sizeof(value));
+  const int64_t regular = -(int64_t)((ubits > 0) & (ubits < 0x7ff0000000000000ll));
+  const int64_t special = ubits | (-(int64_t)(ubits < 0) & 0x7ff8000000000000ll) |
+                          (-(int64_t)(ubits == 0) & (int64_t)0xfff0000000000000ull);
+  bits = (bits & regular) | (special & ~regular);
+  double result;
+  __builtin_memcpy(&result, &bits, sizeof(result));
+  return result;
+#endif
+}
+
+static __host__ __device__ __forceinline__ float sfem_log1p(const float x) {
+#if defined(__CUDACC__)
+  // Device code is SIMT, so the library function costs nothing here.
+  return ::log1p(x);
+#else
+  // 1 + x = 2^k (1 + f) with 1 + f in [sqrt(1/2), sqrt(2)); biased = k + 127
+  const float u = 1.0f + x;
+  int32_t ubits;
+  __builtin_memcpy(&ubits, &u, sizeof(u));
+  const int32_t biased = (int32_t)(((uint32_t)ubits + 0x004afb0du) >> 23);
+  const int32_t scale_bits = (int32_t)((uint32_t)(254 - biased) << 23);
+  const int32_t k_bits = biased | 0x4b000000;
+  float scale, k;
+  __builtin_memcpy(&scale, &scale_bits, sizeof(scale));
+  __builtin_memcpy(&k, &k_bits, sizeof(k));
+  k = SFEM_AS_WRITTEN(k - (8388608.0f + 127.0f));
+  const float f = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(scale * x) + SFEM_AS_WRITTEN(scale - 1.0f));
+
+  const float s = f / (2.0f + f);
+  const float z = s * s;
+  const float w = z * z;
+  const float even = w * (0.40000972152f + w * (0.24279078841f));
+  const float odd = z * (0.66666662693f + w * (0.28498786688f));
+  const float half_square = 0.5f * f * f;
+  const float tail = SFEM_AS_WRITTEN(s * (half_square + (even + odd)) + k * 9.0580006145e-06f);
+  const float value = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(tail - half_square) + f) + k * 6.9313812256e-01f);
+
+  // log(0) = -inf, not a number below, inf and not a number as they came
+  int32_t bits;
+  __builtin_memcpy(&bits, &value, sizeof(value));
+  const int32_t regular = -(int32_t)((ubits > 0) & (ubits < 0x7f800000));
+  const int32_t special = ubits | (-(int32_t)(ubits < 0) & 0x7fc00000) |
+                          (-(int32_t)(ubits == 0) & (int32_t)0xff800000u);
+  bits = (bits & regular) | (special & ~regular);
+  float result;
+  __builtin_memcpy(&result, &bits, sizeof(result));
+  return result;
 #endif
 }
 SFEM_PRECISE_FP_END

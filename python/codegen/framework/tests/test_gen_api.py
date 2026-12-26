@@ -2945,8 +2945,8 @@ int main() {
         if compiler is None:
             self.skipTest("c++ compiler is not available")
 
-        # One loop each of the objective, the gradient and the product.  A density with a
-        # logarithm keeps the objective's kinematics only: gcc does not vectorize `sfem_log1p`.
+        # One loop each of the objective, the gradient and the product, with a logarithm
+        # (`sfem_log1p`) and without.
         cases = (
             (
                 "simplex_energy",
@@ -2970,7 +2970,7 @@ int main() {
                 ("TRI3",),
                 os.path.join("d2", "tri3", "neohookean_ogden_tri3_operator.cpp"),
                 "neohookean_ogden_d2_simplex_local.hpp",
-                1,
+                3,
             ),
             (
                 "tensor_product_energy_with_log",
@@ -2978,7 +2978,7 @@ int main() {
                 ("QUAD4",),
                 os.path.join("d2", "proteus_quad4", "neohookean_ogden_proteus_quad4_operator.cpp"),
                 "neohookean_ogden_d2_tensor_product_local.hpp",
-                1,
+                3,
             ),
             (
                 "simplex_residual",

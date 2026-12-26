@@ -1122,8 +1122,8 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                 os.path.join(tmpdir, "generated_quad4_weak_neohookean_operator.cpp"),
                 os.path.join(tmpdir, "generated_quad4_weak_neohookean_operator.o"),
                 generated_files,
-                # The local block keeps the material loop only, and gcc does not vectorize
-                # `sfem_log1p`; its interpolation and contraction are here.
+                # The local block keeps the material loop only; its interpolation and contraction
+                # are here.
                 local_header="tensor_product_kernels.hpp",
                 minimum_matches=3,
             )
