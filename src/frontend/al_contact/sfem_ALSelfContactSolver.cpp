@@ -160,6 +160,8 @@ namespace sfem {
         SharedBuffer<real_t>                             block_diag;  // 6 per node
         SharedBuffer<mask_t>                             no_mask;
         long                                             linear_its{0};
+        int                                              capped_linear{0};  // CG solves that ended on max_it
+        real_t                                           first_gradient{0};  // |g| the step started from
 
         // The device path: the function's tangent, the pairs' products (3 per pair), the constrained dofs (1 on
         // them), the node slots and the bookkeeping's scratch; the host's copies of the geometry
@@ -752,10 +754,11 @@ namespace sfem {
 
         /// The system at y: the function's tangent (material and inertia), exact or projected, and the pairs'
         /// blocks; the prescribed dofs' rows and columns the identity. Owner computes for the pairs: each thread
-        /// adds into its own rows, a fixed summation order. With `material_diagonal`, also the diagonal 3 x 3
-        /// blocks of the function's tangent alone (6 per node), for the block Jacobi.
-        void assemble(const real_t* const SFEM_RESTRICT y, const bool projected, const ALLinearised& lin, real_t* const SFEM_RESTRICT material_diagonal = nullptr) {
+        /// adds into its own rows, a fixed summation order. With CG, also the diagonal 3 x 3 blocks of the
+        /// function's tangent alone (6 per node, block_diag), for the block Jacobi.
+        void assemble(const real_t* const SFEM_RESTRICT y, const bool projected, const ALLinearised& lin) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::assemble");
+            real_t* const SFEM_RESTRICT material_diagonal = use_cg ? block_diagonal_buffer() : nullptr;
             if (dev && qstore) {
                 blas->zeros(3 * nn, qdiag->data());
                 if (scheme->inertia_op()->hessian_diag(y, qdiag->data()) != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: inertia diagonal failed\n");
@@ -768,6 +771,7 @@ namespace sfem {
                     const InertiaLeftOut material_only;
                     if (f->hessian_bsr(y, rp, ci, type, v) != SFEM_SUCCESS) return SFEM_FAILURE;
 #ifdef SFEM_ENABLE_CUDA
+                    d_al_extract_block_diag(nn, rp, ci, (const float*)v, material_diagonal, stream);  // a window of the rows
                     d_al_eliminate_fixed_bsr(nn, rp, ci, fixed->data(), (float*)v, stream);
 #endif
                     return SFEM_SUCCESS;
@@ -775,16 +779,19 @@ namespace sfem {
                 f->set_tangent_projection(false);
                 if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: quantized BSR update failed\n");
                 qlin = &lin;
-                (void)material_diagonal;
+#ifdef SFEM_ENABLE_CUDA
+                d_al_block_diag_add_diagonal(nn, qdiag->data(), material_diagonal, stream);  // the inertia
+#endif
                 return;
             }
             if (dev) {
                 f->set_tangent_projection(projected);
                 const int err = tangent->assemble(y);
                 f->set_tangent_projection(false);
-                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: tangent assembly failed\n");
+                if (err != SFEM_SUCCESS || tangent->block_diagonal_sym(material_diagonal) != SFEM_SUCCESS) {
+                    SFEM_ERROR("ALSelfContactSolver: tangent assembly failed\n");
+                }
                 qlin = &lin;
-                (void)material_diagonal;
                 return;
             }
             if (qstore) {
@@ -902,20 +909,15 @@ namespace sfem {
             }
         }
 
-        /// Diagonal 3 x 3 blocks of the projected function tangent (positive definite whichever tangent the
-        /// system uses) plus the contact's, the identity on the prescribed dofs, into sfem's block Jacobi.
-        /// `y` null: the function's blocks are in block_diag already (assemble's material_diagonal, projected).
-        void block_jacobi(const real_t* const SFEM_RESTRICT y, const ALLinearised& lin) {
+        /// The diagonal 3 x 3 blocks of the assembled function tangent (block_diag, from assemble) plus the
+        /// contact's, the identity on the prescribed dofs, made positive definite, into sfem's block Jacobi.
+        void block_jacobi(const ALLinearised& lin) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::block_jacobi");
 #ifdef SFEM_ENABLE_CUDA
             if (dev) {
                 real_t* const D = block_diagonal_buffer();
-                blas->zeros(6 * nn, D);
-                f->set_tangent_projection(true);
-                const int err = f->hessian_block_diag_sym(y, D);
-                f->set_tangent_projection(false);
-                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: block diagonal failed\n");
                 d_al_pair_block_diag(al_view(lin), slots(lin), M3 ? M3->data() : nullptr, nn, fixed->data(), D, stream);
+                d_al_make_positive_definite(nn, D, stream);
                 static const bool f32_blocks = smesh::Env::read("SFEM_AL_JACOBI_F32", 1) != 0;
                 if (f32_blocks) {
                     if (!jacobi32) {
@@ -947,14 +949,6 @@ namespace sfem {
             const int            npp = lin.nodes_per_pair;
 
             real_t* const D = block_diagonal_buffer();
-            if (y) {
-#pragma omp parallel for
-                for (ptrdiff_t i = 0; i < 6 * n; ++i) D[i] = 0;
-                f->set_tangent_projection(true);
-                const int err = f->hessian_block_diag_sym(y, D);
-                f->set_tangent_projection(false);
-                if (err != SFEM_SUCCESS) SFEM_ERROR("ALSelfContactSolver: block diagonal failed\n");
-            }
 
 #pragma omp parallel for
             for (ptrdiff_t a = 0; a < n; ++a) {
@@ -973,6 +967,7 @@ namespace sfem {
                     B[4 * i] = 1;
                 }
                 for (int s = 0; s < 6; ++s) D[6 * a + s] = B[3 * SYM[s][0] + SYM[s][1]];
+                al_make_positive_definite(&D[6 * a]);
             }
 
             if (!jacobi) {
@@ -1038,7 +1033,7 @@ namespace sfem {
             if (fused && pcg.ready()) {
                 SFEM_TRACE_SCOPE("ALSelfContactSolver::fused_pcg");
                 bool negative = false;
-                linear_its += pcg.solve(
+                const int its = pcg.solve(
                         n,
                         rhs->data(),
                         p->data(),
@@ -1049,9 +1044,11 @@ namespace sfem {
                             return fused_apply_dot(team, sums, x, y);
                         },
                         &negative);
+                capped_linear += !negative && its >= opts.max_it;
+                linear_its += its;
                 return negative ? 2 : 1;
             }
-            cg->apply(rhs->data(), p->data());
+            capped_linear += cg->apply(rhs->data(), p->data()) != SFEM_SUCCESS;
             linear_its += cg->iterations();
             return cg->negative_curvature() ? 2 : 1;
         }
@@ -1147,7 +1144,8 @@ namespace sfem {
         /// step (the paper) or, with exact, until the gradient is below tol. The exact tangent is used until its
         /// step fails (not positive definite and no positive curvature along an LDL^T or truncated CG step, no
         /// descent, longer than newton_cap, or a line search below 1/64); then the projected one, taken back
-        /// once after a full projected step.
+        /// once after a full projected step. Returns the iterations, or -1 where the projected tangent is not
+        /// positive definite either (a material without a projection): the step fails.
         int subproblem(const ALLinearised& lin, const real_t* const x0, real_t* const SFEM_RESTRICT y, const real_t mu, const bool exact, const real_t radius, bool* const hit, real_t* const gnorm) {
             SFEM_TRACE_SCOPE("ALSelfContactSolver::subproblem");
 
@@ -1165,18 +1163,14 @@ namespace sfem {
 
             for (int it = 0; it < opts.max_newton; ++it) {
                 *gnorm = gradient(lin, x0, y, mu, !exact, true);
+                if (first_gradient == 0) first_gradient = *gnorm;
                 if (*gnorm <= opts.tol) return it;
-
-                bool jacobi_ready = false;
-                if (use_cg && !projected) {
-                    block_jacobi(y, lin);
-                    jacobi_ready = true;
-                }
 
                 bool   ok    = false;
                 real_t slope = INFINITY;
                 if (!projected) {
                     assemble(y, false, lin);
+                    if (use_cg) block_jacobi(lin);
                     const int kind = direction(true);
                     if (kind) {
                         slope = dot(g->data(), pp);
@@ -1189,16 +1183,9 @@ namespace sfem {
                 }
 
                 if (!ok) {
-                    if (use_cg && !jacobi_ready && dev) {
-                        block_jacobi(y, lin);
-                        assemble(y, true, lin);
-                    } else if (use_cg && !jacobi_ready) {
-                        assemble(y, true, lin, block_diagonal_buffer());
-                        block_jacobi(nullptr, lin);
-                    } else {
-                        assemble(y, true, lin);
-                    }
-                    if (!direction(false)) SFEM_ERROR("ALSelfContactSolver: projected tangent not positive definite\n");
+                    assemble(y, true, lin);
+                    if (use_cg) block_jacobi(lin);
+                    if (!direction(false)) return -1;
                     slope = dot(g->data(), pp);
                 }
 
@@ -1298,6 +1285,10 @@ namespace sfem {
                 fprintf(stderr, "ALSelfContactSolver: sccd's device queries on quad skins need 32-bit indices (SFEM_IDX_TYPE int32)\n");
                 return nullptr;
             }
+        }
+        if (!f->hessian_block_diag_sym_supported()) {
+            fprintf(stderr, "ALSelfContactSolver: the material assembles no block diagonal, which the penalty is scaled by\n");
+            return nullptr;
         }
         if (!(options.delta > 0) || !(options.tol > 0)) {
             fprintf(stderr, "ALSelfContactSolver: the offset delta and the tolerance tol must be positive\n");
@@ -1450,6 +1441,11 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CHOLMOD
             impl.cholmod = CholmodSolver::create();
 #endif
+            if (options.storage != ALSelfContactOptions::Storage::F64 || options.fused) {
+                fprintf(stderr,
+                        "ALSelfContactSolver: %ld dofs, below cg_min_dofs: CHOLMOD solves the linear systems, storage and fused are not used\n",
+                        (long)impl.n_dofs());
+            }
         }
         impl.opts.linear = linear;
         return ret;
@@ -1542,6 +1538,10 @@ namespace sfem {
 
         ALSelfContactStats info;
         const long         linear_its0 = impl.linear_its;
+        impl.capped_linear             = 0;
+        impl.first_gradient            = 0;
+        real_t             gn          = 0;
+        bool               failed      = false;
         real_t             beta = 1, alpha = 0, prev = INFINITY, mu0 = mu, alpha_prev = 0;
         bool               free = false, have_prev = false, softened = false, have_xh_last = false;
         int                floored = 0;
@@ -1556,9 +1556,12 @@ namespace sfem {
             impl.build_pattern(lin);
 
             const bool exact = params.converge && free;
-            real_t     gn;
-            bool       hit = false;
-            const int  nit = impl.subproblem(lin, x, xh, mu, exact, radius, &hit, &gn);
+            bool       hit   = false;
+            const int  nit   = impl.subproblem(lin, x, xh, mu, exact, radius, &hit, &gn);
+            if (nit < 0) {
+                failed = true;
+                break;
+            }
 
             impl.active = impl.buffer<int>(lin.size);
             real_t    dn, dtn;
@@ -1757,9 +1760,12 @@ namespace sfem {
         impl.copy(x, u);
         report.iterations        = info.outer;
         report.linear_iterations = (int)info.linear_its;
-        report.status            = info.converged     ? NonlinearReport::Status::CONVERGED
-                                   : info.pair_blowup ? NonlinearReport::Status::STEP_FAILED
-                                                      : NonlinearReport::Status::MAX_IT;
+        report.capped_linear_solves = impl.capped_linear;
+        report.reference            = impl.first_gradient;
+        report.final_measure        = gn;
+        report.status            = info.converged               ? NonlinearReport::Status::CONVERGED
+                                   : info.pair_blowup || failed ? NonlinearReport::Status::STEP_FAILED
+                                                                : NonlinearReport::Status::MAX_IT;
         return report;
     }
 

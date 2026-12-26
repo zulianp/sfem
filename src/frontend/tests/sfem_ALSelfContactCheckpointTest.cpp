@@ -105,11 +105,12 @@ int test_reads_version_3() {
         fclose(f);
     }
 
-    int                 step_read = 0;
+    int                 step_read = 0, level = 3, streak = 2;
     real_t              t_read    = 0;
     std::vector<real_t> x_read(n), v_read(n);
-    SFEM_TEST_ASSERT(solver->read_checkpoint(file.c_str(), &step_read, &t_read, x_read.data(), v_read.data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(solver->read_checkpoint(file.c_str(), &step_read, &t_read, x_read.data(), v_read.data(), &level, &streak) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(step_read == step && t_read == t);
+    SFEM_TEST_ASSERT(level == 3 && streak == 2);  // such a file has no substepping
     SFEM_TEST_ASSERT(same_bytes(x.data(), x_read.data(), n * sizeof(real_t)) && same_bytes(v.data(), v_read.data(), n * sizeof(real_t)));
     auto P = solver->pairs();
     SFEM_TEST_ASSERT(P->size == 1 && P->kind->data()[0] == kind && P->first->data()[0] == first && P->second->data()[0] == second);
@@ -118,7 +119,9 @@ int test_reads_version_3() {
 
     // The scheme's state, as a checkpoint of the restored solver holds it
     const std::string out = dir + "/checkpoint";
-    SFEM_TEST_ASSERT(solver->write_checkpoint(out.c_str(), step, t, x.data(), v.data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(solver->write_checkpoint(out.c_str(), step, t, x.data(), v.data(), 2, 5) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(solver->read_checkpoint(out.c_str(), &step_read, &t_read, x_read.data(), v_read.data(), &level, &streak) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(level == 2 && streak == 5);
     auto c = Checkpoint::open(Communicator::self(), smesh::Path(out));
     SFEM_TEST_ASSERT(c != nullptr);
     std::map<std::string, double> numbers;

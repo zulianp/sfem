@@ -282,6 +282,9 @@ int main(int argc, char* argv[]) {
         b.D_el += de - (E1 - E0);
     };
 
+    // Substep AL_DT / 2^level, kept across steps and restarts
+    int level = std::clamp(AL_LEVEL, 0, AL_MAX_HALVINGS), streak = 0;
+
     int    k0 = 0;
     real_t t  = 0;
     if (restart) {
@@ -289,7 +292,7 @@ int main(int argc, char* argv[]) {
         char legacy[4096];
         snprintf(legacy, sizeof(legacy), "%s/ckpt.bin", output);
         const bool from_legacy = !smesh::Path(ckpt_path).is_dir() && smesh::Path(legacy).exists();
-        solver->read_checkpoint(from_legacy ? legacy : ckpt_path, &k0, &t, x->data(), v->data());
+        solver->read_checkpoint(from_legacy ? legacy : ckpt_path, &k0, &t, x->data(), v->data(), &level, &streak);
         printf("restart from %s: t=%.4f, after step %d, %ld pairs\n", ckpt_path, t, k0, (long)solver->pairs()->size);
 
         // Keep the frames up to the checkpoint
@@ -352,9 +355,6 @@ int main(int argc, char* argv[]) {
     // -------------------------------
     // Time loop
     // -------------------------------
-
-    // Substep AL_DT / 2^level, kept across steps
-    int level = std::clamp(AL_LEVEL, 0, AL_MAX_HALVINGS), streak = 0;
 
     const int n_steps = (int)std::lround((2 * t_out - t) / AL_DT);
     const int k_end = AL_MAX_STEPS > 0 ? std::min(k0 + n_steps, k0 + AL_MAX_STEPS) : k0 + n_steps;
@@ -492,7 +492,7 @@ int main(int argc, char* argv[]) {
         }
 
         // Written aside and renamed (by write_checkpoint): a job killed while writing keeps the previous one
-        if (solver->write_checkpoint(ckpt_path, k + 1, t, x->data(), v->data()) != SFEM_SUCCESS) {
+        if (solver->write_checkpoint(ckpt_path, k + 1, t, x->data(), v->data(), level, streak) != SFEM_SUCCESS) {
             SFEM_ERROR("al_twist: cannot write %s\n", ckpt_path);
         }
 

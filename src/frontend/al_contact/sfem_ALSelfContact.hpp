@@ -168,13 +168,23 @@ namespace sfem {
         /// version 2 ckpt.bin file (al_twist_io.py), without the scheme's state, and then restarts the scheme
         /// from (x, v) (TimeScheme::set_carried_state: a multistep method restarts as on its first step).
         /// A version 3 ckpt.bin (al_twist before sfem_Checkpoint) also restores BDF2Scheme's state.
+        /// `level` and `streak` are the caller's substepping: the halvings and the substeps since the last change;
+        /// a checkpoint without them leaves them as they are.
         int write_checkpoint(const char* const                 path,
                              const int                         step,
                              const real_t                      t,
                              const real_t* const SFEM_RESTRICT x,
-                             const real_t* const SFEM_RESTRICT v) const;
+                             const real_t* const SFEM_RESTRICT v,
+                             const int                         level  = 0,
+                             const int                         streak = 0) const;
 
-        int read_checkpoint(const char* const path, int* const step, real_t* const t, real_t* const x, real_t* const v);
+        int read_checkpoint(const char* const path,
+                            int* const        step,
+                            real_t* const     t,
+                            real_t* const     x,
+                            real_t* const     v,
+                            int* const        level  = nullptr,
+                            int* const        streak = nullptr);
 
     private:
         class Impl;

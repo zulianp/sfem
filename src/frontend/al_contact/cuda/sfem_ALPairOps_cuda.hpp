@@ -111,6 +111,21 @@ namespace sfem {
                               real_t* const       D,
                               void* const         stream);
 
+    /// D (6 per node) = the diagonal blocks of single-precision BSR values (3 x 3 blocks, the rows of n_nodes
+    /// nodes through rowptr, empty outside a window); a node without stored rows keeps its own
+    void d_al_extract_block_diag(const ptrdiff_t      n_nodes,
+                                 const count_t* const rowptr,
+                                 const idx_t* const   colidx,
+                                 const float* const   values,
+                                 real_t* const        D,
+                                 void* const          stream);
+
+    /// D's diagonal entries += diag (3 per node)
+    void d_al_block_diag_add_diagonal(const ptrdiff_t n_nodes, const real_t* const diag, real_t* const D, void* const stream);
+
+    /// al_make_positive_definite of every node's block
+    void d_al_make_positive_definite(const ptrdiff_t n_nodes, real_t* const D, void* const stream);
+
     void d_al_update_multipliers(const ALLinView&    lin,
                                  const real_t        mu,
                                  const real_t        friction,
