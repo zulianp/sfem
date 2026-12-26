@@ -51,40 +51,18 @@ static const KernelDiagnostics body_force_proteus_hex8_residual_esoa_diagnostics
   8,
   16,
   2,
-  0,
-  6,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  7,
-  3,
-  6,
-  2456,
-  3552,
-  0,
-  3,
   10,
   8,
   2,
   4,
   0,
   0,
+  0,
+  0,
   24,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  24,
+  {192, 232, 0, 0, 0, 0, 0, 0},
+  {688, 832, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -92,60 +70,6 @@ static const KernelDiagnostics body_force_proteus_hex8_residual_esoa_diagnostics
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_body_force_proteus_hex8_residual_esoa_diagnostics(void) {
   return &sfem::codegen::body_force_proteus_hex8_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics body_force_proteus_hex8_jacobian_action_esoa_diagnostics_data = {
-  "body_force_proteus_hex8_jacobian_action_esoa",
-  "PROTEUS_HEX8",
-  3,
-  8,
-  8,
-  16,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  0,
-  2456,
-  3552,
-  0,
-  0,
-  10,
-  8,
-  2,
-  0,
-  0,
-  0,
-  24,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_body_force_proteus_hex8_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::body_force_proteus_hex8_jacobian_action_esoa_diagnostics_data;
 }
 
 namespace sfem {

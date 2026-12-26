@@ -95,7 +95,6 @@ from codegen.framework.symbolic.relaxation import (
     relaxation_gamma_name,
 )
 from codegen.framework.symbolic.core import (
-    KernelExpressions,
     matrix_inner,
 )
 from codegen.framework.forms.equations import (
@@ -245,7 +244,7 @@ from codegen.framework.targets import (
     HIPTarget,
 )
 from codegen.framework.plans.conventions import generated_include, unit_output_name
-from codegen.framework.plans.scheduling import build_expression_graph
+from codegen.framework.plans.kernel_operations import with_counted_operations
 
 
 from codegen.framework.plans.residual_structure import (
@@ -923,6 +922,7 @@ def generate(
 
     files = _relocate_generated_primitive_headers(files, out_dir, material.name)
     files = _collapse_duplicate_operators(files)
+    files = with_counted_operations(files)
     _check_flat_file_names(files)
     _validate_generated_call_graph(files)
     _validate_generated_op_overrides(files)
@@ -1221,20 +1221,6 @@ def _energy_codegen_unit(material_name, dim, evaluated):
         )
         for kernel in evaluated.kernels
     )
-    diagnostic_graph = None
-    if evaluated.diagnostics:
-        diagnostic_graph = (
-            build_expression_graph(
-                KernelExpressions()
-                .add(
-                "operator_evaluation",
-                weak_form.diagnostic_expressions(has_direction=True),
-            ),
-
-                data_symbols=weak_form.deformation_gradient,
-                temporary_prefix="%s_inspect_tmp" % material_name,
-            )
-        )
     return CodeGenerationUnit(
         name=unit_output_name(material_name, evaluated.name),
         kind=CodeGenerationKind.ENERGY_SOA,
@@ -1253,7 +1239,6 @@ def _energy_codegen_unit(material_name, dim, evaluated):
         target=KernelTarget.OPENMP,
         expression_plans=_energy_expression_plans(
             kernel_forms,
-            diagnostic_graph,
             evaluated.form_evaluation,
         ),
         matrix_format_plan=_matrix_format_plan_for_evaluation(evaluated),
@@ -1317,7 +1302,7 @@ def _residual_codegen_unit(material_name, dim, evaluated):
     )
 
 
-def _energy_expression_plans(kernel_forms, diagnostic_graph, collection):
+def _energy_expression_plans(kernel_forms, collection):
     plans = []
     for kernel_form in kernel_forms:
         form_order = _form_order_for_kernel_name(kernel_form.name)
@@ -1336,7 +1321,6 @@ def _energy_expression_plans(kernel_forms, diagnostic_graph, collection):
                 weak_form=kernel_form.weak_form,
                 coefficients=collection.coefficients,
                 dependencies=dependencies,
-                diagnostics=diagnostic_graph if kernel_form.name == "apply" else None,
                 fields=collection.fields,
                 blocks=_metadata_blocks(collection, form_order),
                 source=source,

@@ -35,12 +35,6 @@ typedef double geom_t;
 #define SFEM_CODEGEN_PUBLIC_C_ABI
 #endif
 
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_1_p_c_jacobian_action_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_1_p_c_jacobian_action_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int cu_two_phase_flow_form_1_p_c_residual_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -237,12 +231,6 @@ extern "C" int cu_two_phase_flow_form_1_p_c_residual_3d_i_msoa(
         void *const RSTR p_c_out,
         void *const stream
 );
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_1_p_w_jacobian_action_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_1_p_w_jacobian_action_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
 
 extern "C" int cu_two_phase_flow_form_1_p_w_residual_2d_a_msoa(
         const smesh::ElemType element_type,
@@ -630,12 +618,6 @@ extern "C" int cu_two_phase_flow_form_2_p_c_p_c_jacobian_action_3d_i_msoa(
         void *const stream
 );
 
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_c_p_c_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_c_p_c_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int cu_two_phase_flow_form_2_p_c_p_w_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -833,12 +815,6 @@ extern "C" int cu_two_phase_flow_form_2_p_c_p_w_jacobian_action_3d_i_msoa(
         void *const stream
 );
 
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_c_p_w_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_c_p_w_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int cu_two_phase_flow_form_2_p_w_p_c_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -1028,12 +1004,6 @@ extern "C" int cu_two_phase_flow_form_2_p_w_p_c_jacobian_action_3d_i_msoa(
         void *const stream
 );
 
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_w_p_c_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_w_p_c_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int cu_two_phase_flow_form_2_p_w_p_w_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -1222,12 +1192,6 @@ extern "C" int cu_two_phase_flow_form_2_p_w_p_w_jacobian_action_3d_i_msoa(
         void *const RSTR p_c_out,
         void *const stream
 );
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_w_p_w_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_2_p_w_p_w_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
 
 extern "C" int cu_two_phase_flow_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,

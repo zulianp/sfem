@@ -3,31 +3,20 @@
 `kernel_diagnostics.hpp` declares the struct and the helpers that read it --
 `KernelDiagnostics_arithmetic_intensity`, `_total_flops`, `_total_bytes` -- so
 what a kernel publishes is one static initializer and one accessor.  The field
-order is the struct's, and it is long: forty entries, ten of them machine cost
-constants that are the same for every kernel in the tree.
+order is the struct's; both are here, because two integer fields exchanged
+still compile, still run and report a wrong number.
 
-It lives here rather than in `energy_codegen.py`, where it was written, because
-the inexact-apply family publishes the same record and a second initializer
-written against the same struct is a second place for the field order to drift.
-The struct is what makes that drift silent: every field is an integer or a
-double, so two fields exchanged still compiles and still runs, and reports a
-number that is wrong in a way no test on the generator would see.
-
-The caller supplies the measurements; nothing is decided here.
+The caller supplies the data streams.  The operations are counted in the
+emitted kernel, `plans.kernel_operations`.
 """
 
 from codegen.framework.emitters.runtime_typed_abi import entry_point_name
+from codegen.framework.plans.kernel_operations import WEIGHTS, Operations, operations_placeholder
 import dataclasses
 
 
 #: The struct these records initialize, from `kernel_diagnostics.hpp`.
 STRUCT_NAME = "KernelDiagnostics"
-
-#: Cycles per instruction for each operation class, in the struct's order.
-#: One machine model for the whole tree: these describe the hardware the
-#: arithmetic intensity is reported against, not the kernel, so a kernel does
-#: not get to disagree with another about them.
-_COST_MODEL = (1.0, 1.0, 8.0, 12.0, 16.0, 20.0, 20.0, 24.0, 1.0, 1.0)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -41,64 +30,59 @@ class DiagnosticsRecord:
     n_shape: int
     vector_size: int
     quadrature_order: int
-    #: An `ExpressionCost`, whose per-operation counts the record carries.
-    cost: object
-    affine_mesh_flops_per_element: int
-    isoparametric_mesh_flops_per_element: int
     geometry_streams: int
     reference_scalars: int
     quadrature_weight_scalars: int
     material_scalars: int
     u_streams: int
     h_streams: int
-    output_streams: int
+    #: Values at the integration points, a history, read and written per element.
+    affine_point_scalars: int
+    isoparametric_point_scalars: int
     output_reads_per_element: int
     output_writes_per_element: int
 
 
-def diagnostics_record_lines(record):
-    """The static initializer and the accessor, as a kernel publishes them."""
-    variable_name = "%s_diagnostics_data" % record.public_name
-    cost = record.cost
-    values = [
-        '"%s"' % record.public_name,
-        '"%s"' % record.element_type,
-        record.dim,
-        record.n_qp,
-        record.n_shape,
-        record.vector_size,
-        record.quadrature_order,
-        cost.adds,
-        cost.muls,
-        cost.divs,
-        cost.sqrts,
-        cost.pows,
-        cost.exps,
-        cost.logs,
-        cost.trigs,
-        cost.loads,
-        cost.stores,
-        cost.flops,
-        record.affine_mesh_flops_per_element,
-        record.isoparametric_mesh_flops_per_element,
-        cost.temporaries,
-        cost.estimated_registers,
-        record.geometry_streams,
-        record.reference_scalars,
-        record.quadrature_weight_scalars,
-        record.material_scalars,
-        record.u_streams,
-        record.h_streams,
-        record.output_streams,
-        record.output_reads_per_element,
-        record.output_writes_per_element,
+def diagnostics_struct_lines(inline_qualifier):
+    """The struct, and the weighted sum of the operations it holds."""
+    kinds = [field.name for field in dataclasses.fields(Operations)]
+    integers = [field.name for field in dataclasses.fields(DiagnosticsRecord)][2:]
+    return [
+        "//! Floating-point operations by kind.",
+        "struct KernelOperations {",
+        *("  long %s;" % kind for kind in kinds),
+        "};",
+        "",
+        "static %s double KernelOperations_flops(const KernelOperations *const n) {" % inline_qualifier,
+        "  return %s;" % " + ".join(
+            "%s(double)n->%s" % ("" if weight == 1 else "%d * " % weight, kind)
+            for weight, kind in zip(WEIGHTS, kinds)
+        ),
+        "}",
+        "",
+        "struct %s {" % STRUCT_NAME,
+        "  const char *kernel_name;",
+        "  const char *element_type;",
+        *("  int %s;" % name for name in integers),
+        "  //! What one element costs, counted in the kernel.",
+        "  KernelOperations affine_operations;",
+        "  KernelOperations isoparametric_operations;",
+        "};",
     ]
-    lines = ["static const %s %s = {" % (STRUCT_NAME, variable_name)]
-    lines.extend("  %s," % value for value in values)
-    lines.extend("  %s," % value for value in _COST_MODEL[:-1])
-    lines.append("  %s" % _COST_MODEL[-1])
-    lines.append("};")
-    return lines
+
+
+def diagnostics_record_lines(record):
+    """The static initializer, as a kernel publishes it."""
+    values = dataclasses.astuple(record)
+    return [
+        "static const %s %s_diagnostics_data = {" % (STRUCT_NAME, record.public_name),
+        '  "%s",' % record.public_name,
+        '  "%s",' % record.element_type,
+        *("  %s," % value for value in values[2:]),
+        "  {%s}," % operations_placeholder("affine"),
+        "  {%s}" % operations_placeholder("isoparametric"),
+        "};",
+    ]
 
 
 def diagnostics_accessor_lines(public_name):

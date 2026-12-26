@@ -49,60 +49,6 @@ __host__ __device__ __forceinline__ const s_t *ageom_stream(
 namespace sfem {
 namespace codegen {
 
-static const KernelDiagnostics navier_stokes_form_2_u_u_proteus_hex27_residual_esoa_diagnostics_data = {
-  "navier_stokes_form_2_u_u_proteus_hex27_residual_esoa",
-  "PROTEUS_HEX27",
-  3,
-  64,
-  27,
-  16,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  0,
-  21988,
-  31956,
-  0,
-  0,
-  10,
-  24,
-  4,
-  0,
-  0,
-  0,
-  81,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_navier_stokes_form_2_u_u_proteus_hex27_residual_esoa_diagnostics(void) {
-  return &sfem::codegen::navier_stokes_form_2_u_u_proteus_hex27_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
 static const KernelDiagnostics navier_stokes_form_2_u_u_proteus_hex27_jacobian_action_esoa_diagnostics_data = {
   "navier_stokes_form_2_u_u_proteus_hex27_jacobian_action_esoa",
   "PROTEUS_HEX27",
@@ -111,40 +57,18 @@ static const KernelDiagnostics navier_stokes_form_2_u_u_proteus_hex27_jacobian_a
   27,
   16,
   4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  0,
-  21988,
-  31956,
-  0,
-  0,
   10,
   24,
   4,
   4,
   81,
   81,
+  0,
+  0,
   81,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  81,
+  {13062, 16100, 640, 0, 0, 0, 0, 0},
+  {17630, 21500, 640, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

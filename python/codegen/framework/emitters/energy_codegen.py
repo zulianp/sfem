@@ -48,13 +48,13 @@ from codegen.framework.emitters.kernel_diagnostics_record import (
     DiagnosticsRecord,
     diagnostics_accessor_lines,
     diagnostics_record_lines,
+    diagnostics_struct_lines,
 )
 from codegen.framework.emitters.runtime_typed_abi import (
     cast_arguments,
     parameter_name,
     runtime_typed_entry_point_lines,
 )
-from codegen.framework.plans.flops import element_flops_plan
 from codegen.framework.plans.form_transformations import (
     metric_value_scale,
 )
@@ -136,12 +136,7 @@ from codegen.framework.plans.matrix_formats import (
     projected_matrix_formats,
     published_matrix_formats,
 )
-from codegen.framework.symbolic.core import (
-    ExpressionRole,
-    KernelExpressions,
-)
 from codegen.framework.plans.scheduling import (
-    ExpressionCost,
     _prune_dead_cse_intermediates,
 )
 from codegen.framework.emitters.artifacts import (
@@ -203,7 +198,6 @@ from codegen.framework.plans.direct_assembly import (
     tensor_product_block_diagonal_admits,
     tensor_product_point_tangent_admits,
 )
-from codegen.framework.plans.scheduling import build_expression_graph
 
 
 def _default_openmp_energy_source_builder():
@@ -822,12 +816,6 @@ def _host_function_qualifier(source_builder):
     if target is not None and hasattr(target, "host_function_qualifier"):
         return target.host_function_qualifier()
     return _inline_qualifier(source_builder)
-
-
-def _diagnostic_work_item(source_builder):
-    if hasattr(source_builder, "diagnostic_work_item"):
-        return source_builder.diagnostic_work_item()
-    return _work_item_index(source_builder)
 
 
 def _inline_qualifier(source_builder):
@@ -8459,7 +8447,6 @@ def shared_primitive_files(source_builder, basis_family):
             source_builder.header_name("kernel_diagnostics"),
             "\n".join(
                 _sfem_soa_diagnostics_header(
-                    _diagnostic_work_item(source_builder),
                     header_guard_suffix,
                     _inline_qualifier(source_builder),
                     _defines_sfem_inline(source_builder),
@@ -11817,7 +11804,6 @@ def _sfem_soa_has_adjugate_geometry_inputs(array_inputs, dim):
 
 
 def _sfem_soa_diagnostics_header(
-    work_item=None,
     header_guard_suffix="HPP",
     inline_qualifier="SFEM_INLINE",
     define_sfem_inline=True,
@@ -11827,13 +11813,8 @@ def _sfem_soa_diagnostics_header(
     # host; every caller is an `extern "C"` launcher.  It is the one thing in
     # this header that must not be compiled for a device.
     host_qualifier = inline_qualifier if host_qualifier is None else host_qualifier
-    # Three callers pass nothing.  The per-point field is named after whatever
-    # this target calls a work item, which on a CPU target is `lane` -- the name
-    # this default used to spell out.
-    work_item = current_target().diagnostic_work_item() if work_item is None else work_item
     struct_name = _sfem_soa_diagnostics_struct_name()
     guard = "SFEM_CODEGEN_KERNEL_DIAGNOSTICS_%s" % header_guard_suffix
-    per_qp = "per_qp_%s" % work_item
     lines = [
         "#ifndef %s" % guard,
         "#define %s" % guard,
@@ -11905,69 +11886,27 @@ def _sfem_soa_diagnostics_header(
         "}",
         "",
         *_launch_status_lines(host_inline),
-        "struct %s {" % struct_name,
-        "  const char *kernel_name;",
-        "  const char *element_type;",
-        "  int dim;",
-        "  int n_qp;",
-        "  int n_shape;",
-        "  int vector_size;",
-        "  int quadrature_order;",
-        "  long add_instructions_%s;" % per_qp,
-        "  long mul_instructions_%s;" % per_qp,
-        "  long div_instructions_%s;" % per_qp,
-        "  long sqrt_instructions_%s;" % per_qp,
-        "  long pow_instructions_%s;" % per_qp,
-        "  long exp_instructions_%s;" % per_qp,
-        "  long log_instructions_%s;" % per_qp,
-        "  long trig_instructions_%s;" % per_qp,
-        "  long load_instructions_%s;" % per_qp,
-        "  long store_instructions_%s;" % per_qp,
-        "  long flops_%s;" % per_qp,
-        "  long affine_mesh_flops_per_element;",
-        "  long isoparametric_mesh_flops_per_element;",
-        "  long temporaries;",
-        "  long estimated_registers;",
-        "  int geometry_streams;",
-        "  int reference_scalars;",
-        "  int quadrature_weight_scalars;",
-        "  int material_scalars;",
-        "  int u_streams;",
-        "  int h_streams;",
-        "  int output_streams;",
-        "  int output_reads_per_element;",
-        "  int output_writes_per_element;",
-        "  double add_cpi;",
-        "  double mul_cpi;",
-        "  double div_cpi;",
-        "  double sqrt_cpi;",
-        "  double pow_cpi;",
-        "  double exp_cpi;",
-        "  double log_cpi;",
-        "  double trig_cpi;",
-        "  double load_cpi;",
-        "  double store_cpi;",
-        "};",
+        *diagnostics_struct_lines(device_inline),
         "",
         "static %s double %s_total_flops(" % (device_inline, struct_name),
         "    const %s *const d," % struct_name,
         "    const ptrdiff_t nelements) {",
         "  const double n = nelements > 0 ? (double)nelements : 0.0;",
-        "  return n * ((double)d->n_qp * (double)d->flops_%s + (double)d->isoparametric_mesh_flops_per_element);" % per_qp,
+        "  return n * KernelOperations_flops(&d->isoparametric_operations);",
         "}",
         "",
         "static %s double %s_total_flops_affine_mesh(" % (device_inline, struct_name),
         "    const %s *const d," % struct_name,
         "    const ptrdiff_t nelements) {",
         "  const double n = nelements > 0 ? (double)nelements : 0.0;",
-        "  return n * ((double)d->n_qp * (double)d->flops_%s + (double)d->affine_mesh_flops_per_element);" % per_qp,
+        "  return n * KernelOperations_flops(&d->affine_operations);",
         "}",
         "",
         "static %s double %s_total_flops_isoparametric_mesh(" % (device_inline, struct_name),
         "    const %s *const d," % struct_name,
         "    const ptrdiff_t nelements) {",
         "  const double n = nelements > 0 ? (double)nelements : 0.0;",
-        "  return n * ((double)d->n_qp * (double)d->flops_%s + (double)d->isoparametric_mesh_flops_per_element);" % per_qp,
+        "  return n * KernelOperations_flops(&d->isoparametric_operations);",
         "}",
         "",
         "static %s size_t %s_total_bytes(" % (device_inline, struct_name),
@@ -11978,7 +11917,7 @@ def _sfem_soa_diagnostics_header(
         "    const size_t) {",
         "  const size_t n = nelements > 0 ? (size_t)nelements : (size_t)0;",
         "  const size_t geometry_bytes = n * (size_t)d->n_qp * (size_t)d->geometry_streams * scalar_bytes;",
-        "  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams) * real_bytes;",
+        "  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams + d->isoparametric_point_scalars) * real_bytes;",
         "  const size_t output_bytes = n * (size_t)(d->output_reads_per_element + d->output_writes_per_element) * real_bytes;",
         "  const size_t reference_bytes = ((size_t)d->reference_scalars + (size_t)d->quadrature_weight_scalars + (size_t)d->material_scalars) * scalar_bytes;",
         "  return geometry_bytes + field_bytes + output_bytes + reference_bytes;",
@@ -11992,7 +11931,7 @@ def _sfem_soa_diagnostics_header(
         "    const size_t) {",
         "  const size_t n = nelements > 0 ? (size_t)nelements : (size_t)0;",
         "  const size_t geometry_bytes = n * (size_t)(d->dim * d->dim + 1) * scalar_bytes;",
-        "  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams) * real_bytes;",
+        "  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams + d->affine_point_scalars) * real_bytes;",
         "  const size_t output_bytes = n * (size_t)(d->output_reads_per_element + d->output_writes_per_element) * real_bytes;",
         "  const size_t reference_bytes = ((size_t)d->reference_scalars + (size_t)d->quadrature_weight_scalars + (size_t)d->material_scalars) * scalar_bytes;",
         "  return geometry_bytes + field_bytes + output_bytes + reference_bytes;",
@@ -12006,7 +11945,7 @@ def _sfem_soa_diagnostics_header(
         "    const size_t) {",
         "  const size_t n = nelements > 0 ? (size_t)nelements : (size_t)0;",
         "  const size_t geometry_bytes = n * (size_t)d->dim * (size_t)d->n_shape * scalar_bytes;",
-        "  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams) * real_bytes;",
+        "  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams + d->isoparametric_point_scalars) * real_bytes;",
         "  const size_t output_bytes = n * (size_t)(d->output_reads_per_element + d->output_writes_per_element) * real_bytes;",
         "  const size_t reference_bytes = ((size_t)d->reference_scalars + (size_t)d->quadrature_weight_scalars + (size_t)d->material_scalars) * scalar_bytes;",
         "  return geometry_bytes + field_bytes + output_bytes + reference_bytes;",
@@ -12113,59 +12052,6 @@ def _sfem_soa_diagnostics_header(
     return lines
 
 
-def _element_flops_plan(
-    form,
-    prefix,
-    dim,
-    n_nodes,
-    n_qp,
-    n_field_components,
-    quadrature_rule,
-    affine_quadrature_rule,
-    local_prefix,
-    material_flops_per_qp,
-):
-    """The element cost this kernel's loops imply, from `plans.flops`.
-
-    The emitter's job here is to say which kernel is being described -- which
-    element, which form, which rule, and whether the affine variant is the
-    closed-form simplex body -- and then to print the answer.  The arithmetic
-    that composes those facts into a number belongs to the plan layer, which
-    is where it now is.
-    """
-    affine_rule = affine_quadrature_rule or quadrature_rule
-    specialized_prefix = _constant_p1_specialized_local_prefix(
-        local_prefix, affine_rule
-    )
-    metric = geometry_variant_plan(
-        form.weak_form,
-        affine_rule,
-        specialized=specialized_prefix is not None,
-    ).cached_metric
-    expanded_plan = expanded_simplex_metric_plan(
-        metric,
-        dim,
-        n_nodes,
-        affine_rule.n_qp if affine_rule is not None else n_qp,
-        n_field_components,
-        writes_per_shape(form),
-        form_reads_current(form, default=True),
-        form_reads_direction(form, default=form.has_direction),
-    )
-    return element_flops_plan(
-        getattr(form, "name", ""),
-        quadrature_rule.element_type,
-        dim,
-        n_qp,
-        n_nodes,
-        n_field_components,
-        quadrature_rule,
-        material_flops_per_qp,
-        expanded_plan=expanded_plan,
-        scale_is_unit=expanded_plan is not None and expanded_plan.scale == 1,
-    )
-
-
 def _sfem_soa_diagnostics_lines(
     form,
     prefix,
@@ -12181,32 +12067,8 @@ def _sfem_soa_diagnostics_lines(
 ):
     n_field_components = form_n_field_components(form, dim)
     public_name = _sfem_soa_public_function_name(prefix, form.name, quadrature_rule)
-    struct_name = _sfem_soa_diagnostics_struct_name()
-    variable_name = "%s_diagnostics_data" % public_name
     uses_current = form_reads_current(form, default=True)
     uses_direction = form_reads_direction(form, default=form.has_direction)
-    if form.expression_graph is not None:
-        cost = form.expression_graph.cost
-    elif form.weak_form is not None:
-        diagnostic_deformation_substitutions = _weak_form_deformation_gradient_substitutions(
-            form.weak_form,
-            "diag_grad",
-            scalar_temporaries=True,
-        )
-        diagnostic_expressions = _DIAGNOSTIC_EXPRESSIONS[form_accumulation(form)](
-            form, diagnostic_deformation_substitutions
-        )
-        diagnostic_graph = (
-            build_expression_graph(
-                KernelExpressions()
-                .add(ExpressionRole.OPERATOR_EVALUATION, diagnostic_expressions),
-                data_symbols=tuple(diagnostic_deformation_substitutions.values()),
-                temporary_prefix="weak_diag_tmp",
-            )
-        )
-        cost = diagnostic_graph.cost
-    else:
-        cost = ExpressionCost()
     element_inputs = _sfem_soa_element_inputs(array_inputs)
     reference_inputs = _sfem_soa_reference_inputs(array_inputs)
     geometry_streams = sum(array_input.size for array_input in element_inputs)
@@ -12216,24 +12078,11 @@ def _sfem_soa_diagnostics_lines(
     output_streams = len(_output_stream_names(form, n_field_components, n_nodes))
     output_reads = output_streams if output_is_accumulated(form) else 0
     output_writes = output_streams
-    u_streams = dim * n_nodes if uses_current else 0
-    h_streams = dim * n_nodes if uses_direction else 0
-    element_type = quadrature_rule.element_type
-    quadrature_order = quadrature_rule.order
-    flops = _element_flops_plan(
-        form,
-        prefix,
-        dim,
-        n_nodes,
-        n_qp,
-        n_field_components,
-        quadrature_rule,
-        affine_quadrature_rule,
-        local_prefix,
-        cost.flops,
+    u_streams = n_field_components * n_nodes if uses_current else 0
+    h_streams = n_field_components * n_nodes if uses_direction else 0
+    point_components = sum(
+        stream.n_components for stream in quadrature_fields.quadrature_field_streams(form)
     )
-    affine_extra_flops = flops.affine_mesh_flops_per_element
-    isoparametric_extra_flops = flops.isoparametric_mesh_flops_per_element
     lines = [
         "namespace sfem {",
         "namespace codegen {",
@@ -12243,22 +12092,20 @@ def _sfem_soa_diagnostics_lines(
         diagnostics_record_lines(
             DiagnosticsRecord(
                 public_name=public_name,
-                element_type=element_type,
+                element_type=quadrature_rule.element_type,
                 dim=dim,
                 n_qp=n_qp,
                 n_shape=n_nodes,
                 vector_size=vector_size,
-                quadrature_order=quadrature_order,
-                cost=cost,
-                affine_mesh_flops_per_element=affine_extra_flops,
-                isoparametric_mesh_flops_per_element=isoparametric_extra_flops,
+                quadrature_order=quadrature_rule.order,
                 geometry_streams=geometry_streams,
                 reference_scalars=reference_scalars,
                 quadrature_weight_scalars=quadrature_weight_scalars,
-                material_scalars=2,
+                material_scalars=len(form_material_parameter_names(form)),
                 u_streams=u_streams,
                 h_streams=h_streams,
-                output_streams=output_streams,
+                affine_point_scalars=point_components * (affine_quadrature_rule or quadrature_rule).n_qp,
+                isoparametric_point_scalars=point_components * n_qp,
                 output_reads_per_element=output_reads,
                 output_writes_per_element=output_writes,
             )
@@ -13619,46 +13466,6 @@ _LOPERAND_COMPONENTS = {
     FormAccumulation.PER_SHAPE: (
         lambda n_field_components, dim: range(n_field_components * dim)
     ),
-}
-
-
-def _scalar_diagnostic_expressions(form, substitutions):
-    """A 0-form's cost is its energy density."""
-    return (form.weak_form.energy_density.xreplace(substitutions),)
-
-
-def _per_shape_diagnostic_expressions(form, substitutions):
-    """A 1- or 2-form's cost is the material expression it contracts."""
-    return tuple(
-        _weak_form_material_expression(
-            form.weak_form,
-            form.name,
-            substitutions,
-            tuple(
-                sp.symbols("diag_trial_grad%d" % i)
-                for i in range(form.weak_form.n_field_components * form.weak_form.dim)
-            ),
-        )
-    )
-
-
-#: What the diagnostics cost model counts, per body shape.  It has to be the
-#: expressions the body actually evaluates, which is the same fact the body
-#: emitters read -- a record that counted the wrong half would be wrong in a
-#: way nothing compiles against.
-def _per_point_diagnostic_expressions(form, substitutions):
-    """A quadrature output's cost is the tensors it evaluates."""
-    return tuple(
-        component
-        for components in _quadrature_output_expressions(form.weak_form, substitutions).values()
-        for component in components
-    )
-
-
-_DIAGNOSTIC_EXPRESSIONS = {
-    FormAccumulation.SCALAR: _scalar_diagnostic_expressions,
-    FormAccumulation.PER_SHAPE: _per_shape_diagnostic_expressions,
-    FormAccumulation.PER_POINT: _per_point_diagnostic_expressions,
 }
 
 

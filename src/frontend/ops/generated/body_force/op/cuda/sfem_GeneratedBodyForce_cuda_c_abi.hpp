@@ -35,12 +35,6 @@ typedef double geom_t;
 #define SFEM_CODEGEN_PUBLIC_C_ABI
 #endif
 
-extern "C" const sfem::codegen::KernelDiagnostics *cu_body_force_jacobian_action_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_body_force_jacobian_action_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int cu_body_force_residual_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,

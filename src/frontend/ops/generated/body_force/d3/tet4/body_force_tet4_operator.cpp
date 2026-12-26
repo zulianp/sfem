@@ -55,40 +55,18 @@ static const KernelDiagnostics body_force_tet4_residual_esoa_diagnostics_data = 
   4,
   16,
   1,
-  0,
-  6,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  7,
-  3,
-  6,
-  253,
-  366,
-  0,
-  3,
   10,
   16,
   1,
   4,
   0,
   0,
+  0,
+  0,
   12,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  12,
+  {24, 39, 0, 0, 0, 0, 0, 0},
+  {24, 39, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -96,60 +74,6 @@ static const KernelDiagnostics body_force_tet4_residual_esoa_diagnostics_data = 
 
 extern "C" const sfem::codegen::KernelDiagnostics *body_force_tet4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::body_force_tet4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics body_force_tet4_jacobian_action_esoa_diagnostics_data = {
-  "body_force_tet4_jacobian_action_esoa",
-  "TET4",
-  3,
-  1,
-  4,
-  16,
-  1,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  0,
-  253,
-  366,
-  0,
-  0,
-  10,
-  16,
-  1,
-  0,
-  0,
-  0,
-  12,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *body_force_tet4_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::body_force_tet4_jacobian_action_esoa_diagnostics_data;
 }
 
 extern "C" int body_force_tet4_residual_esoa(

@@ -85,6 +85,22 @@ static SFEM_CODEGEN_HOST_INLINE int launch_status(const char *const name) {
 }
 #endif
 
+//! Floating-point operations by kind.
+struct KernelOperations {
+  long add;
+  long mul;
+  long div;
+  long sqrt;
+  long pow;
+  long exp;
+  long log;
+  long trig;
+};
+
+static SFEM_CODEGEN_DEVICE_INLINE double KernelOperations_flops(const KernelOperations *const n) {
+  return (double)n->add + (double)n->mul + 8 * (double)n->div + 12 * (double)n->sqrt + 16 * (double)n->pow + 20 * (double)n->exp + 20 * (double)n->log + 24 * (double)n->trig;
+}
+
 struct KernelDiagnostics {
   const char *kernel_name;
   const char *element_type;
@@ -93,61 +109,40 @@ struct KernelDiagnostics {
   int n_shape;
   int vector_size;
   int quadrature_order;
-  long add_instructions_per_qp_scalar;
-  long mul_instructions_per_qp_scalar;
-  long div_instructions_per_qp_scalar;
-  long sqrt_instructions_per_qp_scalar;
-  long pow_instructions_per_qp_scalar;
-  long exp_instructions_per_qp_scalar;
-  long log_instructions_per_qp_scalar;
-  long trig_instructions_per_qp_scalar;
-  long load_instructions_per_qp_scalar;
-  long store_instructions_per_qp_scalar;
-  long flops_per_qp_scalar;
-  long affine_mesh_flops_per_element;
-  long isoparametric_mesh_flops_per_element;
-  long temporaries;
-  long estimated_registers;
   int geometry_streams;
   int reference_scalars;
   int quadrature_weight_scalars;
   int material_scalars;
   int u_streams;
   int h_streams;
-  int output_streams;
+  int affine_point_scalars;
+  int isoparametric_point_scalars;
   int output_reads_per_element;
   int output_writes_per_element;
-  double add_cpi;
-  double mul_cpi;
-  double div_cpi;
-  double sqrt_cpi;
-  double pow_cpi;
-  double exp_cpi;
-  double log_cpi;
-  double trig_cpi;
-  double load_cpi;
-  double store_cpi;
+  //! What one element costs, counted in the kernel.
+  KernelOperations affine_operations;
+  KernelOperations isoparametric_operations;
 };
 
 static SFEM_CODEGEN_DEVICE_INLINE double KernelDiagnostics_total_flops(
     const KernelDiagnostics *const d,
     const ptrdiff_t nelements) {
   const double n = nelements > 0 ? (double)nelements : 0.0;
-  return n * ((double)d->n_qp * (double)d->flops_per_qp_scalar + (double)d->isoparametric_mesh_flops_per_element);
+  return n * KernelOperations_flops(&d->isoparametric_operations);
 }
 
 static SFEM_CODEGEN_DEVICE_INLINE double KernelDiagnostics_total_flops_affine_mesh(
     const KernelDiagnostics *const d,
     const ptrdiff_t nelements) {
   const double n = nelements > 0 ? (double)nelements : 0.0;
-  return n * ((double)d->n_qp * (double)d->flops_per_qp_scalar + (double)d->affine_mesh_flops_per_element);
+  return n * KernelOperations_flops(&d->affine_operations);
 }
 
 static SFEM_CODEGEN_DEVICE_INLINE double KernelDiagnostics_total_flops_isoparametric_mesh(
     const KernelDiagnostics *const d,
     const ptrdiff_t nelements) {
   const double n = nelements > 0 ? (double)nelements : 0.0;
-  return n * ((double)d->n_qp * (double)d->flops_per_qp_scalar + (double)d->isoparametric_mesh_flops_per_element);
+  return n * KernelOperations_flops(&d->isoparametric_operations);
 }
 
 static SFEM_CODEGEN_DEVICE_INLINE size_t KernelDiagnostics_total_bytes(
@@ -158,7 +153,7 @@ static SFEM_CODEGEN_DEVICE_INLINE size_t KernelDiagnostics_total_bytes(
     const size_t) {
   const size_t n = nelements > 0 ? (size_t)nelements : (size_t)0;
   const size_t geometry_bytes = n * (size_t)d->n_qp * (size_t)d->geometry_streams * scalar_bytes;
-  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams) * real_bytes;
+  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams + d->isoparametric_point_scalars) * real_bytes;
   const size_t output_bytes = n * (size_t)(d->output_reads_per_element + d->output_writes_per_element) * real_bytes;
   const size_t reference_bytes = ((size_t)d->reference_scalars + (size_t)d->quadrature_weight_scalars + (size_t)d->material_scalars) * scalar_bytes;
   return geometry_bytes + field_bytes + output_bytes + reference_bytes;
@@ -172,7 +167,7 @@ static SFEM_CODEGEN_DEVICE_INLINE size_t KernelDiagnostics_total_bytes_affine_me
     const size_t) {
   const size_t n = nelements > 0 ? (size_t)nelements : (size_t)0;
   const size_t geometry_bytes = n * (size_t)(d->dim * d->dim + 1) * scalar_bytes;
-  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams) * real_bytes;
+  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams + d->affine_point_scalars) * real_bytes;
   const size_t output_bytes = n * (size_t)(d->output_reads_per_element + d->output_writes_per_element) * real_bytes;
   const size_t reference_bytes = ((size_t)d->reference_scalars + (size_t)d->quadrature_weight_scalars + (size_t)d->material_scalars) * scalar_bytes;
   return geometry_bytes + field_bytes + output_bytes + reference_bytes;
@@ -186,7 +181,7 @@ static SFEM_CODEGEN_DEVICE_INLINE size_t KernelDiagnostics_total_bytes_isoparame
     const size_t) {
   const size_t n = nelements > 0 ? (size_t)nelements : (size_t)0;
   const size_t geometry_bytes = n * (size_t)d->dim * (size_t)d->n_shape * scalar_bytes;
-  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams) * real_bytes;
+  const size_t field_bytes = n * (size_t)(d->u_streams + d->h_streams + d->isoparametric_point_scalars) * real_bytes;
   const size_t output_bytes = n * (size_t)(d->output_reads_per_element + d->output_writes_per_element) * real_bytes;
   const size_t reference_bytes = ((size_t)d->reference_scalars + (size_t)d->quadrature_weight_scalars + (size_t)d->material_scalars) * scalar_bytes;
   return geometry_bytes + field_bytes + output_bytes + reference_bytes;

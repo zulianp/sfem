@@ -51,40 +51,18 @@ static const KernelDiagnostics two_phase_flow_form_1_p_c_tri3_residual_esoa_diag
   3,
   16,
   4,
-  27,
-  44,
-  9,
-  1,
-  11,
-  2,
-  0,
-  0,
-  35,
-  17,
-  206,
-  486,
-  648,
-  15,
-  28,
   5,
   54,
   6,
-  21,
+  16,
   12,
   0,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {300, 408, 78, 0, 36, 0, 0, 0},
+  {300, 408, 78, 0, 36, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -92,60 +70,6 @@ static const KernelDiagnostics two_phase_flow_form_1_p_c_tri3_residual_esoa_diag
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_1_p_c_tri3_residual_esoa_diagnostics(void) {
   return &sfem::codegen::two_phase_flow_form_1_p_c_tri3_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_form_1_p_c_tri3_jacobian_action_esoa_diagnostics_data = {
-  "two_phase_flow_form_1_p_c_tri3_jacobian_action_esoa",
-  "TRI3",
-  2,
-  6,
-  3,
-  16,
-  4,
-  41,
-  83,
-  14,
-  1,
-  9,
-  1,
-  0,
-  0,
-  39,
-  41,
-  277,
-  486,
-  648,
-  39,
-  29,
-  5,
-  54,
-  6,
-  21,
-  6,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_two_phase_flow_form_1_p_c_tri3_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_form_1_p_c_tri3_jacobian_action_esoa_diagnostics_data;
 }
 
 namespace sfem {

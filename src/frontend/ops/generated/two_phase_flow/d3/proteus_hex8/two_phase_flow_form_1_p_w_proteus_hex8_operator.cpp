@@ -57,40 +57,18 @@ static const KernelDiagnostics two_phase_flow_form_1_p_w_proteus_hex8_residual_e
   8,
   16,
   3,
-  37,
-  56,
-  9,
-  1,
-  11,
-  2,
-  0,
-  0,
-  44,
-  17,
-  228,
-  5535,
-  8550,
-  15,
-  35,
   10,
   12,
   3,
-  26,
+  19,
   32,
   0,
+  0,
+  0,
   16,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  16,
+  {2612, 3066, 216, 27, 162, 54, 0, 0},
+  {3944, 4749, 216, 27, 162, 54, 0, 0}
 };
 
 } // namespace codegen
@@ -98,60 +76,6 @@ static const KernelDiagnostics two_phase_flow_form_1_p_w_proteus_hex8_residual_e
 
 extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_form_1_p_w_proteus_hex8_residual_esoa_diagnostics(void) {
   return &sfem::codegen::two_phase_flow_form_1_p_w_proteus_hex8_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_form_1_p_w_proteus_hex8_jacobian_action_esoa_diagnostics_data = {
-  "two_phase_flow_form_1_p_w_proteus_hex8_jacobian_action_esoa",
-  "PROTEUS_HEX8",
-  3,
-  27,
-  8,
-  16,
-  3,
-  61,
-  109,
-  14,
-  1,
-  9,
-  1,
-  0,
-  0,
-  50,
-  41,
-  323,
-  5535,
-  8550,
-  39,
-  36,
-  10,
-  12,
-  3,
-  26,
-  16,
-  16,
-  16,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_form_1_p_w_proteus_hex8_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_form_1_p_w_proteus_hex8_jacobian_action_esoa_diagnostics_data;
 }
 
 extern "C" int two_phase_flow_form_1_p_w_proteus_hex8_residual_esoa(

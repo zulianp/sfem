@@ -55,40 +55,18 @@ static const KernelDiagnostics body_force_tri3_residual_esoa_diagnostics_data = 
   3,
   16,
   1,
-  0,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  5,
-  2,
-  4,
-  81,
-  108,
-  0,
-  3,
   5,
   9,
   1,
   3,
   0,
   0,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {12, 20, 0, 0, 0, 0, 0, 0},
+  {12, 20, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -96,60 +74,6 @@ static const KernelDiagnostics body_force_tri3_residual_esoa_diagnostics_data = 
 
 extern "C" const sfem::codegen::KernelDiagnostics *body_force_tri3_residual_esoa_diagnostics(void) {
   return &sfem::codegen::body_force_tri3_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics body_force_tri3_jacobian_action_esoa_diagnostics_data = {
-  "body_force_tri3_jacobian_action_esoa",
-  "TRI3",
-  2,
-  1,
-  3,
-  16,
-  1,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  2,
-  0,
-  81,
-  108,
-  0,
-  0,
-  5,
-  9,
-  1,
-  0,
-  0,
-  0,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *body_force_tri3_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::body_force_tri3_jacobian_action_esoa_diagnostics_data;
 }
 
 extern "C" int body_force_tri3_residual_esoa(

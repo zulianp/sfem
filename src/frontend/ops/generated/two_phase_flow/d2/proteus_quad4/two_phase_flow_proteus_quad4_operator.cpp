@@ -57,40 +57,18 @@ static const KernelDiagnostics two_phase_flow_proteus_quad4_residual_esoa_diagno
   4,
   16,
   4,
-  27,
-  44,
-  9,
-  1,
-  11,
-  2,
-  0,
-  0,
-  35,
-  17,
-  206,
-  1584,
-  2144,
-  15,
-  28,
   5,
   16,
   4,
   21,
   16,
   0,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {1136, 1584, 176, 16, 128, 32, 0, 0},
+  {1344, 1808, 176, 16, 128, 32, 0, 0}
 };
 
 } // namespace codegen
@@ -98,222 +76,6 @@ static const KernelDiagnostics two_phase_flow_proteus_quad4_residual_esoa_diagno
 
 extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_proteus_quad4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::two_phase_flow_proteus_quad4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_proteus_quad4_jacobian_p_w_p_w_diagnostics_data = {
-  "two_phase_flow_proteus_quad4_jacobian_p_w_p_w",
-  "PROTEUS_QUAD4",
-  2,
-  16,
-  4,
-  16,
-  4,
-  19,
-  38,
-  9,
-  1,
-  5,
-  1,
-  0,
-  0,
-  24,
-  17,
-  166,
-  1584,
-  2144,
-  16,
-  27,
-  5,
-  16,
-  4,
-  14,
-  8,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_proteus_quad4_jacobian_p_w_p_w_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_proteus_quad4_jacobian_p_w_p_w_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_proteus_quad4_jacobian_p_w_p_c_diagnostics_data = {
-  "two_phase_flow_proteus_quad4_jacobian_p_w_p_c",
-  "PROTEUS_QUAD4",
-  2,
-  16,
-  4,
-  16,
-  4,
-  13,
-  24,
-  8,
-  0,
-  6,
-  1,
-  0,
-  0,
-  22,
-  12,
-  127,
-  1584,
-  2144,
-  11,
-  20,
-  5,
-  16,
-  4,
-  14,
-  8,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_proteus_quad4_jacobian_p_w_p_c_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_proteus_quad4_jacobian_p_w_p_c_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_proteus_quad4_jacobian_p_c_p_w_diagnostics_data = {
-  "two_phase_flow_proteus_quad4_jacobian_p_c_p_w",
-  "PROTEUS_QUAD4",
-  2,
-  16,
-  4,
-  16,
-  4,
-  11,
-  24,
-  10,
-  0,
-  5,
-  0,
-  0,
-  0,
-  24,
-  10,
-  120,
-  1584,
-  2144,
-  9,
-  21,
-  5,
-  16,
-  4,
-  16,
-  8,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_proteus_quad4_jacobian_p_c_p_w_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_proteus_quad4_jacobian_p_c_p_w_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_proteus_quad4_jacobian_p_c_p_c_diagnostics_data = {
-  "two_phase_flow_proteus_quad4_jacobian_p_c_p_c",
-  "PROTEUS_QUAD4",
-  2,
-  16,
-  4,
-  16,
-  4,
-  20,
-  36,
-  10,
-  0,
-  6,
-  0,
-  0,
-  0,
-  26,
-  16,
-  142,
-  1584,
-  2144,
-  15,
-  28,
-  5,
-  16,
-  4,
-  16,
-  8,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_proteus_quad4_jacobian_p_c_p_c_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_proteus_quad4_jacobian_p_c_p_c_diagnostics_data;
 }
 
 namespace sfem {
@@ -327,40 +89,18 @@ static const KernelDiagnostics two_phase_flow_proteus_quad4_jacobian_action_esoa
   4,
   16,
   4,
-  41,
-  83,
-  14,
-  1,
-  9,
-  1,
-  0,
-  0,
-  39,
-  41,
-  277,
-  1584,
-  2144,
-  39,
-  29,
   5,
   16,
   4,
   21,
   8,
   8,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {1664, 3200, 336, 16, 96, 16, 0, 0},
+  {1872, 3424, 336, 16, 96, 16, 0, 0}
 };
 
 } // namespace codegen

@@ -51,40 +51,18 @@ static const KernelDiagnostics vector_mass_proteus_quad4_residual_esoa_diagnosti
   4,
   16,
   2,
-  0,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  5,
-  2,
-  4,
-  468,
-  640,
-  0,
-  3,
   5,
   8,
   2,
   1,
   8,
   0,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {80, 92, 0, 0, 0, 0, 0, 0},
+  {148, 164, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -92,222 +70,6 @@ static const KernelDiagnostics vector_mass_proteus_quad4_residual_esoa_diagnosti
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_proteus_quad4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::vector_mass_proteus_quad4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_proteus_quad4_jacobian_u0_u0_diagnostics_data = {
-  "vector_mass_proteus_quad4_jacobian_u0_u0",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  0,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  1,
-  2,
-  468,
-  640,
-  0,
-  3,
-  5,
-  8,
-  2,
-  1,
-  0,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_proteus_quad4_jacobian_u0_u0_diagnostics(void) {
-  return &sfem::codegen::vector_mass_proteus_quad4_jacobian_u0_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_proteus_quad4_jacobian_u0_u1_diagnostics_data = {
-  "vector_mass_proteus_quad4_jacobian_u0_u1",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  1,
-  0,
-  468,
-  640,
-  0,
-  0,
-  5,
-  8,
-  2,
-  0,
-  0,
-  0,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_proteus_quad4_jacobian_u0_u1_diagnostics(void) {
-  return &sfem::codegen::vector_mass_proteus_quad4_jacobian_u0_u1_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_proteus_quad4_jacobian_u1_u0_diagnostics_data = {
-  "vector_mass_proteus_quad4_jacobian_u1_u0",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  1,
-  0,
-  468,
-  640,
-  0,
-  0,
-  5,
-  8,
-  2,
-  0,
-  0,
-  0,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_proteus_quad4_jacobian_u1_u0_diagnostics(void) {
-  return &sfem::codegen::vector_mass_proteus_quad4_jacobian_u1_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_proteus_quad4_jacobian_u1_u1_diagnostics_data = {
-  "vector_mass_proteus_quad4_jacobian_u1_u1",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  0,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  1,
-  2,
-  468,
-  640,
-  0,
-  3,
-  5,
-  8,
-  2,
-  1,
-  0,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_proteus_quad4_jacobian_u1_u1_diagnostics(void) {
-  return &sfem::codegen::vector_mass_proteus_quad4_jacobian_u1_u1_diagnostics_data;
 }
 
 namespace sfem {
@@ -321,40 +83,18 @@ static const KernelDiagnostics vector_mass_proteus_quad4_jacobian_action_esoa_di
   4,
   16,
   2,
-  0,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  5,
-  2,
-  4,
-  468,
-  640,
-  0,
-  3,
   5,
   8,
   2,
   1,
   0,
   8,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {80, 92, 0, 0, 0, 0, 0, 0},
+  {148, 164, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

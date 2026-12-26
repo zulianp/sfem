@@ -51,40 +51,18 @@ static const KernelDiagnostics vector_mass_tri3_residual_esoa_diagnostics_data =
   3,
   16,
   2,
-  0,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  5,
-  2,
-  4,
-  243,
-  324,
-  0,
-  3,
   5,
   27,
   3,
   1,
   6,
   0,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {42, 78, 0, 0, 0, 0, 0, 0},
+  {42, 78, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -92,222 +70,6 @@ static const KernelDiagnostics vector_mass_tri3_residual_esoa_diagnostics_data =
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_tri3_residual_esoa_diagnostics(void) {
   return &sfem::codegen::vector_mass_tri3_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_tri3_jacobian_u0_u0_diagnostics_data = {
-  "vector_mass_tri3_jacobian_u0_u0",
-  "TRI3",
-  2,
-  3,
-  3,
-  16,
-  2,
-  0,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  1,
-  2,
-  243,
-  324,
-  0,
-  3,
-  5,
-  27,
-  3,
-  1,
-  0,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_tri3_jacobian_u0_u0_diagnostics(void) {
-  return &sfem::codegen::vector_mass_tri3_jacobian_u0_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_tri3_jacobian_u0_u1_diagnostics_data = {
-  "vector_mass_tri3_jacobian_u0_u1",
-  "TRI3",
-  2,
-  3,
-  3,
-  16,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  1,
-  0,
-  243,
-  324,
-  0,
-  0,
-  5,
-  27,
-  3,
-  0,
-  0,
-  0,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_tri3_jacobian_u0_u1_diagnostics(void) {
-  return &sfem::codegen::vector_mass_tri3_jacobian_u0_u1_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_tri3_jacobian_u1_u0_diagnostics_data = {
-  "vector_mass_tri3_jacobian_u1_u0",
-  "TRI3",
-  2,
-  3,
-  3,
-  16,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  1,
-  0,
-  243,
-  324,
-  0,
-  0,
-  5,
-  27,
-  3,
-  0,
-  0,
-  0,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_tri3_jacobian_u1_u0_diagnostics(void) {
-  return &sfem::codegen::vector_mass_tri3_jacobian_u1_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics vector_mass_tri3_jacobian_u1_u1_diagnostics_data = {
-  "vector_mass_tri3_jacobian_u1_u1",
-  "TRI3",
-  2,
-  3,
-  3,
-  16,
-  2,
-  0,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  1,
-  2,
-  243,
-  324,
-  0,
-  3,
-  5,
-  27,
-  3,
-  1,
-  0,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_vector_mass_tri3_jacobian_u1_u1_diagnostics(void) {
-  return &sfem::codegen::vector_mass_tri3_jacobian_u1_u1_diagnostics_data;
 }
 
 namespace sfem {
@@ -321,40 +83,18 @@ static const KernelDiagnostics vector_mass_tri3_jacobian_action_esoa_diagnostics
   3,
   16,
   2,
-  0,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  5,
-  2,
-  4,
-  243,
-  324,
-  0,
-  3,
   5,
   27,
   3,
   1,
   0,
   6,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {42, 78, 0, 0, 0, 0, 0, 0},
+  {42, 78, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

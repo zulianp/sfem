@@ -100,9 +100,6 @@ extern "C" int cu_two_phase_flow_form_2_p_c_p_c_proteus_hex8_jacobian_action_a_m
 extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_2_p_c_p_c_proteus_hex8_jacobian_action_esoa_diagnostics(
         void
 );
-extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_2_p_c_p_c_proteus_hex8_residual_esoa_diagnostics(
-        void
-);
 
 #include <unordered_map>
 
@@ -287,10 +284,4 @@ extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_2_p_c
         void
 ) {
     return cu_two_phase_flow_form_2_p_c_p_c_proteus_hex8_jacobian_action_esoa_diagnostics();
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_2_p_c_p_c_hex8_residual_esoa_diagnostics(
-        void
-) {
-    return cu_two_phase_flow_form_2_p_c_p_c_proteus_hex8_residual_esoa_diagnostics();
 }

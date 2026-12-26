@@ -57,40 +57,18 @@ static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_re
   4,
   16,
   2,
-  57,
-  66,
-  1,
-  0,
-  4,
-  0,
-  0,
-  0,
-  17,
-  24,
-  135,
-  468,
-  640,
-  22,
-  18,
   5,
   8,
   2,
   5,
   16,
   0,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {524, 644, 36, 0, 0, 0, 0, 0},
+  {592, 716, 36, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -98,222 +76,6 @@ static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_re
 
 extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_kelvin_voigt_total_proteus_quad4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_proteus_quad4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  50,
-  65,
-  1,
-  0,
-  3,
-  0,
-  0,
-  0,
-  17,
-  30,
-  126,
-  468,
-  640,
-  29,
-  26,
-  5,
-  8,
-  2,
-  5,
-  16,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  56,
-  69,
-  1,
-  0,
-  1,
-  0,
-  0,
-  0,
-  17,
-  33,
-  134,
-  468,
-  640,
-  32,
-  26,
-  5,
-  8,
-  2,
-  5,
-  16,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  55,
-  70,
-  1,
-  0,
-  1,
-  0,
-  0,
-  0,
-  17,
-  32,
-  134,
-  468,
-  640,
-  31,
-  27,
-  5,
-  8,
-  2,
-  5,
-  16,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  48,
-  62,
-  1,
-  0,
-  3,
-  0,
-  0,
-  0,
-  17,
-  30,
-  121,
-  468,
-  640,
-  29,
-  23,
-  5,
-  8,
-  2,
-  5,
-  16,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1_diagnostics_data;
 }
 
 namespace sfem {
@@ -327,40 +89,18 @@ static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_proteus_quad4_ja
   4,
   16,
   2,
-  131,
-  165,
-  1,
-  0,
-  5,
-  0,
-  0,
-  0,
-  21,
-  70,
-  309,
-  468,
-  640,
-  68,
-  51,
   5,
   8,
   2,
   5,
   16,
   8,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {948, 1228, 56, 0, 0, 0, 0, 0},
+  {1016, 1300, 56, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

@@ -35,12 +35,6 @@ typedef double geom_t;
 #define SFEM_CODEGEN_PUBLIC_C_ABI
 #endif
 
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_1_p_jacobian_action_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_1_p_jacobian_action_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int navier_stokes_form_1_p_residual_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -119,12 +113,6 @@ extern "C" int navier_stokes_form_1_p_residual_3d_i_msoa(
         void *const RSTR u_out[3],
         void *const RSTR p_out
 );
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_1_u_jacobian_action_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_1_u_jacobian_action_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
 
 extern "C" int navier_stokes_form_1_u_residual_2d_a_msoa(
         const smesh::ElemType element_type,
@@ -403,12 +391,6 @@ extern "C" int navier_stokes_form_2_p_u_jacobian_action_3d_i_msoa_team(
         void *const RSTR p_out
 );
 
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_p_u_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_p_u_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
 extern "C" int navier_stokes_form_2_u_p_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -568,12 +550,6 @@ extern "C" int navier_stokes_form_2_u_p_jacobian_action_3d_i_msoa_team(
         void *const RSTR u_out[3],
         void *const RSTR p_out
 );
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_u_p_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_u_p_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
 
 extern "C" int navier_stokes_form_2_u_u_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,
@@ -766,12 +742,6 @@ extern "C" int navier_stokes_form_2_u_u_jacobian_action_3d_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR u_out[3]
 );
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_u_u_residual_2d_esoa_diagnostics(
-    const smesh::ElemType element_type);
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_u_u_residual_3d_esoa_diagnostics(
-    const smesh::ElemType element_type);
 
 extern "C" int navier_stokes_jacobian_action_2d_a_msoa(
         const smesh::ElemType element_type,

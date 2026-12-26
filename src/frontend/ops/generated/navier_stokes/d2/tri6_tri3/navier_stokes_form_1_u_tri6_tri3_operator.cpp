@@ -66,40 +66,18 @@ static const KernelDiagnostics navier_stokes_form_1_u_tri6_tri3_residual_esoa_di
   6,
   16,
   4,
-  16,
-  26,
-  1,
-  0,
-  0,
-  0,
-  0,
-  0,
-  22,
-  8,
-  50,
-  1062,
-  1368,
-  5,
-  16,
   5,
   162,
   6,
   6,
   30,
   0,
+  0,
+  0,
   15,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  15,
+  {771, 1092, 174, 0, 0, 0, 0, 0},
+  {897, 1248, 174, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -107,60 +85,6 @@ static const KernelDiagnostics navier_stokes_form_1_u_tri6_tri3_residual_esoa_di
 
 extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_1_u_tri6_tri3_residual_esoa_diagnostics(void) {
   return &sfem::codegen::navier_stokes_form_1_u_tri6_tri3_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics navier_stokes_form_1_u_tri6_tri3_jacobian_action_esoa_diagnostics_data = {
-  "navier_stokes_form_1_u_tri6_tri3_jacobian_action_esoa",
-  "TRI6",
-  2,
-  6,
-  6,
-  16,
-  4,
-  13,
-  28,
-  1,
-  0,
-  0,
-  0,
-  0,
-  0,
-  20,
-  11,
-  49,
-  1062,
-  1368,
-  8,
-  16,
-  5,
-  162,
-  6,
-  0,
-  0,
-  0,
-  15,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_1_u_tri6_tri3_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::navier_stokes_form_1_u_tri6_tri3_jacobian_action_esoa_diagnostics_data;
 }
 
 namespace sfem {

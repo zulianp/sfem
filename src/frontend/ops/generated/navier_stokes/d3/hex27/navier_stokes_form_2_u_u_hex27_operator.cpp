@@ -93,9 +93,6 @@ extern "C" int navier_stokes_form_2_u_u_proteus_hex27_jacobian_action_a_msoa_tea
 extern "C" const sfem::codegen::KernelDiagnostics * navier_stokes_form_2_u_u_proteus_hex27_jacobian_action_esoa_diagnostics(
         void
 );
-extern "C" const sfem::codegen::KernelDiagnostics * navier_stokes_form_2_u_u_proteus_hex27_residual_esoa_diagnostics(
-        void
-);
 
 extern "C" int navier_stokes_form_2_u_u_hex27_jacobian_action_i_msoa(
         const int scalar_bytes,
@@ -319,10 +316,4 @@ extern "C" const sfem::codegen::KernelDiagnostics * navier_stokes_form_2_u_u_hex
         void
 ) {
     return navier_stokes_form_2_u_u_proteus_hex27_jacobian_action_esoa_diagnostics();
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * navier_stokes_form_2_u_u_hex27_residual_esoa_diagnostics(
-        void
-) {
-    return navier_stokes_form_2_u_u_proteus_hex27_residual_esoa_diagnostics();
 }

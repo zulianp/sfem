@@ -47,16 +47,6 @@ def _sever_source(unit):
     return unit
 
 
-def _action_expression_plan(unit):
-    """The 2-form expression plan of a unit, if it has one."""
-    from codegen.framework.forms.forms import FormOrder
-
-    for plan in getattr(unit, "expression_plans", ()):
-        if getattr(plan, "form_order", None) is FormOrder.TWO:
-            return plan
-    return None
-
-
 class FormCollectionBoundaryTest(unittest.TestCase):
     def setUp(self):
         self.user_input, self.codegen_plan, self.context = _plan_and_context()
@@ -91,29 +81,6 @@ class FormCollectionBoundaryTest(unittest.TestCase):
                 "emission plan for '%s' changed when FormCollection.source was removed"
                 % unit.name,
             )
-
-    def test_diagnostics_block_names_do_not_depend_on_the_back_pointer(self):
-        """Block names came from the system's jacobian_blocks(); now from the collection."""
-        from codegen.framework.plans.diagnostics import _diagnostic_block_names
-
-        checked = 0
-        for unit in self.units:
-            if not unit.form_collection.residual_fields:
-                continue
-            action_plan = _action_expression_plan(unit)
-            if action_plan is None:
-                continue
-            expected = _diagnostic_block_names(unit, action_plan)
-            actual = _diagnostic_block_names(_sever_source(unit), action_plan)
-            self.assertEqual(
-                actual,
-                expected,
-                "diagnostic block names for '%s' changed without FormCollection.source"
-                % unit.name,
-            )
-            self.assertTrue(expected, "expected named Jacobian-action blocks")
-            checked += 1
-        self.assertTrue(checked, "no residual unit exercised the block-name path")
 
     def test_backend_diagnostics_plan_does_not_depend_on_the_back_pointer(self):
         """The full assembled plan, through the backend the generators use."""

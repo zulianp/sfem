@@ -49,40 +49,18 @@ static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_residual_es
   3,
   16,
   1,
-  57,
-  66,
-  1,
-  0,
-  4,
-  0,
-  0,
-  0,
-  17,
-  24,
-  135,
-  81,
-  108,
-  22,
-  18,
   5,
   9,
   1,
   5,
   12,
   0,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {91, 113, 15, 0, 0, 0, 0, 0},
+  {91, 113, 15, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -90,222 +68,6 @@ static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_residual_es
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_mooney_rivlin_kelvin_voigt_total_tri3_residual_esoa_diagnostics(void) {
   return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_tri3_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u0_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u0",
-  "TRI3",
-  2,
-  1,
-  3,
-  16,
-  1,
-  50,
-  65,
-  1,
-  0,
-  3,
-  0,
-  0,
-  0,
-  17,
-  30,
-  126,
-  81,
-  108,
-  29,
-  26,
-  5,
-  9,
-  1,
-  5,
-  12,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u0_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u1_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u1",
-  "TRI3",
-  2,
-  1,
-  3,
-  16,
-  1,
-  56,
-  69,
-  1,
-  0,
-  1,
-  0,
-  0,
-  0,
-  17,
-  33,
-  134,
-  81,
-  108,
-  32,
-  26,
-  5,
-  9,
-  1,
-  5,
-  12,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u1_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u0_u1_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u0_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u0",
-  "TRI3",
-  2,
-  1,
-  3,
-  16,
-  1,
-  55,
-  70,
-  1,
-  0,
-  1,
-  0,
-  0,
-  0,
-  17,
-  32,
-  134,
-  81,
-  108,
-  31,
-  27,
-  5,
-  9,
-  1,
-  5,
-  12,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u0_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u1_diagnostics_data = {
-  "mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u1",
-  "TRI3",
-  2,
-  1,
-  3,
-  16,
-  1,
-  48,
-  62,
-  1,
-  0,
-  3,
-  0,
-  0,
-  0,
-  17,
-  30,
-  121,
-  81,
-  108,
-  29,
-  23,
-  5,
-  9,
-  1,
-  5,
-  12,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u1_diagnostics(void) {
-  return &sfem::codegen::mooney_rivlin_kelvin_voigt_total_tri3_jacobian_u1_u1_diagnostics_data;
 }
 
 namespace sfem {
@@ -319,40 +81,18 @@ static const KernelDiagnostics mooney_rivlin_kelvin_voigt_total_tri3_jacobian_ac
   3,
   16,
   1,
-  131,
-  165,
-  1,
-  0,
-  5,
-  0,
-  0,
-  0,
-  21,
-  70,
-  309,
-  81,
-  108,
-  68,
-  51,
   5,
   9,
   1,
   5,
   12,
   6,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {181, 239, 20, 0, 0, 0, 0, 0},
+  {181, 239, 20, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

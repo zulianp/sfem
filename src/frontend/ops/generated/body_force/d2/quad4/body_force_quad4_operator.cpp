@@ -35,9 +35,6 @@ extern "C" int body_force_proteus_quad4_residual_a_msoa(
         void *const RSTR u0_out,
         void *const RSTR u1_out
 );
-extern "C" const sfem::codegen::KernelDiagnostics * body_force_proteus_quad4_jacobian_action_esoa_diagnostics(
-        void
-);
 extern "C" const sfem::codegen::KernelDiagnostics * body_force_proteus_quad4_residual_esoa_diagnostics(
         void
 );
@@ -102,12 +99,6 @@ extern "C" int body_force_quad4_residual_a_msoa(
         elements[2]
     };
     return body_force_proteus_quad4_residual_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_det0, density, g0, g1, out_stride, u0_out, u1_out);
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * body_force_quad4_jacobian_action_esoa_diagnostics(
-        void
-) {
-    return body_force_proteus_quad4_jacobian_action_esoa_diagnostics();
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * body_force_quad4_residual_esoa_diagnostics(

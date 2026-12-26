@@ -57,60 +57,6 @@ SFEM_INLINE const s_t *ageom_stream(
 namespace sfem {
 namespace codegen {
 
-static const KernelDiagnostics navier_stokes_form_2_u_u_tet10_residual_esoa_diagnostics_data = {
-  "navier_stokes_form_2_u_u_tet10_residual_esoa",
-  "TET10",
-  3,
-  11,
-  10,
-  16,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  0,
-  5159,
-  7590,
-  0,
-  0,
-  10,
-  440,
-  11,
-  0,
-  0,
-  0,
-  30,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *navier_stokes_form_2_u_u_tet10_residual_esoa_diagnostics(void) {
-  return &sfem::codegen::navier_stokes_form_2_u_u_tet10_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
 static const KernelDiagnostics navier_stokes_form_2_u_u_tet10_jacobian_action_esoa_diagnostics_data = {
   "navier_stokes_form_2_u_u_tet10_jacobian_action_esoa",
   "TET10",
@@ -119,40 +65,18 @@ static const KernelDiagnostics navier_stokes_form_2_u_u_tet10_jacobian_action_es
   10,
   16,
   4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  3,
-  0,
-  5159,
-  7590,
-  0,
-  0,
   10,
   440,
   11,
   4,
   30,
   30,
+  0,
+  0,
   30,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  30,
+  {5310, 7194, 1100, 0, 0, 0, 0, 0},
+  {6355, 8481, 1100, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

@@ -58,40 +58,18 @@ static const KernelDiagnostics navier_stokes_form_1_p_proteus_hex27_proteus_hex8
   27,
   16,
   4,
-  32,
-  45,
-  1,
-  0,
-  0,
-  0,
-  0,
-  0,
-  36,
-  11,
-  85,
-  26992,
-  36960,
-  7,
-  21,
   10,
   40,
   4,
   0,
   89,
   0,
+  0,
+  0,
   89,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  89,
+  {6494, 6636, 192, 0, 0, 0, 0, 0},
+  {11062, 12036, 192, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -99,60 +77,6 @@ static const KernelDiagnostics navier_stokes_form_1_p_proteus_hex27_proteus_hex8
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_navier_stokes_form_1_p_proteus_hex27_proteus_hex8_residual_esoa_diagnostics(void) {
   return &sfem::codegen::navier_stokes_form_1_p_proteus_hex27_proteus_hex8_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics navier_stokes_form_1_p_proteus_hex27_proteus_hex8_jacobian_action_esoa_diagnostics_data = {
-  "navier_stokes_form_1_p_proteus_hex27_proteus_hex8_jacobian_action_esoa",
-  "PROTEUS_HEX27",
-  3,
-  64,
-  27,
-  16,
-  4,
-  29,
-  56,
-  1,
-  0,
-  0,
-  0,
-  0,
-  0,
-  33,
-  21,
-  93,
-  26992,
-  36960,
-  17,
-  26,
-  10,
-  40,
-  4,
-  0,
-  0,
-  0,
-  89,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_navier_stokes_form_1_p_proteus_hex27_proteus_hex8_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::navier_stokes_form_1_p_proteus_hex27_proteus_hex8_jacobian_action_esoa_diagnostics_data;
 }
 
 namespace sfem {

@@ -126,7 +126,6 @@ def generate_boundary_residual_sfem_files(
             target.header_name("kernel_diagnostics"),
             "\n".join(
                 _sfem_soa_diagnostics_header(
-                    target.diagnostic_work_item(),
                     target.header_guard_suffix(),
                     inline_qualifier,
                     inline_qualifier == "SFEM_INLINE",

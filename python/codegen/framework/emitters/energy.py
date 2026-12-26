@@ -73,9 +73,6 @@ class OpenMPEnergySoASourceBuilder:
     def work_item_name(self, name, component):
         return self.target.work_item_name(name, component)
 
-    def diagnostic_work_item(self):
-        return self.target.diagnostic_work_item()
-
     def work_item_loop_lines(self, indent):
         return self.target.work_item_loop_lines(indent)
 
@@ -209,9 +206,6 @@ class CUDAEnergySoASourceBuilder:
 
     def work_item_name(self, name, component):
         return self.target.work_item_name(name, component)
-
-    def diagnostic_work_item(self):
-        return self.target.diagnostic_work_item()
 
     def work_item_loop_lines(self, indent):
         return self.target.work_item_loop_lines(indent)

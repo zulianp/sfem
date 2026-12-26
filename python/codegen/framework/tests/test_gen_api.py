@@ -3360,7 +3360,6 @@ int main() {
         apply_entry = energy_diagnostics.entry("neohookean_ogden_hex8_apply_soa")
         self.assertIsInstance(apply_entry, KernelDiagnosticsEntryPlan)
         self.assertEqual(apply_entry.expression_name, "apply")
-        self.assertIsNotNone(apply_entry.cost)
         self.assertEqual(apply_entry.mesh_signature.name, "neohookean_ogden_hex8")
         self.assertEqual(apply_entry.reference_dataset.stage, "isoparametric")
         self.assertTrue(apply_entry.uses_direction)
@@ -3377,22 +3376,13 @@ int main() {
             residual_context,
         )
         self.assertEqual(residual_diagnostics.kind, "residual_soa")
-        self.assertIn(
-            "two_phase_flow_tri3_residual_esoa",
+        self.assertEqual(
             residual_diagnostics.public_names,
+            ("two_phase_flow_tri3_residual_esoa", "two_phase_flow_tri3_jacobian_action_esoa"),
         )
-        self.assertIn(
-            "two_phase_flow_tri3_jacobian_p_w_p_c",
-            residual_diagnostics.public_names,
-        )
-        self.assertIn(
-            "two_phase_flow_tri3_jacobian_action_esoa",
-            residual_diagnostics.public_names,
-        )
-        block_entry = residual_diagnostics.entry("two_phase_flow_tri3_jacobian_p_w_p_c")
-        self.assertEqual(block_entry.expression_name, "jacobian_action")
-        self.assertEqual(block_entry.block_name, "jacobian_p_w_p_c")
-        self.assertEqual(block_entry.reference_dataset.stage, "isoparametric")
+        action_entry = residual_diagnostics.entry("two_phase_flow_tri3_jacobian_action_esoa")
+        self.assertEqual(action_entry.expression_name, "jacobian_action")
+        self.assertEqual(action_entry.reference_dataset.stage, "isoparametric")
 
         stokes_element = next(element for element in stokes.elements if element.name == "TRI6_TRI3")
         mixed_input = gen.UserInputStage.create(stokes, (stokes_element,), 16, None)
@@ -3477,12 +3467,6 @@ int main() {
             ("objective", "gradient", "apply"),
         )
         self.assertIsNone(energy_plan.units[0].payload)
-        self.assertTrue(
-            any(
-                expression_plan.diagnostics is not None
-                for expression_plan in energy_plan.units[0].expression_plans
-            )
-        )
 
         residual_input = gen.UserInputStage.create(two_phase_flow, ("TRI3",), 16, None)
         residual_plan = gen.SpecializedFormManipulationStage(
