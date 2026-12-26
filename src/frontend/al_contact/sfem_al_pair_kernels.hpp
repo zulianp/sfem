@@ -21,6 +21,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 
 namespace sfem {
 
@@ -590,7 +591,9 @@ namespace sfem {
     SFEM_HOST_DEVICE SFEM_INLINE void al_make_positive_definite(real_t* const d) {
         const real_t m2  = d[0] * d[3] - d[1] * d[1];
         const real_t det = d[0] * (d[3] * d[5] - d[4] * d[4]) - d[1] * (d[1] * d[5] - d[2] * d[4]) + d[2] * (d[1] * d[4] - d[2] * d[3]);
-        if (d[0] > 0 && d[3] > 0 && d[5] > 0 && m2 > 0 && det > real_t(1e-6) * d[0] * d[3] * d[5]) return;
+        // Positive by more than the determinant's rounding: a stiff penalty's blocks have a small one and are kept
+        constexpr real_t rounding = 100 * std::numeric_limits<real_t>::epsilon();
+        if (d[0] > 0 && d[3] > 0 && d[5] > 0 && m2 > 0 && det > rounding * d[0] * d[3] * d[5]) return;
         const real_t xy = fabs(d[1]), xz = fabs(d[2]), yz = fabs(d[4]);
         d[0] = fabs(d[0]) + xy + xz;
         d[3] = fabs(d[3]) + xy + yz;

@@ -121,6 +121,9 @@ namespace sfem {
 
         int hessian_diag(const real_t *const x, real_t *const values) override;
         int hessian_block_diag_sym(const real_t *const, real_t *const) override { return SFEM_SUCCESS; }
+        /// A follower pressure adds nothing to the blocks: what they are for, a preconditioner or a scale,
+        /// takes them from the material.
+        bool hessian_block_diag_sym_supported() const override { return true; }
 
         bool      is_linear() const override;
         ptrdiff_t n_dofs_domain() const override;
