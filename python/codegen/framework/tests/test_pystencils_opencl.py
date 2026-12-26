@@ -1,9 +1,11 @@
+import importlib.util
 import unittest
 
 from codegen.framework.backends.pystencils_opencl import PystencilsOpenCLFloat32Smoke
 
 
 class PystencilsOpenCLTest(unittest.TestCase):
+    @unittest.skipIf(importlib.util.find_spec("pystencils") is None, "pystencils is not installed")
     def test_generates_float32_opencl_kernel_source(self):
         source = PystencilsOpenCLFloat32Smoke(16).generate_kernel_source()
 

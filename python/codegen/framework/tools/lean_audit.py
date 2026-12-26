@@ -126,7 +126,42 @@ def _block_depths(lines):
     return entering, leaving
 
 
-def unused_constants(source):
+#: The hand-written code that is instantiated with the generated structs.
+_LIBRARY = os.path.normpath(
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), *[".."] * 4, "src", "frontend", "ops")
+)
+_LIBRARY_SUFFIXES = (".hpp", ".cpp", ".cuh", ".cu")
+
+
+def library_member_reads(library=_LIBRARY):
+    """`(qualifier, name)` of every `<qualifier>::<name>` in the hand-written operators."""
+    reads = set()
+    for base, folders, names in os.walk(library):
+        folders[:] = [folder for folder in folders if folder != "generated"]
+        for name in names:
+            if name.endswith(_LIBRARY_SUFFIXES):
+                with open(os.path.join(base, name), encoding="utf-8", errors="replace") as stream:
+                    reads.update(re.findall(r"\b(\w+)::(\w+)\b", stream.read()))
+    return frozenset(reads)
+
+
+#: What the library calls a struct that defines `point`, a material's function at a quadrature
+#: point.  The elements and their folds have other names there (`El`, `Element`, `Fold`, ...).
+_POINT_STRUCT_NAMES = frozenset(("M", "P"))
+
+
+def _read_as_a_member(name, opener, block, library_reads):
+    """Whether the library reads this member of the struct, under a name the struct goes by."""
+    if not re.match(r"\s*(?:template <[^>]*>\s*)?struct\b", opener):
+        return False
+    has_point = re.search(r"\bpoint\(", block) is not None
+    return any(
+        read == name and (qualifier in _POINT_STRUCT_NAMES) == has_point
+        for qualifier, read in library_reads
+    )
+
+
+def unused_constants(source, library_reads=frozenset()):
     """`static constexpr int` declarations nothing in their own block reads.
 
     The block ends at the line whose own brace takes the depth back below the
@@ -134,6 +169,7 @@ def unused_constants(source):
     dead one alive.  A name read through a qualified reference -- the boundary
     reference-data structs publish `NS` and `NQ` and are read as
     `<struct><s_t>::NS` from outside -- is a class member, not a dead local.
+    `library_reads` are the qualified reads of the hand-written code (`library_member_reads`).
     """
     lines = source.split("\n")
     entering, leaving = _block_depths(lines)
@@ -150,6 +186,11 @@ def unused_constants(source):
                 end = following
                 break
         if not re.search(r"\b%s\b" % re.escape(name), "\n".join(lines[index + 1 : end])):
+            start = index
+            while start > 0 and entering[start] >= entering[index]:
+                start -= 1
+            if _read_as_a_member(name, lines[start], "\n".join(lines[start:end]), library_reads):
+                continue
             yield name, index + 1
 
 
@@ -506,6 +547,7 @@ def wrapped_helper_entry_points(source):
 
 def survey(generated, device=False):
     """Every measurement, over one generated tree -- its host sources, or its device ones."""
+    library_reads = library_member_reads()
     dead = []
     runs = collections.Counter()
     runs_by_file = collections.defaultdict(list)
@@ -528,7 +570,7 @@ def survey(generated, device=False):
                 for subscript in lane_loop_invariants(body)
             )
         constants.extend(
-            (relative, name, line) for name, line in unused_constants(source)
+            (relative, name, line) for name, line in unused_constants(source, library_reads)
         )
         parameters.extend((relative, name) for name in unused_parameters(source))
         undeclared.extend(

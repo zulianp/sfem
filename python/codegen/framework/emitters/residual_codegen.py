@@ -31,6 +31,7 @@ _PACK_FMT = PREFIXES["pack"] + "%s"
 
 from codegen.framework.emitters.runtime_typed_abi import (
     cast_arguments,
+    parameter_name,
     runtime_typed_entry_point_lines,
 )
 from codegen.framework.emitters.tensor_product_kernels import (
@@ -80,7 +81,6 @@ from codegen.framework.ir.kernel_ast import (
     iterator,
     pre_increment,
 )
-from codegen.framework.emitters.cprinter import runtime_typed_entry_point
 from codegen.framework.emitters.ast_printer import (
     CLikeKernelASTPrinter,
     element_loop_lines,
@@ -223,6 +223,7 @@ from codegen.framework.emitters.cprinter import (
     c_group,
     c_product,
     c_sum,
+    parameter_list_lines,
     _sfem_ccode,
     _sfem_math_header_source,
 )
@@ -289,6 +290,29 @@ def _runtime_typed_entry_point(function, params, arguments, body):
         return body(scalar_type, cast, values_type)
 
     return runtime_typed_entry_point_lines(function, prepared, call)
+
+
+def _templated_entry_point_lines(function, params, body):
+    """A mesh kernel whose parameters speak `s_t`, as a template and its entry point."""
+    params = with_team_element_range(params, _target())
+    implementation = "%s_tpl" % function
+    return [
+        "template <typename s_t>",
+        "static int %s(" % implementation,
+        *parameter_list_lines(params),
+        ") {",
+        *body,
+        "}",
+        "",
+        *_runtime_typed_entry_point(
+            function,
+            params,
+            [parameter_name(param) for param in params],
+            lambda scalar_type, arguments: [
+                "  return %s<%s>(%s);" % (implementation, scalar_type, ", ".join(arguments)),
+            ],
+        ),
+    ]
 
 
 def _assert_geometry_plans_agree(emission_plan):
@@ -825,7 +849,7 @@ def _simplex_metric_scalar_affine_loop_lines(
         lines = [
             "",
             "%s%s" % (indent, _parallel_for_pragma("static").strip()),
-            "%sfor (ptrdiff_t i = 0; i < nelements; ++i) {" % indent,
+            "%sfor (ptrdiff_t i = %s; i < %s; ++i) {" % ((indent,) + _target().mesh_element_bounds()),
             "%s  s_t element_vector[4];" % indent,
             "%s  s_t fff[6];" % indent,
             "%s  for (int k = 0; k < 6; ++k) {" % indent,
@@ -865,7 +889,7 @@ def _simplex_metric_scalar_affine_loop_lines(
     lines = [
         "",
         "%s%s" % (indent, _parallel_for_pragma("static").strip()),
-        "%sfor (ptrdiff_t i = 0; i < nelements; ++i) {" % indent,
+        "%sfor (ptrdiff_t i = %s; i < %s; ++i) {" % ((indent,) + _target().mesh_element_bounds()),
     ]
     for shape in range(rule.n_shape):
         lines.append(
@@ -1081,12 +1105,6 @@ def _simplex_metric_scalar_affine_aos_wrapper_lines(
             for field in system.fields
         )
         body = [
-                kernel_constant("ND", system.dim, indent="  "),
-                kernel_constant("NQ", rule.n_qp, indent="  "),
-                kernel_constant("NS", rule.n_shape, indent="  "),
-                discard_unused("ND", indent="  "),
-                discard_unused("NQ", indent="  "),
-                discard_unused("NS", indent="  "),
                 discard_unused("nnodes", indent="  "),
                 "  if (%s == 1 && out_stride == 1) {" % input_stride,
                 "    if ((%s) == s_t(1)) {" % scale,
@@ -1147,9 +1165,7 @@ def _simplex_metric_scalar_affine_aos_wrapper_lines(
                 "  }",
                 "  return SFEM_SUCCESS;",
         ]
-        lines.extend(
-            runtime_typed_entry_point("%s_aos" % function, params, body)
-        )
+        lines.extend(_templated_entry_point_lines("%s_aos" % function, params, body))
         if len(dependencies.parameters) == 1 and scale == str(dependencies.parameters[0]):
             unit_params = [
                 "const ptrdiff_t nelements",
@@ -1184,9 +1200,7 @@ def _simplex_metric_scalar_affine_aos_wrapper_lines(
                     "  return SFEM_SUCCESS;",
             ]
             lines.extend(
-                runtime_typed_entry_point(
-                    "%s_aos_unit" % function, unit_params, unit_body
-                )
+                _templated_entry_point_lines("%s_aos_unit" % function, unit_params, unit_body)
             )
     return lines
 
@@ -1214,6 +1228,7 @@ def _affine_mesh_public_wrapper_lines(
     )
     call_args.extend(map(str, dependencies.parameters))
     call_args.extend(_mesh_stream_arguments(dependencies, system.fields))
+    call_args = with_team_element_range_arguments(call_args, _target())
     lines.extend(
         _runtime_typed_entry_point(
             function,
@@ -3562,9 +3577,9 @@ def _local_function(
     # The whole reference basis, not the gradients alone: a closed-form body
     # folds the shape values and the weight too, so `shape`, `grad_ref` and
     # `q_weight` are three dead parameters at every call site.  Distinct from
-    # `folds_gradients` because the gradient-metric kernel folds only the
-    # gradients -- the basis is contracted into the metric before it is called,
-    # and the weight still crosses the boundary.
+    # `folds_gradients` because the gradient-metric kernel of a rule with several
+    # points folds only the gradients -- the basis is contracted into the metric
+    # before it is called, and the weights still cross the boundary.
     folds_basis = (
         not tensor_product
         and constant_p1_gradient_expansion
@@ -5790,6 +5805,15 @@ def _quadrature_lane_kernel_lines(lane_body, indent="  ", name="quadrature_lane_
     return ["%s%s" % (indent, line) for line in ast_lines]
 
 
+def _quadrature_point_data(rule):
+    """The geometry offset, the weight and the loop nest of a simplex body on `rule`.  The
+    one point of a closed-form element is folded: no stride, no weight table, no loop."""
+    weight = constant_p1_simplex_weight(rule)
+    if weight is None:
+        return _offset("q", "geometry_stride"), "q_weight[q]", _quadrature_lane_kernel_node
+    return _work_item_index(), _sfem_ccode(weight), _expanded_lane_kernel_node
+
+
 def _simplex_gradient_metric_body(system, rule, dependencies, specialization,
                                   stream_layout="pointer"):
     """The constant-P1 simplex gradient-metric kernel body, built as a KernelAST.
@@ -5809,6 +5833,7 @@ def _simplex_gradient_metric_body(system, rule, dependencies, specialization,
     group = _dependency_stream_group_by_name(dependencies, specialization.stream_group_name)
     field_index = specialization.field_index
     scale = _sfem_ccode(specialization.scale)
+    offset, weight, loop_nest = _quadrature_point_data(rule)
 
     def declare(name, expression):
         return BufferDeclNode("const s_t", name, (), expr_ref(expression))
@@ -5845,13 +5870,13 @@ def _simplex_gradient_metric_body(system, rule, dependencies, specialization,
             "const ptrdiff_t",
             "goff",
             (),
-            expr_ref(_offset("q", "geometry_stride")),
+            expr_ref(offset),
         )
     )
     body.append(
         declare(
             "metric_factor",
-            "q_weight[q]" if scale == "1" else "q_weight[q] * (%s)" % scale,
+            weight if scale == "1" else "%s * (%s)" % (weight, scale),
         )
     )
     for left in range(dim):
@@ -5905,7 +5930,7 @@ def _simplex_gradient_metric_body(system, rule, dependencies, specialization,
                 )
             )
 
-    return _quadrature_lane_kernel_node(body, name="simplex_gradient_metric_body")
+    return loop_nest(body, name="simplex_gradient_metric_body")
 
 
 def _scaled_cpp_term(factor, expression):
@@ -6604,7 +6629,6 @@ def _operator_source(
     ):
         dependencies = form_dependencies[form]
         coefficients = residual_coeffs if form == "residual" else action_coeffs
-        gradient_metric = None
         function = "%s_%s_esoa" % (prefix, form)
         # The element-SoA entry point reaches the same kernel the mesh operator
         # does.  Where this element evaluates in closed form that is the
@@ -6615,6 +6639,11 @@ def _operator_source(
             local_prefix, rule
         )
         block_needs_reference_basis = not _uses_constant_p1_expansion(rule)
+        # Its block takes the metric, which the entry point then forms from the
+        # determinant and the adjugate it is handed.
+        gradient_metric = specialized_block_prefix and simplex_gradient_metric_transformation(
+            system.fields, rule, coefficients, dependencies
+        )
         block = "%s_%s_block" % (
             specialized_block_prefix or local_prefix,
             form,
@@ -6674,16 +6703,16 @@ def _operator_source(
                         ),
                         "  for (int q = 0; q < NQ; ++q) {",
                         *_work_item_loop_lines("    "),
-                        "      const ptrdiff_t goff = %s;" % _offset("q", "geometry_stride"),
+                        "      const ptrdiff_t goff = %s;" % _quadrature_point_data(rule)[0],
                     ]
                 )
                 pre_call_lines.extend(
                     _geometry_metric_grouping_lines(
                         dim,
-                        "determinant[goff]",
-                        lambda component: "adjugate[%d][goff]" % component,
-                        lambda component: "geom_metric_data[%d][" + _block_offset("q") + "]"
-                        % component,
+                        "((const s_t *)determinant)[goff]",
+                        lambda component: "((const s_t *const *)adjugate)[%d][goff]" % component,
+                        lambda component: "geom_metric_data[%d][%s]"
+                        % (component, _block_offset("q")),
                         "      ",
                         "metric",
                         scalar_type,

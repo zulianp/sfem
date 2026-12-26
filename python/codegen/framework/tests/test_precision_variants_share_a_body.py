@@ -14,9 +14,10 @@ itself.  What this pins:
     below are not passing over an empty set;
   * no `_float` twin is published outside the boundary sources, which are the
     one emitter still spelling its entry points from whole-function templates;
-  * an entry point forwards rather than computes -- no loop, no parallel
-    pragma -- because a body that computes is the arithmetic existing twice,
-    which is what the original version of this test was written to stop;
+  * an entry point forwards rather than computes -- no loop, no pragma but the
+    parallel region its `_team` twin is called in -- because a body that
+    computes is the arithmetic existing twice, which is what the original
+    version of this test was written to stop;
   * the dispatch proves, where both spellings are visible, that
     `smesh::PrimitiveType` numbers its scalars by width.
 
@@ -41,6 +42,28 @@ _DEFINITION = re.compile(r'extern "C"[^;{()]*?([A-Za-z_][A-Za-z0-9_]*)\s*\(')
 
 #: What a body contains when it is computing rather than forwarding.
 _WORK = ("for (", "#pragma")
+
+#: The region an entry point with a team twin opens: it calls the twin, which is an
+#: entry point too, and keeps its error.  Nothing else may stand in it.
+_TEAM_REGION = re.compile(
+    r"#pragma omp parallel\n"
+    r"\s*\{\n"
+    r"\s*const int err = (\w+)\([^;{}]*\);\n"
+    r"\s*if \(err != SFEM_SUCCESS\) \{\n"
+    r"#pragma omp atomic write\n"
+    r"\s*ret = err;\n"
+    r"\s*\}\n"
+    r"\s*\}\n"
+)
+
+
+def _outside_the_team_region(symbol, body, entry_points):
+    """The body without the region that calls `<symbol>_team`, where it has one."""
+    region = _TEAM_REGION.search(body)
+    twin = "%s_team" % symbol
+    if region is None or region.group(1) != twin or twin not in entry_points:
+        return body
+    return body[:region.start()] + body[region.end():]
 
 #: The two emitters that still publish a precision pair, and the files they
 #: write.  Both spell their entry points from whole-function templates rather
@@ -121,6 +144,7 @@ class PrecisionVariantsShareABodyTest(unittest.TestCase):
         for symbol, (path, body) in sorted(self.entry_points.items()):
             if "switch (scalar_bytes)" not in body:
                 continue
+            body = _outside_the_team_region(symbol, body, self.entry_points)
             if any(marker in body for marker in _WORK):
                 offenders.append("%s (%s)" % (symbol, os.path.relpath(path, GENERATED)))
         self.assertEqual(

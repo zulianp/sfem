@@ -128,6 +128,7 @@ from codegen.framework.plans.matrix_formats import (
     BSRAssemblyPlan,
     BlockDiagSymAssemblyPlan,
     packed_crs_passes,
+    projected_matrix_formats,
     published_matrix_formats,
 )
 from codegen.framework.symbolic.core import (
@@ -189,9 +190,12 @@ from codegen.framework.plans.direct_assembly import (
     assembles_in_closed_form,
     block_assembly_admits,
     block_diagonal_admits,
+    check_tangent_symmetry,
+    direct_matrix_assembly_available,
     matrix_core_apply_admits,
     matrix_core_apply_launch_admits,
     simplex_point_tangent_admits,
+    tensor_product_block_diagonal_admits,
     tensor_product_point_tangent_admits,
 )
 from codegen.framework.plans.scheduling import build_expression_graph
@@ -279,6 +283,7 @@ def _sfem_owner_computes_header_source():
     window's rows can lie far apart where nodes and elements are numbered differently: buckets without
     one weigh nothing, so one thread could get them all, and are not walked but reached through the rows.
     """
+    target = current_target()
     return "\n".join(
         [
             "#pragma once",
@@ -312,14 +317,14 @@ def _sfem_owner_computes_header_source():
             "  bool gaps = false;  // Whether no row starts in some bucket",
             "  int64_t *counts = nullptr;  // The rows' elements by bucket, for each thread",
             "  ptrdiff_t *cuts = nullptr;",
-            "#pragma omp parallel",
+            target.parallel_region_pragma(),
             "  {",
             "    int nt = 1, t = 0;",
             "#ifdef _OPENMP",
             "    nt = omp_get_num_threads();",
             "    t = omp_get_thread_num();",
             "#endif",
-            "#pragma omp for schedule(static) reduction(min : begin) reduction(max : end)",
+            target.worksharing_for_pragma("static", reductions=("min : begin", "max : end")),
             "    for (ptrdiff_t n = r0; n < r1; ++n) {",
             "      starts[n - r0] = E(-1);",
             "      if (rowptr[n] == rowptr[n + 1] || n2e_ptr[n] == n2e_ptr[n + 1]) continue;",
@@ -327,7 +332,7 @@ def _sfem_owner_computes_header_source():
             "      begin = std::min(begin, first);",
             "      end = std::max(end, first + 1);",
             "    }",
-            "#pragma omp single",
+            target.single_pragma(),
             "    if (begin < end) {",
             "      while (((end - begin - 1) >> shift) >= 128 * (ptrdiff_t)nt) ++shift;",
             "      nbuckets = ((end - begin - 1) >> shift) + 1;",
@@ -337,18 +342,18 @@ def _sfem_owner_computes_header_source():
             "    if (nbuckets) {",
             "      int64_t *const mine = counts + t * nbuckets;",
             "      std::fill(mine, mine + nbuckets, int64_t(0));",
-            "#pragma omp for schedule(static)",
+            target.worksharing_for_pragma("static"),
             "      for (ptrdiff_t n = r0; n < r1; ++n) {",
             "        const E first = starts[n - r0];",
             "        if (first != E(-1)) mine[((ptrdiff_t)first - begin) >> shift] += n2e_ptr[n + 1] - n2e_ptr[n];",
             "      }",
-            "#pragma omp for schedule(static)",
+            target.worksharing_for_pragma("static"),
             "      for (ptrdiff_t b = 0; b < nbuckets; ++b) {",
             "        int64_t sum = 0;",
             "        for (int k = 0; k < nt; ++k) sum += counts[k * nbuckets + b];",
             "        counts[b] = NS * std::min(sum, int64_t(1) << shift) + 3 * sum;",
             "      }",
-            "#pragma omp single",
+            target.single_pragma(),
             "      {",
             "        int64_t total = 0, before = 0;",
             "        for (ptrdiff_t b = 0; b < nbuckets; ++b) {",
@@ -1253,7 +1258,7 @@ def _sfem_soa_emits_hessian_header(
 ):
     reference_inputs = _sfem_soa_reference_inputs(array_inputs)
     return any(
-        _sfem_soa_direct_hessian_matrix_assembly_available(
+        direct_matrix_assembly_available(
             form,
             reference_inputs,
         )
@@ -1392,16 +1397,13 @@ def _sfem_soa_hessian_header(
         lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % COOPERATIVE_ASSEMBLY_HEADER)
     if any(point_tangents):
         lines.insert(lines.index(tensor_include) + 2, '#include "%s"' % TENSOR_PRODUCT_BSR_HESSIAN_HEADER)
-        if block_diagonal and any(
-            admitted and _sfem_soa_direct_hessian_matrix_assembly_available(form, reference_inputs)
-            for form, admitted in zip(forms, point_tangents)
-        ):
+        if tensor_product_block_diagonal_admits(forms, point_tangents, reference_inputs, block_diagonal):
             lines.insert(lines.index(tensor_include) + 3, '#include "%s"' % TENSOR_PRODUCT_BLOCK_DIAGONAL_HEADER)
     lines.extend(["namespace sfem {", "namespace codegen {", ""])
 
     emitted = set()
     for form in forms:
-        if not _sfem_soa_direct_hessian_matrix_assembly_available(
+        if not direct_matrix_assembly_available(
             form,
             reference_inputs,
         ):
@@ -2771,26 +2773,6 @@ _BLOCK_FUNCTION_BY_CONTRACTION = {
     FormContraction.POINTWISE: _sfem_soa_pointwise_block_function,
 }
 
-
-
-def _sfem_soa_direct_hessian_matrix_assembly_available(
-    form,
-    reference_inputs,
-):
-    if form.name != "apply" or form.weak_form is None:
-        return False
-    if len(reference_inputs) != 1 or reference_inputs[0].name != "grad_ref":
-        return False
-    # A state-dependent form used to be excluded here, which sent every
-    # hyperelastic material down a fallback that recovered the element matrix one
-    # column at a time by applying the operator to unit basis vectors: 24 applies
-    # per HEX8 element, each recomputing the geometry, the deformation gradient
-    # and the material tangent at every quadrature point and keeping one column
-    # of the result.  The tangent of a hyperelastic operator at a state is a
-    # perfectly ordinary expression -- it just needs the current deformation
-    # gradient, which the kernel now takes the state to compute -- so the
-    # fallback is gone and this is the only way an element matrix is formed.
-    return True
 
 
 def _constant_p1_specialized_local(local_prefix, quadrature_rule):
@@ -4641,7 +4623,7 @@ def _append_sfem_soa_output_lines(lines, form, dim, n_nodes, work_item):
             lines.append("    %s[%s] %s element_vector[%d];" % (stream, work_item, op, idx))
 
 
-def _sfem_soa_reference_header_paths(rules):
+def _sfem_soa_reference_header_paths(rules, forms):
     """The shared reference headers a source forwards into, once each.
 
     Paths rather than `#include` lines: `operator_preamble_lines` already takes
@@ -4653,11 +4635,12 @@ def _sfem_soa_reference_header_paths(rules):
     # kernel names no table, so the header held the accessors for a declaration
     # that is gone with `_sfem_soa_mesh_reference_alias_lines`.  Iterated rather
     # than tested, so emission walks the rules that carry data instead of asking
-    # about each one.
+    # about each one.  A pointwise form folds nothing: it reads every rule's tables.
+    reads_point_tables = any(form_contraction(form) is FormContraction.POINTWISE for form in forms)
     for rule in (
         rule
         for rule in rules
-        if constant_p1_simplex_reference_gradients(rule) is None
+        if reads_point_tables or constant_p1_simplex_reference_gradients(rule) is None
     ):
         for line in reference_include_lines(rule, sfem_mesh_reference_data(rule)):
             path = line.split('"')[1]
@@ -4705,7 +4688,7 @@ def _sfem_soa_operator_source(
             extra_headers=(
                 (() if hessian_name is None else (hessian_name,))
                 + _sfem_soa_reference_header_paths(
-                    (affine_quadrature_rule, quadrature_rule)
+                    (affine_quadrature_rule, quadrature_rule), forms
                 )
             ),
         ),
@@ -6072,6 +6055,7 @@ def _append_mesh_operator_compact_stream_buffers(
     use_reference_gradient_vectors,
     use_tensor_product_reference,
     integrated=True,
+    reads_point_tables=False,
 ):
     """The compacted stream buffers a mesh operator stages into.
 
@@ -6089,6 +6073,7 @@ def _append_mesh_operator_compact_stream_buffers(
                 not omit_reference_basis_inputs or geometry_mode == "isoparametric"
             ),
             integrated=integrated,
+            reads_point_tables=reads_point_tables,
         )
     )
 
@@ -6591,6 +6576,7 @@ def _sfem_soa_mesh_operator_function(
         use_reference_gradient_vectors,
         use_tensor_product_reference,
         integrated=form_is_integrated(form),
+        reads_point_tables=form_contraction(form) is FormContraction.POINTWISE,
     )
     if use_tensor_product_reference:
         lines.extend(
@@ -7363,7 +7349,7 @@ def _sfem_soa_packed_apply_public_wrappers(
                     "",
                     "        for (int shape = 0; shape < NS; ++shape) {",
                     "          const uint16_t *const RSTR element_shape = elements[shape];",
-                    *([] if identity_stream_shape_order else ["          const uint16_t *const RSTR coordinate_shape = coordinate_elements[shape];"]),
+                    *([] if is_affine or identity_stream_shape_order else ["          const uint16_t *const RSTR coordinate_shape = coordinate_elements[shape];"]),
                 ]
             )
             # Two loops, for the reason spelled at the other packed gather: the
@@ -8648,7 +8634,7 @@ def _sfem_soa_direct_hessian_tangent_lines(material, dim, indent, declare=True, 
         for b in range(a, n):
             upper.append(sp.diff(material[a], trial[b]))
             targets.append("D[%d] =" % (a * n + b))
-    _check_tangent_symmetry(material, trial)
+    check_tangent_symmetry(material, trial)
     body = []
     _append_cse_array_assignments(body, tuple(upper), targets, "weak_hess_tmp")
     lines = ["%ss_t D[%d];" % (indent, n * n)] if declare else []
@@ -8673,34 +8659,6 @@ PROJECT_TEMPLATE_PARAMETER = "bool PROJECT = false"
 
 #: The header that declares `project_abs_symmetric`.
 TANGENT_PROJECTION_HEADER = "sfem_TangentProjection.hpp"
-
-
-def _check_tangent_symmetry(material, trial):
-    """Refuse a tangent that is not symmetric, at one pseudo-random point.
-
-    The assembly relies on it twice -- D's lower triangle is a mirror and so is
-    the element matrix's -- and an energy's second variation always has it, so
-    a failure here is a material that reached this path without being one.
-    """
-    import random
-
-    n = len(material)
-    tangent = [[sp.diff(material[a], trial[b]) for b in range(n)] for a in range(n)]
-    symbols = set()
-    for row in tangent:
-        for entry in row:
-            symbols |= entry.free_symbols
-    generator = random.Random(1234)
-    point = {symbol: sp.Float(0.1 + 0.05 * generator.random()) for symbol in sorted(symbols, key=str)}
-    for a in range(n):
-        for b in range(a + 1, n):
-            lower = complex(tangent[b][a].xreplace(point).evalf())
-            upper = complex(tangent[a][b].xreplace(point).evalf())
-            if abs(lower - upper) > 1e-9 * (1 + abs(upper)):
-                raise ValueError(
-                    "hessian assembly: the tangent is not symmetric (entry %d, %d: %r vs %r)"
-                    % (a, b, upper, lower)
-                )
 
 
 def _sfem_soa_direct_hessian_pullback_lines(n_components, dim, target, indent, adj_name="adj_q", weight="weight"):
@@ -9791,7 +9749,7 @@ def _holding_one_element_hessian_matrix_assembly_function(
     # vectors -- so a form that cannot reach the direct kernel publishes no
     # matrix at all.  This is the predicate the header consults, so the header
     # and the assembly cannot disagree about which kernels exist.
-    if not _sfem_soa_direct_hessian_matrix_assembly_available(
+    if not direct_matrix_assembly_available(
         form,
         reference_inputs,
     ):
@@ -11337,9 +11295,7 @@ def _sfem_soa_hessian_matrix_public_wrappers(
         # (`hessian_block_diag_sym_psd`): a block-Jacobi preconditioner of a
         # projected Newton, or of an exact one whose diagonal blocks need not be
         # definite, reads it.
-        for projected_format in ("bsr", "block_diag_sym"):
-            if projected_format not in formats:
-                continue
+        for projected_format in projected_matrix_formats(formats):
             lines.extend(
                 _sfem_soa_hessian_matrix_public_wrapper(
                     function_base.replace("_hessian_", "_hessian_%s_psd_" % projected_format),
@@ -13451,7 +13407,7 @@ def _sfem_soa_element_api_hessian_lines(
     return lines
 
 
-def _sfem_soa_mesh_reference_alias_lines(*arguments, **keywords):
+def _sfem_soa_mesh_reference_alias_lines(*arguments, reads_point_tables=False, **keywords):
     """What a mesh operator names of the reference tables, per evaluation strategy.
 
     A constant-P1 simplex evaluates in closed form: its kernel has the basis
@@ -13463,10 +13419,12 @@ def _sfem_soa_mesh_reference_alias_lines(*arguments, **keywords):
     included for them.  `plans.evaluation_strategy` already says this element
     needs no reference-basis data; this is the mesh operator consuming that
     answer, as the kernel signature does.
+
+    A pointwise block folds nothing and reads the tables on every element.
     """
     rule = arguments[1] if len(arguments) > 1 else keywords["quadrature_rule"]
     return _MESH_REFERENCE_ALIASES[
-        constant_p1_simplex_reference_gradients(rule) is not None
+        not reads_point_tables and constant_p1_simplex_reference_gradients(rule) is not None
     ](*arguments, **keywords)
 
 
@@ -13740,7 +13698,8 @@ _MESH_QUADRATURE_SCOPE_CLOSE = {
 
 def _pointwise_mesh_quadrature_scope(quadrature_rule, dim, use_tensor_product_reference,
                                      tensor_weight_name):
-    lines = ["", *quadrature_scope_lines(quadrature_rule.element_type, "    ")]
+    # A pointwise block reads the tables at `q` whatever the element's strategy.
+    lines = ["", "    for (int q = 0; q < NQ; ++q) {"]
     if use_tensor_product_reference:
         lines.extend(tensor_product_q_index_lines(dim, "      "))
         lines.append(

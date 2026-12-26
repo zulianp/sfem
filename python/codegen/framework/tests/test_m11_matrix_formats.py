@@ -23,6 +23,7 @@ from codegen.framework.plans.matrix_formats import (
     CRSAssemblyPlan,
 )
 from codegen.framework.scripts import matrix_format_benchmark_report
+from codegen.framework.tests.configured_headers import require_configured_headers
 
 
 def _element_name(element):
@@ -232,6 +233,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
             self.assertNotIn("neohookean_ogden_tet4_hessian_crs_i_msoa", c_abi_header)
 
     def test_generated_block_diag_sym_hessian_for_neohookean_and_linear_elasticity(self):
+        require_configured_headers(self)
         if not (shutil.which("mpic++") or shutil.which("mpicxx") or shutil.which("c++")):
             self.skipTest("C++ compiler is not available")
         for material_name, material, op_name in (
@@ -462,6 +464,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
 
 
     def test_state_dependent_compatible_residual_crs_bsr_emits_two_phase_blocks(self):
+        require_configured_headers(self)
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(
                 two_phase_flow,
@@ -577,6 +580,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
         ABI entry points for the formats that were asked for, and that the whole
         thing compiles.  Kernel bodies are the snapshot gate's job.
         """
+        require_configured_headers(self)
         if not (shutil.which("mpic++") or shutil.which("mpicxx") or shutil.which("c++")):
             self.skipTest("C++ compiler is not available")
         with tempfile.TemporaryDirectory() as out_dir:

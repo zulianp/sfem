@@ -303,6 +303,38 @@ def pattern_scattered_formats(formats):
     return tuple(f for f in formats if f in PATTERN_SCATTERED_FORMATS)
 
 
+#: The formats that have a second assembly on the projected tangent, in the order it is emitted.
+PROJECTED_FORMATS = ("bsr", "block_diag_sym")
+
+
+def projected_matrix_formats(formats):
+    """Those of `formats` that a plan with `tangent_projection` also assembles projected."""
+    return tuple(f for f in PROJECTED_FORMATS if f in formats)
+
+
+def device_matrix_format_plan(plan):
+    """The part of the plan a device target assembles, `None` where that is nothing."""
+    if plan is None:
+        return None
+    # The symmetric block diagonal scatters through the same atomics, and
+    # it is what the block-Jacobi smoothers of SSMGC read on the device.
+    device = tuple(
+        variant
+        for variant in plan.variants
+        if variant.matrix_format in (MatrixFormat.BSR, MatrixFormat.BLOCK_DIAG_SYM)
+        and variant.mesh_layout is MatrixMeshLayout.STANDARD
+    )
+    if not device:
+        return None
+    # The projected tangent goes with the BSR assembly: the projection is a
+    # per-point function the device kernel calls as the host's does.
+    return MatrixFormatPlan(
+        device,
+        tangent_projection=plan.tangent_projection
+        and any(variant.matrix_format is MatrixFormat.BSR for variant in device),
+    )
+
+
 def published_matrix_formats(plan):
     """The matrix formats this plan publishes, as the ABI spells them.
 

@@ -22,10 +22,13 @@ makes sharing safe, so it is what needs testing:
 
 import os
 import re
+import sys
 import unittest
+from unittest import mock
 
 from codegen.framework.emitters import quadrature_codegen
 from codegen.framework.fem.reference import (
+    _sfem_unit_interval_gauss_rule,
     sfem_basis_reference_data,
     sfem_element_quadrature_rule,
     sfem_quadrature_reference_data,
@@ -138,6 +141,40 @@ GENERATED = os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))),
     "src", "frontend", "ops", "generated",
 )
+
+
+class TheFivePointRuleIsTheShippedOneTest(unittest.TestCase):
+    """The 5-point tables come out digit for digit as committed, with any numpy or none."""
+
+    def _generated(self, target):
+        from codegen.framework.emitters.energy_codegen import _sfem_soa_reference_header_files
+        from codegen.framework.targets import use_target
+
+        with use_target(target):
+            files = _sfem_soa_reference_header_files([sfem_element_quadrature_rule("PROTEUS_HEX64", 5)])
+        return {entry.path: entry.source for entry in files}
+
+    def test_the_committed_tables_are_reproduced(self):
+        from codegen.framework.targets import CUDATarget, OpenMPTarget
+
+        for target, extension in ((OpenMPTarget(), "hpp"), (CUDATarget(), "cuh")):
+            generated = self._generated(target)
+            for key in ("line_p3_q5", "quad_line_q5"):
+                path = "reference/%s.%s" % (key, extension)
+                folder = os.path.join("reference", "cuda") if extension == "cuh" else "reference"
+                with self.subTest(path=path):
+                    with open(os.path.join(GENERATED, folder, os.path.basename(path)), encoding="utf-8") as handle:
+                        self.assertEqual(generated[path], handle.read())
+
+    def test_numpy_is_not_asked(self):
+        with mock.patch.dict(sys.modules, {"numpy.polynomial.legendre": None}):
+            points, weights = _sfem_unit_interval_gauss_rule(5)
+        self.assertAlmostEqual(sum(weights), 1.0, places=14)
+        # Gauss: 5 points integrate x^9 on the unit interval exactly.
+        for power in range(10):
+            integral = sum(w * x ** power for x, w in zip(points, weights))
+            self.assertAlmostEqual(integral, 1.0 / (power + 1), places=14)
+
 
 _TABLE = re.compile(r"    static const s_t data\[\d+\] = \{s_t")
 _CALL = re.compile(r"sfem::codegen::((?:ref_|quad_)[a-z0-9_]+)<[a-z_]+>::([a-z0-9_]+)\(\)")

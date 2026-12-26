@@ -7,6 +7,7 @@ makes that legitimate: the combined form is the sum of the units evaluated
 apart, exactly, with each part contributing something.
 """
 import random
+import unittest
 
 import sympy as sp
 
@@ -105,91 +106,6 @@ def _elastic_weak_form():
     )
 
 
-def test_the_combined_form_is_the_sum_of_the_units():
-    system = _build_system(DIM)
-    point = _random_point(11)
-
-    combined = _evaluate(_combined_weak_form(system), point)
-    elastic = _evaluate(_elastic_weak_form(), point)
-    viscous = _evaluate(_viscous_weak_form(system), point)
-
-    assert sp.simplify(combined - (elastic + viscous)) == 0
-    # Otherwise the agreement above is agreement about zero.
-    assert elastic != 0
-    assert viscous != 0
-
-
-def test_every_unit_reaches_the_combined_form():
-    """Dropping either unit must change the answer.
-
-    The negative control for the test above: a combiner that silently skipped
-    the energy, or the residual, would still satisfy an equality written
-    against whichever half it kept.
-    """
-    system = _build_system(DIM)
-    point = _random_point(23)
-
-    combined = _evaluate(_combined_weak_form(system), point)
-    elastic = _evaluate(_elastic_weak_form(), point)
-    viscous = _evaluate(_viscous_weak_form(system), point)
-
-    assert sp.simplify(combined - elastic) != 0
-    assert sp.simplify(combined - viscous) != 0
-
-
-def test_one_row_per_lowered_field_component():
-    system = _build_system(DIM)
-    coefficients = total_residual_weak_coefficients(system)
-    assert tuple(entry.row_field for entry in coefficients) == ("u0", "u1", "u2")
-    for entry in coefficients:
-        assert len(entry.gradient) == DIM
-
-
-def test_the_combined_collection_carries_the_combined_residual():
-    """The sum, lowered the way a hand-written residual is lowered.
-
-    `total_residual_collection` exists so the rest of the pipeline sees an
-    ordinary residual unit.  This checks the two halves of that: the collection
-    reports the combined residual, and it reports it through the same
-    `residual_expressions` / `coefficients` surface a residual material fills.
-    """
-    from codegen.framework.forms.equations import total_residual_collection
-
-    system = _build_system(DIM)
-    collection = total_residual_collection(system)
-    point = _random_point(37)
-
-    assert len(collection.residual_expressions) == DIM
-    lowered = sum(
-        (sp.sympify(row) for row in collection.residual_expressions), sp.S.Zero
-    )
-
-    elastic = _evaluate(_elastic_weak_form(), point)
-    viscous = _evaluate(_viscous_weak_form(system), point)
-    assert sp.simplify(_evaluate(lowered, point) - (elastic + viscous)) == 0
-
-    # The material constants have to arrive as parameters; anything left
-    # unclassified would be taken for field data and asked for as a stream.
-    names = set(map(str, collection.parameters))
-    assert {"mu", "lmbda", "eta_s", "eta_b", "u_dt_shift"} <= names
-
-
-def test_the_combined_collection_reads_the_previous_state():
-    """Kelvin-Voigt has a rate, so the combined unit must keep its history.
-
-    A combiner that built fields without a previous state would drop the
-    viscous term's `u_old` silently -- the expressions would still evaluate,
-    just against symbols nothing supplies.
-    """
-    from codegen.framework.forms.equations import total_residual_collection
-
-    system = _build_system(DIM)
-    collection = total_residual_collection(system)
-    dependencies = collection.dependencies
-    assert dependencies.previous
-    assert dependencies.current
-
-
 # Every material has a residual and therefore a residual merit, so the combined
 # form is built for materials with one unit as well as for materials with
 # several.  The two shapes that unlocks are the ones below: a material written
@@ -219,57 +135,141 @@ def _weak_form(coefficients):
     )
 
 
-def test_an_energy_only_material_combines_to_its_energy_gradient():
-    """Laplace has no residual unit at all; its residual is the 1-form.
+class TotalResidualFormTest(unittest.TestCase):
+    def test_the_combined_form_is_the_sum_of_the_units(self):
+        system = _build_system(DIM)
+        point = _random_point(11)
 
-    Checked against the energy differentiated by hand rather than against the
-    form collection the combiner reads, so this is not the machinery agreeing
-    with itself.
-    """
-    from codegen.framework.materials.laplace import _build_system
+        combined = _evaluate(_combined_weak_form(system), point)
+        elastic = _evaluate(_elastic_weak_form(), point)
+        viscous = _evaluate(_viscous_weak_form(system), point)
 
-    coefficients = total_residual_weak_coefficients(_build_system(DIM))
-    assert tuple(entry.row_field for entry in coefficients) == ("u",)
+        self.assertEqual(sp.simplify(combined - (elastic + viscous)), 0)
+        # Otherwise the agreement above is agreement about zero.
+        self.assertNotEqual(elastic, 0)
+        self.assertNotEqual(viscous, 0)
 
-    kappa = sp.Symbol("kappa")
-    expected = sum(
-        (
-            kappa
-            * sp.Symbol("u_grad_%d" % j)
-            * sp.Symbol("u_test_grad_%d" % j)
-            for j in range(DIM)
-        ),
-        sp.S.Zero,
-    )
-    assert sp.simplify(_weak_form(coefficients) - expected) == 0
-    # A gradient energy contributes nothing against the test value, and the
-    # combiner leaving that row zero is the correct answer rather than a
-    # dropped term -- the guard in `total_residual_weak_coefficients` is what
-    # makes an energy that *would* contribute one fail instead of land here.
-    assert all(sp.sympify(entry.value) == 0 for entry in coefficients)
+    def test_every_unit_reaches_the_combined_form(self):
+        """Dropping either unit must change the answer.
+
+        The negative control for the test above: a combiner that silently skipped
+        the energy, or the residual, would still satisfy an equality written
+        against whichever half it kept.
+        """
+        system = _build_system(DIM)
+        point = _random_point(23)
+
+        combined = _evaluate(_combined_weak_form(system), point)
+        elastic = _evaluate(_elastic_weak_form(), point)
+        viscous = _evaluate(_viscous_weak_form(system), point)
+
+        self.assertNotEqual(sp.simplify(combined - elastic), 0)
+        self.assertNotEqual(sp.simplify(combined - viscous), 0)
+
+    def test_one_row_per_lowered_field_component(self):
+        system = _build_system(DIM)
+        coefficients = total_residual_weak_coefficients(system)
+        self.assertEqual(tuple(entry.row_field for entry in coefficients), ("u0", "u1", "u2"))
+        for entry in coefficients:
+            self.assertEqual(len(entry.gradient), DIM)
+
+    def test_the_combined_collection_carries_the_combined_residual(self):
+        """The sum, lowered the way a hand-written residual is lowered.
+
+        `total_residual_collection` exists so the rest of the pipeline sees an
+        ordinary residual unit.  This checks the two halves of that: the collection
+        reports the combined residual, and it reports it through the same
+        `residual_expressions` / `coefficients` surface a residual material fills.
+        """
+        from codegen.framework.forms.equations import total_residual_collection
+
+        system = _build_system(DIM)
+        collection = total_residual_collection(system)
+        point = _random_point(37)
+
+        self.assertEqual(len(collection.residual_expressions), DIM)
+        lowered = sum(
+            (sp.sympify(row) for row in collection.residual_expressions), sp.S.Zero
+        )
+
+        elastic = _evaluate(_elastic_weak_form(), point)
+        viscous = _evaluate(_viscous_weak_form(system), point)
+        self.assertEqual(sp.simplify(_evaluate(lowered, point) - (elastic + viscous)), 0)
+
+        # The material constants have to arrive as parameters; anything left
+        # unclassified would be taken for field data and asked for as a stream.
+        names = set(map(str, collection.parameters))
+        self.assertLessEqual({"mu", "lmbda", "eta_s", "eta_b", "u_dt_shift"}, names)
+
+    def test_the_combined_collection_reads_the_previous_state(self):
+        """Kelvin-Voigt has a rate, so the combined unit must keep its history.
+
+        A combiner that built fields without a previous state would drop the
+        viscous term's `u_old` silently -- the expressions would still evaluate,
+        just against symbols nothing supplies.
+        """
+        from codegen.framework.forms.equations import total_residual_collection
+
+        system = _build_system(DIM)
+        collection = total_residual_collection(system)
+        dependencies = collection.dependencies
+        self.assertTrue(dependencies.previous)
+        self.assertTrue(dependencies.current)
+
+    def test_an_energy_only_material_combines_to_its_energy_gradient(self):
+        """Laplace has no residual unit at all; its residual is the 1-form.
+
+        Checked against the energy differentiated by hand rather than against the
+        form collection the combiner reads, so this is not the machinery agreeing
+        with itself.
+        """
+        from codegen.framework.materials.laplace import _build_system
+
+        coefficients = total_residual_weak_coefficients(_build_system(DIM))
+        self.assertEqual(tuple(entry.row_field for entry in coefficients), ("u",))
+
+        kappa = sp.Symbol("kappa")
+        expected = sum(
+            (
+                kappa
+                * sp.Symbol("u_grad_%d" % j)
+                * sp.Symbol("u_test_grad_%d" % j)
+                for j in range(DIM)
+            ),
+            sp.S.Zero,
+        )
+        self.assertEqual(sp.simplify(_weak_form(coefficients) - expected), 0)
+        # A gradient energy contributes nothing against the test value, and the
+        # combiner leaving that row zero is the correct answer rather than a
+        # dropped term -- the guard in `total_residual_weak_coefficients` is what
+        # makes an energy that *would* contribute one fail instead of land here.
+        self.assertTrue(all(sp.sympify(entry.value) == 0 for entry in coefficients))
+
+    def test_a_single_residual_unit_combines_to_itself(self):
+        """A material already written as one residual is its own total.
+
+        Exactly, not approximately: the combined form is the route the merit
+        kernel lowers through, so any drift between it and the unit's own 1-form
+        is a merit that disagrees with the gradient it is supposed to measure.
+        """
+        from codegen.framework.materials.body_force import _build_system
+
+        system = _build_system(DIM)
+        equation = system.equations[0]
+        own = sum(
+            (
+                sp.sympify(row)
+                for row in system.form_collection(
+                    equation, orders=(FormOrder.ONE,)
+                ).residual_expressions
+            ),
+            sp.S.Zero,
+        )
+
+        self.assertEqual(sp.simplify(_weak_form(total_residual_weak_coefficients(system)) - own), 0)
+        # Otherwise the agreement above is agreement about zero.
+        self.assertNotEqual(own, 0)
 
 
-def test_a_single_residual_unit_combines_to_itself():
-    """A material already written as one residual is its own total.
-
-    Exactly, not approximately: the combined form is the route the merit
-    kernel lowers through, so any drift between it and the unit's own 1-form
-    is a merit that disagrees with the gradient it is supposed to measure.
-    """
-    from codegen.framework.materials.body_force import _build_system
-
-    system = _build_system(DIM)
-    equation = system.equations[0]
-    own = sum(
-        (
-            sp.sympify(row)
-            for row in system.form_collection(
-                equation, orders=(FormOrder.ONE,)
-            ).residual_expressions
-        ),
-        sp.S.Zero,
-    )
-
-    assert sp.simplify(_weak_form(total_residual_weak_coefficients(system)) - own) == 0
-    # Otherwise the agreement above is agreement about zero.
-    assert own != 0
+if __name__ == "__main__":
+    unittest.main()
