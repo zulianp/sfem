@@ -712,7 +712,7 @@ namespace sfem {
                       const real_t *const direction,
                       real_t *const out,
                       const ElementScope scope) {
-    (void)team;
+
     const real_t *const current = state ? state : impl_->current;
     if (!current || !impl_->previous_state()) {
       SFEM_ERROR("GeneratedMooneyRivlinKelvinVoigt requires current and previous states\n");

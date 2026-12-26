@@ -338,34 +338,11 @@ class CUDAEnergySoAEmitter:
         # its declaration, qualifiers, atomics and launch -- BSR on the standard
         # layout assembles here too.  The CRS scatters and the packed passes
         # still spell OpenMP pragmas, so they stay off this target.)
-        from codegen.framework.plans.matrix_formats import (
-            MatrixFormat,
-            MatrixFormatPlan,
-            MatrixMeshLayout,
-        )
+        from codegen.framework.plans.matrix_formats import device_matrix_format_plan
 
-        formats = plan.matrix_format_plan
-        if formats is not None:
-            # The symmetric block diagonal scatters through the same atomics, and
-            # it is what the block-Jacobi smoothers of SSMGC read on the device.
-            device = tuple(
-                variant
-                for variant in formats.variants
-                if variant.matrix_format in (MatrixFormat.BSR, MatrixFormat.BLOCK_DIAG_SYM)
-                and variant.mesh_layout is MatrixMeshLayout.STANDARD
-            )
-            # The projected tangent goes with the BSR assembly: the projection is a
-            # per-point function the device kernel calls as the host's does.
-            formats = (
-                MatrixFormatPlan(
-                    device,
-                    tangent_projection=formats.tangent_projection
-                    and any(variant.matrix_format is MatrixFormat.BSR for variant in device),
-                )
-                if device
-                else None
-            )
         return generate_sfem_soa_cpp_files_for_element(
-            dataclasses.replace(plan, matrix_format_plan=formats),
+            dataclasses.replace(
+                plan, matrix_format_plan=device_matrix_format_plan(plan.matrix_format_plan)
+            ),
             source_builder=self._source_builder(),
         )

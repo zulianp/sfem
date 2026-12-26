@@ -17,6 +17,7 @@ from codegen.framework.materials.neumann_general import material as neumann_gene
 from codegen.framework.materials.poro_hyperelasticity import material as poro_hyperelasticity
 from codegen.framework.materials.stokes import material as stokes
 from codegen.framework.materials.two_phase_flow import material as two_phase_flow
+from codegen.framework.tests.configured_headers import require_configured_headers
 
 
 def _element_name(element):
@@ -148,30 +149,22 @@ def _operator_compiler():
     return shutil.which("mpic++") or shutil.which("mpicxx") or shutil.which("c++")
 
 
+def _folders_with_headers(root):
+    """Every folder under `root` with a header, which is how the library build
+    finds its own (`scan_directories`); the shipped generated tree stays out, the
+    wrapper is compiled against the one just generated."""
+    shipped = _repo_root() / "src" / "frontend" / "ops" / "generated"
+    return sorted(
+        {path.parent for path in root.rglob("*.hpp") if shipped not in path.parents}
+    )
+
+
 def _wrapper_compile_include_dirs(out_dir, manifest):
     root = _repo_root()
     include_dirs = [
         Path(out_dir),
-        root / "src" / "frontend",
-        root / "src" / "frontend" / "ops",
-        root / "src" / "frontend" / "ops" / "inexact",
-        root / "src" / "frontend" / "ops" / "prony",
-        root / "src" / "base",
-        root / "external" / "smesh" / "src",
-        root / "external" / "smesh" / "src" / "base",
-        root / "external" / "smesh" / "src" / "frontend",
-        root / "external" / "smesh" / "src" / "io",
-        root / "external" / "smesh" / "src" / "mesh",
-        root / "external" / "smesh" / "src" / "mesh" / "geometry",
-        root / "external" / "smesh" / "src" / "mesh" / "sets",
-        root / "external" / "smesh" / "src" / "mesh" / "semistructured",
-        root / "external" / "smesh" / "src" / "mesh" / "semistructured" / "graph",
-        root / "external" / "smesh" / "src" / "utils",
-        root / "external" / "smesh" / "src" / "graph",
-        root / "external" / "smesh" / "src" / "profile",
-        root / "external" / "smesh" / "src" / "sorting",
-        root / "external" / "smesh" / "src" / "arrays",
-        root / "external" / "smesh" / "src" / "quadrature",
+        *_folders_with_headers(root / "src"),
+        *_folders_with_headers(root / "external" / "smesh" / "src"),
     ]
     include_dirs.extend(Path(out_dir) / path for path in manifest["generated_include_paths"])
     include_dirs.extend(Path(path) for path in gen._compile_config_include_dirs(str(root)))
@@ -298,6 +291,7 @@ class M9GeneratedArtifactRegressionTest(unittest.TestCase):
     )
 
     def test_maintained_materials_regenerate_compile_and_emit_wrapper_metadata(self):
+        require_configured_headers(self)
         if not (shutil.which("mpic++") or shutil.which("mpicxx") or shutil.which("c++")):
             self.skipTest("C++ compiler is not available")
         for name, material, elements, operations in self.MAINTAINED:
@@ -356,6 +350,7 @@ class M9GeneratedArtifactRegressionTest(unittest.TestCase):
                         self.assertTrue(any(function in wrapper for function in real_t_functions))
 
     def test_generated_op_wrappers_syntax_compile_when_frontend_headers_are_available(self):
+        require_configured_headers(self)
         if _operator_compiler() is None:
             self.skipTest("C++ compiler is not available")
         for name, material, elements, _ in self.MAINTAINED:

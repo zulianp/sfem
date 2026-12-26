@@ -15,7 +15,7 @@ import collections
 import os
 import unittest
 
-from codegen.framework.tools.lean_audit import survey
+from codegen.framework.tools.lean_audit import survey, unused_constants
 
 
 def _generated_tree():
@@ -254,6 +254,35 @@ DEVICE_UNUSED_PARAMETER_BUDGET = 0
 UNDECLARED_LOOP_NAME_BUDGET = 0
 
 
+class TheSurveyKnowsAMemberTest(unittest.TestCase):
+    """A constant of a generated struct is read where the hand-written code names it."""
+
+    SOURCE = """
+struct material {
+  static constexpr int NC = 3;
+  static constexpr int DIM = 3;
+  static void point(int) {}
+};
+struct element {
+  static constexpr int NC = 3;
+  static constexpr int DIM = 3;
+};
+void kernel() {
+  static constexpr int NC = 3;
+}
+"""
+
+    def test_a_member_is_read_under_a_name_its_struct_goes_by(self):
+        reads = frozenset((("M", "NC"), ("El", "DIM")))
+        self.assertEqual(
+            list(unused_constants(self.SOURCE, reads)),
+            [("DIM", 4), ("NC", 8), ("NC", 12)],
+        )
+
+    def test_without_a_reader_every_one_is_reported(self):
+        self.assertEqual(len(list(unused_constants(self.SOURCE))), 5)
+
+
 class KernelsAreLeanTest(unittest.TestCase):
     def setUp(self):
         self.survey = survey(_generated_tree())
@@ -327,19 +356,21 @@ class KernelsAreLeanTest(unittest.TestCase):
 
     def test_nothing_is_declared_that_nothing_reads(self):
         discards = self.survey["void_discards"]
-        self.assertLessEqual(
-            len(discards),
-            VOID_DISCARD_BUDGET,
-            "these kernels discard a name instead of not declaring it:\n%s"
-            % "\n".join("  %s: (void)%s;" % row for row in discards[:20]),
-        )
+        with self.subTest("discards"):
+            self.assertLessEqual(
+                len(discards),
+                VOID_DISCARD_BUDGET,
+                "these kernels discard a name instead of not declaring it:\n%s"
+                % "\n".join("  %s: (void)%s;" % row for row in discards[:20]),
+            )
         constants = self.survey["unused_constants"]
-        self.assertLessEqual(
-            len(constants),
-            UNUSED_CONSTANT_BUDGET,
-            "these constants are declared and never read:\n%s"
-            % "\n".join("  %s:%d: %s" % (row[0], row[2], row[1]) for row in constants[:20]),
-        )
+        with self.subTest("constants"):
+            self.assertLessEqual(
+                len(constants),
+                UNUSED_CONSTANT_BUDGET,
+                "these constants are declared and never read:\n%s"
+                % "\n".join("  %s:%d: %s" % (row[0], row[2], row[1]) for row in constants[:20]),
+            )
 
     def test_no_kernel_names_a_parameter_it_ignores(self):
         parameters = self.survey["unused_parameters"]

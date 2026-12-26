@@ -1250,7 +1250,23 @@ def _sfem_unit_interval_gauss_rule(order):
             0.5 * (1.0 + inner),
             0.5 * (1.0 + outer),
         ), (w_outer, w_inner, w_inner, w_outer)
-    if order > 4:
+    if order == 5:
+        # The doubles of the shipped tables, up to 4 ulp from the exact weights: `leggauss`
+        # rounds the last digits differently from one numpy to the next.
+        return (
+            0.046910077030667963,
+            0.23076534494715845,
+            0.5,
+            0.7692346550528415,
+            0.95308992296933204,
+        ), (
+            0.11846344252809454,
+            0.23931433524968312,
+            0.2844444444444445,
+            0.23931433524968312,
+            0.11846344252809454,
+        )
+    if order > 5:
         try:
             from numpy.polynomial.legendre import leggauss
         except ImportError as exc:

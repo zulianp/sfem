@@ -79,8 +79,8 @@ static __host__ __device__ __forceinline__ void laplace_d2_simplex_direct_hessia
     const int q,
     const s_t *const RSTR adj,
     const s_t det,
-    const s_t *const RSTR grad_ref_x,
-    const s_t *const RSTR grad_ref_y,
+    const s_t *const RSTR,
+    const s_t *const RSTR,
     const s_t *const RSTR q_weight,
     const s_t kappa,
     s_t *const RSTR T

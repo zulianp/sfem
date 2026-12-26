@@ -9,6 +9,7 @@ import sympy as sp
 from sfem import gen
 
 from codegen.framework.materials.navier_stokes import material as navier_stokes
+from codegen.framework.tests.configured_headers import require_configured_headers
 
 
 def _element_name(element):
@@ -120,6 +121,7 @@ class M10NavierStokesApplicationTest(unittest.TestCase):
                 )
 
     def test_generated_navier_stokes_operator_compiles(self):
+        require_configured_headers(self)
         if not (shutil.which("mpic++") or shutil.which("mpicxx") or shutil.which("c++")):
             self.skipTest("C++ compiler is not available")
         with tempfile.TemporaryDirectory() as out_dir:

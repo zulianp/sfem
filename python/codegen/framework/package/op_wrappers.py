@@ -6756,9 +6756,10 @@ def _residual_apply_head(op, team, holds_scheme, publishes_inexact):
     )
     return {
         "apply_method": "team_apply",
-        "apply_team_parameter": "const Team &team,\n                      ",
+        # Read by the scheme's term only.
+        "apply_team_parameter": "const Team &%s,\n                      " % ("team" if holds_scheme else " /*team*/"),
         "apply_scope_parameter": ",\n                      const ElementScope scope",
-        "apply_trace": "    (void)team;",
+        "apply_trace": "",
         "apply_domain_range": "\n      const ElementRange range = element_range(*mesh, *domain.block, scope);",
         "apply_team_methods": """
   int %(op)s::apply(const real_t *const x,
@@ -12313,14 +12314,7 @@ def _yaml_helpers(material):
                 real_t *const values) {
       copy_material_parameters(base, values);
       bool changed = false;
-      bool read[N_MATERIAL_PARAMETERS] = {false};
-      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
-        read[i] = yaml_read_parameter(node,
-                                               MATERIAL_PARAMETER_NAMES[i],
-                                               values[i]);
-        changed |= read[i];
-      }
-%(lame_from_engineering)s      return changed;
+%(read_parameters)s%(lame_from_engineering)s      return changed;
     }
 
     void set_material(MultiDomainOp &domains,
@@ -12380,6 +12374,9 @@ def _yaml_helpers(material):
         "lame_from_engineering": _lame_from_engineering_lines(
             [name for name, _ in defaults], material.small_strain_lame
         ),
+        "read_parameters": _READ_PARAMETERS["read[" in _lame_from_engineering_lines(
+            [name for name, _ in defaults], material.small_strain_lame
+        )],
     }
 
 
@@ -12396,15 +12393,31 @@ def _lame_combination(coefficients):
     )
 
 
+#: `material_from_yaml`'s loop over the parameters, keyed on whether what follows asks which were given.
+_READ_PARAMETERS = {
+    False: """      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
+        changed |= yaml_read_parameter(node, MATERIAL_PARAMETER_NAMES[i], values[i]);
+      }
+""",
+    True: """      bool read[N_MATERIAL_PARAMETERS] = {false};
+      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
+        read[i] = yaml_read_parameter(node,
+                                               MATERIAL_PARAMETER_NAMES[i],
+                                               values[i]);
+        changed |= read[i];
+      }
+""",
+}
+
+
 def _lame_from_engineering_lines(names, small_strain_lame):
     """`material_from_yaml`'s reading of Young's modulus and Poisson's ratio, for a material whose
     parameters include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for
     the others."""
     if "mu" not in names or "lmbda" not in names:
-        return "      (void)read;\n"
+        return ""
     if small_strain_lame is None:
-        return """      (void)read;
-      if (node.has_child("young_modulus") || node.has_child("poisson_ratio")) {
+        return """      if (node.has_child("young_modulus") || node.has_child("poisson_ratio")) {
         SFEM_ERROR("material: give mu and lmbda, this material has no Young's modulus at rest\\n");
       }
 """

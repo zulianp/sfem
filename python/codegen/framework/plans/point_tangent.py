@@ -165,6 +165,11 @@ def point_tangent_quadrature_fields(flux_forms):
     return tuple(sorted(fields.items()))
 
 
+def read_symbol_names(expressions):
+    """The names these expressions read: what a body defines before it prints them."""
+    return frozenset(str(symbol) for expression in expressions for symbol in expression.free_symbols)
+
+
 def field_gradient_symbols(dim, role):
     """`grad u` at one point, named -- `gu_<component>_<axis>`."""
     return tuple(

@@ -18,6 +18,8 @@ from codegen.framework.forms.residual import (
     coupled_residual_weak_coefficients,
     weak_residual_coefficients,
 )
+from codegen.framework.forms.forms import FormOrder
+from codegen.framework.plans.diagnostics import KernelDiagnosticsEntryPlan, KernelDiagnosticsPlan
 from codegen.framework.plans.emission import emission_plan_for_element
 from codegen.framework.symbolic import ExpressionRole
 from codegen.framework.fem.reference import sfem_element_quadrature_rule
@@ -26,8 +28,11 @@ from codegen.framework.plans.scheduling import (
     build_residual_graph,
 )
 from codegen.framework.plans.residual_model import residual_emission_model_from_system
+from codegen.framework.plans.residual_structure import jacobian_block_plan
 
 from codegen.framework.fem.tensor_product import tensor_product_cartesian_shape_order
+from codegen.framework.pipeline.driver import generated_include_dirs
+from codegen.framework.tests.configured_headers import require_configured_headers
 
 def _ensure_parent(path):
     """A generated path may carry a directory -- `reference/<key>.hpp` does."""
@@ -40,6 +45,26 @@ def _ensure_parent(path):
 
 def _element_emission_plan(element, vector_size=16, quadrature_order=None):
     return emission_plan_for_element(element, vector_size, quadrature_order)
+
+
+def _diagnostics_plan(prefix, system):
+    """The records a material's plan asks for: the residual, the blocks and the action."""
+    names = [("residual_esoa", FormOrder.ONE)]
+    names += [(jacobian_block_plan(block).name, FormOrder.TWO) for block in system.jacobian_blocks()]
+    names += [("jacobian_action_esoa", FormOrder.TWO)]
+    return KernelDiagnosticsPlan(
+        prefix,
+        "residual_soa",
+        tuple(
+            KernelDiagnosticsEntryPlan("%s_%s" % (prefix, name), name, order, None)
+            for name, order in names
+        ),
+    )
+
+
+def _include_flags(tmpdir, generated_files):
+    paths = (os.path.join(tmpdir, generated.path) for generated in generated_files)
+    return ["-I%s" % include_dir for include_dir in generated_include_dirs(paths)]
 
 
 def two_field_diffusion_system(dim=2):
@@ -402,6 +427,7 @@ class CoupledResidualSystemTest(unittest.TestCase):
         )
 
     def test_generates_material_agnostic_kernels_through_unified_backend(self):
+        require_configured_headers(self)
         compiler = shutil.which("c++")
         if compiler is None:
             self.skipTest("c++ compiler is not available")
@@ -462,10 +488,14 @@ class CoupledResidualSystemTest(unittest.TestCase):
                 ("HEX8", 3),
             ):
                 system, _, _ = two_field_diffusion_system(dim)
+                diagnostics_plan = _diagnostics_plan(
+                    "coupled_diffusion_%s" % element.lower(), system
+                )
                 files = generate_coupled_residual_sfem_files(
                     residual_emission_model_from_system(system),
                     prefix="coupled_diffusion",
                     emission_plan=_element_emission_plan(element),
+                    diagnostics_plan=diagnostics_plan,
                 )
                 for generated in files:
                     path = os.path.join(tmpdir, generated.path)
@@ -500,7 +530,7 @@ class CoupledResidualSystemTest(unittest.TestCase):
                 self.assertIn("#pragma omp simd", local_source)
                 self.assertNotIn("two_phase", local_source)
                 self.assertIn(
-                    "coupled_diffusion_%s_residual_esoa_float"
+                    'extern "C" int coupled_diffusion_%s_residual_esoa('
                     % element.lower(),
                     operator_source,
                 )
@@ -519,21 +549,16 @@ class CoupledResidualSystemTest(unittest.TestCase):
                     % element.lower(),
                     operator_source,
                 )
-                self.assertIn(
-                    "coupled_diffusion_%s_residual_i_msoa"
-                    % element.lower(),
-                    operator_source,
+                # The affine map of a P1 simplex is exact: no isoparametric kernel.
+                assert_isoparametric = (
+                    self.assertIn if family == "tensor_product" else self.assertNotIn
                 )
-                self.assertIn(
-                    "coupled_diffusion_%s_jacobian_action_i_msoa"
-                    % element.lower(),
-                    operator_source,
-                )
-                self.assertIn(
-                    "badjugate_data[%d][NQ * VS]"
-                    % (dim * dim),
-                    operator_source,
-                )
+                for text in (
+                    "coupled_diffusion_%s_residual_i_msoa" % element.lower(),
+                    "coupled_diffusion_%s_jacobian_action_i_msoa" % element.lower(),
+                    "badjugate_data[%d][NQ * VS]" % (dim * dim),
+                ):
+                    assert_isoparametric(text, operator_source)
                 self.assertIn(
                     "idx_t **const RSTR elements",
                     operator_source,
@@ -563,31 +588,22 @@ class CoupledResidualSystemTest(unittest.TestCase):
                     % element.lower(),
                     operator_source,
                 )
-                self.assertIn(
-                    "coupled_diffusion_%s_jacobian_action_esoa_arithmetic_intensity"
-                    % element.lower(),
-                    operator_source,
-                )
+                # The rates come from the shared helpers and those records, with no wrapper
+                # per kernel.
                 self.assertIn(
                     "KernelDiagnostics_print_rate",
                     diagnostics_source,
                 )
                 self.assertIn(
-                    'extern "C" void '
-                    "coupled_diffusion_%s_residual_a_msoa_print_rate"
-                    % element.lower(),
-                    operator_source,
+                    "KernelDiagnostics_arithmetic_intensity",
+                    diagnostics_source,
                 )
-                self.assertIn(
-                    'extern "C" void '
-                    "coupled_diffusion_%s_jacobian_action_i_msoa_float_print_rate"
-                    % element.lower(),
-                    operator_source,
-                )
+                self.assertNotRegex(operator_source, r"_arithmetic_intensity|_print_rate")
                 regenerated = generate_coupled_residual_sfem_files(
                     residual_emission_model_from_system(system),
                     prefix="coupled_diffusion",
                     emission_plan=_element_emission_plan(element),
+                    diagnostics_plan=diagnostics_plan,
                 )
                 self.assertEqual(
                     tuple(file.source for file in files),
@@ -629,9 +645,12 @@ class CoupledResidualSystemTest(unittest.TestCase):
                             "coordinate_grad_ref[ND * NQ * ND * VS]",
                             section,
                         )
-                        self.assertIn(
-                            "tensor_evaluate<s_t, NQ, NS, VS, ND, ND>",
-                            section,
+                        # One sum-factorised gradient per coordinate.
+                        self.assertEqual(
+                            section.count(
+                                "tensor_gradient_contiguous<s_t, NQ, NS, VS, %d>(" % dim
+                            ),
+                            dim,
                         )
                         self.assertNotIn("geometry_grad_ref", section)
                         self.assertNotIn(
@@ -654,8 +673,7 @@ class CoupledResidualSystemTest(unittest.TestCase):
                         "-Werror",
                         "-c",
                         source,
-                        "-I",
-                        tmpdir,
+                        *_include_flags(tmpdir, files),
                         "-o",
                         os.path.join(tmpdir, "element_%d.o" % index),
                     ],
@@ -682,8 +700,7 @@ class CoupledResidualSystemTest(unittest.TestCase):
                         "-Rpass=loop-vectorize",
                         "-c",
                         generated_sources[-1],
-                        "-I",
-                        tmpdir,
+                        *_include_flags(tmpdir, files),
                         "-o",
                         os.path.join(tmpdir, "vectorized.o"),
                     ],
@@ -718,23 +735,21 @@ class CoupledResidualSystemTest(unittest.TestCase):
             "coupled_diffusion_hex27_residual_i_msoa",
             1,
         )[0]
-        self.assertIn(
-            "tensor_evaluate<s_t, NQ, NS, VS, ND, ND>",
-            section,
-        )
+        # One sum-factorised gradient per coordinate.
+        self.assertEqual(section.count("tensor_gradient_contiguous<s_t, NQ, NS, VS, 3>("), 3)
         self.assertIn("static constexpr int NS = 27;", section)
         self.assertNotIn("geometry_grad_ref", section)
         self.assertNotIn("tensor_index", local_source)
         self.assertIn(
-            "const int s = sx + S * (sy + S * sz);",
+            "const int shape = sx + NS1 * (sy + NS1 * sz);",
             tensor_source,
         )
-        self.assertIn(
-            "bcoordinates[0], bcoordinates[1], bcoordinates[2], "
-            "bcoordinates[24], bcoordinates[25], bcoordinates[26], "
-            "bcoordinates[3], bcoordinates[4], bcoordinates[5]",
+        # The coordinates are gathered in the lexicographic order the kernels contract in.
+        self.assertRegex(
             section,
+            r"coordinate_elements\[(?:27|NS)\] = \{elements\[0\], elements\[8\], elements\[1\], ",
         )
+        self.assertIn("element_shape = coordinate_elements[shape];", section)
 
         with tempfile.TemporaryDirectory(dir="/tmp") as tmpdir:
             for generated in files:
@@ -754,8 +769,7 @@ class CoupledResidualSystemTest(unittest.TestCase):
                     "-Werror",
                     "-c",
                     os.path.join(tmpdir, "coupled_diffusion_hex27_operator.cpp"),
-                    "-I",
-                    tmpdir,
+                    *_include_flags(tmpdir, files),
                     "-o",
                     os.path.join(tmpdir, "hex27.o"),
                 ],
@@ -767,17 +781,19 @@ class CoupledResidualSystemTest(unittest.TestCase):
 
     def test_proteus_quad4_keeps_cartesian_field_order(self):
         system, _, _ = two_field_diffusion_system(2)
-        files = generate_coupled_residual_sfem_files(
-            system,
-            prefix="coupled_diffusion_proteus_quad4",
-            emission_plan=_element_emission_plan("PROTEUS_QUAD4"),
-        )
-        source_by_path = {generated.path: generated.source for generated in files}
-        operator_source = source_by_path[
-            "coupled_diffusion_proteus_quad4_operator.cpp"
-        ]
-
-        self.assertNotIn("field_elements", operator_source)
+        # QUAD4 numbers its corners counter-clockwise and reorders them; the twin does not.
+        for element, assert_reorders in (
+            ("QUAD4", self.assertIn),
+            ("PROTEUS_QUAD4", self.assertNotIn),
+        ):
+            prefix = "coupled_diffusion_%s" % element.lower()
+            files = generate_coupled_residual_sfem_files(
+                residual_emission_model_from_system(system),
+                prefix=prefix,
+                emission_plan=_element_emission_plan(element),
+            )
+            source_by_path = {generated.path: generated.source for generated in files}
+            assert_reorders("field_elements", source_by_path["%s_operator.cpp" % prefix])
 
     def test_isoparametric_mesh_residual_and_action_match_python_reference(self):
         compiler = shutil.which("c++")

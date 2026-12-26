@@ -9,8 +9,7 @@ from the node's residual instead of added to it -- a wrong merit, silently.
 These tests hold the table to that, both combinatorially and geometrically.
 """
 import itertools
-
-import pytest
+import unittest
 
 from codegen.framework.fem.patch_orientation import (
     _permutation_sign,
@@ -41,57 +40,62 @@ def _determinant(vertices):
     )
 
 
-@pytest.mark.parametrize("element_type", sorted(REFERENCE_CELLS))
-def test_each_node_reaches_slot_zero(element_type):
-    table = patch_orientation_permutations(element_type)
-    n = len(REFERENCE_CELLS[element_type])
-    assert len(table) == n
-    for node, permutation in enumerate(table):
-        assert sorted(permutation) == list(range(n)), "not a permutation"
-        assert permutation[0] == node, "node does not reach slot 0"
+class PatchOrientationTest(unittest.TestCase):
+    def test_each_node_reaches_slot_zero(self):
+        for element_type in sorted(REFERENCE_CELLS):
+            with self.subTest(element_type=element_type):
+                table = patch_orientation_permutations(element_type)
+                n = len(REFERENCE_CELLS[element_type])
+                self.assertEqual(len(table), n)
+                for node, permutation in enumerate(table):
+                    self.assertEqual(sorted(permutation), list(range(n)), "not a permutation")
+                    self.assertEqual(permutation[0], node, "node does not reach slot 0")
+
+    def test_the_permutation_preserves_the_jacobian_sign(self):
+        """The property the kernel depends on, checked on real coordinates."""
+        for element_type in sorted(REFERENCE_CELLS):
+            with self.subTest(element_type=element_type):
+                vertices = REFERENCE_CELLS[element_type]
+                reference = _determinant(vertices)
+                self.assertGreater(reference, 0)
+
+                for permutation in patch_orientation_permutations(element_type):
+                    permuted = tuple(vertices[i] for i in permutation)
+                    self.assertEqual(_permutation_sign(permutation), 1)
+                    self.assertAlmostEqual(_determinant(permuted), reference)
+
+    def test_an_odd_permutation_would_flip_it(self):
+        """The negative control.
+
+        Without this the test above would pass for a table that happened to contain
+        only the identity, and would say nothing about why evenness is required.
+        """
+        for element_type in sorted(REFERENCE_CELLS):
+            with self.subTest(element_type=element_type):
+                vertices = REFERENCE_CELLS[element_type]
+                reference = _determinant(vertices)
+
+                odd = [
+                    p
+                    for p in itertools.permutations(range(len(vertices)))
+                    if _permutation_sign(p) == -1
+                ]
+                self.assertTrue(odd, "no odd permutations to test against")
+                for permutation in odd:
+                    permuted = tuple(vertices[i] for i in permutation)
+                    self.assertAlmostEqual(_determinant(permuted), -reference)
+
+    def test_elements_without_an_orientation_say_so(self):
+        """A tensor-product element's orientation-preserving relabellings are the
+        cube's rotations, not a vertex permutation, and a curved simplex has to drag
+        its edge nodes along.  Neither is built, and both must refuse rather than
+        return something that quietly reverses an element."""
+        self.assertTrue(supports_patch_orientation("TET4"))
+        self.assertFalse(supports_patch_orientation("HEX8"))
+        self.assertFalse(supports_patch_orientation("TET10"))
+        with self.assertRaises(ValueError):
+            patch_orientation_permutations("HEX8")
 
 
-@pytest.mark.parametrize("element_type", sorted(REFERENCE_CELLS))
-def test_the_permutation_preserves_the_jacobian_sign(element_type):
-    """The property the kernel depends on, checked on real coordinates."""
-    vertices = REFERENCE_CELLS[element_type]
-    reference = _determinant(vertices)
-    assert reference > 0
-
-    for permutation in patch_orientation_permutations(element_type):
-        permuted = tuple(vertices[i] for i in permutation)
-        assert _permutation_sign(permutation) == 1
-        assert _determinant(permuted) == pytest.approx(reference)
-
-
-@pytest.mark.parametrize("element_type", sorted(REFERENCE_CELLS))
-def test_an_odd_permutation_would_flip_it(element_type):
-    """The negative control.
-
-    Without this the test above would pass for a table that happened to contain
-    only the identity, and would say nothing about why evenness is required.
-    """
-    vertices = REFERENCE_CELLS[element_type]
-    reference = _determinant(vertices)
-
-    odd = [
-        p
-        for p in itertools.permutations(range(len(vertices)))
-        if _permutation_sign(p) == -1
-    ]
-    assert odd, "no odd permutations to test against"
-    for permutation in odd:
-        permuted = tuple(vertices[i] for i in permutation)
-        assert _determinant(permuted) == pytest.approx(-reference)
-
-
-def test_elements_without_an_orientation_say_so():
-    """A tensor-product element's orientation-preserving relabellings are the
-    cube's rotations, not a vertex permutation, and a curved simplex has to drag
-    its edge nodes along.  Neither is built, and both must refuse rather than
-    return something that quietly reverses an element."""
-    assert supports_patch_orientation("TET4")
-    assert not supports_patch_orientation("HEX8")
-    assert not supports_patch_orientation("TET10")
-    with pytest.raises(ValueError):
-        patch_orientation_permutations("HEX8")
+if __name__ == "__main__":
+    unittest.main()

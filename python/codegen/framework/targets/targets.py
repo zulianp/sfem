@@ -180,8 +180,12 @@ class TargetPlatform:
         """
         return None
 
-    def worksharing_for_pragma(self, schedule=None):
+    def worksharing_for_pragma(self, schedule=None, reductions=()):
         """The pragma sharing a loop's iterations inside an open region."""
+        return None
+
+    def single_pragma(self):
+        """The pragma that has one thread of an open region run the statement below it."""
         return None
 
     def team_region_pragma(self):
@@ -825,11 +829,14 @@ class OpenMPTarget(TargetPlatform):
     def atomic_write_pragma(self):
         return "#pragma omp atomic write"
 
-    def worksharing_for_pragma(self, schedule=None):
+    def worksharing_for_pragma(self, schedule=None, reductions=()):
         pragma = "#pragma omp for"
         if schedule:
             pragma += " schedule(%s)" % str(schedule)
-        return pragma
+        return pragma + "".join(" reduction(%s)" % reduction for reduction in reductions)
+
+    def single_pragma(self):
+        return "#pragma omp single"
 
     def vectorize_pragma(self):
         return "#pragma omp simd"

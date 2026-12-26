@@ -271,6 +271,66 @@ def sum_factorized_assembly_admits(*, tensor_product, dependencies, **shared):
 PER_THREAD_ELEMENT_MATRIX_BYTES = 96 * 1024
 
 
+def direct_matrix_assembly_available(
+    form,
+    reference_inputs,
+):
+    if form.name != "apply" or form.weak_form is None:
+        return False
+    if len(reference_inputs) != 1 or reference_inputs[0].name != "grad_ref":
+        return False
+    # A state-dependent form used to be excluded here, which sent every
+    # hyperelastic material down a fallback that recovered the element matrix one
+    # column at a time by applying the operator to unit basis vectors: 24 applies
+    # per HEX8 element, each recomputing the geometry, the deformation gradient
+    # and the material tangent at every quadrature point and keeping one column
+    # of the result.  The tangent of a hyperelastic operator at a state is a
+    # perfectly ordinary expression -- it just needs the current deformation
+    # gradient, which the kernel now takes the state to compute -- so the
+    # fallback is gone and this is the only way an element matrix is formed.
+    return True
+
+
+def check_tangent_symmetry(material, trial):
+    """Refuse a tangent that is not symmetric, at one pseudo-random point.
+
+    The assembly relies on it twice -- D's lower triangle is a mirror and so is
+    the element matrix's -- and an energy's second variation always has it, so
+    a failure here is a material that reached this path without being one.
+    """
+    import random
+
+    n = len(material)
+    tangent = [[sp.diff(material[a], trial[b]) for b in range(n)] for a in range(n)]
+    symbols = set()
+    for row in tangent:
+        for entry in row:
+            symbols |= entry.free_symbols
+    generator = random.Random(1234)
+    point = {symbol: sp.Float(0.1 + 0.05 * generator.random()) for symbol in sorted(symbols, key=str)}
+    for a in range(n):
+        for b in range(a + 1, n):
+            lower = complex(tangent[b][a].xreplace(point).evalf())
+            upper = complex(tangent[a][b].xreplace(point).evalf())
+            if abs(lower - upper) > 1e-9 * (1 + abs(upper)):
+                raise ValueError(
+                    "hessian assembly: the tangent is not symmetric (entry %d, %d: %r vs %r)"
+                    % (a, b, upper, lower)
+                )
+
+
+def tensor_product_block_diagonal_admits(forms, point_tangents, reference_inputs, block_diagonal):
+    """Whether the family's header carries the kernel of the symmetric diagonal blocks: the format is
+    published, and a form whose point tangent is (`point_tangents`, one answer per form) has a matrix."""
+    return bool(
+        block_diagonal
+        and any(
+            admitted and direct_matrix_assembly_available(form, reference_inputs)
+            for form, admitted in zip(forms, point_tangents)
+        )
+    )
+
+
 def tensor_product_point_tangent_admits(form, dim, *, on_device, tensor_product):
     """Whether a device tensor-product element's tangent at one point is published for the assembly
     a block per element: a 3D vector energy.

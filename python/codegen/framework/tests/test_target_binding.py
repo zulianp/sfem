@@ -29,7 +29,7 @@ from codegen.framework.targets import (
     current_target,
     use_target,
 )
-from codegen.framework.targets.targets import ARMSVETarget, HIPTarget
+from codegen.framework.targets.targets import ARMSVETarget, HIPTarget, MESH_BLOCK_SIZE
 from codegen.framework.emitters.ast_printer import element_loop_lines, mesh_loop_lines
 from codegen.framework.emitters.energy import (
     CUDAEnergySoASourceBuilder,
@@ -371,13 +371,20 @@ class MeshLoweringAccessorTest(unittest.TestCase):
         # and no count beside the loop: one element per thread, so there is no
         # block to count and every kernel this pass calls takes no count.
         self.assertEqual(len(mesh_loop_lines(target)), 1)
-        self.assertEqual(target.mesh_function_line("k"), "__global__ void k(")
+        # the bound HIP allocates registers for is the block the launch asks for
+        self.assertEqual(
+            target.mesh_function_line("k"),
+            "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(%d) k(" % MESH_BLOCK_SIZE,
+        )
         # a `__global__` kernel returns void, so there is no status to give
         self.assertEqual(target.success_return_lines(), ())
         launch = target.mesh_launch_lines("k", "double", ("a",))
+        # a mesh without elements launches nothing: CUDA refuses a grid of no blocks
+        self.assertEqual(launch[0], "  if (nelements <= 0) return SFEM_SUCCESS;")
+        self.assertIn("  const int block_size = %d;" % MESH_BLOCK_SIZE, launch)
         # the stream the caller handed the entry point, not the default one:
         # every `cu_` entry point in SFEM takes a stream and its Op holds one
-        self.assertIn("<<<grid_size, block_size, 0, (cudaStream_t)stream>>>", launch[2])
+        self.assertIn("<<<grid_size, block_size, 0, (cudaStream_t)stream>>>", launch[-2])
         # The launch's own status, not an unconditional success.  A device
         # launch reports failure through `cudaGetLastError`, and returning
         # `SFEM_SUCCESS` without asking turns a refused kernel into a call that

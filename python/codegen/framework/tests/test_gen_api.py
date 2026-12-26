@@ -53,9 +53,15 @@ from codegen.framework.ir.pystencils_adapter import PystencilsKernelASTAdapter
 from codegen.framework.backends.openmp import OpenMPSoABackend
 from codegen.framework.plans.reference_data import ReferenceDataPlan, ReferenceDataSetPlan
 
+from .configured_headers import (
+    GCC_VECTOR_MATH_FLAGS,
+    configured_include_dirs,
+    require_configured_headers,
+)
 from ..materials.neohookean_ogden import material as neohookean_ogden
 from ..materials.linear_elasticity import material as linear_elasticity
 from ..materials.laplace import material as laplace
+from .residual_reference_material import material as laplace_residual_reference
 from ..materials.neumann import material as neumann
 from ..materials.poro_hyperelasticity import material as poro_hyperelasticity
 from ..materials.stokes import material as stokes
@@ -91,10 +97,6 @@ def _manifest_runtime_variants(metadata, operation):
     return set()
 
 
-def _repo_root():
-    return os.path.abspath(os.path.join(os.path.dirname(__file__), "../../../.."))
-
-
 def _generated_function_signature(source, function_name):
     match = re.search(
         r"static SFEM_INLINE int %s\(\n(?P<params>.*?)\n\) \{"
@@ -107,26 +109,12 @@ def _generated_function_signature(source, function_name):
     return match.group("params")
 
 
-def _compile_include_only(test_case, compiler, out_dir, source, object_name):
+def _compile_include_only(test_case, compiler, result, out_dir, source, object_name):
     source_path = os.path.join(out_dir, "%s.cpp" % object_name)
     object_path = os.path.join(out_dir, "%s.o" % object_name)
     with open(source_path, "w", encoding="utf-8") as output_file:
         output_file.write(source)
-    root = _repo_root()
-    include_dirs = [
-        out_dir,
-        os.path.join(root, "src", "base"),
-        os.path.join(root, "external", "smesh", "src", "base"),
-        os.path.join(root, "external", "smesh", "src", "mesh"),
-    ]
-    for generated_smesh_dir in (
-        os.path.join(root, "build64"),
-        os.path.join(root, "build"),
-        os.path.join(root, "build64", "external", "smesh"),
-        os.path.join(root, "build", "external", "smesh"),
-    ):
-        if os.path.isdir(generated_smesh_dir):
-            include_dirs.append(generated_smesh_dir)
+    include_dirs = [out_dir, *result.include_dirs, *configured_include_dirs(test_case)]
     include_flags = []
     for include_dir in include_dirs:
         include_flags.extend(("-I", include_dir))
@@ -164,7 +152,7 @@ def _compiler_vectorization_flags(compiler):
     if "clang" in version:
         return ["-O3", "-fopenmp-simd", "-Rpass=loop-vectorize", "-Werror=pass-failed"], "clang"
     if "gcc" in version or "g++" in version:
-        return ["-O3", "-fopenmp-simd", "-fopt-info-vec-optimized"], "gcc"
+        return ["-O3", "-fopenmp-simd", "-fopt-info-vec-optimized", *GCC_VECTOR_MATH_FLAGS], "gcc"
     return None, "unknown"
 
 
@@ -201,10 +189,11 @@ def _assert_source_reports_vectorized_loops(
         test_case.fail("generated source did not compile:\n%s" % report)
 
     if compiler_kind == "clang":
-        pattern = r"%s:\d+:\d+: remark: vectorized loop" % re.escape(expected_report_source)
+        pattern = r"%s:(\d+):\d+: remark: vectorized loop" % re.escape(expected_report_source)
     else:
-        pattern = r"%s:.*loop vectorized" % re.escape(expected_report_source)
-    matches = re.findall(pattern, report)
+        pattern = r"%s:(\d+):.*loop vectorized" % re.escape(expected_report_source)
+    # Lines, not reports: an inlined loop is reported once per copy.
+    matches = set(re.findall(pattern, report))
     test_case.assertGreaterEqual(
         len(matches),
         minimum_matches,
@@ -250,8 +239,8 @@ def _assert_lane_loops_request_simd(test_case, path):
         # walks the lanes to accumulate into nodes, and two lanes of one block
         # can land on the same node -- so it must NOT be guarded, and its
         # atomic, where it has one, is what makes it correct.  Which it is, is
-        # read off the body: a write through `bev<n>[lane]` is indirect, and
-        # that is precisely what cannot be vectorised.
+        # read off the body: a write through an index read by lane is indirect,
+        # and that is precisely what cannot be vectorised.
         depth = line.count("{") - line.count("}")
         body, extent = index + 1, []
         while body < len(lines) and depth > 0:
@@ -259,8 +248,7 @@ def _assert_lane_loops_request_simd(test_case, path):
             depth += lines[body].count("{") - lines[body].count("}")
             body += 1
         is_scatter = any(
-            re.search(r"\bbev\d+\[lane\]\s*\]?[^;]*\+=", text)
-            or re.search(r"\[[^\]]*bev\d+\[lane\][^\]]*\]\s*\+=", text)
+            re.search(r"\w\[[^\];]*\w\[[^\];]*\blane\][^;]*\]\s*\+=", text)
             for text in extent
         )
         if is_scatter:
@@ -933,7 +921,8 @@ class GenApiTest(unittest.TestCase):
             gen._evaluate_equation(1, residual, residual_forms),
         )
         self.assertIs(residual_unit.form_collection, residual_forms)
-        self.assertIsNone(residual_unit.payload)
+        # The unit carries the lowered forms; beside them only a flag, never the system.
+        self.assertEqual(residual_unit.payload, {"diagnostics": True})
         self.assertIs(system.form_collection(energy), energy_forms)
         self.assertEqual(system.form_collections(), (energy_forms, residual_forms))
 
@@ -984,7 +973,12 @@ class GenApiTest(unittest.TestCase):
 
         self.assertEqual(tuple(forms.standard_forms()), ("form_0", "form_1", "form_2"))
         self.assertIs(forms.standard_form("form_1"), forms.forms[1])
-        self.assertEqual(forms.forms[0].expression, u[0] ** 2 + u[1] ** 2)
+        # The Jacobian is symmetric, so the 0-form is the potential of the residual.
+        potential = forms.forms[0].expression
+        self.assertEqual(potential, u[0] ** 2 / 2 + u[0] * u[1] - u[1] ** 2 / 2)
+        self.assertEqual(
+            sp.Matrix([sp.diff(potential, component) for component in (u[0], u[1])]), residual
+        )
         self.assertEqual(forms.forms[1].expression, residual)
         self.assertEqual(
             forms.forms[2].expression,
@@ -1068,7 +1062,9 @@ class GenApiTest(unittest.TestCase):
             result = gen.generate(
                 neohookean_ogden,
                 out_dir,
-                elements=("TRI3",),
+                # TRI3 publishes the affine kernels alone, QUAD4 the isoparametric
+                # ones (`plans/geometry_variants`): together the 2D wrapper has both.
+                elements=("TRI3", "QUAD4"),
             )
             names = _relative_sources(result, out_dir)
             self.assertIn(
@@ -1115,7 +1111,7 @@ class GenApiTest(unittest.TestCase):
                 source,
             )
             self.assertIn(
-                "neohookean_ogden_objective_2d_a_msoa",
+                "neohookean_ogden_objective_steps_2d_a_msoa",
                 source,
             )
             for private_function in (
@@ -1127,6 +1123,9 @@ class GenApiTest(unittest.TestCase):
                 "neohookean_ogden_tri3_gradient_i_msoa",
             ):
                 self.assertNotIn(private_function, source)
+            for form in ("objective_steps", "gradient", "apply"):
+                self.assertIn("neohookean_ogden_tri3_%s_a_msoa(" % form, operator_source)
+            self.assertNotIn("_i_msoa", operator_source)
             self.assertIn("double GeneratedNeoHookeanOgden::flops_gradient() const", source)
             self.assertIn(
                 "neohookean_ogden_gradient_2d_soa_diagnostics(domain.element_type)",
@@ -1153,7 +1152,7 @@ class GenApiTest(unittest.TestCase):
             self.assertIn("int cache_affine_geometry(", source)
             self.assertIn("const bool matched = set_affine_option", source)
             self.assertIn(
-                "cache_affine_geometry(impl_->space, *impl_->domains)",
+                "cache_affine_geometry(impl_->space, *impl_->domains, needs_affine_geometry)",
                 source,
             )
             self.assertIn("&ret->impl_->gradient_uses_affine", source)
@@ -1162,7 +1161,7 @@ class GenApiTest(unittest.TestCase):
                 source.index("if (ret->initialize(block_names)"),
             )
             self.assertIn(
-                "template <typename s_t, typename g_t>",
+                "template <typename s_t, typename g_t, int VS>",
                 operator_source,
             )
             self.assertIn(
@@ -1233,7 +1232,7 @@ class GenApiTest(unittest.TestCase):
                 {entry["name"] for entry in metadata["c_abi"]},
             )
             self.assertEqual(
-                _manifest_runtime_variants(metadata, "objective"),
+                _manifest_runtime_variants(metadata, "objective_steps"),
                 {"affine", "isoparametric"},
             )
             self.assertEqual(
@@ -1483,8 +1482,14 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
             self.assertIn("neohookean_ogden_hex8_hessian_esoa", nh_hex8_header)
             # The block's geometry slice is named once per quadrature point
             # and read by lane, rather than each lane rebuilding the index.
-            self.assertIn("adj[0] + q * nelements + evb", le_header)
-            self.assertIn("badj0_q[lane] = adj0_q[lane];", le_header)
+            le_proteus_header = read(
+                os.path.join(le_dir, "d3", "proteus_hex8", "linear_elasticity_proteus_hex8_element.hpp")
+            )
+            self.assertIn("adj[0] + q * nelements + evb", le_proteus_header)
+            self.assertIn("badj0_q[lane] = adj0_q[lane];", le_proteus_header)
+            # A P1 element has one geometry, so its slice carries no point.
+            self.assertIn("adj[0] + evb", le_header)
+            self.assertNotIn("q * nelements", le_header)
             self.assertIn("template <typename s_t, int VS, typename elem_type_t>", le_dispatch)
             self.assertNotIn("smesh_mesh.hpp", le_dispatch)
             self.assertNotIn("smesh_elem_type.hpp", le_dispatch)
@@ -1594,10 +1599,10 @@ int main() {
   return status;
 }
 '''
-            _compile_include_only(self, compiler, le_dir, le_include_only, "le_element_api_include_only")
-            _compile_include_only(self, compiler, le_dir, le_hex8_include_only, "le_hex8_element_api_include_only")
-            _compile_include_only(self, compiler, nh_dir, nh_include_only, "nh_element_api_include_only")
-            _compile_include_only(self, compiler, nh_dir, nh_hex8_include_only, "nh_hex8_element_api_include_only")
+            _compile_include_only(self, compiler, le_result, le_dir, le_include_only, "le_element_api_include_only")
+            _compile_include_only(self, compiler, le_result, le_dir, le_hex8_include_only, "le_hex8_element_api_include_only")
+            _compile_include_only(self, compiler, nh_result, nh_dir, nh_include_only, "nh_element_api_include_only")
+            _compile_include_only(self, compiler, nh_result, nh_dir, nh_hex8_include_only, "nh_hex8_element_api_include_only")
 
     def test_tet4_linear_elasticity_expands_constant_simplex_gradients(self):
         with tempfile.TemporaryDirectory() as out_dir:
@@ -1842,7 +1847,8 @@ int main() {
             result = gen.generate(
                 two_phase_flow,
                 out_dir,
-                elements=("TRI3",),
+                # As above: TRI3 for the affine kernels, QUAD4 for the isoparametric.
+                elements=("TRI3", "QUAD4"),
             )
             names = _relative_sources(result, out_dir)
             self.assertIn(
@@ -1865,6 +1871,7 @@ int main() {
                 source.index('parameters.require_real_value("C_ka1")'),
                 source.index('parameters.require_real_value("porosity")'),
             )
+            self.assertIn("two_phase_flow_residual_2d_a_msoa", source)
             self.assertIn("two_phase_flow_residual_2d_i_msoa", source)
             self.assertIn("two_phase_flow_jacobian_action_2d_i_msoa", source)
             self.assertIn("const geom_t *const *adjugate = nullptr;", source)
@@ -1906,7 +1913,8 @@ int main() {
                 declarations,
             )
             self.assertIn(
-                "extern \"C\" const sfem::codegen::KernelDiagnostics *two_phase_flow_tri3_jacobian_p_w_p_c_diagnostics",
+                "extern \"C\" const sfem::codegen::KernelDiagnostics *"
+                "two_phase_flow_form_2_p_w_p_c_jacobian_action_2d_esoa_diagnostics",
                 declarations,
             )
             self.assertIn(
@@ -2506,7 +2514,7 @@ int main() {
                 determinant_target=lambda index: "det[%s]" % index,
             )
         )
-        self.assertIn("tensor_gradient<s_t, NQ, NS, VS, 3, 3>", hyper_lines)
+        self.assertEqual(hyper_lines.count("tensor_gradient<s_t, NQ, NS, VS, 3>("), 3)
         self.assertIn("coordinate_grad_ref + 2 * NQ * ND * VS", hyper_lines)
         self.assertNotIn("coordinate_value", hyper_lines)
 
@@ -2684,7 +2692,7 @@ int main() {
             # the `Op`'s `value` calls the stepped dispatch on both: on the
             # device it found nothing to call.
             self.assertIn(
-                "__global__ void neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
+                "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
                 operator_source,
             )
             self.assertIn("blockIdx.x * blockDim.x + threadIdx.x", operator_source)
@@ -2719,7 +2727,7 @@ int main() {
             )
             with open(operator_path, encoding="utf-8") as input_file:
                 source = input_file.read()
-            self.assertIn("__global__ void neohookean_ogden_proteus_quad4_hessian_i_msoa_assemble_impl", source)
+            self.assertIn("__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_hessian_i_msoa_assemble_impl", source)
             self.assertIn("atomicAdd(&(block[bi * NC + bj])", source)
             self.assertIn('extern "C" int cu_neohookean_ogden_proteus_quad4_hessian_bsr_i_msoa(', source)
             self.assertIn("hessian_i_msoa_assemble_impl<double, double, geom_t, 1><<<grid_size, block_size, 0, (cudaStream_t)stream>>>", source)
@@ -2810,7 +2818,7 @@ int main() {
             # the `Op`'s `value` calls the stepped dispatch on both: on the
             # device it found nothing to call.
             self.assertIn(
-                "__global__ void neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
+                "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
                 operator_source,
             )
             self.assertIn("blockIdx.x * blockDim.x + threadIdx.x", operator_source)
@@ -2900,58 +2908,77 @@ int main() {
         if compiler is None:
             self.skipTest("nvcc is not available")
 
+        library_include_dirs = configured_include_dirs(self)
         with tempfile.TemporaryDirectory() as out_dir:
-            gen.generate(
+            result = gen.generate(
                 neohookean_ogden,
                 out_dir,
                 elements=("QUAD4",),
                 target="cuda",
             )
-            source = os.path.join(
-                out_dir,
-                "d2",
-                "quad4",
-                "cuda",
-                "neohookean_ogden_quad4_operator.cu",
-            )
-            subprocess.run(
-                [
-                    compiler,
-                    "-std=c++17",
-                    "-c",
-                    source,
-                    "-I",
-                    out_dir,
-                    "-o",
-                    os.path.join(out_dir, "neohookean_ogden_quad4_operator.o"),
-                ],
-                check=True,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            # The kernels are in the PROTEUS twin, the QUAD4 file delegates to it.
+            for element in ("proteus_quad4", "quad4"):
+                name = "neohookean_ogden_%s_operator" % element
+                completed = subprocess.run(
+                    [
+                        compiler,
+                        "-std=c++17",
+                        # The default architecture has no `atomicAdd` on a double.
+                        "-arch=sm_75",
+                        "-c",
+                        os.path.join(out_dir, "d2", element, "cuda", name + ".cu"),
+                        *(
+                            "-I%s" % include_dir
+                            for include_dir in (*result.include_dirs, *library_include_dirs)
+                        ),
+                        "-o",
+                        os.path.join(out_dir, name + ".o"),
+                    ],
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.STDOUT,
+                    text=True,
+                )
+                self.assertEqual(completed.returncode, 0, completed.stdout)
 
     def test_openmp_hot_loop_families_report_vectorized_local_loops(self):
         compiler = shutil.which("c++")
         if compiler is None:
             self.skipTest("c++ compiler is not available")
 
+        # One loop each of the objective, the gradient and the product.  A density with a
+        # logarithm keeps the objective's kinematics only: gcc does not vectorize `sfem_log1p`.
         cases = (
             (
                 "simplex_energy",
-                neohookean_ogden,
+                linear_elasticity,
                 ("TRI3",),
-                os.path.join("d2", "tri3", "neohookean_ogden_tri3_operator.cpp"),
-                "neohookean_ogden_d2_simplex_local.hpp",
+                os.path.join("d2", "tri3", "linear_elasticity_tri3_operator.cpp"),
+                "linear_elasticity_d2_simplex_local.hpp",
                 3,
             ),
             (
                 "tensor_product_energy",
+                linear_elasticity,
+                ("QUAD4",),
+                os.path.join("d2", "proteus_quad4", "linear_elasticity_proteus_quad4_operator.cpp"),
+                "linear_elasticity_d2_tensor_product_local.hpp",
+                3,
+            ),
+            (
+                "simplex_energy_with_log",
+                neohookean_ogden,
+                ("TRI3",),
+                os.path.join("d2", "tri3", "neohookean_ogden_tri3_operator.cpp"),
+                "neohookean_ogden_d2_simplex_local.hpp",
+                1,
+            ),
+            (
+                "tensor_product_energy_with_log",
                 neohookean_ogden,
                 ("QUAD4",),
                 os.path.join("d2", "proteus_quad4", "neohookean_ogden_proteus_quad4_operator.cpp"),
                 "neohookean_ogden_d2_tensor_product_local.hpp",
-                3,
+                1,
             ),
             (
                 "simplex_residual",
@@ -2967,7 +2994,7 @@ int main() {
                 ("QUAD4",),
                 os.path.join("d2", "proteus_quad4", "two_phase_flow_proteus_quad4_operator.cpp"),
                 "two_phase_flow_d2_tensor_product_local.hpp",
-                2,
+                3,
             ),
             (
                 "mixed_taylor_hood",
@@ -3009,8 +3036,8 @@ int main() {
             self.assertGreater(_assert_lane_loops_request_simd(self, source), 0)
         self.assertIn(
             "#pragma omp simd\n"
-            "    for (int lane = 0; lane < ne; ++lane) {\n"
-            "      bvalue[lane] = s_t(0);",
+            "      for (int lane = 0; lane < ne; ++lane) {\n"
+            "        value[(ptrdiff_t)step * nelements + evb + lane] = s_t(0);",
             contents,
         )
 
@@ -3429,7 +3456,7 @@ int main() {
         )
         self.assertEqual(
             tuple(expression_plan.form_order for expression_plan in residual_plan.units[0].expression_plans),
-            (gen.FormOrder.ZERO, gen.FormOrder.ONE, gen.FormOrder.TWO),
+            (gen.FormOrder.ONE, gen.FormOrder.TWO),
         )
         self.assertEqual(residual_plan.monolithic_kernels, residual_plan.units)
         self.assertEqual(residual_plan.complete_system_kernels, residual_plan.units)
@@ -3496,7 +3523,8 @@ int main() {
             ),
             tuple(
                 kernel.name
-                for kernel in residual_plan.units + residual_plan.block_kernels
+                for unit in residual_plan.units
+                for kernel in (unit,) + unit.block_kernels
             ),
         )
 
@@ -3867,7 +3895,7 @@ int main() {
 
     def test_poro_tensor_zero_block_does_not_force_empty_lane_loop(self):
         with tempfile.TemporaryDirectory() as out_dir:
-            gen.generate(
+            result = gen.generate(
                 poro_hyperelasticity,
                 out_dir,
                 elements=("HEX27_HEX8",),
@@ -3880,7 +3908,7 @@ int main() {
                 wrapper_contents,
             )
             self.assertIn(
-                "poro_hyperelasticity_poro_hex27_hex8_residual_a_msoa",
+                "poro_hyperelasticity_poro_residual_3d_a_msoa(domain.element_type",
                 wrapper_contents,
             )
             local = os.path.join(
@@ -3890,19 +3918,22 @@ int main() {
             )
             with open(local, encoding="utf-8") as input_file:
                 contents = input_file.read()
-            start = contents.index(
-                "poro_hyperelasticity_poro_form_1_p_d3_tensor_product_mixed_jacobian_action_block"
+            # The 1-form's block contracts nothing in the product: it publishes no kernel at
+            # all, and no form publishes one whose loops are empty.
+            self.assertIn(
+                "poro_hyperelasticity_poro_form_1_p_d3_tensor_product_mixed_residual_block",
+                contents,
             )
-            end = contents.index("} // namespace codegen", start)
-            block = contents[start:end]
-            self.assertNotIn("const s_t det = determinant[goff];", block)
-            self.assertNotIn("for (int q = 0; q < NQ; ++q)", block)
-            self.assertNotIn("#pragma omp simd", block)
+            self.assertNotIn("jacobian_action", contents)
+            self.assertNotRegex(
+                "\n".join(open(path, encoding="utf-8").read() for path in result.sources),
+                r"for \(int \w+ = 0; [^{}]*\{\s*\}",
+            )
             mesh = os.path.join(
                 out_dir,
                 "d3",
-                "hex27_hex8",
-                "poro_hyperelasticity_poro_form_1_p_hex27_hex8_operator.cpp",
+                "proteus_hex27_proteus_hex8",
+                "poro_hyperelasticity_poro_form_1_p_proteus_hex27_proteus_hex8_operator.cpp",
             )
             with open(mesh, encoding="utf-8") as input_file:
                 mesh_contents = input_file.read()
@@ -4053,6 +4084,7 @@ int main() {
             validate_stokes_m6_4(result)
 
     def test_stokes_tensor_product_local_uses_sum_factorization(self):
+        require_configured_headers(self)
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(
                 stokes,
@@ -4325,13 +4357,16 @@ int main() {
     def test_tet4_laplace_uses_metric_specialized_simplex_kernel(self):
         with tempfile.TemporaryDirectory() as out_dir:
             result = gen.generate(
-                laplace,
+                laplace_residual_reference,
                 out_dir,
                 elements=("TET4",),
             )
-            context = gen.UserInputStage.create(laplace, ("TET4",), 16, None).element_contexts[0]
+            context = gen.UserInputStage.create(laplace_residual_reference, ("TET4",), 16, None).element_contexts[0]
             specialized_units = result.plan.emission_kernels_for_context(context)
-            self.assertEqual(len(specialized_units), 1)
+            self.assertEqual(
+                [unit.name for unit in specialized_units],
+                ["laplace_residual_reference", "laplace_residual_reference_total"],
+            )
             transform_phases = [
                 phase
                 for block in specialized_units[0].blocks
@@ -4365,37 +4400,37 @@ int main() {
             self.assertEqual(result.plan.block_kernels, ())
             self.assertEqual(result.plan.units[0].block_kernels, ())
             self.assertNotIn(
-                os.path.join(out_dir, "d3", "laplace_form_1_u_d3_simplex_local.hpp"),
+                os.path.join(out_dir, "d3", "laplace_residual_reference_form_1_u_d3_simplex_local.hpp"),
                 result.sources,
             )
             self.assertNotIn(
-                os.path.join(out_dir, "d3", "laplace_form_2_u_u_d3_simplex_local.hpp"),
+                os.path.join(out_dir, "d3", "laplace_residual_reference_form_2_u_u_d3_simplex_local.hpp"),
                 result.sources,
             )
-            local = os.path.join(out_dir, "d3", "laplace_d3_simplex_local.hpp")
+            local = os.path.join(out_dir, "d3", "laplace_residual_reference_d3_simplex_local.hpp")
             with open(local) as source:
                 local_source = source.read()
 
             generic_residual = local_source[
-                local_source.index("laplace_d3_simplex_residual_block") :
-                local_source.index("laplace_d3_simplex_tet4_residual_block")
+                local_source.index("laplace_residual_reference_d3_simplex_residual_block") :
+                local_source.index("laplace_residual_reference_d3_simplex_tet4_residual_block")
             ]
             tet4_residual = local_source[
-                local_source.index("laplace_d3_simplex_tet4_residual_block") :
-                local_source.index("laplace_d3_simplex_jacobian_action_block")
+                local_source.index("laplace_residual_reference_d3_simplex_tet4_residual_block") :
+                local_source.index("laplace_residual_reference_d3_simplex_jacobian_action_block")
             ]
             generic_action = local_source[
-                local_source.index("laplace_d3_simplex_jacobian_action_block") :
-                local_source.index("laplace_d3_simplex_tet4_jacobian_action_block")
+                local_source.index("laplace_residual_reference_d3_simplex_jacobian_action_block") :
+                local_source.index("laplace_residual_reference_d3_simplex_tet4_jacobian_action_block")
             ]
             tet4_action = local_source[
-                local_source.index("laplace_d3_simplex_tet4_jacobian_action_block") :
+                local_source.index("laplace_residual_reference_d3_simplex_tet4_jacobian_action_block") :
             ]
 
             for block in (generic_residual, generic_action):
                 self.assertIn("const s_t *const RSTR determinant", block)
                 self.assertIn("const s_t *const RSTR adjugate[9]", block)
-                self.assertIn("const s_t *const RSTR shape", block)
+                self.assertNotIn("const s_t *const RSTR shape,", block)
                 self.assertIn("const s_t *const RSTR grad_ref_x", block)
                 self.assertIn("for (int trial = 0; trial < NS; ++trial)", block)
                 self.assertIn("grad_ref_x[q * NS + trial]", block)
@@ -4411,7 +4446,9 @@ int main() {
                 self.assertNotIn("const s_t *const RSTR grad_ref_x", block)
                 self.assertNotIn("const s_t *const RSTR grad_ref_y", block)
                 self.assertNotIn("const s_t *const RSTR grad_ref_z", block)
-                self.assertIn("const s_t metric_factor = q_weight[q] * (kappa);", block)
+                self.assertIn("const s_t metric_factor = (s_t(1) / s_t(6)) * (kappa);", block)
+                self.assertNotIn("q_weight", block)
+                self.assertNotIn("geometry_stride", block)
                 self.assertIn("metric_factor * geom_metric[0][goff]", block)
                 self.assertNotIn("for (int trial = 0; trial < NS; ++trial)", block)
                 self.assertNotIn("grad_ref_x[q * NS + trial]", block)
@@ -4426,21 +4463,21 @@ int main() {
                 out_dir,
                 "d3",
                 "tet4",
-                "laplace_tet4_operator.cpp",
+                "laplace_residual_reference_tet4_operator.cpp",
             )
             with open(operator) as source:
                 operator_source = source.read()
-            self.assertIn("const idx_t *const RSTR element_shape = elements[shape];", operator_source)
-            self.assertIn("const idx_t node = element_shape[evb + lane];", operator_source)
-            self.assertIn("out[element_shape[evb + scatter] * out_stride]", operator_source)
+            self.assertIn("const uint16_t *const RSTR field_shape = elements[shape];", operator_source)
+            self.assertIn("bdirection[shape][lane] = pk_direction[field_shape[evb + lane]];", operator_source)
+            self.assertIn("pk_out[field_shape[evb + lane]] += boutput[shape][lane];", operator_source)
             self.assertNotIn("idx_t ev[VS * NS]", operator_source)
             self.assertNotIn("ev[lane * NS", operator_source)
             self.assertNotIn("ev[scatter * NS", operator_source)
             affine_begin = operator_source.index(
-                "laplace_tet4_residual_a_msoa_impl"
+                "laplace_residual_reference_tet4_residual_a_msoa_impl"
             )
             affine_end = operator_source.index(
-                "laplace_tet4_residual_a_msoa("
+                "laplace_residual_reference_tet4_residual_a_msoa("
             )
             affine_source = operator_source[affine_begin:affine_end]
             self.assertIn("g_met0", affine_source)
@@ -4452,51 +4489,107 @@ int main() {
                 "const s_t fff0 = metric_factor * s_t(g_met0[i]);",
                 affine_source,
             )
-            self.assertIn(
-                "const s_t e3 = fff2 * u1 + fff4 * u2 - fff5 * u0 + fff5 * u3 - x4 - x5;",
-                affine_source,
-            )
+            self.assertIn("const s_t t5 = fff2*t0 + fff4*t1 + fff5*t2;", affine_source)
+            self.assertIn("const s_t e3 = t5;", affine_source)
             self.assertIn("u_out[ev0 * out_stride] += e0;", affine_source)
             self.assertNotIn("bcurrent", affine_source)
             self.assertNotIn("boutput", affine_source)
             self.assertNotIn("bgeom_metric", affine_source)
             self.assertNotIn("cached_affine_metric_q_weight", affine_source)
-            self.assertNotIn("laplace_d3_simplex_tet4_residual_block<", affine_source)
+            self.assertNotIn("laplace_residual_reference_d3_simplex_tet4_residual_block<", affine_source)
             self.assertNotIn("affine_shape", affine_source)
             self.assertNotIn("affine_grad_ref", affine_source)
             self.assertNotIn("g_adj0", affine_source)
             self.assertNotIn("g_det0", affine_source)
-            self.assertIn("laplace_tet4_residual_a_msoa_aos", operator_source)
-            self.assertIn("laplace_tet4_residual_a_msoa_aos_unit", operator_source)
+            self.assertIn("laplace_residual_reference_tet4_residual_a_msoa_aos", operator_source)
+            self.assertIn("laplace_residual_reference_tet4_residual_a_msoa_aos_unit", operator_source)
             self.assertIn(
                 "fff[k] = s_t(g_met[i * 6 + k]);",
                 operator_source,
             )
 
-            isoparametric_begin = operator_source.index(
-                "laplace_tet4_residual_i_msoa_impl"
-            )
-            isoparametric_end = operator_source.index(
-                "laplace_tet4_residual_i_msoa("
-            )
-            isoparametric_source = operator_source[isoparametric_begin:isoparametric_end]
-            self.assertIn(
-                "laplace_d3_simplex_residual_block_contiguous<",
-                isoparametric_source,
-            )
-            self.assertNotIn(
-                "laplace_d3_simplex_tet4_residual_block<",
-                isoparametric_source,
-            )
-            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedLaplace.cpp")
+            # A P1 element's affine kernel is its only one, and the product's twins for a
+            # caller's region walk the range they are given.
+            self.assertNotIn("_i_msoa", operator_source)
+            for name in ("a_msoa_aos_team(", "a_msoa_aos_unit_team("):
+                self.assertIn("laplace_residual_reference_tet4_jacobian_action_%s" % name, operator_source)
+            self.assertIn("for (ptrdiff_t i = element_begin; i < element_end; ++i)", operator_source)
+
+            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedLaplaceResidualReference.cpp")
             with open(wrapper) as source:
                 wrapper_source = source.read()
             self.assertIn("metric_aos = smesh::FFF::create_AoS", wrapper_source)
             self.assertIn("geom_metric_aos", wrapper_source)
             self.assertIn(
-                "laplace_jacobian_action_3d_a_msoa_aos_unit",
+                "laplace_residual_reference_jacobian_action_3d_a_msoa_aos_unit",
                 wrapper_source,
             )
+
+    def test_tet4_metric_kernels_agree(self):
+        """The product through every layout of the metric, against `w kappa B^T (A A^T / d) B u`."""
+        compiler = shutil.which("c++")
+        if compiler is None:
+            self.skipTest("c++ compiler is not available")
+
+        check = r"""
+#include "d3/tet4/laplace_residual_reference_tet4_operator.cpp"
+int main() {
+  constexpr double kappa = 1.0;
+  const double A[9] = {1.3, 0.2, -0.1, 0.4, 0.9, 0.3, -0.2, 0.1, 1.1}, d = 0.7;
+  const double u[4] = {0.3, -1.2, 0.8, 2.1};
+  double metric[6], expected[4] = {}, flux[3], grad[3] = {u[1] - u[0], u[2] - u[0], u[3] - u[0]};
+  geom_t aos[6];
+  const geom_t *soa[6];
+  for (int i = 0, k = 0; i < 3; ++i)
+    for (int j = i; j < 3; ++j, ++k) {
+      metric[k] = (A[3 * i] * A[3 * j] + A[3 * i + 1] * A[3 * j + 1] + A[3 * i + 2] * A[3 * j + 2]) / (6 * d);
+      aos[k] = metric[k];
+      soa[k] = &aos[k];
+    }
+  const int component[9] = {0, 1, 2, 1, 3, 4, 2, 4, 5};
+  for (int i = 0; i < 3; ++i) {
+    flux[i] = 0;
+    for (int j = 0; j < 3; ++j) flux[i] += kappa * metric[component[3 * i + j]] * grad[j];
+    expected[i + 1] = flux[i];
+    expected[0] -= flux[i];
+  }
+  idx_t nodes[4] = {0, 1, 2, 3};
+  idx_t *elements[4] = {&nodes[0], &nodes[1], &nodes[2], &nodes[3]};
+  double out[4][4] = {};
+  const void *adjugate[9], *direction[4];
+  void *output[4];
+  for (int i = 0; i < 9; ++i) adjugate[i] = &A[i];
+  for (int i = 0; i < 4; ++i) direction[i] = &u[i], output[i] = &out[3][i];
+  int status = laplace_residual_reference_tet4_jacobian_action_a_msoa(
+      8, 1, 4, elements, soa[0], soa[1], soa[2], soa[3], soa[4], soa[5], kappa, 1, u, 1, out[0]);
+  status |= laplace_residual_reference_tet4_jacobian_action_a_msoa_aos(8, 1, 4, elements, aos, kappa, 1, u, 1, out[1]);
+  status |= laplace_residual_reference_tet4_jacobian_action_a_msoa_aos_unit(8, 1, 4, elements, aos, u, out[2]);
+  status |= laplace_residual_reference_tet4_jacobian_action_esoa(8, 1, &d, adjugate, direction, kappa, output);
+  for (int kernel = 0; kernel < 4; ++kernel)
+    for (int i = 0; i < 4; ++i)
+      if (std::fabs(out[kernel][i] - expected[i]) > 1e-6) {
+        std::printf("kernel %d node %d: %g != %g\n", kernel, i, out[kernel][i], expected[i]);
+        status = 1;
+      }
+  // The part of a mesh a team is given, here none of it.
+  double untouched[4] = {};
+  status |= laplace_residual_reference_tet4_jacobian_action_a_msoa_aos_unit_team(8, 1, 0, 0, 4, elements, aos, u, untouched);
+  for (double value : untouched) status |= value != 0;
+  return status;
+}
+"""
+        with tempfile.TemporaryDirectory() as out_dir:
+            result = gen.generate(laplace_residual_reference, out_dir, elements=("TET4",))
+            source, binary = os.path.join(out_dir, "check.cpp"), os.path.join(out_dir, "check")
+            with open(source, "w", encoding="utf-8") as output_file:
+                output_file.write(check)
+            for command in (
+                [compiler, "-std=c++17", source, "-o", binary]
+                + ["-I%s" % include_dir for include_dir in result.include_dirs],
+                [binary],
+            ):
+                done = subprocess.run(command, capture_output=True, text=True)
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
     def test_tri3_laplace_uses_metric_specialized_simplex_kernel(self):
         compiler = shutil.which("c++")
@@ -4505,11 +4598,11 @@ int main() {
 
         with tempfile.TemporaryDirectory() as out_dir:
             result = gen.generate(
-                laplace,
+                laplace_residual_reference,
                 out_dir,
                 elements=("TRI3",),
             )
-            context = gen.UserInputStage.create(laplace, ("TRI3",), 16, None).element_contexts[0]
+            context = gen.UserInputStage.create(laplace_residual_reference, ("TRI3",), 16, None).element_contexts[0]
             specialized_units = result.plan.emission_kernels_for_context(context)
             transform_phases = [
                 phase
@@ -4533,27 +4626,27 @@ int main() {
                 )
                 self.assertIn("geom_metric", {stream.name for stream in phase.streams})
 
-            local = os.path.join(out_dir, "d2", "laplace_d2_simplex_local.hpp")
+            local = os.path.join(out_dir, "d2", "laplace_residual_reference_d2_simplex_local.hpp")
             with open(local) as source:
                 local_source = source.read()
             generic_residual = _source_between(
                 local_source,
-                "laplace_d2_simplex_residual_block",
-                "laplace_d2_simplex_tri3_residual_block",
+                "laplace_residual_reference_d2_simplex_residual_block",
+                "laplace_residual_reference_d2_simplex_tri3_residual_block",
             )
             tri3_residual = _source_between(
                 local_source,
-                "laplace_d2_simplex_tri3_residual_block",
-                "laplace_d2_simplex_jacobian_action_block",
+                "laplace_residual_reference_d2_simplex_tri3_residual_block",
+                "laplace_residual_reference_d2_simplex_jacobian_action_block",
             )
             generic_action = _source_between(
                 local_source,
-                "laplace_d2_simplex_jacobian_action_block",
-                "laplace_d2_simplex_tri3_jacobian_action_block",
+                "laplace_residual_reference_d2_simplex_jacobian_action_block",
+                "laplace_residual_reference_d2_simplex_tri3_jacobian_action_block",
             )
             tri3_action = _source_between(
                 local_source,
-                "laplace_d2_simplex_tri3_jacobian_action_block",
+                "laplace_residual_reference_d2_simplex_tri3_jacobian_action_block",
             )
             for block in (generic_residual, generic_action):
                 self.assertIn("const s_t *const RSTR determinant", block)
@@ -4580,15 +4673,15 @@ int main() {
                 out_dir,
                 "d2",
                 "tri3",
-                "laplace_tri3_operator.cpp",
+                "laplace_residual_reference_tri3_operator.cpp",
             )
             with open(operator) as source:
                 operator_source = source.read()
             affine_begin = operator_source.index(
-                "laplace_tri3_residual_a_msoa_impl"
+                "laplace_residual_reference_tri3_residual_a_msoa_impl"
             )
             affine_end = operator_source.index(
-                "laplace_tri3_residual_a_msoa("
+                "laplace_residual_reference_tri3_residual_a_msoa("
             )
             affine_source = operator_source[affine_begin:affine_end]
             self.assertIn("g_met0", affine_source)
@@ -4600,23 +4693,25 @@ int main() {
                 "const s_t fff0 = metric_factor * s_t(g_met0[i]);",
                 affine_source,
             )
-            self.assertIn(
-                "const s_t e2 = fff1 * grad0 + fff2 * grad1;",
-                affine_source,
-            )
+            self.assertIn("const s_t t3 = fff1*t0 + fff2*t1;", affine_source)
+            self.assertIn("const s_t e2 = t3;", affine_source)
             self.assertIn("u_out[ev0 * out_stride] += e0;", affine_source)
             self.assertNotIn("bcurrent", affine_source)
             self.assertNotIn("boutput", affine_source)
             self.assertNotIn("bgeom_metric", affine_source)
             self.assertNotIn("cached_affine_metric_q_weight", affine_source)
-            self.assertNotIn("laplace_d2_simplex_tri3_residual_block<", affine_source)
+            self.assertNotIn("laplace_residual_reference_d2_simplex_tri3_residual_block<", affine_source)
             self.assertNotIn("affine_shape", affine_source)
             self.assertNotIn("affine_grad_ref", affine_source)
             self.assertNotIn("g_adj0", affine_source)
             self.assertNotIn("g_det0", affine_source)
-            self.assertNotIn("laplace_d2_simplex_tri3_jacobian_action_block<", operator_source)
-            self.assertIn("laplace_tri3_residual_a_msoa_aos", operator_source)
-            self.assertIn("laplace_tri3_residual_a_msoa_aos_unit", operator_source)
+            for kernel in ("a_msoa_impl(", "a_msoa_aos_tpl(", "a_msoa_aos_unit_tpl("):
+                action = _source_between(
+                    operator_source, "laplace_residual_reference_tri3_jacobian_action_%s" % kernel, "\n}\n"
+                )
+                self.assertNotIn("jacobian_action_block<", action)
+            self.assertIn("laplace_residual_reference_tri3_residual_a_msoa_aos", operator_source)
+            self.assertIn("laplace_residual_reference_tri3_residual_a_msoa_aos_unit", operator_source)
 
             subprocess.run(
                 [
@@ -4627,10 +4722,9 @@ int main() {
                     "-Werror",
                     "-c",
                     operator,
-                    "-I",
-                    out_dir,
+                    *("-I%s" % include_dir for include_dir in result.include_dirs),
                     "-o",
-                    os.path.join(out_dir, "laplace_tri3.o"),
+                    os.path.join(out_dir, "laplace_residual_reference_tri3.o"),
                 ],
                 check=True,
             )
@@ -4641,7 +4735,7 @@ int main() {
             self.skipTest("c++ compiler is not available")
 
         with tempfile.TemporaryDirectory() as out_dir:
-            gen.generate(
+            result = gen.generate(
                 linear_elasticity,
                 out_dir,
                 elements=("TET4",),
@@ -4778,7 +4872,7 @@ int main() {
                 wrapper_source,
             )
             self.assertIn(
-                'linear_elasticity_gradient_3d_a_msoa_aos_unit(domain.element_type, domain.block->n_elements(), mesh->n_nodes(), domain.block->elements()->data(), adjugate_aos, determinant, domain.parameters->require_real_value("mu"), domain.parameters->require_real_value("lmbda"), 3, x + 0',
+                'linear_elasticity_gradient_3d_a_msoa_aos_unit(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate_aos, determinant, domain.parameters->require_real_value("mu"), domain.parameters->require_real_value("lmbda"), 3, x + 0',
                 wrapper_source,
             )
             self.assertIn("domain.element_type", wrapper_source)
@@ -4792,8 +4886,7 @@ int main() {
                     "-Werror",
                     "-c",
                     operator,
-                    "-I",
-                    out_dir,
+                    *("-I%s" % include_dir for include_dir in result.include_dirs),
                     "-o",
                     os.path.join(out_dir, "linear_elasticity_tet4.o"),
                 ],

@@ -12,7 +12,6 @@ namespace codegen {
 struct linear_kelvin_voigt_total_hex27_inexact {
   using element = inexact_hex27_q64;
   using contraction = inexact_contract_d3<true>;
-  static constexpr int DIM = 3;
   static constexpr int NC = 45;
   static constexpr bool symmetric = true;
   static constexpr bool reads_state = false;

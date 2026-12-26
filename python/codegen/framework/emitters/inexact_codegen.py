@@ -45,6 +45,7 @@ from codegen.framework.plans.point_tangent import (
     point_tangent,
     point_tangent_plan,
     point_tangent_quadrature_fields,
+    read_symbol_names,
     reference_field_gradient_symbols,
 )
 from codegen.framework.plans.evaluation_strategy import (
@@ -906,9 +907,7 @@ def _point_lines(plan, units, parameters, element_type):
         stage.extend(
             physical_field_gradient_definitions(reference, symbols, adjugate, determinant, dim)
         )
-    used = set()
-    for expression in list(total) + [expression for _symbol, expression in stage]:
-        used |= {str(s) for s in expression.free_symbols}
+    used = read_symbol_names(list(total) + [expression for _symbol, expression in stage])
     for index in range(dim * dim):
         if "adjugate%d" % index in used:
             lines.append("  const s_t adjugate%d = adjugate[%d];" % (index, index))
@@ -978,7 +977,6 @@ def unit_header_source(unit_name, element_plan, units, parameters):
         _struct(struct),
         "  using element = %s;" % element_plan.struct_name,
         "  using contraction = inexact_contract_d%d<%s>;" % (plan.dim, _CPP_BOOL[plan.symmetric]),
-        "  static constexpr int DIM = %d;" % plan.dim,
         "  static constexpr int NC = %d;" % plan.tangent_components,
         "  static constexpr bool symmetric = %s;" % _CPP_BOOL[plan.symmetric],
         "  static constexpr bool reads_state = %s;" % _CPP_BOOL[reads_state],

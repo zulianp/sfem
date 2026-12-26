@@ -12,7 +12,6 @@ namespace codegen {
 struct __attribute__((visibility("hidden"))) continued_mooney_rivlin_prony_tet10_inexact {
   using element = inexact_tet10_q11;
   using contraction = inexact_contract_d3<true>;
-  static constexpr int DIM = 3;
   static constexpr int NC = 45;
   static constexpr bool symmetric = true;
   static constexpr bool reads_state = true;

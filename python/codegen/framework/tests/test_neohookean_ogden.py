@@ -29,6 +29,7 @@ from codegen.framework.symbolic import (
     residual_from_energy,
     vector_symbols,
 )
+from codegen.framework.forms.forms import FormDependencies
 from codegen.framework.forms.weak_forms import (
     sfem_soa_kernel_form,
     sfem_soa_weak_form,
@@ -47,7 +48,20 @@ from codegen.framework.emitters.energy_codegen import generate_sfem_soa_cpp_file
 from codegen.framework.plans.energy import EnergySoAKernelEmissionPlan
 from codegen.framework.emitters.energy_codegen import _sfem_soa_diagnostics_header
 from codegen.framework.fem import sfem_fem_policy, sfem_tensor_hex_shape_index
+from codegen.framework.plans.generation import local_kernel_plan_for
 from codegen.framework.plans.scheduling import build_expression_graph
+from codegen.framework.tests.configured_headers import GCC_VECTOR_MATH_FLAGS
+
+#: The constants a neo-Hookean kernel takes; without them its signature has none.
+_MATERIAL_PARAMETERS = sp.symbols("mu lmbda")
+_STATE = FormDependencies(current=True, parameters=_MATERIAL_PARAMETERS)
+_STATE_AND_DIRECTION = FormDependencies(current=True, direction=True, parameters=_MATERIAL_PARAMETERS)
+
+
+def _include_flags(tmpdir, generated_files):
+    paths = (os.path.join(tmpdir, generated.path) for generated in generated_files)
+    return ["-I%s" % include_dir for include_dir in generated_include_dirs(paths)]
+
 
 def _ensure_parent(path):
     """A generated path may carry a directory -- `reference/<key>.hpp` does."""
@@ -408,23 +422,29 @@ def generated_neohookean_weak_form_files(element_type, prefix, vector_size=16, l
         tuple(sp.symbols("F[%d]" % i) for i in range(dim * dim)),
     )
     weak_form = sfem_soa_weak_form(neohookean_ogden_energy(F, *sp.symbols("mu lmbda")), F)
+    emission_plan = emission_plan_from_specialization(specialization)
+    if local_prefix is None:
+        # Shared by the element family, as every generated material has it.
+        local_prefix = local_kernel_plan_for(prefix, dim, emission_plan.basis_family).name
     return specialization, generate_sfem_soa_cpp_files_for_element(
         EnergySoAKernelEmissionPlan(
             forms=(
                 sfem_soa_kernel_form(
                     "gradient",
                     weak_form=weak_form,
+                    dependencies=_STATE,
                     output_mode="accumulate",
                 ),
                 sfem_soa_kernel_form(
                     "apply",
                     weak_form=weak_form,
+                    dependencies=_STATE_AND_DIRECTION,
                     has_direction=True,
                     output_mode="accumulate",
                 ),
             ),
             prefix=prefix,
-            emission_plan=emission_plan_from_specialization(specialization),
+            emission_plan=emission_plan,
             local_prefix=local_prefix,
         ),
     )
@@ -437,29 +457,17 @@ def compile_generated_shared_library(compiler, tmpdir, generated_files, operator
             output.write(generated.source)
 
     library_path = os.path.join(tmpdir, library_name)
-    source_path = os.path.join(tmpdir, operator_filename)
-    if sys.platform == "darwin":
-        command = [
-            compiler,
-            "-std=c++17",
-            "-O3",
-            "-fPIC",
-            "-dynamiclib",
-            source_path,
-            "-o",
-            library_path,
-        ]
-    else:
-        command = [
-            compiler,
-            "-std=c++17",
-            "-O3",
-            "-fPIC",
-            "-shared",
-            source_path,
-            "-o",
-            library_path,
-        ]
+    command = [
+        compiler,
+        "-std=c++17",
+        "-O3",
+        "-fPIC",
+        "-dynamiclib" if sys.platform == "darwin" else "-shared",
+        os.path.join(tmpdir, operator_filename),
+        *_include_flags(tmpdir, generated_files),
+        "-o",
+        library_path,
+    ]
     subprocess.run(
         command,
         check=True,
@@ -468,136 +476,6 @@ def compile_generated_shared_library(compiler, tmpdir, generated_files, operator
         text=True,
     )
     return ctypes.CDLL(library_path)
-
-
-def call_generated_neohookean_kernel(
-    library,
-    prefix,
-    element_type,
-    form_name,
-    quadrature_rule,
-    coords,
-    displacement,
-    direction,
-    mu,
-    lmbda,
-    isoparametric=False,
-):
-    dim = quadrature_rule.dim
-    n_shape = quadrature_rule.n_shape
-    n_nodes = n_shape
-    pointer_type = ctypes.POINTER(ctypes.c_double)
-
-    element_index_type = ctypes.c_ssize_t
-    element_arrays = [
-        (element_index_type * 1)(shape)
-        for shape in range(n_shape)
-    ]
-    element_pointer_array_type = ctypes.POINTER(element_index_type) * n_shape
-    element_pointers = element_pointer_array_type(
-        *[ctypes.cast(stream, ctypes.POINTER(element_index_type)) for stream in element_arrays]
-    )
-
-    coordinate_streams = [
-        c_double_array([coords[shape][component] for shape in range(n_shape)])
-        for component in range(dim)
-    ]
-    coordinate_pointer_array_type = pointer_type * dim
-    coordinate_pointers = coordinate_pointer_array_type(
-        *[ctypes.cast(stream, pointer_type) for stream in coordinate_streams]
-    )
-
-    geometry_streams = [
-        c_double_array((stream[0],))
-        for stream in element_geometry_stream_values(quadrature_rule, coords)
-    ]
-    u_streams = [
-        c_double_array([displacement[shape][component] for shape in range(n_shape)])
-        for component in range(dim)
-    ]
-    h_streams = [
-        c_double_array([direction[shape][component] for shape in range(n_shape)])
-        for component in range(dim)
-    ] if direction is not None else []
-    outputs = [c_double_array([0.0 for _ in range(n_nodes)]) for _ in range(dim)]
-
-    function = getattr(
-        library,
-        "%s_%s_%s_%s_mesh_soa"
-        % (
-            prefix,
-            element_type.lower(),
-            form_name,
-            "isoparametric" if isoparametric else "affine",
-        ),
-    )
-    function.restype = ctypes.c_int
-    if isoparametric:
-        function.argtypes = (
-            [
-                ctypes.c_ssize_t,
-                ctypes.c_ssize_t,
-                ctypes.POINTER(ctypes.POINTER(element_index_type)),
-                ctypes.POINTER(pointer_type),
-                ctypes.c_double,
-                ctypes.c_double,
-                ctypes.c_ssize_t,
-            ]
-            + [pointer_type] * dim
-            + ([ctypes.c_ssize_t] + [pointer_type] * dim if direction is not None else [])
-            + [ctypes.c_ssize_t]
-            + [pointer_type] * dim
-        )
-        status = function(
-            ctypes.c_ssize_t(1),
-            ctypes.c_ssize_t(n_nodes),
-            element_pointers,
-            coordinate_pointers,
-            ctypes.c_double(mu),
-            ctypes.c_double(lmbda),
-            ctypes.c_ssize_t(1),
-            *u_streams,
-            *([ctypes.c_ssize_t(1), *h_streams] if direction is not None else []),
-            ctypes.c_ssize_t(1),
-            *outputs,
-        )
-    else:
-        function.argtypes = (
-            [
-                ctypes.c_ssize_t,
-                ctypes.c_ssize_t,
-                ctypes.POINTER(ctypes.POINTER(element_index_type)),
-            ]
-            + [pointer_type] * len(geometry_streams)
-            + [
-                ctypes.c_double,
-                ctypes.c_double,
-                ctypes.c_ssize_t,
-            ]
-            + [pointer_type] * dim
-            + ([ctypes.c_ssize_t] + [pointer_type] * dim if direction is not None else [])
-            + [ctypes.c_ssize_t]
-            + [pointer_type] * dim
-        )
-        status = function(
-            ctypes.c_ssize_t(1),
-            ctypes.c_ssize_t(n_nodes),
-            element_pointers,
-            *geometry_streams,
-            ctypes.c_double(mu),
-            ctypes.c_double(lmbda),
-            ctypes.c_ssize_t(1),
-            *u_streams,
-            *([ctypes.c_ssize_t(1), *h_streams] if direction is not None else []),
-            ctypes.c_ssize_t(1),
-            *outputs,
-        )
-    if status != 0:
-        raise RuntimeError("generated kernel returned status %d" % status)
-    return tuple(
-        tuple(outputs[component][shape] for component in range(dim))
-        for shape in range(n_shape)
-    )
 
 
 def c_pointer_array(arrays, ctype):
@@ -636,21 +514,20 @@ def call_generated_neohookean_mesh_kernel(
     u_global = [scalar_array(component_values) for component_values in zip(*displacement)]
     h_global = [scalar_array(component_values) for component_values in zip(*direction)] if direction is not None else []
     outputs = [scalar_array((0.0,) * n_shape) for _ in range(dim)]
-    suffix = "_float" if scalar_ctype is ctypes.c_float else ""
     function = getattr(
         library,
-        "%s_%s_%s_%s_mesh_soa%s"
-        % (prefix, element_type.lower(), form_name, geometry_mode, suffix),
+        "%s_%s_%s_%s_msoa"
+        % (prefix, element_type.lower(), form_name, {"affine": "a", "isoparametric": "i"}[geometry_mode]),
     )
     function.restype = ctypes.c_int
-    base_argtypes = [ctypes.c_ssize_t, ctypes.c_ssize_t, ctypes.POINTER(idx_pointer)]
-    base_args = [ctypes.c_ssize_t(1), ctypes.c_ssize_t(n_shape), elements]
+    base_argtypes = [ctypes.c_int, ctypes.c_ssize_t, ctypes.c_ssize_t, ctypes.POINTER(idx_pointer)]
+    base_args = [ctypes.sizeof(scalar_ctype), 1, n_shape, elements]
     if geometry_mode == "affine":
         geometry_streams = element_geometry_stream_values(quadrature_rule, coords)
         geometry_arrays = [
-            scalar_array((stream[0],)) for stream in geometry_streams
+            (geometry_ctype * 1)(stream[0]) for stream in geometry_streams
         ]
-        base_argtypes.extend([real_pointer] * len(geometry_arrays))
+        base_argtypes.extend([geometry_pointer] * len(geometry_arrays))
         base_args.extend(geometry_arrays)
     elif geometry_mode == "isoparametric":
         base_argtypes.append(ctypes.POINTER(geometry_pointer))
@@ -660,7 +537,7 @@ def call_generated_neohookean_mesh_kernel(
 
     function.argtypes = (
         base_argtypes
-        + [scalar_ctype, scalar_ctype, ctypes.c_ssize_t]
+        + [ctypes.c_double, ctypes.c_double, ctypes.c_ssize_t]
         + [real_pointer] * dim
         + ([ctypes.c_ssize_t] + [real_pointer] * dim if direction is not None else [])
         + [ctypes.c_ssize_t]
@@ -668,8 +545,8 @@ def call_generated_neohookean_mesh_kernel(
     )
     status = function(
         *base_args,
-        scalar_ctype(mu),
-        scalar_ctype(lmbda),
+        mu,
+        lmbda,
         ctypes.c_ssize_t(1),
         *u_global,
         *([ctypes.c_ssize_t(1)] + h_global if direction is not None else []),
@@ -692,7 +569,7 @@ def compiler_vectorization_flags(compiler):
     if "clang" in version:
         return ["-O3", "-Rpass=loop-vectorize", "-Werror=pass-failed"], "clang"
     if "gcc" in version or "g++" in version:
-        return ["-O3", "-fopt-info-vec-optimized"], "gcc"
+        return ["-O3", "-fopenmp-simd", "-fopt-info-vec-optimized", *GCC_VECTOR_MATH_FLAGS], "gcc"
     return None, "unknown"
 
 
@@ -701,6 +578,7 @@ def assert_generated_lane_loops_vectorized(
     compiler,
     source_path,
     object_path,
+    generated_files,
     local_header="generated_neohookean_ogden_local.hpp",
     minimum_matches=3,
 ):
@@ -715,6 +593,7 @@ def assert_generated_lane_loops_vectorized(
             *flags,
             "-c",
             source_path,
+            *_include_flags(os.path.dirname(source_path), generated_files),
             "-o",
             object_path,
         ],
@@ -725,11 +604,12 @@ def assert_generated_lane_loops_vectorized(
     )
     report = completed.stdout + completed.stderr
     if compiler_kind == "clang":
-        pattern = r"%s:\d+:\d+: remark: vectorized loop" % re.escape(local_header)
+        pattern = r"%s:(\d+):\d+: remark: vectorized loop" % re.escape(local_header)
     else:
-        pattern = r"%s:.*loop vectorized" % re.escape(local_header)
+        pattern = r"%s:(\d+):.*loop vectorized" % re.escape(local_header)
 
-    matches = re.findall(pattern, report)
+    # Loops, not reports: an inlined loop is reported once per instantiation.
+    matches = set(re.findall(pattern, report))
     test_case.assertGreaterEqual(
         len(matches),
         minimum_matches,
@@ -955,12 +835,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     "-O3",
                     "-c",
                     os.path.join(tmpdir, "generated_quad4_tensor_product_operator.cpp"),
-                    *(
-                        "-I%s" % include_dir
-                        for include_dir in generated_include_dirs(
-                            os.path.join(tmpdir, generated.path) for generated in generated_files
-                        )
-                    ),
+                    *_include_flags(tmpdir, generated_files),
                     "-o",
                     os.path.join(tmpdir, "generated_quad4_tensor_product_operator.o"),
                 ],
@@ -1062,12 +937,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     "-O3",
                     "-c",
                     os.path.join(tmpdir, "generated_hex8_tensor_product_operator.cpp"),
-                    *(
-                        "-I%s" % include_dir
-                        for include_dir in generated_include_dirs(
-                            os.path.join(tmpdir, generated.path) for generated in generated_files
-                        )
-                    ),
+                    *_include_flags(tmpdir, generated_files),
                     "-o",
                     os.path.join(tmpdir, "generated_hex8_tensor_product_operator.o"),
                 ],
@@ -1097,16 +967,19 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     sfem_soa_kernel_form(
                         "objective",
                         weak_form=weak_form,
+                        dependencies=_STATE,
                         output_mode="accumulate",
                     ),
                     sfem_soa_kernel_form(
                         "gradient",
                         weak_form=weak_form,
+                        dependencies=_STATE,
                         output_mode="accumulate",
                     ),
                     sfem_soa_kernel_form(
                         "apply",
                         weak_form=weak_form,
+                        dependencies=_STATE_AND_DIRECTION,
                         has_direction=True,
                         output_mode="accumulate",
                     ),
@@ -1125,20 +998,19 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertNotIn("grad_ref[shape", local_source)
         self.assertNotIn("grad_ref_data", local_source)
         self.assertNotIn("struct generated_weak_neohookean_isoparametric_reference_data", operator_source)
-        self.assertRegex(
-            operator_source,
-            r"sfem::codegen::(?:ref|quad)_\w+<s_t>::grad_ref_x\(\)",
-        )
-        self.assertRegex(
-            operator_source,
-            r"sfem::codegen::(?:ref|quad)_\w+<s_t>::grad_ref_y\(\)",
-        )
+        # A P1 element's one point is folded into its own block, so its operator names
+        # no table; the shape loops are the generic block's.
+        self.assertNotRegex(operator_source, r"sfem::codegen::(?:ref|quad)_")
+        closed_form = local_source[local_source.index("generated_weak_neohookean_tri3_apply_block") :]
+        self.assertNotIn("for (int shape", closed_form)
+        self.assertNotIn("grad_ref_x", closed_form)
+        self.assertIn("const s_t grad_h_ref0 = -(weak_h_streams[0][lane]) + weak_h_streams[2][lane];", closed_form)
         self.assertIn(
-            "gu_ref0_values[lane] += weak_u_streams[shape * 2 + 0][lane] * grad_ref_x[q * NS + shape];",
+            "gu_ref0_values[lane] += u_shape0[lane] * gref0;",
             local_source,
         )
         self.assertIn(
-            "grad_h_ref0_values[lane] += weak_h_streams[shape * 2 + 0][lane] * grad_ref_x[q * NS + shape];",
+            "grad_h_ref0_values[lane] += h_shape0[lane] * gref0;",
             local_source,
         )
         self.assertIn("const s_t trial_grad0", local_source)
@@ -1150,12 +1022,12 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertNotIn("s_t du[NS", local_source)
         self.assertNotIn("s_t element_vector[NS", local_source)
         self.assertIn(
-            "weak_out_streams[shape * 2 + 0][lane] += loperand0_values[lane] * grad_ref_x[q * NS + shape]",
+            "out_shape0[lane] += loperand0_values[lane] * tref0 + loperand1_values[lane] * tref1;",
             local_source,
         )
         self.assertNotIn("generated_weak_neohookean_tri3_apply_soa_impl", operator_source)
         self.assertIn("generated_weak_neohookean_tri3_apply_a_msoa_impl", operator_source)
-        self.assertIn("generated_weak_neohookean_tri3_apply_i_msoa_impl", operator_source)
+        self.assertNotIn("generated_weak_neohookean_tri3_apply_i_msoa_impl", operator_source)
 
         with tempfile.TemporaryDirectory(dir="/tmp") as tmpdir:
             for generated in generated_files:
@@ -1170,6 +1042,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     "-O3",
                     "-c",
                     os.path.join(tmpdir, "generated_weak_neohookean_operator.cpp"),
+                    *_include_flags(tmpdir, generated_files),
                     "-o",
                     os.path.join(tmpdir, "generated_weak_neohookean_operator.o"),
                 ],
@@ -1199,11 +1072,13 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     sfem_soa_kernel_form(
                         "gradient",
                         weak_form=weak_form,
+                        dependencies=_STATE,
                         output_mode="accumulate",
                     ),
                     sfem_soa_kernel_form(
                         "apply",
                         weak_form=weak_form,
+                        dependencies=_STATE_AND_DIRECTION,
                         has_direction=True,
                         output_mode="accumulate",
                     ),
@@ -1221,8 +1096,8 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertIn("const s_t *const RSTR grad_1d", local_source)
         self.assertIn("for (int q = 0; q < NQ; ++q)", local_source)
         self.assertIn('#include "tensor_product_kernels.hpp"', local_source)
-        self.assertIn("s_t value_x[Q * S * VS]", tensor_source)
-        self.assertIn("s_t stage_x[Q * S * VS]", tensor_source)
+        self.assertIn("s_t value_x[NQ1 * NS1 * VS]", tensor_source)
+        self.assertIn("s_t stage_x[NQ1 * NS1 * VS]", tensor_source)
         self.assertIn("for (int lane = 0; lane < ne; ++lane)", local_source)
         self.assertNotIn("grad_ref_data", local_source)
         self.assertIn(
@@ -1246,7 +1121,10 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                 compiler,
                 os.path.join(tmpdir, "generated_quad4_weak_neohookean_operator.cpp"),
                 os.path.join(tmpdir, "generated_quad4_weak_neohookean_operator.o"),
-                local_header="generated_quad4_weak_neohookean_local.hpp",
+                generated_files,
+                # The local block keeps the material loop only, and gcc does not vectorize
+                # `sfem_log1p`; its interpolation and contraction are here.
+                local_header="tensor_product_kernels.hpp",
                 minimum_matches=3,
             )
 
@@ -1266,6 +1144,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     sfem_soa_kernel_form(
                         "objective",
                         weak_form=weak_form,
+                        dependencies=_STATE,
                         output_mode="accumulate",
                     ),
                 ),
@@ -1302,37 +1181,12 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         if compiler is None:
             self.skipTest("c++ compiler is not available")
 
-        specialization = sfem_soa_element_specialization("HEX27", vector_size=8)
-        dim = specialization.dim
-        F = sp.Matrix(
-            dim,
-            dim,
-            tuple(sp.symbols("F[%d]" % i) for i in range(dim * dim)),
-        )
-        weak_form = sfem_soa_weak_form(neohookean_ogden_energy(F, *sp.symbols("mu lmbda")), F)
-
-        generated_files = generate_sfem_soa_cpp_files_for_element(
-            EnergySoAKernelEmissionPlan(
-                forms=(
-                    sfem_soa_kernel_form(
-                        "gradient",
-                        weak_form=weak_form,
-                        output_mode="accumulate",
-                    ),
-                    sfem_soa_kernel_form(
-                        "apply",
-                        weak_form=weak_form,
-                        has_direction=True,
-                        output_mode="accumulate",
-                    ),
-                ),
-                prefix="generated_hex27_weak_neohookean",
-                emission_plan=emission_plan_from_specialization(specialization),
-            ),
+        _, generated_files = generated_neohookean_weak_form_files(
+            "HEX27", "generated_hex27_weak_neohookean", vector_size=8
         )
 
         source_by_path = {generated.path: generated.source for generated in generated_files}
-        local_source = source_by_path["generated_hex27_weak_neohookean_local.hpp"]
+        local_source = source_by_path["generated_hex27_weak_neohookean_d3_tensor_product_local.hpp"]
         tensor_source = source_by_path["tensor_product_kernels.hpp"]
         operator_source = source_by_path["generated_hex27_weak_neohookean_operator.cpp"]
 
@@ -1352,13 +1206,15 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertNotIn("generated_hex27_weak_neohookean_hex27_apply_soa_impl", operator_source)
         self.assertIn("generated_hex27_weak_neohookean_hex27_apply_a_msoa_impl", operator_source)
         self.assertIn("generated_hex27_weak_neohookean_hex27_apply_i_msoa_impl", operator_source)
-        self.assertIn("static constexpr int NQ1 = 3;", local_source)
-        self.assertIn("static constexpr int NS1 = 3;", local_source)
+        self.assertIn("static constexpr int NQ = 27;", operator_source)
+        self.assertIn("static constexpr int NS = 27;", operator_source)
+        self.assertIn("static constexpr int NQ1 = integer_root(NQ, 3);", local_source)
+        self.assertIn("static constexpr int NS1 = integer_root(NS, 3);", tensor_source)
         self.assertIn("for (int q = 0; q < NQ; ++q)", local_source)
         self.assertIn('#include "tensor_product_kernels.hpp"', local_source)
-        self.assertIn("s_t value_x[Q * S * S * VS]", tensor_source)
-        self.assertIn("s_t value_xy[Q * Q * S * VS]", tensor_source)
-        self.assertIn("s_t stage_xy_x[Q * S * S * VS]", tensor_source)
+        self.assertIn("s_t value_x[NQ1 * NS1 * NS1 * VS]", tensor_source)
+        self.assertIn("s_t value_xy[NQ1 * NQ1 * NS1 * VS]", tensor_source)
+        self.assertIn("s_t stage_xy_x[NQ1 * NS1 * NS1 * VS]", tensor_source)
         self.assertIn("for (int lane = 0; lane < ne; ++lane)", local_source)
         self.assertNotIn("grad_ref_data", local_source)
         self.assertIn(
@@ -1384,6 +1240,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     "-O3",
                     "-c",
                     os.path.join(tmpdir, "generated_hex27_weak_neohookean_operator.cpp"),
+                    *_include_flags(tmpdir, generated_files),
                     "-o",
                     os.path.join(tmpdir, "generated_hex27_weak_neohookean_operator.o"),
                 ],
@@ -1412,27 +1269,15 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             ]
             self.assertIn('#include "%s_local.hpp"' % local_prefix, operator_source)
             self.assertNotIn(
-                "%s_%s_apply_soa_impl"
-                % (
-                    "generated_neohookean_ogden_%s" % element_type.lower(),
-                    element_type.lower(),
-                ),
+                "generated_neohookean_ogden_%s_apply_soa_impl" % element_type.lower(),
                 operator_source,
             )
             self.assertIn(
-                "%s_%s_apply_a_msoa_impl"
-                % (
-                    "generated_neohookean_ogden_%s" % element_type.lower(),
-                    element_type.lower(),
-                ),
+                "generated_neohookean_ogden_%s_apply_a_msoa_impl" % element_type.lower(),
                 operator_source,
             )
             self.assertIn(
-                "%s_%s_apply_i_msoa_impl"
-                % (
-                    "generated_neohookean_ogden_%s" % element_type.lower(),
-                    element_type.lower(),
-                ),
+                "generated_neohookean_ogden_%s_apply_i_msoa_impl" % element_type.lower(),
                 operator_source,
             )
             operator_by_element[element_type] = operator_source
@@ -1450,7 +1295,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertIn("for (int q = 0; q < NQ; ++q)", shared_local)
         self.assertIn("tensor_gradient<s_t, NQ, NS, VS, 3, 3>", shared_local)
         self.assertIn("tensor_test<s_t, NQ, NS, VS, 3, 3>", shared_local)
-        self.assertIn("const int shape = sx + S * (sy + S * sz);", tensor_source)
+        self.assertIn("const int shape = sx + NS1 * (sy + NS1 * sz);", tensor_source)
         self.assertNotIn("tensor_shape_index", shared_local)
         self.assertNotIn("s_t u[NS", shared_local)
         self.assertNotIn("s_t du[NS", shared_local)
@@ -1458,13 +1303,13 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertNotIn("static_assert(NS == 8", shared_local)
         self.assertNotIn("static_assert(NS == 27", shared_local)
         self.assertNotIn("s_t bux7[VS]", operator_by_element["HEX8"])
-        self.assertIn("s_t bu_data[NS * ND][VS];", operator_by_element["HEX8"])
-        self.assertIn("const s_t *const bu_streams[NS * ND]", operator_by_element["HEX8"])
+        self.assertIn("s_t bu_data[NS * NC][VS];", operator_by_element["HEX8"])
+        self.assertIn("const s_t *const bu_streams[NS * NC]", operator_by_element["HEX8"])
         self.assertNotIn("bcoordinate_streams", operator_by_element["HEX8"])
         self.assertIn("bcoordinate_data[NS * ND]", operator_by_element["HEX8"])
         self.assertNotIn("s_t bux26[VS]", operator_by_element["HEX27"])
-        self.assertIn("s_t bu_data[NS * ND][VS];", operator_by_element["HEX27"])
-        self.assertIn("const s_t *const bu_streams[NS * ND]", operator_by_element["HEX27"])
+        self.assertIn("s_t bu_data[NS * NC][VS];", operator_by_element["HEX27"])
+        self.assertIn("const s_t *const bu_streams[NS * NC]", operator_by_element["HEX27"])
         self.assertNotIn("bcoordinate_streams", operator_by_element["HEX27"])
         self.assertIn("bcoordinate_data[NS * ND]", operator_by_element["HEX27"])
 
@@ -1519,7 +1364,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                                     mu,
                                     lmbda,
                                 )
-                                actual_gradient = call_generated_neohookean_kernel(
+                                actual_gradient = call_generated_neohookean_mesh_kernel(
                                     library,
                                     prefix,
                                     element_type,
@@ -1530,6 +1375,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                                     None,
                                     mu,
                                     lmbda,
+                                    "affine",
                                 )
                                 gradient_scale = max(1.0, max_abs_value(expected_gradient))
                                 self.assertLessEqual(
@@ -1545,7 +1391,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                                     mu,
                                     lmbda,
                                 )
-                                actual_apply = call_generated_neohookean_kernel(
+                                actual_apply = call_generated_neohookean_mesh_kernel(
                                     library,
                                     prefix,
                                     element_type,
@@ -1556,6 +1402,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                                     shear,
                                     mu,
                                     lmbda,
+                                    "affine",
                                 )
                                 apply_scale = max(1.0, max_abs_value(expected_apply))
                                 self.assertLessEqual(
@@ -1596,7 +1443,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         )
         self.assertIn("geometry_jacobian_adjugate_and_determinant<s_t, ND, NQ, VS>", operator_source)
         self.assertNotIn(
-            "bjacobian_determinant0[q * VS + lane] = J00 * (J11 * J22",
+            "bdet0[q * VS + lane] = J00 * (J11 * J22",
             operator_source,
         )
         self.assertIn(
@@ -1622,7 +1469,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             % prefix,
             1,
         )[0]
-        self.assertIn("s_t bjacobian_adjugate0_data[VS]", affine_mesh_source)
+        self.assertIn("s_t badj0_data[VS]", affine_mesh_source)
         self.assertNotIn("g_adj[(evb + lane)", affine_mesh_source)
         self.assertIn(
             "const g_t *const *const RSTR points",
@@ -1633,7 +1480,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             operator_source,
         )
         self.assertIn(
-            "template <typename s_t, typename g_t>\nstatic SFEM_INLINE int %s_hex8_gradient_a_msoa_impl"
+            "template <typename s_t, typename g_t, int VS>\nstatic SFEM_INLINE int %s_hex8_gradient_a_msoa_impl"
             % prefix,
             operator_source,
         )
@@ -1641,16 +1488,13 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             "static constexpr int NQ = 8;",
             affine_mesh_source,
         )
+        self.assertNotIn("%s_hex8_gradient_a_msoa_float" % prefix, operator_source)
         self.assertIn(
-            'extern "C" int %s_hex8_gradient_a_msoa_float' % prefix,
+            "%s_hex8_gradient_a_msoa_impl<double, geom_t, 8>" % prefix,
             operator_source,
         )
         self.assertIn(
-            "%s_hex8_gradient_a_msoa_impl<double, geom_t>" % prefix,
-            operator_source,
-        )
-        self.assertIn(
-            "%s_hex8_gradient_a_msoa_impl<float, geom_t>" % prefix,
+            "%s_hex8_gradient_a_msoa_impl<float, geom_t, 8>" % prefix,
             operator_source,
         )
         self.assertIn("#pragma omp atomic update", operator_source)
@@ -1708,24 +1552,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                 mu,
                 lmbda,
             )
-            actual_gradient = call_generated_neohookean_kernel(
-                library,
-                prefix,
-                "HEX8",
-                "gradient",
-                quadrature_rule,
-                coords,
-                displacement,
-                None,
-                mu,
-                lmbda,
-                isoparametric=True,
-            )
             gradient_scale = max(1.0, max_abs_value(expected_gradient))
-            self.assertLessEqual(
-                max_abs_difference(actual_gradient, expected_gradient),
-                1.0e-10 * gradient_scale,
-            )
 
             expected_apply = reference_neohookean_apply(
                 quadrature_rule,
@@ -1735,24 +1562,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                 mu,
                 lmbda,
             )
-            actual_apply = call_generated_neohookean_kernel(
-                library,
-                prefix,
-                "HEX8",
-                "apply",
-                quadrature_rule,
-                coords,
-                displacement,
-                direction,
-                mu,
-                lmbda,
-                isoparametric=True,
-            )
             apply_scale = max(1.0, max_abs_value(expected_apply))
-            self.assertLessEqual(
-                max_abs_difference(actual_apply, expected_apply),
-                1.0e-10 * apply_scale,
-            )
 
             actual_mesh_gradient = call_generated_neohookean_mesh_kernel(
                 library,
@@ -2111,11 +1921,11 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             dim,
             dim,
             tuple(
-                sp.symbols("jacobian_adjugate[%d]" % i)
+                sp.symbols("adj[%d]" % i)
                 for i in range(dim * dim)
             ),
         )
-        jacobian_determinant = sp.symbols("jacobian_determinant[0]")
+        jacobian_determinant = sp.symbols("det[0]")
         displacement = vector_symbols("u", n_nodes * dim)
         trial_direction = vector_symbols("du", n_nodes * dim)
 
@@ -2162,15 +1972,18 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                     sfem_soa_kernel_form(
                         "objective",
                         expression_graph(energy, common_data, "nh_obj_tmp"),
+                        dependencies=_STATE,
                     ),
                     sfem_soa_kernel_form(
                         "gradient",
                         expression_graph(residual, common_data, "nh_grad_tmp"),
+                        dependencies=_STATE,
                     ),
                     sfem_soa_kernel_form(
                         "apply",
                         expression_graph(hessian_action, apply_data, "nh_apply_tmp"),
                         has_direction=True,
+                        dependencies=_STATE_AND_DIRECTION,
                     ),
                 ),
                 prefix="generated_neohookean_ogden",
@@ -2185,8 +1998,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         diagnostics_source = source_by_path["kernel_diagnostics.hpp"]
 
         self.assertNotIn("template <typename s_t, int NQ, int NS, int VS>", operator_source)
-        self.assertIn("template <typename s_t>", operator_source)
-        self.assertIn("template <typename s_t, typename g_t>", operator_source)
+        self.assertIn("template <typename s_t, typename g_t, int VS>", operator_source)
         self.assertIn('#include "kernel_math.hpp"', local_source)
         self.assertIn("static SFEM_INLINE T pow_2", math_source)
         self.assertIn("static SFEM_INLINE T pow_m2", math_source)
@@ -2240,40 +2052,23 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             'extern "C" const sfem::codegen::KernelDiagnostics *generated_neohookean_ogden_tri3_apply_soa_diagnostics',
             operator_source,
         )
-        self.assertIn(
-            'extern "C" double generated_neohookean_ogden_tri3_apply_soa_arithmetic_intensity',
-            operator_source,
-        )
+        # The rates come from the shared helpers and that record, with no wrapper per kernel.
+        self.assertNotRegex(operator_source, r"_arithmetic_intensity|_print_rate")
         self.assertIn("KernelDiagnostics_total_bytes", diagnostics_source)
         self.assertIn("KernelDiagnostics_total_bytes_affine_mesh", diagnostics_source)
         self.assertIn("KernelDiagnostics_total_bytes_isoparametric_mesh", diagnostics_source)
         self.assertIn("KernelDiagnostics_print_rate_affine_mesh", diagnostics_source)
         self.assertIn("KernelDiagnostics_print_rate_isoparametric_mesh", diagnostics_source)
         self.assertIn("KernelDiagnostics_print_rate", diagnostics_source)
-        self.assertIn("#include <stdio.h>", diagnostics_source)
-        self.assertIn(
-            'extern "C" void generated_neohookean_ogden_tri3_apply_a_msoa_print_rate',
-            operator_source,
-        )
-        self.assertIn(
-            'extern "C" void generated_neohookean_ogden_tri3_apply_i_msoa_float_print_rate',
-            operator_source,
-        )
-        self.assertIn(
-            "sfem::codegen::KernelDiagnostics_print_rate_affine_mesh",
-            operator_source,
-        )
-        self.assertIn(
-            "sfem::codegen::KernelDiagnostics_print_rate_isoparametric_mesh",
-            operator_source,
-        )
+        self.assertIn("#include <cstdio>", diagnostics_source)
         self.assertNotIn("const int repeat", diagnostics_source)
         self.assertNotIn("const int repeat", operator_source)
         self.assertNotIn("elapsed, nelements, ndofs, repeat", operator_source)
         self.assertNotIn("static SFEM_INLINE int generated_neohookean_ogden_tri3_apply_soa_impl", operator_source)
         self.assertNotIn('extern "C" int generated_neohookean_ogden_tri3_apply_soa', operator_source)
         self.assertIn("static SFEM_INLINE int generated_neohookean_ogden_tri3_apply_a_msoa_impl", operator_source)
-        self.assertIn("static SFEM_INLINE int generated_neohookean_ogden_tri3_apply_i_msoa_impl", operator_source)
+        # The affine map of a TRI3 is exact: no isoparametric kernel.
+        self.assertNotIn("_i_msoa", operator_source)
         self.assertNotIn("accumulator_t", operator_source)
         self.assertNotIn("accumulator_t", local_source)
         self.assertNotIn("typedef double s_t;", local_source)
@@ -2293,11 +2088,10 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertIn("static constexpr int NS = 3;", operator_source)
         self.assertIn("for (int q = 0; q < NQ; ++q)", operator_source)
         self.assertIn("bux0[VS]", operator_source)
-        self.assertIn("bjacobian_adjugate0[VS]", operator_source)
-        self.assertIn("bjacobian_determinant0[VS]", operator_source)
-        self.assertIn("bjacobian_adjugate_streams[ND * ND]", operator_source)
-        self.assertIn("geometry_jacobian_adjugate_and_determinant_2<s_t>", operator_source)
-        self.assertNotIn("bjacobian_adjugate0[lane] = J11", operator_source)
+        self.assertIn("s_t badj0_data[VS];", operator_source)
+        self.assertIn("s_t bdet0_data[VS];", operator_source)
+        self.assertIn("ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());", operator_source)
+        self.assertNotIn("geometry_jacobian_adjugate_and_determinant", operator_source)
         self.assertNotIn("const real_t *const RSTR ux0", operator_source)
         self.assertIn("#pragma omp simd", local_source)
         self.assertIn("template <typename s_t, int NQ, int NS, int VS>", local_source)
@@ -2318,8 +2112,8 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             local_source,
         )
         self.assertNotIn("grad_ref_data[(q * NS", local_source)
-        self.assertIn("jacobian_adjugate[0]", local_source)
-        self.assertIn("jacobian_determinant[0]", local_source)
+        self.assertIn("adj[0] = adj0[lane];", local_source)
+        self.assertIn("det[0] = det0[lane];", local_source)
 
         with tempfile.TemporaryDirectory(dir="/tmp") as tmpdir:
             for generated in generated_files:
@@ -2334,6 +2128,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                 compiler,
                 source_path,
                 object_path,
+                generated_files,
             )
 
 
