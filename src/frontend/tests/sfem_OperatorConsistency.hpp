@@ -25,6 +25,7 @@
 #include <csignal>
 #include <cstdio>
 #include <cstring>
+#include <limits>
 #include <map>
 #include <sstream>
 #include <string>
@@ -279,6 +280,18 @@ namespace {
 
     real_t tangent_tolerance(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : 1e-5; }
 
+    // How close two kernels for the same integrals come. To rounding where neither holds single-precision data, the
+    // coordinates of the mesh are exact in it, and both rules are exact for the integrand or the same.
+    real_t agreement(const Problem &p) {
+        const bool elasticity = p.op == "LinearElasticity";
+        const bool hexahedra  = p.element == "SSHEX8" || p.element == "TWOBLOCK";
+        const bool rounding   = elasticity ? hexahedra || p.element == "TET10"
+                                           : hexahedra && (p.op == "NeoHookeanOgden" || p.op == "Hyperelasticity");
+        return rounding ? std::min(real_t(1e-5), 200 * std::numeric_limits<real_t>::epsilon()) : real_t(1e-5);
+    }
+
+    real_t tangent_agreement(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : agreement(p); }
+
     constexpr real_t fd_step = 1e-5;
 
 #define REFUSED_UNLESS(status) \
@@ -329,11 +342,11 @@ namespace {
             REFUSED_UNLESS(s.on_host().apply(s.x, s.h, a));
             if (reference->apply(s.x.data(), s.h.data(), b.data()) != SFEM_SUCCESS) return ABSENT;
             const bool averaged = averages_tangent(p.op) || averages_tangent(c->reference);
-            return judge(p, "reference", relative_error(a, b), averaged ? 1e-2 : 1e-5);
+            return judge(p, "reference", relative_error(a, b), averaged ? 1e-2 : agreement(p));
         }
         REFUSED_UNLESS(s.on_host().gradient(s.x, a));
         if (reference->gradient(s.x.data(), b.data()) != SFEM_SUCCESS) return ABSENT;
-        return judge(p, "reference_gradient", relative_error(a, b), 1e-5);
+        return judge(p, "reference_gradient", relative_error(a, b), agreement(p));
     }
 
     Outcome check_adds(const Problem &p) {
@@ -410,7 +423,7 @@ namespace {
         const auto x = to_space(s.x, suite->space);
         REFUSED_UNLESS(s.on_host().into(d, [&](real_t *const o) { return s.op->hessian_diag(x->data(), o); }));
         if (!block_entries(s, 0, expected)) return REFUSED;
-        return judge(p, "diag", relative_error(d, expected), tangent_tolerance(p));
+        return judge(p, "diag", relative_error(d, expected), tangent_agreement(p));
     }
 
     Outcome check_block_diag(const Problem &p) {
@@ -425,7 +438,7 @@ namespace {
             const real_t block[6] = {d0[3 * i], d1[3 * i], d2[3 * i], d0[3 * i + 1], d1[3 * i + 1], d0[3 * i + 2]};
             std::copy(block, block + 6, &expected[6 * i]);
         }
-        return judge(p, "block_diag", relative_error(d, expected), tangent_tolerance(p));
+        return judge(p, "block_diag", relative_error(d, expected), tangent_agreement(p));
     }
 
     Outcome check_inexact(const Problem &p) {
@@ -517,7 +530,7 @@ namespace {
         Vec a(s.n), y(s.n);
         REFUSED_UNLESS(s.on_host().apply(s.x, s.h, a));
         REFUSED_UNLESS(s.on_host().into(y, [&](real_t *const o) { return A->apply(h->data(), o); }));
-        return judge(p, format, relative_error(y, a), tangent_tolerance(p));
+        return judge(p, format, relative_error(y, a), tangent_agreement(p));
     }
 
     struct Check {

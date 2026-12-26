@@ -185,7 +185,7 @@ static SFEM_INLINE const Hex8AffineQ2GradTable *hex8_affine_q2_grad_table(void) 
     static int                   init = 0;
     static Hex8AffineQ2GradTable table;
     if (!init) {
-        static const scalar_t qx[2]  = {0.2113248654, 0.7886751346};
+        static const scalar_t qx[2]  = {0.21132486540518711775, 0.78867513459481288225};
         static const scalar_t qw1[2] = {0.5, 0.5};
         int                   qp     = 0;
         for (int kz = 0; kz < 2; kz++) {
