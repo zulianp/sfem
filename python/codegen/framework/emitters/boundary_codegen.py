@@ -193,14 +193,14 @@ def _boundary_target_lines(function, sideset_function, current_args, param_args,
         ),
         "success_return": "\n".join(target.success_return_lines()),
         "element_launch_real": "\n".join(
-            target.mesh_launch_lines("%s_impl" % function, "real_t", (element_arguments,))
+            target.mesh_launch_lines("%s_impl" % function, "double", (element_arguments,))
         ),
         "element_launch_float": "\n".join(
             target.mesh_launch_lines("%s_impl" % function, "float", (element_arguments,))
         ),
         "sideset_launch_real": "\n".join(
             target.mesh_launch_lines(
-                "%s_impl" % sideset_function, "real_t", (sideset_arguments,), extent="nsides"
+                "%s_impl" % sideset_function, "double", (sideset_arguments,), extent="nsides"
             )
         ),
         "sideset_launch_float": "\n".join(
@@ -418,11 +418,11 @@ def _boundary_source(function, element_type, surface, components, parameters, co
     side_node_values = tuple(node for side in side_nodes for node in side)
     sideset_function = function.replace("_boundary_residual_soa", "_boundary_residual_ss_soa")
     param_decls = "".join(", const s_t %s" % parameter for parameter in parameters)
-    extern_param_decls = "".join(", const real_t %s" % parameter for parameter in parameters)
+    extern_param_decls = "".join(", const double %s" % parameter for parameter in parameters)
     extern_float_param_decls = "".join(", const float %s" % parameter for parameter in parameters)
     param_args = "".join(", %s" % parameter for parameter in parameters)
     current_decls = _current_declarations(current_symbols, "s_t")
-    extern_current_decls = _current_declarations(current_symbols, "real_t")
+    extern_current_decls = _current_declarations(current_symbols, "double")
     extern_float_current_decls = _current_declarations(current_symbols, "float")
     current_args = "".join(", %s" % symbol for symbol in current_symbols)
     _usage = boundary_coefficient_usage(coefficients, coordinate_symbols, current_symbols)
@@ -454,7 +454,7 @@ def _boundary_source(function, element_type, surface, components, parameters, co
         for i in range(components)
     )
     extern_out_params = "\n".join(
-        "    real_t *const RSTR out%d%s" % (i, "," if i + 1 < components else "")
+        "    double *const RSTR out%d%s" % (i, "," if i + 1 < components else "")
         for i in range(components)
     )
     extern_float_out_params = "\n".join(
@@ -974,11 +974,11 @@ def _boundary_tensor_product_source(function, element_type, surface, components,
     codegen_coefficients = _replace_current_symbols(coefficients, current_symbols)
     parameters = _filter_coordinate_parameters(parameters, 3)
     param_decls = "".join(", const s_t %s" % parameter for parameter in parameters)
-    extern_param_decls = "".join(", const real_t %s" % parameter for parameter in parameters)
+    extern_param_decls = "".join(", const double %s" % parameter for parameter in parameters)
     extern_float_param_decls = "".join(", const float %s" % parameter for parameter in parameters)
     param_args = "".join(", %s" % parameter for parameter in parameters)
     current_decls = _current_declarations(current_symbols, "s_t")
-    extern_current_decls = _current_declarations(current_symbols, "real_t")
+    extern_current_decls = _current_declarations(current_symbols, "double")
     extern_float_current_decls = _current_declarations(current_symbols, "float")
     current_args = "".join(", %s" % symbol for symbol in current_symbols)
     _usage = boundary_coefficient_usage(coefficients, coordinate_symbols, current_symbols)
@@ -1000,7 +1000,7 @@ def _boundary_tensor_product_source(function, element_type, surface, components,
         for i in range(components)
     )
     extern_out_params = "\n".join(
-        "    real_t *const RSTR out%d%s" % (i, "," if i + 1 < components else "")
+        "    double *const RSTR out%d%s" % (i, "," if i + 1 < components else "")
         for i in range(components)
     )
     extern_float_out_params = "\n".join(

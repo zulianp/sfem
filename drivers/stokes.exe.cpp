@@ -10,8 +10,6 @@
 #include <sys/types.h>
 // #include <unistd.h>
 
-#include "utils.h"
-
 
 #include "sfem_base.hpp"
 #include "sfem_defs.hpp"

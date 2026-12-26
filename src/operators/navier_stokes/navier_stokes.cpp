@@ -5,7 +5,6 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <mpi.h>
 
 
 #include "sfem_sortreduce.hpp"
@@ -35,9 +34,7 @@ void navier_stokes_mixed_explict_momentum_tentative(const smesh::ElemType       
             break;
         }
         default: {
-            assert(0);
-            fprintf(stderr, "Not implemented %s:%d", __FILE__, __LINE__);
-            MPI_Abort(MPI_COMM_WORLD, SFEM_FAILURE);
+            SFEM_ERROR("Not implemented for element type %d\n", int(element_type));
             break;
         }
     }
@@ -66,9 +63,7 @@ void navier_stokes_mixed_divergence(const smesh::ElemType          high_order,
             break;
         }
         default: {
-            assert(0);
-            fprintf(stderr, "Not implemented %s:%d", __FILE__, __LINE__);
-            MPI_Abort(MPI_COMM_WORLD, SFEM_FAILURE);
+            SFEM_ERROR("Not implemented for element type %d\n", int(high_order));
             break;
         }
     }

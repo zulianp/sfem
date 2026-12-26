@@ -5,7 +5,7 @@
 #include <unistd.h>
 #include <limits>
 
-#include "utils.h"
+#include "sfem_macros.hpp"
 
 #include "sfem_base.hpp"
 #include "sfem_defs.hpp"

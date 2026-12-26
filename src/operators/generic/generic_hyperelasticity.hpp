@@ -28,13 +28,13 @@ namespace sfem {
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
 
-                T lx[NXE];
-                T ly[NXE];
-                T lz[NXE];
+                scalar_t lx[NXE];
+                scalar_t ly[NXE];
+                scalar_t lz[NXE];
 
-                T edispx[NXE];
-                T edispy[NXE];
-                T edispz[NXE];
+                scalar_t edispx[NXE];
+                scalar_t edispy[NXE];
+                scalar_t edispz[NXE];
 
                 for (int v = 0; v < NXE; ++v) {
                     ev[v] = elements[v][i * stride];
@@ -53,7 +53,7 @@ namespace sfem {
                     edispz[v]           = uz[idx];
                 }
 
-                T v = 0;
+                scalar_t v = 0;
                 micro_kernel(lx, ly, lz, edispx, edispy, edispz, &v);
                 assert(v == v);
 
@@ -98,23 +98,23 @@ namespace sfem {
 
 #pragma omp parallel
             {
-                T *out_local = (T *)calloc(nsteps, sizeof(T));
+                scalar_t *out_local = (scalar_t *)calloc(nsteps, sizeof(scalar_t));
 
 #pragma omp for
                 for (ptrdiff_t i = 0; i < nelements; ++i) {
                     idx_t ev[NXE];
 
-                    T lx[NXE];
-                    T ly[NXE];
-                    T lz[NXE];
+                    scalar_t lx[NXE];
+                    scalar_t ly[NXE];
+                    scalar_t lz[NXE];
 
-                    T edispx[NXE];
-                    T edispy[NXE];
-                    T edispz[NXE];
+                    scalar_t edispx[NXE];
+                    scalar_t edispy[NXE];
+                    scalar_t edispz[NXE];
 
-                    T eincx[NXE];
-                    T eincy[NXE];
-                    T eincz[NXE];
+                    scalar_t eincx[NXE];
+                    scalar_t eincy[NXE];
+                    scalar_t eincz[NXE];
 
                     for (int v = 0; v < NXE; ++v) {
                         ev[v] = elements[v][i * stride];
@@ -183,17 +183,17 @@ namespace sfem {
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
 
-                T lx[NXE];
-                T ly[NXE];
-                T lz[NXE];
+                scalar_t lx[NXE];
+                scalar_t ly[NXE];
+                scalar_t lz[NXE];
 
-                T edispx[NXE];
-                T edispy[NXE];
-                T edispz[NXE];
+                scalar_t edispx[NXE];
+                scalar_t edispy[NXE];
+                scalar_t edispz[NXE];
 
-                T eoutx[NXE] = {0};
-                T eouty[NXE] = {0};
-                T eoutz[NXE] = {0};
+                scalar_t eoutx[NXE] = {0};
+                scalar_t eouty[NXE] = {0};
+                scalar_t eoutz[NXE] = {0};
 
                 for (int v = 0; v < NXE; ++v) {
                     ev[v] = elements[v][i * stride];
@@ -252,15 +252,15 @@ namespace sfem {
 #pragma omp parallel for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
-                T     element_ux[NXE];
-                T     element_uy[NXE];
-                T     element_uz[NXE];
-                T     lx[NXE];
-                T     ly[NXE];
-                T     lz[NXE];
+                scalar_t element_ux[NXE];
+                scalar_t element_uy[NXE];
+                scalar_t element_uz[NXE];
+                scalar_t lx[NXE];
+                scalar_t ly[NXE];
+                scalar_t lz[NXE];
 
-                T jacobian_adjugate[9];
-                T jacobian_determinant = 0;
+                scalar_t jacobian_adjugate[9];
+                scalar_t jacobian_determinant = 0;
 
                 for (int v = 0; v < NXE; ++v) {
                     ev[v] = elements[v][i * stride];
@@ -300,20 +300,20 @@ namespace sfem {
                                    T *const                                   outx,
                                    T *const                                   outy,
                                    T *const                                   outz) {
-            T Wimpn_compressed[WIMPNSIZE];
+            scalar_t Wimpn_compressed[WIMPNSIZE];
             wimpn_kernel(Wimpn_compressed);
 
 #pragma omp for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
 
-                T element_hx[NXE];
-                T element_hy[NXE];
-                T element_hz[NXE];
+                scalar_t element_hx[NXE];
+                scalar_t element_hy[NXE];
+                scalar_t element_hz[NXE];
 
-                T eoutx[NXE];
-                T eouty[NXE];
-                T eoutz[NXE];
+                scalar_t eoutx[NXE];
+                scalar_t eouty[NXE];
+                scalar_t eoutz[NXE];
 
                 for (int v = 0; v < NXE; ++v) {
                     ev[v] = elements[v][i * stride];
@@ -327,7 +327,7 @@ namespace sfem {
                 }
 
                 const metric_tensor_t *const pai = &partial_assembly[i * IKMN_SIZE];
-                T                            S_ikmn[IKMN_SIZE];
+                scalar_t                     S_ikmn[IKMN_SIZE];
                 for (int k = 0; k < IKMN_SIZE; k++) {
                     S_ikmn[k] = pai[k];
                     assert(S_ikmn[k] == S_ikmn[k]);
@@ -372,20 +372,20 @@ namespace sfem {
                                               T *const                                outx,
                                               T *const                                outy,
                                               T *const                                outz) {
-            T Wimpn_compressed[WIMPNSIZE];
+            scalar_t Wimpn_compressed[WIMPNSIZE];
             wimpn_kernel(Wimpn_compressed);
 
 #pragma omp for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
 
-                T element_hx[NXE];
-                T element_hy[NXE];
-                T element_hz[NXE];
+                scalar_t element_hx[NXE];
+                scalar_t element_hy[NXE];
+                scalar_t element_hz[NXE];
 
-                T eoutx[NXE];
-                T eouty[NXE];
-                T eoutz[NXE];
+                scalar_t eoutx[NXE];
+                scalar_t eouty[NXE];
+                scalar_t eoutz[NXE];
 
                 for (int v = 0; v < NXE; ++v) {
                     ev[v] = elements[v][i * stride];
@@ -401,7 +401,7 @@ namespace sfem {
                 // Load and decompress low precision tensor
                 const T                   s   = scaling[i];
                 const compressed_t *const pai = &partial_assembly[i * IKMN_SIZE];
-                T                         S_ikmn[IKMN_SIZE];
+                scalar_t                  S_ikmn[IKMN_SIZE];
                 for (int k = 0; k < IKMN_SIZE; k++) {
                     S_ikmn[k] = s * (T)(pai[k]);
                     assert(S_ikmn[k] == S_ikmn[k]);
@@ -453,15 +453,15 @@ namespace sfem {
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
 
-                T lx[NXE];
-                T ly[NXE];
-                T lz[NXE];
+                scalar_t lx[NXE];
+                scalar_t ly[NXE];
+                scalar_t lz[NXE];
 
-                T edispx[NXE];
-                T edispy[NXE];
-                T edispz[NXE];
+                scalar_t edispx[NXE];
+                scalar_t edispy[NXE];
+                scalar_t edispz[NXE];
 
-                T ediag[3 * NXE];
+                scalar_t ediag[3 * NXE];
                 for (int k = 0; k < 3 * NXE; ++k) ediag[k] = 0;
 
                 for (int v = 0; v < NXE; ++v) {
@@ -525,28 +525,28 @@ namespace sfem {
             const geom_t *const y = points[1];
             const geom_t *const z = points[2];
 
-            T Wimpn_compressed[WIMPNSIZE];
+            scalar_t Wimpn_compressed[WIMPNSIZE];
             wimpn_kernel(Wimpn_compressed);
 
 #pragma omp for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
 
-                T lx[NXE];
-                T ly[NXE];
-                T lz[NXE];
+                scalar_t lx[NXE];
+                scalar_t ly[NXE];
+                scalar_t lz[NXE];
 
-                T e_ux[NXE];
-                T e_uy[NXE];
-                T e_uz[NXE];
+                scalar_t e_ux[NXE];
+                scalar_t e_uy[NXE];
+                scalar_t e_uz[NXE];
 
-                T e_hx[NXE];
-                T e_hy[NXE];
-                T e_hz[NXE];
+                scalar_t e_hx[NXE];
+                scalar_t e_hy[NXE];
+                scalar_t e_hz[NXE];
 
-                T eoutx[NXE];
-                T eouty[NXE];
-                T eoutz[NXE];
+                scalar_t eoutx[NXE];
+                scalar_t eouty[NXE];
+                scalar_t eoutz[NXE];
 
                 for (int v = 0; v < NXE; ++v) {
                     ev[v] = elements[v][i * stride];
@@ -570,7 +570,7 @@ namespace sfem {
                     e_hz[v]             = hz[ih];
                 }
 
-                T S_ikmn[IKMN_SIZE];
+                scalar_t S_ikmn[IKMN_SIZE];
                 s_kernel(lx, ly, lz, e_ux, e_uy, e_uz, S_ikmn);
 
                 sdot_kernel(S_ikmn, Wimpn_compressed, e_hx, e_hy, e_hz, eoutx, eouty, eoutz);

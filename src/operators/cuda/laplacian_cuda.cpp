@@ -6,7 +6,6 @@
 #include "tet10_laplacian_cuda.hpp"
 #include "tet4_laplacian_cuda.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 int cu_laplacian_apply(const smesh::ElemType             element_type,

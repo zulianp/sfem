@@ -51,8 +51,8 @@ extern "C" int cu_neumann_general_edgeshell2_boundary_residual_2d_ss_soa(
         const real_t t1_010,
         const real_t t1_100,
         const int out_stride,
-        real_t *const RSTR out0,
-        real_t *const RSTR out1,
+        void *const RSTR out0,
+        void *const RSTR out1,
         void *const stream
 );
 
@@ -78,9 +78,9 @@ extern "C" int cu_neumann_general_proteus_quadshell4_boundary_residual_3d_ss_soa
         const real_t t2_010,
         const real_t t2_100,
         const int out_stride,
-        real_t *const RSTR out0,
-        real_t *const RSTR out1,
-        real_t *const RSTR out2,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
         void *const stream
 );
 
@@ -106,9 +106,9 @@ extern "C" int cu_neumann_general_quadshell4_boundary_residual_3d_ss_soa(
         const real_t t2_010,
         const real_t t2_100,
         const int out_stride,
-        real_t *const RSTR out0,
-        real_t *const RSTR out1,
-        real_t *const RSTR out2,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
         void *const stream
 );
 
@@ -134,9 +134,9 @@ extern "C" int cu_neumann_general_trishell3_boundary_residual_3d_ss_soa(
         const real_t t2_010,
         const real_t t2_100,
         const int out_stride,
-        real_t *const RSTR out0,
-        real_t *const RSTR out1,
-        real_t *const RSTR out2,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
         void *const stream
 );
 
@@ -162,8 +162,8 @@ extern "C" int cu_neumann_general_trishell6_boundary_residual_3d_ss_soa(
         const real_t t2_010,
         const real_t t2_100,
         const int out_stride,
-        real_t *const RSTR out0,
-        real_t *const RSTR out1,
-        real_t *const RSTR out2,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
         void *const stream
 );

@@ -1,5 +1,4 @@
 #include "sfem_BoundaryMass.hpp"
-#include <mpi.h>
 #include "mass.hpp"
 #include "smesh_mesh.hpp"
 

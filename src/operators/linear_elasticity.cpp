@@ -14,7 +14,6 @@
 
 #include "smesh_elem_type.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 static int linear_elasticity_ss_not_implemented(const char *const fn, const smesh::ElemType element_type) {

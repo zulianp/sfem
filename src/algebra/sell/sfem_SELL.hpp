@@ -102,7 +102,7 @@ struct SellMatrix {
     std::vector<code_t> rem_codes;                  // [block][entry]
     std::vector<float> rem_scales;                  // [block] (int8)
     std::vector<idx_t> halo_row, halo_in;
-    mutable std::vector<double> halo_y;  // [slot][3]
+    mutable std::vector<real_t> halo_y;  // [slot][3]
 
     // Upper: the end of the rows of the part that owns row i.
     ptrdiff_t part_end(const ptrdiff_t i) const {
@@ -249,7 +249,7 @@ struct SellMatrix {
         const std::size_t upper_bytes = (rem_ptr.size() + rem_row_ptr.size() + halo_ptr.size() + halo_in_ptr.size()) * sizeof(count_t) +
                                         (rem_row.size() + rem_col.size() + rem_slot.size()) * sizeof(idx_t) +
                                         rem_codes.size() * sizeof(code_t) + rem_scales.size() * sizeof(float) +
-                                        (halo_row.size() + halo_in.size()) * sizeof(idx_t) + halo_y.size() * sizeof(double);
+                                        (halo_row.size() + halo_in.size()) * sizeof(idx_t) + halo_y.size() * sizeof(real_t);
         return rows.size() * sizeof(idx_t) + group_ptr.size() * sizeof(count_t) + colidx.size() * sizeof(col_t) +
                record_bytes() + upper_bytes + window_scale.size() * sizeof(float);
     }
@@ -380,7 +380,7 @@ struct SellMatrix {
     // diag += the diagonal of the encoded operator: the diagonal blocks are minus the off-diagonal
     // blocks of their row, which in the upper form are the stored blocks of the row and the
     // transposes of those stored in the rows above.  Serial: it is taken once per linearisation.
-    void add_diagonal(double *const SFEM_RESTRICT diag) const {
+    void add_diagonal(real_t *const SFEM_RESTRICT diag) const {
         for (ptrdiff_t g = 0; g < n_groups; ++g)
             for (int l = 0; l < VS; ++l) {
                 const idx_t i = rows[(size_t)g * VS + l];
@@ -413,7 +413,7 @@ struct SellMatrix {
     // y = A x, or y += A x with ADD; components interleaved, arithmetic in tau. One region around
     // team_apply.
     template <typename tau, bool ADD>
-    void apply(const double *const SFEM_RESTRICT x, double *const SFEM_RESTRICT y) const {
+    void apply(const real_t *const SFEM_RESTRICT x, real_t *const SFEM_RESTRICT y) const {
 #pragma omp parallel
         team_apply<tau, ADD>(Team::current(n_rows * 3), x, y, [](const ptrdiff_t, const ptrdiff_t) {});
     }
@@ -423,7 +423,7 @@ struct SellMatrix {
     // then it adds what else it has for those rows (the store's corrections). The rows a thread
     // writes are not its team share, so it ends on a barrier.
     template <typename tau, bool ADD, typename Done>
-    void team_apply(const Team &team, const double *const SFEM_RESTRICT x, double *const SFEM_RESTRICT y, Done rows_done) const {
+    void team_apply(const Team &team, const real_t *const SFEM_RESTRICT x, real_t *const SFEM_RESTRICT y, Done rows_done) const {
         if constexpr (upper) {
             team_apply_upper<tau, ADD>(team, x, y, rows_done);
         } else {
@@ -433,7 +433,7 @@ struct SellMatrix {
     }
 
     template <typename tau, bool ADD, typename Done>
-    void team_apply_difference(const Team &team, const double *const SFEM_RESTRICT x, double *const SFEM_RESTRICT y, Done rows_done) const {
+    void team_apply_difference(const Team &team, const real_t *const SFEM_RESTRICT x, real_t *const SFEM_RESTRICT y, Done rows_done) const {
         const idx_t *const SFEM_RESTRICT rw = rows.data();
         const count_t *const SFEM_RESTRICT gp = group_ptr.data();
         const col_t *const SFEM_RESTRICT ci = colidx.data();
@@ -442,7 +442,7 @@ struct SellMatrix {
         for (ptrdiff_t g = first; g < last; ++g) {
             const tau out_scale = matrix_scaled ? tau(window_scale[(size_t)(g / (SIGMA / VS))]) : tau(1);
             const idx_t *const SFEM_RESTRICT r = &rw[(size_t)g * VS];
-            double xi0[VS], xi1[VS], xi2[VS];
+            real_t xi0[VS], xi1[VS], xi2[VS];
             tau a0[VS], a1[VS], a2[VS];
             for (int l = 0; l < VS; ++l) {
                 const size_t i = (size_t)(r[l] >= 0 ? r[l] : r[0]);
@@ -457,7 +457,7 @@ struct SellMatrix {
                 const float *const SFEM_RESTRICT s = per_block ? step_scales((size_t)step) : nullptr;
 #pragma omp simd
                 for (int l = 0; l < VS; ++l) {
-                    const double *const xj = &x[(size_t)cj[l] * 3];
+                    const real_t *const xj = &x[(size_t)cj[l] * 3];
                     // Differences in the vector's precision, so a translation cancels exactly.
                     tau d0 = tau(xj[0] - xi0[l]), d1 = tau(xj[1] - xi1[l]), d2 = tau(xj[2] - xi2[l]);
                     if constexpr (per_block) {
@@ -474,13 +474,13 @@ struct SellMatrix {
                 if (r[l] < 0) continue;
                 const size_t i = (size_t)r[l];
                 if constexpr (ADD) {
-                    y[i * 3 + 0] += (double)(a0[l] * out_scale);
-                    y[i * 3 + 1] += (double)(a1[l] * out_scale);
-                    y[i * 3 + 2] += (double)(a2[l] * out_scale);
+                    y[i * 3 + 0] += (real_t)(a0[l] * out_scale);
+                    y[i * 3 + 1] += (real_t)(a1[l] * out_scale);
+                    y[i * 3 + 2] += (real_t)(a2[l] * out_scale);
                 } else {
-                    y[i * 3 + 0] = (double)(a0[l] * out_scale);
-                    y[i * 3 + 1] = (double)(a1[l] * out_scale);
-                    y[i * 3 + 2] = (double)(a2[l] * out_scale);
+                    y[i * 3 + 0] = (real_t)(a0[l] * out_scale);
+                    y[i * 3 + 1] = (real_t)(a1[l] * out_scale);
+                    y[i * 3 + 2] = (real_t)(a2[l] * out_scale);
                 }
             }
         }
@@ -491,13 +491,13 @@ struct SellMatrix {
     }
 
     template <typename tau, bool ADD, typename Done>
-    void team_apply_upper(const Team &team, const double *const SFEM_RESTRICT x, double *const SFEM_RESTRICT y, Done rows_done) const {
+    void team_apply_upper(const Team &team, const real_t *const SFEM_RESTRICT x, real_t *const SFEM_RESTRICT y, Done rows_done) const {
         const idx_t *const SFEM_RESTRICT rw = rows.data();
         const count_t *const SFEM_RESTRICT gp = group_ptr.data();
         const col_t *const SFEM_RESTRICT ci = colidx.data();
         const ptrdiff_t parts = (ptrdiff_t)part_row.size() - 1;
         const idx_t *const SFEM_RESTRICT hr = halo_row.data();
-        double *const SFEM_RESTRICT hy = halo_y.data();
+        real_t *const SFEM_RESTRICT hy = halo_y.data();
         // A part's rows and its halo slots are its own, and parts were cut one per thread: the
         // calling thread's share of them.
         ptrdiff_t first_part, last_part;
@@ -513,7 +513,7 @@ struct SellMatrix {
                 for (ptrdiff_t g = part_group[(size_t)p]; g < part_group[(size_t)p + 1]; ++g) {
                     const idx_t *const SFEM_RESTRICT r = &rw[(size_t)g * VS];
                     idx_t base[VS];
-                    double xi0[VS], xi1[VS], xi2[VS];
+                    real_t xi0[VS], xi1[VS], xi2[VS];
                     tau a0[VS], a1[VS], a2[VS], t0[VS], t1[VS], t2[VS];
                     for (int l = 0; l < VS; ++l) {
                         base[l] = r[l] >= 0 ? r[l] : r[0];
@@ -531,7 +531,7 @@ struct SellMatrix {
 #pragma omp simd
                         for (int l = 0; l < VS; ++l) {
                             jl[l] = offsets ? base[l] + (idx_t)cj[l] : (idx_t)cj[l];
-                            const double *const xj = &x[(size_t)jl[l] * 3];
+                            const real_t *const xj = &x[(size_t)jl[l] * 3];
                             tau d0 = tau(xj[0] - xi0[l]), d1 = tau(xj[1] - xi1[l]), d2 = tau(xj[2] - xi2[l]);
                             if constexpr (per_block) {
                                 d0 *= tau(s[l]);
@@ -551,18 +551,18 @@ struct SellMatrix {
                         // Lanes in order: two rows of the group may share a neighbour.  Every column
                         // here is one of the part's own rows.
                         for (int l = 0; l < VS; ++l) {
-                            double *const q = &y[(size_t)jl[l] * 3];
-                            q[0] -= (double)(t0[l] * out_scale);
-                            q[1] -= (double)(t1[l] * out_scale);
-                            q[2] -= (double)(t2[l] * out_scale);
+                            real_t *const q = &y[(size_t)jl[l] * 3];
+                            q[0] -= (real_t)(t0[l] * out_scale);
+                            q[1] -= (real_t)(t1[l] * out_scale);
+                            q[2] -= (real_t)(t2[l] * out_scale);
                         }
                     }
                     for (int l = 0; l < VS; ++l) {
                         if (r[l] < 0) continue;
                         const size_t i = (size_t)r[l];
-                        y[i * 3 + 0] += (double)(a0[l] * out_scale);
-                        y[i * 3 + 1] += (double)(a1[l] * out_scale);
-                        y[i * 3 + 2] += (double)(a2[l] * out_scale);
+                        y[i * 3 + 0] += (real_t)(a0[l] * out_scale);
+                        y[i * 3 + 1] += (real_t)(a1[l] * out_scale);
+                        y[i * 3 + 2] += (real_t)(a2[l] * out_scale);
                     }
                 }
                 // The remainder: columns beyond the part (into halo slots) or beyond the offsets' reach.
@@ -574,14 +574,14 @@ struct SellMatrix {
                               d2 = tau(x[j * 3 + 2] - x[i * 3 + 2]) * sc;
                     const tau c0 = tau(c[0]), c1 = tau(c[1]), c2 = tau(c[2]), c3 = tau(c[3]), c4 = tau(c[4]), c5 = tau(c[5]),
                               c6 = tau(c[6]), c7 = tau(c[7]), c8 = tau(c[8]);
-                    y[i * 3 + 0] += (double)(c0 * d0 + c1 * d1 + c2 * d2);
-                    y[i * 3 + 1] += (double)(c3 * d0 + c4 * d1 + c5 * d2);
-                    y[i * 3 + 2] += (double)(c6 * d0 + c7 * d1 + c8 * d2);
+                    y[i * 3 + 0] += (real_t)(c0 * d0 + c1 * d1 + c2 * d2);
+                    y[i * 3 + 1] += (real_t)(c3 * d0 + c4 * d1 + c5 * d2);
+                    y[i * 3 + 2] += (real_t)(c6 * d0 + c7 * d1 + c8 * d2);
                     const idx_t slot = rem_slot[(size_t)e];
-                    double *const q = slot < 0 ? &y[j * 3] : &hy[(size_t)slot * 3];
-                    q[0] -= (double)(c0 * d0 + c3 * d1 + c6 * d2);
-                    q[1] -= (double)(c1 * d0 + c4 * d1 + c7 * d2);
-                    q[2] -= (double)(c2 * d0 + c5 * d1 + c8 * d2);
+                    real_t *const q = slot < 0 ? &y[j * 3] : &hy[(size_t)slot * 3];
+                    q[0] -= (real_t)(c0 * d0 + c3 * d1 + c6 * d2);
+                    q[1] -= (real_t)(c1 * d0 + c4 * d1 + c7 * d2);
+                    q[2] -= (real_t)(c2 * d0 + c5 * d1 + c8 * d2);
                 }
             }
             // The slots that point into this part's rows, once every part has filled its own.

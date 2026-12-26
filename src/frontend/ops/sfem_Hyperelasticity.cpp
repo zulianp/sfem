@@ -25,7 +25,6 @@
 
 #include <dlfcn.h>
 #include <math.h>
-#include <mpi.h>
 #include <functional>
 #include <vector>
 
@@ -571,8 +570,8 @@ namespace sfem {
                                                  const scalar_t *incy,
                                                  const scalar_t *incz,
                                                  const int       nsteps,
-                                                 const scalar_t *steps,
-                                                 scalar_t *      out_local) {
+                                                 const real_t   *steps,
+                                                 scalar_t       *out_local) {
                     static const int       n_qp = line_q2_n;
                     static const scalar_t *qx   = line_q2_x;
                     static const scalar_t *qw   = line_q2_w;

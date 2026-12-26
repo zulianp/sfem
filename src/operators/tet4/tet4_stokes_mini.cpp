@@ -5,8 +5,6 @@
 #include "sfem_vec.hpp"
 #include "sfem_sortreduce.hpp"
 
-#include <mpi.h>
-
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>

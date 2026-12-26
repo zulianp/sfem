@@ -1,7 +1,6 @@
 #include "trishell3_mass.hpp"
 #include "smesh_base.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 #include <string.h>
 #include <math.h>

@@ -88,7 +88,7 @@ static SFEM_INLINE void hex8_neohookean_ogden_objective_steps_integral(const sca
                                                                        const scalar_t *const SFEM_RESTRICT incy,
                                                                        const scalar_t *const SFEM_RESTRICT incz,
                                                                        const int                           nsteps,
-                                                                       const scalar_t *const SFEM_RESTRICT steps,
+                                                                       const real_t   *const SFEM_RESTRICT steps,
                                                                        scalar_t *const SFEM_RESTRICT       v) {
     scalar_t ux[8];
     scalar_t uy[8];

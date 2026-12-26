@@ -5,8 +5,6 @@
 #include <algorithm>
 #include <memory>
 
-#include <mpi.h>
-
 #include "sfem_API.hpp"
 #include "sfem_CRS.hpp"
 #include "sfem_aliases.hpp"
@@ -104,15 +102,9 @@ static std::shared_ptr<sfem::CRS<sfem::count_t, sfem::idx_t, real_t>> make_crs_o
 }
 
 int main(int argc, char* argv[]) {
-    MPI_Init(&argc, &argv);
+    auto ctx = sfem::initialize(argc, argv);
 
-    MPI_Comm comm = MPI_COMM_WORLD;
-
-    int rank, size;
-    MPI_Comm_rank(comm, &rank);
-    MPI_Comm_size(comm, &size);
-
-    if (size != 1) {
+    if (ctx->communicator()->size() != 1) {
         fprintf(stderr, "Parallel execution not supported!\n");
         return EXIT_FAILURE;
     }
@@ -184,11 +176,7 @@ int main(int argc, char* argv[]) {
     }
 
     double tock = smesh::time_seconds();
-    if (!rank) {
-        printf("bench_spmv.exe.cpp (%s)\n", es == sfem::EXECUTION_SPACE_HOST ? "host" : "device");
-        printf("TTS: %g seconds\n", tock - tick);
-    }
-
-    MPI_Finalize();
+    printf("bench_spmv.exe.cpp (%s)\n", es == sfem::EXECUTION_SPACE_HOST ? "host" : "device");
+    printf("TTS: %g seconds\n", tock - tick);
     return EXIT_SUCCESS;
 }

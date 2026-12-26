@@ -69,7 +69,7 @@ namespace {
     }
 
     /// y_i = sum_{j != i} K_ij (x_j - x_i), and the diagonal -sum_{j != i} diag(K_ij), in double.
-    void reference(const Graph &g, const std::vector<float> &v, const std::vector<double> &x, std::vector<double> &y, std::vector<double> &d) {
+    void reference(const Graph &g, const std::vector<float> &v, const std::vector<real_t> &x, std::vector<double> &y, std::vector<double> &d) {
         y.assign((size_t)g.n * 3, 0);
         d.assign((size_t)g.n * 3, 0);
         for (ptrdiff_t i = 0; i < g.n; ++i)
@@ -77,13 +77,13 @@ namespace {
                 const idx_t j = g.ci[k];
                 if (j == i) continue;
                 for (int r = 0; r < 3; ++r) {
-                    for (int c = 0; c < 3; ++c) y[(size_t)i * 3 + r] += (double)v[(size_t)k * 9 + r * 3 + c] * (x[(size_t)j * 3 + c] - x[(size_t)i * 3 + c]);
+                    for (int c = 0; c < 3; ++c) y[(size_t)i * 3 + r] += (double)v[(size_t)k * 9 + r * 3 + c] * ((double)x[(size_t)j * 3 + c] - x[(size_t)i * 3 + c]);
                     d[(size_t)i * 3 + r] -= (double)v[(size_t)k * 9 + r * 3 + r];
                 }
             }
     }
 
-    double rel(const std::vector<double> &a, const std::vector<double> &b) {
+    double rel(const std::vector<real_t> &a, const std::vector<double> &b) {
         double num = 0, den = 0;
         for (size_t i = 0; i < a.size(); ++i) {
             num += (a[i] - b[i]) * (a[i] - b[i]);
@@ -96,14 +96,15 @@ namespace {
     int check(const char *const label, const bool symmetric, const double bound) {
         const Graph               g = grid_graph(12);  // 1728 rows: four windows of 512
         const std::vector<float>  v = values(g, symmetric);
-        std::vector<double>       x((size_t)g.n * 3), y_ref, d_ref;
+        std::vector<real_t>       x((size_t)g.n * 3);
+        std::vector<double>       y_ref, d_ref;
         unsigned                  s = 11;
         for (auto &e : x) e = rnd(s);
         reference(g, v, x, y_ref, d_ref);
 
         M m(g.n, g.rp.data(), g.ci.data());
         m.encode(g.rp.data(), g.ci.data(), v.data());
-        std::vector<double> y((size_t)g.n * 3, 0), d((size_t)g.n * 3, 0);
+        std::vector<real_t> y((size_t)g.n * 3, 0), d((size_t)g.n * 3, 0);
         m.template apply<float, false>(x.data(), y.data());
         m.add_diagonal(d.data());
         const double ey = rel(y, y_ref), ed = rel(d, d_ref);
@@ -112,7 +113,7 @@ namespace {
         SFEM_TEST_ASSERT(ed < bound);
 
         // Twice with the same threads: the same bits (no atomics, fixed orders).
-        std::vector<double> again((size_t)g.n * 3, 0);
+        std::vector<real_t> again((size_t)g.n * 3, 0);
         m.template apply<float, false>(x.data(), again.data());
         SFEM_TEST_ASSERT(again == y);
 #ifdef _OPENMP
@@ -120,7 +121,7 @@ namespace {
         if constexpr (!M::upper) {
             const int threads = omp_get_max_threads();
             omp_set_num_threads(1);
-            std::vector<double> one((size_t)g.n * 3, 0);
+            std::vector<real_t> one((size_t)g.n * 3, 0);
             m.template apply<float, false>(x.data(), one.data());
             omp_set_num_threads(threads);
             SFEM_TEST_ASSERT(one == y);

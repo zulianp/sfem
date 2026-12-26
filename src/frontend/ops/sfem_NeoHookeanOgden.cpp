@@ -24,7 +24,6 @@
 #include "sfem_ElasticityAssemblyData.hpp"
 
 #include <math.h>
-#include <mpi.h>
 
 namespace sfem {
 

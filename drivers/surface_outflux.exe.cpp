@@ -3,8 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "utils.h"
-
 
 #include "sfem_base.hpp"
 

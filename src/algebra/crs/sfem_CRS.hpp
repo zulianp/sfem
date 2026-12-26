@@ -575,8 +575,10 @@ namespace sfem {
         return g;
     }
 
+#ifdef SFEM_ENABLE_MPI
     /// Writes the graph and values as a CRS folder (matrixio layout) at path.
     int write_crs(const std::string& path, CRSGraph& graph, sfem::Buffer<real_t>& values);
+#endif
 
 }  // namespace sfem
 

@@ -368,12 +368,12 @@ extern "C" int neumann_general_tet10_trishell6_boundary_residual_soa(
     const ptrdiff_t nelements,
     const ptrdiff_t nnodes,
     idx_t **const RSTR elements,
-    const geom_t *const *const RSTR points, const real_t t0, const real_t t0_001, const real_t t0_010, const real_t t0_100, const real_t t1, const real_t t1_001, const real_t t1_010, const real_t t1_100, const real_t t2, const real_t t2_001, const real_t t2_010, const real_t t2_100,
+    const geom_t *const *const RSTR points, const double t0, const double t0_001, const double t0_010, const double t0_100, const double t1, const double t1_001, const double t1_010, const double t1_100, const double t2, const double t2_001, const double t2_010, const double t2_100,
     const int out_stride,
-    real_t *const RSTR out0,
-    real_t *const RSTR out1,
-    real_t *const RSTR out2) {
-  return sfem::codegen::neumann_general_tet10_trishell6_boundary_residual_soa_impl<real_t>(
+    double *const RSTR out0,
+    double *const RSTR out1,
+    double *const RSTR out2) {
+  return sfem::codegen::neumann_general_tet10_trishell6_boundary_residual_soa_impl<double>(
       nelements, nnodes, elements, points, t0, t0_001, t0_010, t0_100, t1, t1_001, t1_010, t1_100, t2, t2_001, t2_010, t2_100, out_stride, out0, out1, out2);
 }
 
@@ -396,12 +396,12 @@ extern "C" int neumann_general_tet10_trishell6_boundary_residual_ss_soa(
     idx_t **const RSTR elements,
     const element_idx_t *const RSTR parent,
     const int16_t *const RSTR side_idx,
-    const geom_t *const *const RSTR points, const real_t t0, const real_t t0_001, const real_t t0_010, const real_t t0_100, const real_t t1, const real_t t1_001, const real_t t1_010, const real_t t1_100, const real_t t2, const real_t t2_001, const real_t t2_010, const real_t t2_100,
+    const geom_t *const *const RSTR points, const double t0, const double t0_001, const double t0_010, const double t0_100, const double t1, const double t1_001, const double t1_010, const double t1_100, const double t2, const double t2_001, const double t2_010, const double t2_100,
     const int out_stride,
-    real_t *const RSTR out0,
-    real_t *const RSTR out1,
-    real_t *const RSTR out2) {
-  return sfem::codegen::neumann_general_tet10_trishell6_boundary_residual_ss_soa_impl<real_t>(
+    double *const RSTR out0,
+    double *const RSTR out1,
+    double *const RSTR out2) {
+  return sfem::codegen::neumann_general_tet10_trishell6_boundary_residual_ss_soa_impl<double>(
       nsides, nnodes, elements, parent, side_idx, points, t0, t0_001, t0_010, t0_100, t1, t1_001, t1_010, t1_100, t2, t2_001, t2_010, t2_100, out_stride, out0, out1, out2);
 }
 

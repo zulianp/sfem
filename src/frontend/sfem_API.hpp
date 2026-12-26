@@ -23,7 +23,6 @@
 #include "sfem_mprgp.hpp"
 
 // C includes
-#include "matrixio_array.h"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
 // #include "sfem_mask.hpp"
@@ -84,7 +83,6 @@
 #endif
 
 // Externals
-#include "matrixio_crs.h"
 
 // System
 #include <sys/stat.h>

@@ -4,8 +4,6 @@
 
 #include <stddef.h>
 
-#include "utils.h"
-
 #include "sfem_ConditionItem.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MicroSides.hpp"

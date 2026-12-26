@@ -1,7 +1,5 @@
 #include "surface_l2_projection.hpp"
 
-#include <mpi.h>
-
 #include "sfem_defs.hpp"
 
 #include "trishell3_l2_projection_p0_p1.hpp"

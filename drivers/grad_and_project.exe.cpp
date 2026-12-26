@@ -3,8 +3,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include "utils.h"
-
 #include "sfem_base.hpp"
 
 #include "sfem_defs.hpp"
@@ -93,8 +91,7 @@ void grad_and_project(const smesh::ElemType element_type,
             break;
         }
         default: {
-            assert(0);
-            MPI_Abort(MPI_COMM_WORLD, SFEM_FAILURE);
+            SFEM_ERROR("Not implemented for element type %d\n", int(element_type));
         }
     }
 }
@@ -195,8 +192,7 @@ void grad_and_project_coeffs(const smesh::ElemType element_type,
             break;
         }
         default: {
-            assert(0);
-            MPI_Abort(MPI_COMM_WORLD, SFEM_FAILURE);
+            SFEM_ERROR("Not implemented for element type %d\n", int(element_type));
         }
     }
 }

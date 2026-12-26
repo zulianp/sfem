@@ -250,5 +250,7 @@ The items ticked after the audit are removed on branch `audit-tests`, one commit
 Left over by these removals:
 
 - [ ] Functions whose last caller was a removed driver: `cvfem_tri3_diffusion_assemble_hessian` (`operators/cvfem/cvfem_tri3_diffusion.*`), `laplacian_is_opt` (`operators/laplacian.*`), `tet4_fff_create` and `tet4_fff_destroy`, `write_crs` (`algebra/crs/sfem_CRS.*`).
+- [ ] `operators/boundary_conditions/boundary_condition_io.*` (`read_boundary_conditions`, its only function) and what is left of `pizzastack/grid.*` (`grid1_synchronize`, `read_raw_file`, `write_raw_file`): no caller.
+- [ ] `spikes/inexact_apply_compare` without its `qp/`, `*.md` and `measured_*.json`: harnesses around the `*_inexact_apply_*_impl` kernels that `93c1e11e3` replaced with the library's stored-tangent operator. It does not configure since; `drivers/bench/bench_inexact` measures the same formats from the library.
 - [ ] `dev/tests/ref/oracle.py`, `dev/tests/skewed/oracle.py`, `dev/perf/usolve.sh` and `dev/tests/macro_fem/macro_fem.sh`: the scripts beside them are gone.
 - [ ] `data/vtk/joint-hex.sh`, `data/benchmarks/meshes/create_cyclic_ss_mesh.sh` and `data/exodus/LeakageTest_Fluid*.sh`: they made the meshes of the removed `obstacle` and `mgsolve` scripts.

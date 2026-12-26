@@ -9,7 +9,6 @@
 #include "sfem_base.hpp"
 
 
-#include "matrixio_array.h"
 
 #include "sfem_API.hpp"
 #include "sfem_ssgmg.hpp"

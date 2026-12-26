@@ -4,26 +4,27 @@
 #include "sfem_base.hpp"
 #include "sfem_macros.hpp"
 
-static void slice_stencil_9(const ptrdiff_t                   n,
-                            const real_t                      s00,
-                            const real_t                      s01,
-                            const real_t                      s02,
-                            const real_t                      s10,
-                            const real_t                      s11,
-                            const real_t                      s12,
-                            const real_t                      s20,
-                            const real_t                      s21,
-                            const real_t                      s22,
-                            const real_t *const SFEM_RESTRICT in00,
-                            const real_t *const SFEM_RESTRICT in01,
-                            const real_t *const SFEM_RESTRICT in02,
-                            const real_t *const SFEM_RESTRICT in10,
-                            const real_t *const SFEM_RESTRICT in11,
-                            const real_t *const SFEM_RESTRICT in12,
-                            const real_t *const SFEM_RESTRICT in20,
-                            const real_t *const SFEM_RESTRICT in21,
-                            const real_t *const SFEM_RESTRICT in22,
-                            real_t *const SFEM_RESTRICT       out) {
+template <typename T>
+static void slice_stencil_9(const ptrdiff_t              n,
+                            const T                      s00,
+                            const T                      s01,
+                            const T                      s02,
+                            const T                      s10,
+                            const T                      s11,
+                            const T                      s12,
+                            const T                      s20,
+                            const T                      s21,
+                            const T                      s22,
+                            const T *const SFEM_RESTRICT in00,
+                            const T *const SFEM_RESTRICT in01,
+                            const T *const SFEM_RESTRICT in02,
+                            const T *const SFEM_RESTRICT in10,
+                            const T *const SFEM_RESTRICT in11,
+                            const T *const SFEM_RESTRICT in12,
+                            const T *const SFEM_RESTRICT in20,
+                            const T *const SFEM_RESTRICT in21,
+                            const T *const SFEM_RESTRICT in22,
+                            T *const SFEM_RESTRICT       out) {
     assert(n);
 
     for (ptrdiff_t i = 0; i < n; i++) {
@@ -41,21 +42,22 @@ static void slice_stencil_9(const ptrdiff_t                   n,
 
 #ifdef SFEM_ENABLE_STENCIL_TILING
 
-static void slice_stencil_3x3(const ptrdiff_t                   xc,
-                              const ptrdiff_t                   yc,
-                              const real_t                      s00,
-                              const real_t                      s01,
-                              const real_t                      s02,
-                              const real_t                      s10,
-                              const real_t                      s11,
-                              const real_t                      s12,
-                              const real_t                      s20,
-                              const real_t                      s21,
-                              const real_t                      s22,
-                              const ptrdiff_t                   in_stride,
-                              const real_t *const SFEM_RESTRICT in,
-                              const ptrdiff_t                   out_stride,
-                              real_t *const SFEM_RESTRICT       out) {
+template <typename T>
+static void slice_stencil_3x3(const ptrdiff_t              xc,
+                              const ptrdiff_t              yc,
+                              const T                      s00,
+                              const T                      s01,
+                              const T                      s02,
+                              const T                      s10,
+                              const T                      s11,
+                              const T                      s12,
+                              const T                      s20,
+                              const T                      s21,
+                              const T                      s22,
+                              const ptrdiff_t              in_stride,
+                              const T *const SFEM_RESTRICT in,
+                              const ptrdiff_t              out_stride,
+                              T *const SFEM_RESTRICT       out) {
     ptrdiff_t SFEM_STENCIL2_FRAGMENT = 16;
     // SFEM_READ_ENV(SFEM_STENCIL2_FRAGMENT, atol);
 
@@ -97,21 +99,22 @@ static void slice_stencil_3x3(const ptrdiff_t                   xc,
 
 #else
 
-static void slice_stencil_3x3(const ptrdiff_t                   xc,
-                              const ptrdiff_t                   yc,
-                              const real_t                      s00,
-                              const real_t                      s01,
-                              const real_t                      s02,
-                              const real_t                      s10,
-                              const real_t                      s11,
-                              const real_t                      s12,
-                              const real_t                      s20,
-                              const real_t                      s21,
-                              const real_t                      s22,
-                              const ptrdiff_t                   in_stride,
-                              const real_t *const SFEM_RESTRICT in,
-                              const ptrdiff_t                   out_stride,
-                              real_t *const SFEM_RESTRICT       out) {
+template <typename T>
+static void slice_stencil_3x3(const ptrdiff_t              xc,
+                              const ptrdiff_t              yc,
+                              const T                      s00,
+                              const T                      s01,
+                              const T                      s02,
+                              const T                      s10,
+                              const T                      s11,
+                              const T                      s12,
+                              const T                      s20,
+                              const T                      s21,
+                              const T                      s22,
+                              const ptrdiff_t              in_stride,
+                              const T *const SFEM_RESTRICT in,
+                              const ptrdiff_t              out_stride,
+                              T *const SFEM_RESTRICT       out) {
     assert(xc);
     assert(yc);
 

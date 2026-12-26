@@ -3,7 +3,6 @@
 #include "tet4_stokes_mini.hpp"
 #include "tri3_stokes_mini.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 // void stokes_mini_assemble_value_soa(const smesh::ElemType element_type,

@@ -49,9 +49,7 @@
         if (var) {                                                                        \
             name = conversion(var);                                                       \
         } else {                                                                          \
-            fprintf(stderr, "[Error] %s is required (%s:%d)", #name, __FILE__, __LINE__); \
-            assert(0);                                                                    \
-            MPI_Abort(MPI_COMM_WORLD, SFEM_FAILURE);                                                \
+            SFEM_ERROR("[Error] %s is required\n", #name);                                \
         }                                                                                 \
     } while (0)
 

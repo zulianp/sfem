@@ -1,7 +1,6 @@
 #include "tet10_grad.hpp"
 #include "smesh_base.hpp"
 
-#include <mpi.h>
 #include <stdio.h>
 
 // Microkernel

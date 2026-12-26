@@ -8,8 +8,6 @@
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
 
-#include "matrixio_array.h"
-
 #include "sfem_API.hpp"
 
 #ifdef SFEM_ENABLE_CUDA

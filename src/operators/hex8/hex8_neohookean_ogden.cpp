@@ -4,8 +4,6 @@
 #include <math.h>
 #include <stdio.h>
 
-#include <mpi.h>
-
 #include "sfem_macros.hpp"
 #include "sfem_vec.hpp"
 #include "sfem_sortreduce.hpp"

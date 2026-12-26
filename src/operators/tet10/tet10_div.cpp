@@ -3,8 +3,6 @@
 #include <stddef.h>
 #include <stdio.h>
 
-#include <mpi.h>
-
 #include "sfem_base.hpp"
 
 static SFEM_INLINE void tet10_div_apply_kernel(const real_t px0,

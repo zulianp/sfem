@@ -6,10 +6,6 @@
 #include <string.h>
 #include <sys/stat.h>
 
-#include "matrixio_array.h"
-#include "matrixio_crs.h"
-#include "utils.h"
-
 #include "dirichlet.hpp"
 
 #include "sfem_inverse.hpp"
