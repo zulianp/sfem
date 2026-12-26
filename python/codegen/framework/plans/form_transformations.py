@@ -474,6 +474,15 @@ def kernel_arithmetic(expression):
     return cube_roots_once(stabilise_logs_near_one(expression))
 
 
+def one_point_arithmetic(expression):
+    """`kernel_arithmetic` for a kernel without a vector loop, applied to what it is printed from.
+
+    `sfem_log1p` is arithmetic so that a loop over lanes vectorizes. The host's element matrices
+    take one point at a time, where libm's logarithm is faster (`sfem_log1p_scalar`).
+    """
+    return expression.replace(sp.Function("sfem_log1p"), sp.Function("sfem_log1p_scalar"))
+
+
 def cancel_residual_constants(fields, coefficients):
     """The residual's coefficients without the constants that cancel at rest.
 

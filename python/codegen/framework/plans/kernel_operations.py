@@ -53,7 +53,7 @@ WEIGHTS = (1, 1, 8, 12, 16, 20, 20, 24)
 #: The function a call is counted as.  `sfem_rcbrt` is a power, `sfem_log1p` a logarithm.
 _CALLS = {
     "sqrt": "sqrt", "pow": "pow", "cbrt": "pow", "sfem_rcbrt": "pow", "exp": "exp",
-    "log": "log", "log1p": "log", "sfem_log1p": "log",
+    "log": "log", "log1p": "log", "sfem_log1p": "log", "sfem_log1p_scalar": "log",
     "sin": "trig", "cos": "trig", "tan": "trig", "asin": "trig", "acos": "trig", "atan": "trig",
     "atan2": "trig", "sinh": "trig", "cosh": "trig", "tanh": "trig",
 }

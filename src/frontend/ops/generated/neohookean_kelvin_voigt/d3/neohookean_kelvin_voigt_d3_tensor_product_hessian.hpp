@@ -127,7 +127,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d3_tensor_product_direct_hessian
     const s_t weak_hess_tmp13 = gu0*gu4;
     const s_t weak_hess_tmp14 = gu5*gu6;
     const s_t weak_hess_tmp15 = gu3*gu7;
-    const s_t weak_hess_tmp16 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
+    const s_t weak_hess_tmp16 = sfem_log1p_scalar(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
     const s_t weak_hess_tmp17 = weak_hess_tmp10*weak_hess_tmp16;
     const s_t weak_hess_tmp18 = pow_m1(kv_shift);
     const s_t weak_hess_tmp19 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(3))*eta_s;

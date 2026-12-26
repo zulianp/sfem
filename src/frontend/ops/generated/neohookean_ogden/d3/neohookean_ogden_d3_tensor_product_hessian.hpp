@@ -118,7 +118,7 @@ static SFEM_INLINE void neohookean_ogden_d3_tensor_product_direct_hessian_tensor
     const s_t weak_hess_tmp12 = weak_hess_tmp3*weak_hess_tmp4;
     const s_t weak_hess_tmp13 = gu0*gu4;
     const s_t weak_hess_tmp14 = gu3*gu7;
-    const s_t weak_hess_tmp15 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*gu5*gu6 + gu2*weak_hess_tmp14 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
+    const s_t weak_hess_tmp15 = sfem_log1p_scalar(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*gu5*gu6 + gu2*weak_hess_tmp14 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
     const s_t weak_hess_tmp16 = weak_hess_tmp10*weak_hess_tmp15;
     const s_t weak_hess_tmp17 = gu3*weak_hess_tmp2 - gu5*gu6;
     const s_t weak_hess_tmp18 = -weak_hess_tmp17;

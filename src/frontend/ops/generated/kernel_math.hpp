@@ -51,7 +51,8 @@ namespace codegen {
 // libm log1p is accurate but is a call with no vector form.  This one is
 // arithmetic only and vectorizes in a simd loop: FreeBSD's log on
 // f = 2^-k x + (2^-k - 1), both terms exact and f = x for k = 0.  Below
-// 0.8 ulp in double and 1.4 in float (1.5 with fast-math).  The selection at the end
+// 0.9 ulp, and 1.5 for 1 + x in [sqrt(2), 3/2), where ln 2 and log(1 + f) cancel, in
+// double and in float, with fast-math and without.  The selection at the end
 // is made with masks: gcc moves the sums behind a `?:`, and a loop with
 // arithmetic that may trap in a branch stays scalar.
 //
@@ -161,6 +162,16 @@ static SFEM_INLINE float sfem_log1p(const float x) {
   __builtin_memcpy(&result, &bits, sizeof(result));
   return result;
 #endif
+}
+
+// The same for a kernel that takes one point at a time, as the element matrices: with
+// libm's log and no division. In them the vectorizable form cost a TET4 assembly 15 %.
+// Beyond |x| = 1/2 nothing is corrected.  Below 1.2 ulp to there (float: 1.7), 1.9 above.
+template <typename T>
+static SFEM_INLINE T sfem_log1p_scalar(const T x) {
+  const T u = SFEM_AS_WRITTEN(T(1) + x);
+  const T lost = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(T(1) - u) + x);
+  return std::log(u) + (T(2) * std::fabs(x) < T(1) ? lost * (T(2) - u) : T(0));
 }
 
 // x^(-1/3), from which J^(-2/3), J^(-4/3) and their derivatives are made: a loop with

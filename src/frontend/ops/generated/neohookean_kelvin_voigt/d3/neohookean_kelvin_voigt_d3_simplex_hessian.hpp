@@ -134,7 +134,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d3_simplex_direct_hessian_refere
       const s_t weak_hess_tmp13 = gu0*gu4;
       const s_t weak_hess_tmp14 = gu5*gu6;
       const s_t weak_hess_tmp15 = gu3*gu7;
-      const s_t weak_hess_tmp16 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
+      const s_t weak_hess_tmp16 = sfem_log1p_scalar(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
       const s_t weak_hess_tmp17 = weak_hess_tmp10*weak_hess_tmp16;
       const s_t weak_hess_tmp18 = pow_m1(kv_shift);
       const s_t weak_hess_tmp19 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(3))*eta_s;
@@ -469,7 +469,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d3_simplex_direct_hessian_refere
       const s_t weak_hess_tmp13 = gu0*gu4;
       const s_t weak_hess_tmp14 = gu5*gu6;
       const s_t weak_hess_tmp15 = gu3*gu7;
-      const s_t weak_hess_tmp16 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
+      const s_t weak_hess_tmp16 = sfem_log1p_scalar(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp14 + gu2*weak_hess_tmp15 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp13 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp13 - weak_hess_tmp5 - weak_hess_tmp6);
       const s_t weak_hess_tmp17 = weak_hess_tmp10*weak_hess_tmp16;
       const s_t weak_hess_tmp18 = pow_m1(kv_shift);
       const s_t weak_hess_tmp19 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(3))*eta_s;
@@ -796,7 +796,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d3_simplex_tet4_direct_hessian_e
   const s_t hessian_tmp16 = hessian_tmp15*hessian_tmp8;
   const s_t hessian_tmp17 = gu0*gu4;
   const s_t hessian_tmp18 = gu5*gu6;
-  const s_t hessian_tmp19 = sfem_log1p(gu0*gu8 - gu0*hessian_tmp12 + gu0 + gu1*hessian_tmp18 + gu2*hessian_tmp0 + gu4*gu8 - gu4*hessian_tmp10 + gu4 + gu8*hessian_tmp17 - gu8*hessian_tmp9 + gu8 - hessian_tmp10 - hessian_tmp12 + hessian_tmp17 - hessian_tmp9);
+  const s_t hessian_tmp19 = sfem_log1p_scalar(gu0*gu8 - gu0*hessian_tmp12 + gu0 + gu1*hessian_tmp18 + gu2*hessian_tmp0 + gu4*gu8 - gu4*hessian_tmp10 + gu4 + gu8*hessian_tmp17 - gu8*hessian_tmp9 + gu8 - hessian_tmp10 - hessian_tmp12 + hessian_tmp17 - hessian_tmp9);
   const s_t hessian_tmp20 = hessian_tmp14*lmbda;
   const s_t hessian_tmp21 = hessian_tmp20*hessian_tmp8;
   const s_t hessian_tmp22 = hessian_tmp19*hessian_tmp21;

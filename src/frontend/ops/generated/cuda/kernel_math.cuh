@@ -47,7 +47,8 @@ namespace codegen {
 // libm log1p is accurate but is a call with no vector form.  This one is
 // arithmetic only and vectorizes in a simd loop: FreeBSD's log on
 // f = 2^-k x + (2^-k - 1), both terms exact and f = x for k = 0.  Below
-// 0.8 ulp in double and 1.4 in float (1.5 with fast-math).  The selection at the end
+// 0.9 ulp, and 1.5 for 1 + x in [sqrt(2), 3/2), where ln 2 and log(1 + f) cancel, in
+// double and in float, with fast-math and without.  The selection at the end
 // is made with masks: gcc moves the sums behind a `?:`, and a loop with
 // arithmetic that may trap in a branch stays scalar.
 //

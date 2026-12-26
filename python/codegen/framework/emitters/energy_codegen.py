@@ -38,6 +38,7 @@ from codegen.framework.plans.affine_element_kernel import (
 )
 from codegen.framework.plans.form_transformations import (
     kernel_arithmetic,
+    one_point_arithmetic,
     stabilise_constant_cancellation,
 )
 from codegen.framework.plans.geometry_variants import geometry_variant_plan, kernel_target
@@ -4095,7 +4096,8 @@ def _append_weak_objective_accumulation(
         lines.extend(step_gradient.close_lines())
     lines.extend(closing)
 
-def _append_cse_array_assignments(lines, expressions, targets, temporary_prefix, scale=None):
+def _append_cse_array_assignments(lines, expressions, targets, temporary_prefix, scale=None, one_point=False):
+    """`one_point`: the lines are not in a loop over lanes (`one_point_arithmetic`)."""
     # Before elimination, not after: the rewrite needs to see the `+ 1` that
     # elimination is about to hide behind a temporary.
     expressions = tuple(
@@ -4106,6 +4108,9 @@ def _append_cse_array_assignments(lines, expressions, targets, temporary_prefix,
         symbols=sp.numbered_symbols("%s" % temporary_prefix),
     )
     temps = _prune_dead_cse_intermediates(temps, reduced)
+    if one_point and not current_target().supports_device_kernels:
+        temps = [(symbol, one_point_arithmetic(expression)) for symbol, expression in temps]
+        reduced = [one_point_arithmetic(expression) for expression in reduced]
     for symbol, expression in temps:
         lines.append("    const s_t %s = %s;" % (symbol, _sfem_ccode(expression)))
     for target, expression in zip(targets, reduced):
@@ -8649,7 +8654,7 @@ def _sfem_soa_direct_hessian_tangent_lines(material, dim, indent, declare=True, 
             targets.append("D[%d] =" % (a * n + b))
     check_tangent_symmetry(material, trial)
     body = []
-    _append_cse_array_assignments(body, tuple(upper), targets, "weak_hess_tmp")
+    _append_cse_array_assignments(body, tuple(upper), targets, "weak_hess_tmp", one_point=True)
     lines = ["%ss_t D[%d];" % (indent, n * n)] if declare else []
     lines.extend("%s%s" % (indent, line.strip()) for line in body)
     lines.extend(
@@ -8868,7 +8873,7 @@ def _sfem_soa_direct_hessian_closed_form_assembly_lines(
     ]
     body = []
     _append_cse_array_assignments(
-        body, tuple(entries), ["%s =" % target for target in targets], "hessian_tmp"
+        body, tuple(entries), ["%s =" % target for target in targets], "hessian_tmp", one_point=True
     )
     lines.extend("%s%s" % (indent, line.strip()) for line in body)
     return lines

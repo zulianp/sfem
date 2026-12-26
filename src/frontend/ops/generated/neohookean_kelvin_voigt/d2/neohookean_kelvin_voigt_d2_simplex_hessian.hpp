@@ -98,7 +98,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_direct_hessian_refere
       const s_t weak_hess_tmp5 = pow_m2(weak_hess_tmp4);
       const s_t weak_hess_tmp6 = weak_hess_tmp1*weak_hess_tmp5;
       const s_t weak_hess_tmp7 = lmbda*weak_hess_tmp6;
-      const s_t weak_hess_tmp8 = sfem_log1p(gu0*gu3 + gu0 + gu3 - weak_hess_tmp2);
+      const s_t weak_hess_tmp8 = sfem_log1p_scalar(gu0*gu3 + gu0 + gu3 - weak_hess_tmp2);
       const s_t weak_hess_tmp9 = pow_m1(kv_shift);
       const s_t weak_hess_tmp10 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s;
       const s_t weak_hess_tmp11 = pow_2(kv_shift);
@@ -223,7 +223,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_direct_hessian_refere
       const s_t weak_hess_tmp5 = pow_m2(weak_hess_tmp4);
       const s_t weak_hess_tmp6 = weak_hess_tmp1*weak_hess_tmp5;
       const s_t weak_hess_tmp7 = lmbda*weak_hess_tmp6;
-      const s_t weak_hess_tmp8 = sfem_log1p(gu0*gu3 + gu0 + gu3 - weak_hess_tmp2);
+      const s_t weak_hess_tmp8 = sfem_log1p_scalar(gu0*gu3 + gu0 + gu3 - weak_hess_tmp2);
       const s_t weak_hess_tmp9 = pow_m1(kv_shift);
       const s_t weak_hess_tmp10 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s;
       const s_t weak_hess_tmp11 = pow_2(kv_shift);
@@ -343,7 +343,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_tri3_direct_hessian_e
   const s_t hessian_tmp4 = pow_m2(hessian_tmp3);
   const s_t hessian_tmp5 = gu2*hessian_tmp2;
   const s_t hessian_tmp6 = hessian_tmp4*hessian_tmp5;
-  const s_t hessian_tmp7 = sfem_log1p(gu0*gu3 + gu0 + gu3 - hessian_tmp0);
+  const s_t hessian_tmp7 = sfem_log1p_scalar(gu0*gu3 + gu0 + gu3 - hessian_tmp0);
   const s_t hessian_tmp8 = hessian_tmp7*lmbda;
   const s_t hessian_tmp9 = pow_m1(kv_shift);
   const s_t hessian_tmp10 = pow_2(kv_shift);
