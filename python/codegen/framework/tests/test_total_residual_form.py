@@ -299,7 +299,7 @@ class TotalResidualFormTest(unittest.TestCase):
             return max(errors)
 
         self.assertGreater(worst(collection.coefficients[0]), 1e-11)
-        self.assertLess(worst(cancel_residual_constants(collection.coefficients[0])), 1e-13)
+        self.assertLess(worst(cancel_residual_constants(collection.residual_fields, collection.coefficients[0])), 1e-13)
 
     def test_powers_in_thirds_become_one_cube_root(self):
         from codegen.framework.plans.form_transformations import cube_roots_once

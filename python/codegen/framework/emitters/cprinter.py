@@ -245,11 +245,12 @@ static %(inline)s %(scalar)s sfem_rcbrt(const %(scalar)s x) {
   e = 1.0%(suffix)s - SFEM_AS_WRITTEN(x * SFEM_AS_WRITTEN(r * r * r));
   r += SFEM_AS_WRITTEN(r * (%(correction)s));
 
-  // not a number below 0, inf at 0, 0 at inf, not a number as it came
+  // Not a number below 0 or for one, inf at 0, 0 at inf.  Constants behind the masks: gcc makes
+  // a product of `-(x > y) & x`, and NEON has none of 64-bit integers.
   __builtin_memcpy(&bits, &r, sizeof(r));
   const %(integer)s regular = -(%(integer)s)((xbits > 0) & (xbits < %(infinity)s));
-  const %(integer)s special = (-(%(integer)s)(xbits < 0) & %(not_a_number)s) | (-(%(integer)s)(xbits == 0) & %(infinity)s) |
-                          (-(%(integer)s)(xbits > %(infinity)s) & xbits);
+  const %(integer)s special = (-(%(integer)s)((xbits < 0) | (xbits > %(infinity)s)) & %(not_a_number)s) |
+                          (-(%(integer)s)(xbits == 0) & %(infinity)s);
   bits = (bits & regular) | (special & ~regular);
   %(scalar)s result;
   __builtin_memcpy(&result, &bits, sizeof(result));

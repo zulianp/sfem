@@ -49,6 +49,7 @@ from codegen.framework.ir.kernel_ast import (
     symbol_ref,
 )
 from codegen.framework.emitters.ast_printer import CLikeKernelASTPrinter
+from codegen.framework.emitters.cprinter import _sfem_math_function_lines
 from codegen.framework.ir.pystencils_adapter import PystencilsKernelASTAdapter
 from codegen.framework.backends.openmp import OpenMPSoABackend
 from codegen.framework.plans.reference_data import ReferenceDataPlan, ReferenceDataSetPlan
@@ -3038,6 +3039,45 @@ int main() {
                     report_source,
                     minimum_matches=minimum_matches,
                 )
+
+    def test_kernel_math_vectorizes_in_double_and_in_float(self):
+        """One loop per function and format.
+
+        A lane loop is one line for both formats: the test above is content with the float one.
+        """
+        compiler = shutil.which("c++")
+        if compiler is None:
+            self.skipTest("c++ compiler is not available")
+        with tempfile.TemporaryDirectory() as out_dir:
+            for function in ("sfem_log1p", "sfem_rcbrt"):
+                for scalar in ("double", "float"):
+                    source = os.path.join(out_dir, "%s_%s.cpp" % (function, scalar))
+                    with open(source, "w", encoding="utf-8") as output_file:
+                        output_file.write(
+                            "\n".join(
+                                (
+                                    "#include <cmath>",
+                                    "#include <cstdint>",
+                                    *_sfem_math_function_lines("inline"),
+                                    "void lanes(const int n, const %s *x, %s *y) {" % (scalar, scalar),
+                                    "#pragma omp simd",
+                                    "  for (int i = 0; i < n; ++i) {",
+                                    "    y[i] = %s(x[i]);" % function,
+                                    "  }",
+                                    "}",
+                                    "",
+                                )
+                            )
+                        )
+                    with self.subTest(function=function, scalar=scalar):
+                        _assert_source_reports_vectorized_loops(
+                            self,
+                            compiler,
+                            source,
+                            source + ".o",
+                            (),
+                            os.path.basename(source),
+                        )
 
     def test_openmp_energy_hex8_lane_loops_request_target_simd(self):
         with tempfile.TemporaryDirectory() as out_dir:

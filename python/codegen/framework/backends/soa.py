@@ -240,7 +240,7 @@ class SoABackend:
             action_plan.dependencies,
             action_coeffs,
         )
-        residual_coeffs = cancel_residual_constants(residual_coeffs)
+        residual_coeffs = cancel_residual_constants(system.fields, residual_coeffs)
         prefix = _generated_prefix(unit)
         if _is_diagonal_two_form_block(unit) and context.is_mixed_order:
             model = _diagonal_block_model(unit, collection, context)

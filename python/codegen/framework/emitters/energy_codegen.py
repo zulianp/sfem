@@ -41,6 +41,7 @@ from codegen.framework.plans.form_transformations import (
     stabilise_constant_cancellation,
 )
 from codegen.framework.plans.geometry_variants import geometry_variant_plan, kernel_target
+from codegen.framework.plans.stress_increments import stress_from_rest
 from codegen.framework.plans import quadrature_fields
 from codegen.framework.emitters.kernel_diagnostics_record import (
     STRUCT_NAME,
@@ -2874,6 +2875,17 @@ def _tensor_weak_per_shape_tail(
         )
 
 
+def _quadrature_output_expressions(weak_form, substitutions):
+    """{name: components} of the tensors the material publishes: stresses, as its 1-form is."""
+    return {
+        name: stress_from_rest(
+            [sp.sympify(component).xreplace(substitutions) for component in components],
+            substitutions.values(),
+        )
+        for name, components in weak_form.quadrature_outputs
+    }
+
+
 def _append_quadrature_output_lines(lines, form, weak_form, substitutions, work_item, closing, n_points="NQ"):
     """Evaluate the declared tensors at this point and write them in place.
 
@@ -2881,12 +2893,12 @@ def _append_quadrature_output_lines(lines, form, weak_form, substitutions, work_
     the point is in `gu`, the output streams are at the point
     (`quadrature_fields.point_base_lines`), and each component is one store.
     """
-    outputs = dict(weak_form.quadrature_outputs)
+    outputs = _quadrature_output_expressions(weak_form, substitutions)
     expressions = []
     targets = []
     for stream in quadrature_fields.written_streams(quadrature_fields.quadrature_field_streams(form)):
         for component, expression in enumerate(outputs[stream.name]):
-            expressions.append(sp.sympify(expression).xreplace(substitutions))
+            expressions.append(expression)
             targets.append("%s =" % quadrature_fields.store_target(stream, component, work_item, n_points))
     _append_cse_array_assignments(lines, expressions, targets, "qp_out_tmp")
     lines.extend(closing)
@@ -4026,7 +4038,10 @@ def _weak_form_material_expression(
     trial_gradient=None,
 ):
     if form_name != "apply":
-        return weak_form.first_piola().xreplace(deformation_gradient_substitutions)
+        return stress_from_rest(
+            weak_form.first_piola().xreplace(deformation_gradient_substitutions),
+            deformation_gradient_substitutions.values(),
+        )
 
     if trial_gradient is None:
         raise ValueError("apply weak form material requires a trial gradient")
@@ -13634,8 +13649,8 @@ def _per_shape_diagnostic_expressions(form, substitutions):
 def _per_point_diagnostic_expressions(form, substitutions):
     """A quadrature output's cost is the tensors it evaluates."""
     return tuple(
-        sp.sympify(component).xreplace(substitutions)
-        for _name, components in form.weak_form.quadrature_outputs
+        component
+        for components in _quadrature_output_expressions(form.weak_form, substitutions).values()
         for component in components
     )
 
