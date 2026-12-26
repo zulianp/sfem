@@ -46,6 +46,7 @@ namespace sfem {
         int  iterations{0};
         bool converged{false};
         bool negative_curvature{false};  ///< stopped at a direction of non-positive curvature
+        bool no_direction{false};        ///< stopped at r.z = 0; x and r are the last step's
         /// Negative: stopped after the first step whose r.z, this, is (M is not positive definite), x, r and p as
         /// that step left them. Else 0.
         T rtz{0};
