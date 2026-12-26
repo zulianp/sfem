@@ -17,9 +17,7 @@
 #include "generic_hyperelasticity.hpp"
 
 // smesh::HEX8 dedicated micro-kernels and helpers
-#include "hex8_inline_cpu.hpp"
-#include "line_quadrature.hpp"
-#include "hex8_partial_assembly_neohookean_inline.hpp"
+#include "hex8_hyperelasticity_inline.hpp"
 #include "hex8_neohookean_ogden_local.hpp"
 #include "neohookean_ogden.hpp"
 
@@ -205,25 +203,6 @@ namespace sfem {
     };
 
     namespace hex8 {
-        // The micro-kernels as function objects: the element loops call them directly and gcc can
-        // inline them (through a function pointer every element paid an indirect call).
-        struct WimpnCompressed {
-            void operator()(scalar_t *const Wimpn_compressed) const { hex8_Wimpn_compressed(Wimpn_compressed); }
-        };
-
-        struct SdotHdotG {
-            void operator()(const scalar_t *const S_ikmn,
-                            const scalar_t *const Wimpn_compressed,
-                            const scalar_t *const hx,
-                            const scalar_t *const hy,
-                            const scalar_t *const hz,
-                            scalar_t *const       outx,
-                            scalar_t *const       outy,
-                            scalar_t *const       outz) const {
-                hex8_SdotHdotG(S_ikmn, Wimpn_compressed, hx, hy, hz, outx, outy, outz);
-            }
-        };
-
         class NeoHookeanOgden final : public HyperelasticityKernels {
         public:
             // Implement using generic_hyperelasticity.hpp and smesh::HEX8 micro-kernels
@@ -250,13 +229,14 @@ namespace sfem {
                 const real_t mu     = shear_modulus;
                 const real_t lambda = first_lame_parameter;
 
-                auto diag_micro = [mu, lambda](const scalar_t *lx,
+                auto diag_micro = [mu, lambda](const ptrdiff_t,
+                                               const scalar_t *lx,
                                                const scalar_t *ly,
                                                const scalar_t *lz,
                                                const scalar_t *ux,
                                                const scalar_t *uy,
                                                const scalar_t *uz,
-                                               scalar_t *      ediag) {
+                                               scalar_t       *ediag) {
                     static const int       n_qp = line_q2_n;
                     static const scalar_t *qx   = line_q2_x;
                     static const scalar_t *qw   = line_q2_w;
@@ -298,7 +278,6 @@ namespace sfem {
                 return helper.hessian_diag<8>(diag_micro,
                                                nelements,
                                                /*stride*/ 1,
-                                               nnodes,
                                                elements,
                                                points,
                                                /*u_stride*/ 3,
@@ -317,15 +296,16 @@ namespace sfem {
                 const real_t mu     = shear_modulus;
                 const real_t lambda = first_lame_parameter;
 
-                auto micro_kernel = [mu, lambda](const scalar_t *lx,
+                auto micro_kernel = [mu, lambda](const ptrdiff_t,
+                                                 const scalar_t *lx,
                                                  const scalar_t *ly,
                                                  const scalar_t *lz,
                                                  const scalar_t *ux,
                                                  const scalar_t *uy,
                                                  const scalar_t *uz,
-                                                 scalar_t *      eoutx,
-                                                 scalar_t *      eouty,
-                                                 scalar_t *      eoutz) {
+                                                 scalar_t       *eoutx,
+                                                 scalar_t       *eouty,
+                                                 scalar_t       *eoutz) {
                     static const int       n_qp = line_q2_n;
                     static const scalar_t *qx   = line_q2_x;
                     static const scalar_t *qw   = line_q2_w;
@@ -358,7 +338,6 @@ namespace sfem {
                 return helper.gradient<8>(micro_kernel,
                                           nelements,
                                           /*stride*/ 1,
-                                          nnodes,
                                           elements,
                                           points,
                                           /*u_stride*/ 3,
@@ -381,7 +360,8 @@ namespace sfem {
                 const real_t mu     = shear_modulus;
                 const real_t lambda = first_lame_parameter;
 
-                auto s_kernel = [mu, lambda](const scalar_t *lx,
+                auto s_kernel = [mu, lambda](const ptrdiff_t,
+                                             const scalar_t *lx,
                                              const scalar_t *ly,
                                              const scalar_t *lz,
                                              const scalar_t *ux,
@@ -400,25 +380,24 @@ namespace sfem {
                 };
 
                 Hyperelasticity3 helper;
-                return helper.apply_aos_team<8, 10, HEX8_S_IKMN_SIZE>(s_kernel,
-                                                                 WimpnCompressed{},
-                                                                 SdotHdotG{},
-                                                                 nelements,
-                                                                 /*stride*/ 1,
-                                                                 elements,
-                                                                 points,
-                                                                 /*u_stride*/ 3,
-                                                                 &u[0],
-                                                                 &u[1],
-                                                                 &u[2],
-                                                                 /*h_stride*/ 3,
-                                                                 &h[0],
-                                                                 &h[1],
-                                                                 &h[2],
-                                                                 /*out_stride*/ 3,
-                                                                 &out[0],
-                                                                 &out[1],
-                                                                 &out[2]);
+                return helper.apply_aos_team<8, HEX8_S_IKMN_SIZE>(s_kernel,
+                                                                  Hex8SdotHdotG{},
+                                                                  nelements,
+                                                                  /*stride*/ 1,
+                                                                  elements,
+                                                                  points,
+                                                                  /*u_stride*/ 3,
+                                                                  &u[0],
+                                                                  &u[1],
+                                                                  &u[2],
+                                                                  /*h_stride*/ 3,
+                                                                  &h[0],
+                                                                  &h[1],
+                                                                  &h[2],
+                                                                  /*out_stride*/ 3,
+                                                                  &out[0],
+                                                                  &out[1],
+                                                                  &out[2]);
             }
 
             int partial_assembly_apply(const ptrdiff_t                      nelements,
@@ -434,21 +413,19 @@ namespace sfem {
                                        real_t *const                        outy,
                                        real_t *const                        outz) override {
                 Hyperelasticity3 helper;
-                return helper.partial_assembly_apply_team<8, 10, HEX8_S_IKMN_SIZE>(
-                        WimpnCompressed{},
-                        SdotHdotG{},
-                        nelements,
-                        stride,
-                        elements,
-                        partial_assembly,
-                        h_stride,
-                        hx,
-                        hy,
-                        hz,
-                        out_stride,
-                        outx,
-                        outy,
-                        outz);
+                return helper.partial_assembly_apply_team<8, HEX8_S_IKMN_SIZE>(Hex8SdotHdotG{},
+                                                                               nelements,
+                                                                               stride,
+                                                                               elements,
+                                                                               partial_assembly,
+                                                                               h_stride,
+                                                                               hx,
+                                                                               hy,
+                                                                               hz,
+                                                                               out_stride,
+                                                                               outx,
+                                                                               outy,
+                                                                               outz);
             }
 
             int compressed_partial_assembly_apply(const ptrdiff_t                nelements,
@@ -465,22 +442,20 @@ namespace sfem {
                                                   real_t *const                  outy,
                                                   real_t *const                  outz) override {
                 Hyperelasticity3 helper;
-                return helper.compressed_partial_assembly_apply_team<8, 10, HEX8_S_IKMN_SIZE>(
-                        WimpnCompressed{},
-                        SdotHdotG{},
-                        nelements,
-                        stride,
-                        elements,
-                        partial_assembly,
-                        scaling,
-                        h_stride,
-                        hx,
-                        hy,
-                        hz,
-                        out_stride,
-                        outx,
-                        outy,
-                        outz);
+                return helper.compressed_partial_assembly_apply_team<8, HEX8_S_IKMN_SIZE>(Hex8SdotHdotG{},
+                                                                                          nelements,
+                                                                                          stride,
+                                                                                          elements,
+                                                                                          partial_assembly,
+                                                                                          scaling,
+                                                                                          h_stride,
+                                                                                          hx,
+                                                                                          hy,
+                                                                                          hz,
+                                                                                          out_stride,
+                                                                                          outx,
+                                                                                          outy,
+                                                                                          outz);
             }
 
             int hessian_partial_assembly(const ptrdiff_t         nelements,
@@ -514,13 +489,14 @@ namespace sfem {
                 const real_t mu     = shear_modulus;
                 const real_t lambda = first_lame_parameter;
 
-                auto micro_kernel = [mu, lambda](const scalar_t *lx,
+                auto micro_kernel = [mu, lambda](const ptrdiff_t,
+                                                 const scalar_t *lx,
                                                  const scalar_t *ly,
                                                  const scalar_t *lz,
                                                  const scalar_t *ux,
                                                  const scalar_t *uy,
                                                  const scalar_t *uz,
-                                                 scalar_t *      value) {
+                                                 scalar_t       *value) {
                     static const int       n_qp = line_q2_n;
                     static const scalar_t *qx   = line_q2_x;
                     static const scalar_t *qw   = line_q2_w;
@@ -530,7 +506,6 @@ namespace sfem {
                 return Hyperelasticity3::objective<8>(micro_kernel,
                                                       nelements,
                                                       /*stride*/ 1,
-                                                      nnodes,
                                                       elements,
                                                       points,
                                                       u_stride,
@@ -560,7 +535,8 @@ namespace sfem {
                 const real_t mu     = shear_modulus;
                 const real_t lambda = first_lame_parameter;
 
-                auto micro_kernel = [mu, lambda](const scalar_t *lx,
+                auto micro_kernel = [mu, lambda](const ptrdiff_t,
+                                                 const scalar_t *lx,
                                                  const scalar_t *ly,
                                                  const scalar_t *lz,
                                                  const scalar_t *ux,
@@ -583,11 +559,8 @@ namespace sfem {
                 return helper.objective_steps<8>(micro_kernel,
                                                  nelements,
                                                  /*stride*/ 1,
-                                                 nnodes,
                                                  elements,
                                                  points,
-                                                 mu,
-                                                 lambda,
                                                  u_stride,
                                                  ux,
                                                  uy,

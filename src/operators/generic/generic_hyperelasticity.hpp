@@ -5,12 +5,14 @@
 
 namespace sfem {
 
+    /// The element loops of the hyperelastic operators: each gathers an element's coordinates and nodal values, calls the
+    /// micro-kernel with them and adds its output to the global vectors. The kernels with coordinates get the element's
+    /// index first, for data of their own (an active strain). `_team`: called by every thread of a parallel region.
     struct Hyperelasticity3 {
         template <int NXE, typename MicroKernel, typename T>
         static int objective(MicroKernel                  micro_kernel,
                              const ptrdiff_t              nelements,
                              const ptrdiff_t              stride,
-                             const ptrdiff_t              /*nnodes*/,
                              idx_t **const SFEM_RESTRICT  elements,
                              geom_t **const SFEM_RESTRICT points,
                              const ptrdiff_t              u_stride,
@@ -54,7 +56,7 @@ namespace sfem {
                 }
 
                 scalar_t v = 0;
-                micro_kernel(lx, ly, lz, edispx, edispy, edispz, &v);
+                micro_kernel(i, lx, ly, lz, edispx, edispy, edispz, &v);
                 assert(v == v);
 
                 if (is_element_wise) {
@@ -73,25 +75,22 @@ namespace sfem {
         }
 
         template <int NXE, typename MicroKernel, typename T>
-        int objective_steps(MicroKernel                  micro_kernel,
-                            const ptrdiff_t              nelements,
-                            const ptrdiff_t              stride,
-                            const ptrdiff_t              /*nnodes*/,
-                            idx_t **const SFEM_RESTRICT  elements,
-                            geom_t **const SFEM_RESTRICT points,
-                            const T                      /*mu*/,
-                            const T                      /*lambda*/,
-                            const ptrdiff_t              u_stride,
-                            const T *const SFEM_RESTRICT ux,
-                            const T *const SFEM_RESTRICT uy,
-                            const T *const SFEM_RESTRICT uz,
-                            const ptrdiff_t              inc_stride,
-                            const T *const SFEM_RESTRICT incx,
-                            const T *const SFEM_RESTRICT incy,
-                            const T *const SFEM_RESTRICT incz,
-                            const int                    nsteps,
-                            const T *const SFEM_RESTRICT steps,
-                            T *const SFEM_RESTRICT       out) {
+        static int objective_steps(MicroKernel                  micro_kernel,
+                                   const ptrdiff_t              nelements,
+                                   const ptrdiff_t              stride,
+                                   idx_t **const SFEM_RESTRICT  elements,
+                                   geom_t **const SFEM_RESTRICT points,
+                                   const ptrdiff_t              u_stride,
+                                   const T *const SFEM_RESTRICT ux,
+                                   const T *const SFEM_RESTRICT uy,
+                                   const T *const SFEM_RESTRICT uz,
+                                   const ptrdiff_t              inc_stride,
+                                   const T *const SFEM_RESTRICT incx,
+                                   const T *const SFEM_RESTRICT incy,
+                                   const T *const SFEM_RESTRICT incz,
+                                   const int                    nsteps,
+                                   const T *const SFEM_RESTRICT steps,
+                                   T *const SFEM_RESTRICT       out) {
             const geom_t *const x = points[0];
             const geom_t *const y = points[1];
             const geom_t *const z = points[2];
@@ -140,7 +139,7 @@ namespace sfem {
                         eincz[v]            = incz[idx];
                     }
 
-                    micro_kernel(lx, ly, lz, edispx, edispy, edispz, eincx, eincy, eincz, nsteps, steps, out_local);
+                    micro_kernel(i, lx, ly, lz, edispx, edispy, edispz, eincx, eincy, eincz, nsteps, steps, out_local);
                 }
 
                 for (int s = 0; s < nsteps; s++) {
@@ -161,20 +160,19 @@ namespace sfem {
         }
 
         template <int NXE, typename MicroKernel, typename T>
-        int gradient(MicroKernel                  micro_kernel,
-                     const ptrdiff_t              nelements,
-                     const ptrdiff_t              stride,
-                     const ptrdiff_t              /*nnodes*/,
-                     idx_t **const SFEM_RESTRICT  elements,
-                     geom_t **const SFEM_RESTRICT points,
-                     const ptrdiff_t              u_stride,
-                     const T *const SFEM_RESTRICT ux,
-                     const T *const SFEM_RESTRICT uy,
-                     const T *const SFEM_RESTRICT uz,
-                     const ptrdiff_t              out_stride,
-                     T *const SFEM_RESTRICT       outx,
-                     T *const SFEM_RESTRICT       outy,
-                     T *const SFEM_RESTRICT       outz) {
+        static int gradient(MicroKernel                  micro_kernel,
+                            const ptrdiff_t              nelements,
+                            const ptrdiff_t              stride,
+                            idx_t **const SFEM_RESTRICT  elements,
+                            geom_t **const SFEM_RESTRICT points,
+                            const ptrdiff_t              u_stride,
+                            const T *const SFEM_RESTRICT ux,
+                            const T *const SFEM_RESTRICT uy,
+                            const T *const SFEM_RESTRICT uz,
+                            const ptrdiff_t              out_stride,
+                            T *const SFEM_RESTRICT       outx,
+                            T *const SFEM_RESTRICT       outy,
+                            T *const SFEM_RESTRICT       outz) {
             const geom_t *const x = points[0];
             const geom_t *const y = points[1];
             const geom_t *const z = points[2];
@@ -212,7 +210,7 @@ namespace sfem {
                     edispz[v]           = uz[idx];
                 }
 
-                micro_kernel(lx, ly, lz, edispx, edispy, edispz, eoutx, eouty, eoutz);
+                micro_kernel(i, lx, ly, lz, edispx, edispy, edispz, eoutx, eouty, eoutz);
 
                 for (int edof_i = 0; edof_i < NXE; edof_i++) {
                     const ptrdiff_t idx = ev[edof_i] * out_stride;
@@ -236,15 +234,16 @@ namespace sfem {
         }
 
         template <int NXE, int IKMN_SIZE, typename MicroKernel, typename T>
-        int hessian_partial_assembly(const ptrdiff_t                      nelements,
-                                     const ptrdiff_t                      stride,
-                                     idx_t **const SFEM_RESTRICT          elements,
-                                     geom_t **const SFEM_RESTRICT         points,
-                                     const ptrdiff_t                      u_stride,
-                                     const T *const SFEM_RESTRICT         ux,
-                                     const T *const SFEM_RESTRICT         uy,
-                                     const T *const SFEM_RESTRICT         uz,
-                                     metric_tensor_t *const SFEM_RESTRICT partial_assembly) {
+        static int hessian_partial_assembly(MicroKernel                          micro_kernel,
+                                            const ptrdiff_t                      nelements,
+                                            const ptrdiff_t                      stride,
+                                            idx_t **const SFEM_RESTRICT          elements,
+                                            geom_t **const SFEM_RESTRICT         points,
+                                            const ptrdiff_t                      u_stride,
+                                            const T *const SFEM_RESTRICT         ux,
+                                            const T *const SFEM_RESTRICT         uy,
+                                            const T *const SFEM_RESTRICT         uz,
+                                            metric_tensor_t *const SFEM_RESTRICT partial_assembly) {
             const geom_t *const x = points[0];
             const geom_t *const y = points[1];
             const geom_t *const z = points[2];
@@ -279,30 +278,26 @@ namespace sfem {
                     element_uz[v]       = uz[idx];
                 }
 
-                micro_kernel(lx, ly, lz, element_ux, element_uy, element_uz, &partial_assembly[i * IKMN_SIZE]);
+                micro_kernel(i, lx, ly, lz, element_ux, element_uy, element_uz, &partial_assembly[i * IKMN_SIZE]);
             }
 
             return SFEM_SUCCESS;
         }
 
-        template <int NXE, int WIMPNSIZE, int IKMN_SIZE, typename WimpnKernel, typename MicroKernel, typename T>
-        int partial_assembly_apply_team(WimpnKernel                                wimpn_kernel,
-                                   MicroKernel                                micro_kernel,
-                                   const ptrdiff_t                            nelements,
-                                   const ptrdiff_t                            stride,
-                                   idx_t **const SFEM_RESTRICT                elements,
-                                   const metric_tensor_t *const SFEM_RESTRICT partial_assembly,
-                                   const ptrdiff_t                            h_stride,
-                                   const T *const                             hx,
-                                   const T *const                             hy,
-                                   const T *const                             hz,
-                                   const ptrdiff_t                            out_stride,
-                                   T *const                                   outx,
-                                   T *const                                   outy,
-                                   T *const                                   outz) {
-            scalar_t Wimpn_compressed[WIMPNSIZE];
-            wimpn_kernel(Wimpn_compressed);
-
+        template <int NXE, int IKMN_SIZE, typename MicroKernel, typename T>
+        static int partial_assembly_apply_team(MicroKernel                                micro_kernel,
+                                               const ptrdiff_t                            nelements,
+                                               const ptrdiff_t                            stride,
+                                               idx_t **const SFEM_RESTRICT                elements,
+                                               const metric_tensor_t *const SFEM_RESTRICT partial_assembly,
+                                               const ptrdiff_t                            h_stride,
+                                               const T *const                             hx,
+                                               const T *const                             hy,
+                                               const T *const                             hz,
+                                               const ptrdiff_t                            out_stride,
+                                               T *const                                   outx,
+                                               T *const                                   outy,
+                                               T *const                                   outz) {
 #pragma omp for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
@@ -333,7 +328,7 @@ namespace sfem {
                     assert(S_ikmn[k] == S_ikmn[k]);
                 }
 
-                micro_kernel(S_ikmn, Wimpn_compressed, element_hx, element_hy, element_hz, eoutx, eouty, eoutz);
+                micro_kernel(S_ikmn, element_hx, element_hy, element_hz, eoutx, eouty, eoutz);
 
                 for (int edof_i = 0; edof_i < NXE; edof_i++) {
                     const ptrdiff_t idx = ev[edof_i] * out_stride;
@@ -356,25 +351,21 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        template <int NXE, int WIMPNSIZE, int IKMN_SIZE, typename WimpnKernel, typename MicroKernel, typename T>
-        int compressed_partial_assembly_apply_team(WimpnKernel                             wimpn_kernel,
-                                              MicroKernel                             micro_kernel,
-                                              const ptrdiff_t                         nelements,
-                                              const ptrdiff_t                         stride,
-                                              idx_t **const SFEM_RESTRICT             elements,
-                                              const compressed_t *const SFEM_RESTRICT partial_assembly,
-                                              const scaling_t *const SFEM_RESTRICT    scaling,
-                                              const ptrdiff_t                         h_stride,
-                                              const T *const                          hx,
-                                              const T *const                          hy,
-                                              const T *const                          hz,
-                                              const ptrdiff_t                         out_stride,
-                                              T *const                                outx,
-                                              T *const                                outy,
-                                              T *const                                outz) {
-            scalar_t Wimpn_compressed[WIMPNSIZE];
-            wimpn_kernel(Wimpn_compressed);
-
+        template <int NXE, int IKMN_SIZE, typename MicroKernel, typename T>
+        static int compressed_partial_assembly_apply_team(MicroKernel                             micro_kernel,
+                                                          const ptrdiff_t                         nelements,
+                                                          const ptrdiff_t                         stride,
+                                                          idx_t **const SFEM_RESTRICT             elements,
+                                                          const compressed_t *const SFEM_RESTRICT partial_assembly,
+                                                          const scaling_t *const SFEM_RESTRICT    scaling,
+                                                          const ptrdiff_t                         h_stride,
+                                                          const T *const                          hx,
+                                                          const T *const                          hy,
+                                                          const T *const                          hz,
+                                                          const ptrdiff_t                         out_stride,
+                                                          T *const                                outx,
+                                                          T *const                                outy,
+                                                          T *const                                outz) {
 #pragma omp for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
                 idx_t ev[NXE];
@@ -407,7 +398,7 @@ namespace sfem {
                     assert(S_ikmn[k] == S_ikmn[k]);
                 }
 
-                micro_kernel(S_ikmn, Wimpn_compressed, element_hx, element_hy, element_hz, eoutx, eouty, eoutz);
+                micro_kernel(S_ikmn, element_hx, element_hy, element_hz, eoutx, eouty, eoutz);
 
                 for (int edof_i = 0; edof_i < NXE; edof_i++) {
                     const ptrdiff_t idx = ev[edof_i] * out_stride;
@@ -432,19 +423,18 @@ namespace sfem {
 
         // Micro-kernel based Hessian diagonal assembly (AoS layout)
         // MicroKernel signature:
-        //   mk(lx, ly, lz, ux, uy, uz, e_diag) where e_diag has size 3*NXE
+        //   mk(i, lx, ly, lz, ux, uy, uz, e_diag) where e_diag has size 3*NXE
         template <int NXE, typename MicroKernel, typename T>
-        int hessian_diag(MicroKernel                  micro_kernel,
-                         const ptrdiff_t              nelements,
-                         const ptrdiff_t              stride,
-                         const ptrdiff_t              /*nnodes*/,
-                         idx_t **const SFEM_RESTRICT  elements,
-                         geom_t **const SFEM_RESTRICT points,
-                         const ptrdiff_t              u_stride,
-                         const T *const SFEM_RESTRICT ux,
-                         const T *const SFEM_RESTRICT uy,
-                         const T *const SFEM_RESTRICT uz,
-                         T *const SFEM_RESTRICT       out) {
+        static int hessian_diag(MicroKernel                  micro_kernel,
+                                const ptrdiff_t              nelements,
+                                const ptrdiff_t              stride,
+                                idx_t **const SFEM_RESTRICT  elements,
+                                geom_t **const SFEM_RESTRICT points,
+                                const ptrdiff_t              u_stride,
+                                const T *const SFEM_RESTRICT ux,
+                                const T *const SFEM_RESTRICT uy,
+                                const T *const SFEM_RESTRICT uz,
+                                T *const SFEM_RESTRICT       out) {
             const geom_t *const x = points[0];
             const geom_t *const y = points[1];
             const geom_t *const z = points[2];
@@ -481,7 +471,7 @@ namespace sfem {
                     edispz[v]           = uz[idx];
                 }
 
-                micro_kernel(lx, ly, lz, edispx, edispy, edispz, ediag);
+                micro_kernel(i, lx, ly, lz, edispx, edispy, edispz, ediag);
 
                 for (int edof_i = 0; edof_i < NXE; edof_i++) {
                     const ptrdiff_t idx = ev[edof_i] * 3;
@@ -497,36 +487,85 @@ namespace sfem {
             return SFEM_SUCCESS;
         }
 
-        // Apply without precomputed partial assembly: compute S_ikmn on the fly
-        // SKernel signature: mk_S(lx,ly,lz, ux,uy,uz, S_out[IKMN_SIZE])
-        // WimpnKernel: fills Wimpn_compressed[WIMPNSIZE]
-        // SdotHKernel: performs contraction to produce eoutx/y/z
-        template <int NXE, int WIMPNSIZE, int IKMN_SIZE, typename SKernel, typename WimpnKernel, typename SdotHKernel, typename T>
-        int apply_aos_team(SKernel                                   s_kernel,
-                      WimpnKernel                               wimpn_kernel,
-                      SdotHKernel                               sdot_kernel,
-                      const ptrdiff_t                           nelements,
-                      const ptrdiff_t                           stride,
-                      idx_t **const SFEM_RESTRICT               elements,
-                      geom_t **const SFEM_RESTRICT              points,
-                      const ptrdiff_t                           u_stride,
-                      const T *const                            ux,
-                      const T *const                            uy,
-                      const T *const                            uz,
-                      const ptrdiff_t                           h_stride,
-                      const T *const                            hx,
-                      const T *const                            hy,
-                      const T *const                            hz,
-                      const ptrdiff_t                           out_stride,
-                      T *const                                   outx,
-                      T *const                                   outy,
-                      T *const                                   outz) {
+        /// The element matrices, 3 NXE x 3 NXE and zero when the micro-kernel gets them; `assemble(ev, element_matrix)`
+        /// adds one to the global matrix.
+        template <int NXE, typename MicroKernel, typename Assemble, typename T>
+        static int hessian(MicroKernel                  micro_kernel,
+                           Assemble                     assemble,
+                           const ptrdiff_t              nelements,
+                           const ptrdiff_t              stride,
+                           idx_t **const SFEM_RESTRICT  elements,
+                           geom_t **const SFEM_RESTRICT points,
+                           const ptrdiff_t              u_stride,
+                           const T *const SFEM_RESTRICT ux,
+                           const T *const SFEM_RESTRICT uy,
+                           const T *const SFEM_RESTRICT uz) {
             const geom_t *const x = points[0];
             const geom_t *const y = points[1];
             const geom_t *const z = points[2];
 
-            scalar_t Wimpn_compressed[WIMPNSIZE];
-            wimpn_kernel(Wimpn_compressed);
+#pragma omp parallel for
+            for (ptrdiff_t i = 0; i < nelements; ++i) {
+                accumulator_t element_matrix[(3 * NXE) * (3 * NXE)] = {0};
+                idx_t         ev[NXE];
+
+                scalar_t lx[NXE];
+                scalar_t ly[NXE];
+                scalar_t lz[NXE];
+
+                scalar_t edispx[NXE];
+                scalar_t edispy[NXE];
+                scalar_t edispz[NXE];
+
+                for (int v = 0; v < NXE; ++v) {
+                    ev[v] = elements[v][i * stride];
+                }
+
+                for (int d = 0; d < NXE; d++) {
+                    lx[d] = x[ev[d]];
+                    ly[d] = y[ev[d]];
+                    lz[d] = z[ev[d]];
+                }
+
+                for (int v = 0; v < NXE; ++v) {
+                    const ptrdiff_t idx = ev[v] * u_stride;
+                    edispx[v]           = ux[idx];
+                    edispy[v]           = uy[idx];
+                    edispz[v]           = uz[idx];
+                }
+
+                micro_kernel(i, lx, ly, lz, edispx, edispy, edispz, element_matrix);
+                assemble(ev, element_matrix);
+            }
+
+            return SFEM_SUCCESS;
+        }
+
+        // Apply without precomputed partial assembly: compute S_ikmn on the fly
+        // SKernel signature: mk_S(i, lx,ly,lz, ux,uy,uz, S_out[IKMN_SIZE])
+        // SdotHKernel: performs contraction to produce eoutx/y/z
+        template <int NXE, int IKMN_SIZE, typename SKernel, typename SdotHKernel, typename T>
+        static int apply_aos_team(SKernel                      s_kernel,
+                                  SdotHKernel                  sdot_kernel,
+                                  const ptrdiff_t              nelements,
+                                  const ptrdiff_t              stride,
+                                  idx_t **const SFEM_RESTRICT  elements,
+                                  geom_t **const SFEM_RESTRICT points,
+                                  const ptrdiff_t              u_stride,
+                                  const T *const               ux,
+                                  const T *const               uy,
+                                  const T *const               uz,
+                                  const ptrdiff_t              h_stride,
+                                  const T *const               hx,
+                                  const T *const               hy,
+                                  const T *const               hz,
+                                  const ptrdiff_t              out_stride,
+                                  T *const                     outx,
+                                  T *const                     outy,
+                                  T *const                     outz) {
+            const geom_t *const x = points[0];
+            const geom_t *const y = points[1];
+            const geom_t *const z = points[2];
 
 #pragma omp for
             for (ptrdiff_t i = 0; i < nelements; ++i) {
@@ -571,9 +610,9 @@ namespace sfem {
                 }
 
                 scalar_t S_ikmn[IKMN_SIZE];
-                s_kernel(lx, ly, lz, e_ux, e_uy, e_uz, S_ikmn);
+                s_kernel(i, lx, ly, lz, e_ux, e_uy, e_uz, S_ikmn);
 
-                sdot_kernel(S_ikmn, Wimpn_compressed, e_hx, e_hy, e_hz, eoutx, eouty, eoutz);
+                sdot_kernel(S_ikmn, e_hx, e_hy, e_hz, eoutx, eouty, eoutz);
 
                 for (int edof_i = 0; edof_i < NXE; edof_i++) {
                     const ptrdiff_t idx = ev[edof_i] * out_stride;
