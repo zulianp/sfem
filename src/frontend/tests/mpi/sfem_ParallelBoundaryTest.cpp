@@ -1,4 +1,4 @@
-// Conditions on the boundary, on two or four ranks against the same on one: loads and follower
+// Conditions on the boundary, on several ranks against the same on one: loads and follower
 // pressures (energy, gradient, product, matrix), the contact surface, conditions derefined with a
 // value per node, and the files of a step. Each on faces that every rank holds some of and on faces
 // one rank holds alone. The vectors are compared at every rank's owned nodes, by position.
@@ -7,6 +7,7 @@
 #include <array>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <functional>
 #include <iterator>
@@ -15,8 +16,11 @@
 #include <vector>
 
 #include "sfem_API.hpp"
+#include "sfem_ContactConditions.hpp"
 #include "sfem_ContactSurface.hpp"
+#include "sfem_ssmgc.hpp"
 #include "sfem_test.hpp"
+#include "smesh_grid.hpp"
 #include "smesh_semistructured.hpp"
 
 namespace {
@@ -34,8 +38,9 @@ namespace {
     Space make_space(const std::shared_ptr<sfem::Communicator> &comm,
                      const smesh::ElemType                      type,
                      const int                                  level,
-                     const int                                  block_size) {
-        auto mesh = sfem::Mesh::create_cube(comm, type, 4, 4, 4, 0, 0, 0, 1, 1, 1);
+                     const int                                  block_size,
+                     const int                                  n = 4) {
+        auto mesh = sfem::Mesh::create_cube(comm, type, n, n, n, 0, 0, 0, 1, 1, 1);
         if (level > 1) mesh = smesh::to_semistructured(level, mesh, true, false);
         return sfem::FunctionSpace::create(mesh, block_size);
     }
@@ -243,6 +248,112 @@ int test_contact_surface() {
     return SFEM_TEST_SUCCESS;
 }
 
+#ifdef SFEM_ENABLE_SRESAMPLE
+namespace {
+    // A ball below the cube, which it reaches into around (x, 0, z) = (0.5, 0, 0.5)
+    geom_t ball(const geom_t x, const geom_t y, const geom_t z) {
+        return geom_t(0.55) - std::sqrt((x - geom_t(.5)) * (x - geom_t(.5)) + (y + geom_t(.5)) * (y + geom_t(.5)) +
+                                        (z - geom_t(.5)) * (z - geom_t(.5)));
+    }
+
+    std::shared_ptr<smesh::Grid<geom_t>> ball_sdf() {
+        return smesh::create_sdf(sfem::Communicator::self(), 65, 33, 65, -.2, -.3, -.2, 1.2, .3, 1.2, ball);
+    }
+}  // namespace
+
+// The masses of the contact nodes: every node of the faces is one rank's, with the areas of all the faces at it, also
+// those that other ranks alone hold; a rank can hold faces and own none of their nodes.
+int test_contact_masses() {
+    auto world = sfem::Communicator::world();
+    auto sdf   = ball_sdf();
+    int  wrong = 0;
+    for (const auto type : {smesh::HEX8, smesh::TET4}) {
+        for (const int level : {1, 2}) {
+            for (const int n : {2, 4}) {
+                for (const double part : {1., 0.5}) {
+                    std::map<Key, double> mass[2];
+                    for (int k = 0; k < 2; ++k) {
+                        auto space    = make_space(k ? world : sfem::Communicator::self(), type, level, 3, n);
+                        auto faces    = [part](const geom_t x, const geom_t y, const geom_t) { return y < 1e-5 && x < part + 1e-5; };
+                        auto contact  = sfem::ContactConditions::create(space,
+                                                                       sdf,
+                                                                       sfem::Sideset::create_from_selector(space->mesh(), faces),
+                                                                       sfem::EXECUTION_SPACE_HOST);
+                        auto points   = space->mesh()->points();
+                        auto nodes    = contact->node_mapping();
+                        auto of_nodes = contact->surface_mass();
+                        for (size_t i = 0; i < nodes->size(); ++i) {
+                            mass[k][key(points->data(), nodes->data()[i])] += of_nodes->data()[i];
+                        }
+                    }
+                    double error = 0;
+                    for (const auto &m : mass[1]) error = std::max(error, std::abs(m.second / mass[0][m.first] - 1));
+                    const long n_nodes = world->sum(ptrdiff_t(mass[1].size()));
+                    error              = world->max(error);
+                    if (n_nodes != long(mass[0].size()) || !(error < 1e-5)) {
+                        if (world->rank() == 0) {
+                            printf("  %s level %d, %d^3, %g of the side: %ld contact nodes of %zu, relative error of a mass %.3g\n",
+                                   smesh::type_to_string(type), level, n, part, n_nodes, mass[0].size(), error);
+                        }
+                        ++wrong;
+                    }
+                }
+            }
+        }
+    }
+    SFEM_TEST_ASSERT(wrong == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A cube pressed onto the ball: the displacement is that of one rank.
+int test_contact_solution() {
+    auto world = sfem::Communicator::world();
+    auto sdf   = ball_sdf();
+    auto input = std::make_shared<sfem::YAMLNoIndent>();
+    input->parse("max_it: 100\natol: 1e-10\nrtol: 1e-9\nenable_mixed_precision: false\ncoarse_op_type: MF\n");
+    for (const auto type : {smesh::HEX8, smesh::TET4}) {
+        Space               space[2];
+        std::vector<real_t> u[2];
+        int                 iterations[2] = {0, 0}, failed = 0;
+        for (int k = 0; k < 2; ++k) {
+            space[k]  = make_space(k ? world : sfem::Communicator::self(), type, 2, 3, 2);
+            auto mesh = space[k]->mesh();
+            auto f    = sfem::Function::create(space[k]);
+            auto op   = sfem::create_op(space[k], "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
+            op->initialize();
+            f->add_operator(op);
+            sfem::DirichletConditions::Condition c[3];
+            for (int d = 0; d < 3; ++d) {
+                c[d].sidesets = sfem::Sideset::create_from_selector(
+                        mesh, [](const geom_t, const geom_t y, const geom_t) { return y > 1 - 1e-5; });
+                c[d].component = d;
+                c[d].value     = d == 1 ? -0.02 : 0;
+            }
+            f->add_constraint(sfem::create_dirichlet_conditions(space[k], {c[0], c[1], c[2]}, sfem::EXECUTION_SPACE_HOST));
+            auto side    = [](const geom_t, const geom_t y, const geom_t) { return y < 1e-5; };
+            auto contact = sfem::ContactConditions::create(
+                    space[k], sdf, sfem::Sideset::create_from_selector(mesh, side), sfem::EXECUTION_SPACE_HOST);
+            contact->init();
+            u[k].assign(space[k]->n_dofs(), 0);
+            std::vector<real_t> b(space[k]->n_dofs(), 0);
+            f->apply_constraints(u[k].data());
+            f->apply_constraints(b.data());
+            auto solver = sfem::create_ssmgc(f, contact, input);
+            failed |= solver->apply(b.data(), u[k].data()) != SFEM_SUCCESS;
+            iterations[k] = solver->iterations();
+        }
+        const double error = difference(*space[0], u[0], *space[1], u[1]);
+        if (world->rank() == 0) {
+            printf("  %s: %d iterations, %d on one rank, relative difference %.3g\n",
+                   smesh::type_to_string(type), iterations[1], iterations[0], error);
+        }
+        SFEM_TEST_ASSERT(world->max(failed) == 0);
+        SFEM_TEST_ASSERT(error < (sizeof(real_t) == 4 ? 1e-3 : 1e-6));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+#endif
+
 // Conditions with a value per node, taken to a coarser level.
 int test_derefined_values() {
     auto world = sfem::Communicator::world();
@@ -325,6 +436,37 @@ int test_files_of_a_step() {
     return SFEM_TEST_SUCCESS;
 }
 
+// SMESH_OUTPUT_COMPRESS holds for the fields written on one rank too.
+int test_compressed_field() {
+    auto world = sfem::Communicator::world();
+    if (world->rank() != 0) return SFEM_TEST_SUCCESS;
+    const std::string folder = "sfem_parallel_boundary_smz_np" + std::to_string(world->size());
+    const char       *before = std::getenv("SMESH_OUTPUT_COMPRESS");
+    const std::string value  = before ? before : "";
+    setenv("SMESH_OUTPUT_COMPRESS", "range:1e-4", 1);
+    auto space = make_space(sfem::Communicator::self(), smesh::HEX8, 4, 1);
+    {
+        const std::vector<real_t> x = field(*space, 0, 1);
+        sfem::Output              output(space);
+        output.set_output_dir(smesh::Path(folder));
+        SFEM_TEST_ASSERT(output.write("x", x.data()) == SFEM_SUCCESS);
+        const std::string path = folder + "/x." + std::string(smesh::TypeToString<real_t>::value());
+        SFEM_TEST_ASSERT(!std::ifstream(path).good());
+        SFEM_TEST_ASSERT(std::ifstream(path + ".smz").good());
+        auto read = smesh::Buffer<real_t>::from_file(smesh::Path(path + ".smz"));
+        SFEM_TEST_ASSERT(read && read->size() == x.size());
+        for (size_t i = 0; i < x.size(); ++i) SFEM_TEST_ASSERT(std::abs(read->data()[i] - x[i]) < 1e-3);
+        std::remove((path + ".smz").c_str());
+        std::remove(folder.c_str());
+    }
+    if (before) {
+        setenv("SMESH_OUTPUT_COMPRESS", value.c_str(), 1);
+    } else {
+        unsetenv("SMESH_OUTPUT_COMPRESS");
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // On several ranks the faces of the neighbours' elements come through the sidesets: without them a pressure is refused,
 // on every rank, also where one alone has a surface.
 int test_pressure_without_sidesets() {
@@ -343,8 +485,13 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_loads);
     SFEM_RUN_TEST(test_contact_surface);
+#ifdef SFEM_ENABLE_SRESAMPLE
+    SFEM_RUN_TEST(test_contact_masses);
+    SFEM_RUN_TEST(test_contact_solution);
+#endif
     SFEM_RUN_TEST(test_derefined_values);
     SFEM_RUN_TEST(test_files_of_a_step);
+    SFEM_RUN_TEST(test_compressed_field);
     SFEM_RUN_TEST(test_pressure_without_sidesets);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

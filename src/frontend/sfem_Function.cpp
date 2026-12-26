@@ -194,7 +194,7 @@ namespace sfem {
         auto file = [&](const std::string &field, const real_t *const values, const ptrdiff_t n) {
             if (ranks) return impl_->smesh_output->write_nodal(field, type, values, 1);
             return Buffer<real_t>::wrap(n, const_cast<real_t *>(values))
-                    ->to_file(impl_->output_dir / (field + "." + smesh::str(type)));
+                    ->to_file(impl_->output_dir / (field + "." + smesh::str(type)), impl_->smesh_output->compression());
         };
 
         smesh::create_directory(impl_->output_dir.c_str());

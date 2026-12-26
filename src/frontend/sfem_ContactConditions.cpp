@@ -455,8 +455,9 @@ namespace sfem {
 
             const bool mpi = is_mpi();
 
-            if (contact_surface->node_mapping()->size() == 0) {
-                mass_vector = create_host_buffer<real_t>(0);
+            // A rank can have faces without owning a node of them, and own nodes that only other ranks' faces are at.
+            if (contact_surface->elements()->extent(1) == 0) {
+                mass_vector = create_host_buffer<real_t>(contact_surface->geometry_node_mapping()->size());
             } else {
                 auto st = contact_surface->element_type();
                 auto surface_mesh = std::make_shared<Mesh>(

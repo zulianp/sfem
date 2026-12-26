@@ -639,7 +639,7 @@ if(SFEM_ENABLE_TESTING)
         # Loads, contact surfaces, conditions and files on the boundary, against one rank's.
         add_executable(sfem_ParallelBoundaryTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelBoundaryTest.cpp)
         target_link_libraries(sfem_ParallelBoundaryTest PRIVATE sfem)
-        foreach(np 2 4)
+        foreach(np 2 3 4 7)
             add_test(
                 NAME sfem_ParallelBoundaryTest_np${np}
                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelBoundaryTest>)
