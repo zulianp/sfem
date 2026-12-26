@@ -736,6 +736,9 @@ if(SFEM_ENABLE_PYTHON)
         add_test(NAME pysfem_BSRTangentTest
                  COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/tests/test_bsr_tangent.py)
         set_tests_properties(pysfem_BSRTangentTest PROPERTIES ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:pysfem>")
+        add_test(NAME pysfem_Test
+                 COMMAND ${Python_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/python/bindings/tests/test_pysfem.py)
+        set_tests_properties(pysfem_Test PROPERTIES ENVIRONMENT "PYTHONPATH=$<TARGET_FILE_DIR:pysfem>")
     endif()
 endif()
 
