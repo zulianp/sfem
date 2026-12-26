@@ -86,8 +86,8 @@ namespace sfem {
         ptrdiff_t rows;
         ptrdiff_t cols;
         void* dBuffer{NULL};
-        double alpha{1};
-        double beta{1};
+        real_t alpha{1};  // read by cuSPARSE as valueType
+        real_t beta{1};
 
         std::shared_ptr<Buffer<count_t>> rowptr;
         std::shared_ptr<Buffer<idx_t>> colidx;
@@ -118,7 +118,7 @@ namespace sfem {
 
             CHECK_CUSPARSE(cusparseCreateCsr(&matrix,
                                              rows,
-                                             rows,
+                                             cols,
                                              colidx->size(),
                                              rowptr->data(),
                                              colidx->data(),
@@ -214,9 +214,9 @@ namespace sfem {
         bool initialized{false};
         ptrdiff_t ndofs;
         void* dBuffer{NULL};
-        double alpha{1};
-        double beta{1};
-        double one{1};
+        real_t alpha{1};  // read by cuSPARSE as valueType
+        real_t beta{1};
+        real_t one{1};
         std::shared_ptr<BLAS<real_t>> blas;
 
         std::shared_ptr<Buffer<count_t>> rowidx;

@@ -1458,16 +1458,18 @@ namespace sfem {
             auto            mesh     = gpu_em_element_matrix_mesh(space);
             const int       level    = space->has_semi_structured_mesh() ? smesh::semistructured_level(*space->mesh()) : 1;
             const ptrdiff_t ne       = mesh->n_elements(block_id);
-            auto            matrices = sfem::create_host_buffer<real_t>(ne * 64);
+            auto            matrices = sfem::create_host_buffer<scalar_t>(ne * 64);
             const auto      kernel   = cartesian ? &sshex8_laplacian_element_matrix_cartesian : &sshex8_laplacian_element_matrix;
             if (kernel(level, ne, mesh->n_nodes(), mesh->elements(block_id)->data(), mesh->points()->data(), matrices->data()) !=
                 SFEM_SUCCESS) {
                 return nullptr;
             }
-            real_t *const A = matrices->data();
+            auto                  scaled = sfem::create_host_buffer<real_t>(ne * 64);
+            const scalar_t *const A      = matrices->data();
+            real_t *const         kA     = scaled->data();
 #pragma omp parallel for
-            for (ptrdiff_t i = 0; i < ne * 64; ++i) A[i] *= k;
-            return matrices;
+            for (ptrdiff_t i = 0; i < ne * 64; ++i) kA[i] = k * A[i];
+            return scaled;
         }
 
         struct GPUEMSoABlock {
