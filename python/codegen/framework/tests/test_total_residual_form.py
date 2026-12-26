@@ -245,6 +245,75 @@ class TotalResidualFormTest(unittest.TestCase):
         # makes an energy that *would* contribute one fail instead of land here.
         self.assertTrue(all(sp.sympify(entry.value) == 0 for entry in coefficients))
 
+    def test_the_emitted_total_residual_is_written_like_the_gradient(self):
+        """`log(J)` loses the small strains and `pow` keeps the loop scalar.
+
+        The gradient kernels are rid of both; the total residual is printed by
+        another emitter, which has to do the same.
+        """
+        from codegen.framework.emitters import residual_codegen as rc
+        from codegen.framework.forms.equations import total_residual_collection
+        from codegen.framework.materials.modified_mooney_rivlin import _build_system
+
+        for dim in (2, 3):
+            collection = total_residual_collection(
+                _build_system(dim), orders=(FormOrder.ONE,)
+            )
+            text = "\n".join(
+                rc._print_statement_nodes(
+                    rc._coefficient_evaluation_nodes(
+                        collection, collection.coefficients[0]
+                    ),
+                    "",
+                )
+            )
+            self.assertRegex(text, r"\bsfem_log1p\(")
+            self.assertRegex(text, r"\bsfem_rcbrt\(")
+            self.assertNotRegex(text, r"\b(log|pow)\(")
+
+    def test_the_residual_keeps_its_digits_at_a_small_strain(self):
+        """`J - 1` and the constants of the Mooney-Rivlin stress cancel at rest.
+
+        Formed as written they leave an error of the size of eps, which a strain
+        of 1e-8 turns into the loss of half the digits.
+        """
+        from codegen.framework.forms.equations import total_residual_collection
+        from codegen.framework.plans.form_transformations import cancel_residual_constants
+
+        collection = total_residual_collection(_build_system(DIM), orders=(FormOrder.ONE,))
+        point = {
+            symbol: value * sp.Rational(1, 10**7) for symbol, value in _random_point(5).items()
+        }
+        point.update(PARAMETERS)
+
+        def worst(coefficients):
+            errors = []
+            for coefficient in coefficients:
+                for entry in coefficient.gradient:
+                    symbols = sorted(entry.free_symbols, key=str)
+                    exact = entry.xreplace(point)
+                    computed = sp.lambdify(symbols, entry, "math")(
+                        *(float(point[symbol]) for symbol in symbols)
+                    )
+                    errors.append(abs(float((sp.Rational(computed) - exact) / exact)))
+            return max(errors)
+
+        self.assertGreater(worst(collection.coefficients[0]), 1e-11)
+        self.assertLess(worst(cancel_residual_constants(collection.coefficients[0])), 1e-13)
+
+    def test_powers_in_thirds_become_one_cube_root(self):
+        from codegen.framework.plans.form_transformations import cube_roots_once
+
+        J, root = sp.Symbol("J", positive=True), sp.Function("sfem_rcbrt")
+        for thirds in (-10, -8, -7, -5, -4, -2, -1, 1, 2, 4, 5, 7, 8, 10):
+            power = J ** sp.Rational(thirds, 3)
+            rewritten = cube_roots_once(power)
+            self.assertEqual(rewritten.replace(root, lambda x: x ** sp.Rational(-1, 3)), power)
+            self.assertEqual(rewritten.atoms(sp.Function), {root(J)})
+            # at most the square of the root: its fourth power has 5 ulp of error
+            self.assertLessEqual(rewritten.as_powers_dict()[root(J)], 2)
+        self.assertEqual(cube_roots_once(sp.sqrt(J) + J**2), sp.sqrt(J) + J**2)
+
     def test_a_single_residual_unit_combines_to_itself(self):
         """A material already written as one residual is its own total.
 

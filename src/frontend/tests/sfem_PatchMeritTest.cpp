@@ -13,7 +13,9 @@
 
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
+#include "sfem_GeneratedModifiedMooneyRivlin_c_abi.hpp"
 #include "sfem_GeneratedMooneyRivlinKelvinVoigt_c_abi.hpp"
+#include "sfem_GeneratedNeoHookeanOgden_c_abi.hpp"
 #include "sfem_OpFactory.hpp"
 #include "sfem_PatchIncidence.hpp"
 
@@ -24,6 +26,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <vector>
 
 namespace {
@@ -218,6 +221,96 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
+    /// The patch kernels are as accurate at a small strain as the assembled residual.
+    ///
+    /// `log(J)` in place of `sfem_log1p` loses a relative eps / strain, which a stiff volumetric
+    /// part brings out. The spacing is a power of two: the adjugate cached in `geom_t` is exact
+    /// and `kGeometryTolerance` does not hide the difference.
+    int test_the_patch_merit_at_a_small_strain() {
+        const real_t strain = std::sqrt(std::numeric_limits<real_t>::epsilon());
+        const real_t stiff = 1e4, one = 1, step = 0;
+
+        auto            mesh  = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 4, 4, 4, 0, 0, 0, 1, 1, 1);
+        auto            space = sfem::FunctionSpace::create(mesh, kBlock);
+        auto            patch = sfem::build_patch_incidence(mesh);
+        const ptrdiff_t ndofs = space->n_dofs();
+        auto            x = sfem::create_host_buffer<real_t>(ndofs), zero = sfem::create_host_buffer<real_t>(ndofs);
+        // A dilation: every element rounds `J` alike and nothing averages out.
+        for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+            for (int d = 0; d < kBlock; ++d) {
+                x->data()[i * kBlock + d] = strain * (1 + real_t(0.3) * d) * mesh->points()->data()[d][i];
+            }
+        }
+
+        for (const bool mooney : {false, true}) {
+            auto op = sfem::OpFactory::create(
+                    space, mooney ? "GeneratedModifiedMooneyRivlin" : "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+            SFEM_TEST_ASSERT(op != nullptr);
+            op->set_option("ASSUME_AFFINE", true);
+            SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+            for (const auto &block : mesh->blocks()) {
+                for (const char *name : {mooney ? "c1" : "mu", mooney ? "c2" : "mu"}) {
+                    op->set_value_in_block(block->name(), name, one);
+                }
+                op->set_value_in_block(block->name(), mooney ? "kappa" : "lmbda", stiff);
+            }
+
+            auto residual = sfem::create_host_buffer<real_t>(ndofs);
+            SFEM_TEST_ASSERT(op->gradient(x->data(), residual->data()) == SFEM_SUCCESS);
+            real_t reference = 0, merit = 0;
+            for (ptrdiff_t i = 0; i < ndofs; ++i) {
+                reference += real_t(0.5) * residual->data()[i] * residual->data()[i];
+            }
+
+            const auto real     = smesh::TypeToEnum<real_t>::value();
+            const auto elements = mesh->elements(0)->data();
+            const auto points   = const_cast<const geom_t *const *>(mesh->points()->data());
+            const auto ptr      = patch->node_ptr->data();
+            const auto idx      = patch->element->data();
+            const auto local    = patch->element_local->data();
+            const int  status   = mooney ? modified_mooney_rivlin_total_merit_patch_3d_a_msoa(smesh::TET4,
+                                                                                              real,
+                                                                                              patch->n_nodes(),
+                                                                                              ptr,
+                                                                                              idx,
+                                                                                              local,
+                                                                                              elements,
+                                                                                              points,
+                                                                                              one,
+                                                                                              one,
+                                                                                              stiff,
+                                                                                              1,
+                                                                                              &step,
+                                                                                              x->data(),
+                                                                                              zero->data(),
+                                                                                              zero->data(),
+                                                                                              &merit)
+                                         : neohookean_ogden_total_merit_patch_3d_a_msoa(smesh::TET4,
+                                                                                        real,
+                                                                                        patch->n_nodes(),
+                                                                                        ptr,
+                                                                                        idx,
+                                                                                        local,
+                                                                                        elements,
+                                                                                        points,
+                                                                                        stiff,
+                                                                                        one,
+                                                                                        1,
+                                                                                        &step,
+                                                                                        x->data(),
+                                                                                        zero->data(),
+                                                                                        zero->data(),
+                                                                                        &merit);
+            SFEM_TEST_ASSERT(status == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(reference > 0);
+            printf("%s: relative difference %g\n",
+                   mooney ? "modified Mooney-Rivlin" : "neo-Hookean",
+                   (double)(std::abs(merit - reference) / reference));
+            SFEM_TEST_ASSERT(std::abs(merit - reference) <= real_t(0.01) * strain * reference);
+        }
+        return SFEM_TEST_SUCCESS;
+    }
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -225,6 +318,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_the_patch_merit_matches_the_assembled_merit);
     SFEM_RUN_TEST(test_the_accumulator_is_inside_the_square);
     SFEM_RUN_TEST(test_every_lane_carries_its_own_step);
+    SFEM_RUN_TEST(test_the_patch_merit_at_a_small_strain);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

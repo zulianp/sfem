@@ -29,6 +29,7 @@ from codegen.framework.plans.kernel_signature import (
 )
 from codegen.framework.plans.diagnostics import kernel_diagnostics_plan_from_plan
 from codegen.framework.plans.energy import energy_soa_kernel_emission_plan
+from codegen.framework.plans.form_transformations import cancel_residual_constants
 from codegen.framework.plans.reference_data import reference_data_plan_from_emission_plan
 from codegen.framework.emitters.boundary_codegen import generate_boundary_residual_sfem_files
 from codegen.framework.emitters.artifacts import GeneratedKernelFile
@@ -239,6 +240,7 @@ class SoABackend:
             action_plan.dependencies,
             action_coeffs,
         )
+        residual_coeffs = cancel_residual_constants(residual_coeffs)
         prefix = _generated_prefix(unit)
         if _is_diagonal_two_form_block(unit) and context.is_mixed_order:
             model = _diagonal_block_model(unit, collection, context)

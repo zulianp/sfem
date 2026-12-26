@@ -58,6 +58,7 @@ from .configured_headers import (
     configured_include_dirs,
     require_configured_headers,
 )
+from ..materials.modified_mooney_rivlin import material as modified_mooney_rivlin
 from ..materials.neohookean_ogden import material as neohookean_ogden
 from ..materials.linear_elasticity import material as linear_elasticity
 from ..materials.laplace import material as laplace
@@ -2946,7 +2947,7 @@ int main() {
             self.skipTest("c++ compiler is not available")
 
         # One loop each of the objective, the gradient and the product, with a logarithm
-        # (`sfem_log1p`) and without.
+        # (`sfem_log1p`), with powers in thirds (`sfem_rcbrt`) and without.
         cases = (
             (
                 "simplex_energy",
@@ -2978,6 +2979,22 @@ int main() {
                 ("QUAD4",),
                 os.path.join("d2", "proteus_quad4", "neohookean_ogden_proteus_quad4_operator.cpp"),
                 "neohookean_ogden_d2_tensor_product_local.hpp",
+                3,
+            ),
+            (
+                "simplex_energy_with_thirds",
+                modified_mooney_rivlin,
+                ("TRI3",),
+                os.path.join("d2", "tri3", "modified_mooney_rivlin_tri3_operator.cpp"),
+                "modified_mooney_rivlin_d2_simplex_local.hpp",
+                3,
+            ),
+            (
+                "tensor_product_energy_with_thirds",
+                modified_mooney_rivlin,
+                ("QUAD4",),
+                os.path.join("d2", "proteus_quad4", "modified_mooney_rivlin_proteus_quad4_operator.cpp"),
+                "modified_mooney_rivlin_d2_tensor_product_local.hpp",
                 3,
             ),
             (

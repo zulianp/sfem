@@ -29,7 +29,9 @@ class _SfemCCodePrinter(C99CodePrinter):
         # reason to know about.  `sfem_log1p` is `log(1 + x)` written so that it
         # keeps the small part of `x` and still vectorizes.
         self.known_functions = dict(self.known_functions)
-        self.known_functions["sfem_log1p"] = "sfem_log1p" 
+        self.known_functions["sfem_log1p"] = "sfem_log1p"
+        # `x^(-1/3)`, the root every power in thirds is made from (`cube_roots_once`).
+        self.known_functions["sfem_rcbrt"] = "sfem_rcbrt"
 
     def _print_Function(self, expr):
         # The continued powers take the scalar type explicitly: their arguments
@@ -90,10 +92,18 @@ def _sfem_pow_product_expression(exponent):
     return " * ".join("x" for _ in range(exponent))
 
 
-#: `log(1 + f)` on [sqrt(1/2), sqrt(2)] and `ln 2` in two parts, from FreeBSD's msun
-#: (`e_log.c`, `e_logf.c`; Sun Microsystems 1993, freely redistributable): `2 s + s R(s^2)` with
-#: `s = f / (2 + f)`, R from the coefficients in order.
-_LOG1P_FORMATS = (
+#: What `sfem_log1p` and `sfem_rcbrt` need of a floating-point format.
+#:
+#: `ln2`, `coefficients`: `log(1 + f)` on [sqrt(1/2), sqrt(2)] and `ln 2` in two parts, from
+#: FreeBSD's msun (`e_log.c`, `e_logf.c`; Sun Microsystems 1993, freely redistributable):
+#: `2 s + s R(s^2)` with `s = f / (2 + f)`, R from the coefficients in order.
+#:
+#: `root_*`: the bits of `x^(-1/3)` are `root_offset` minus a third of the bits of `x`, taken on
+#: the upper bits, which an integer in the mantissa holds: at most 3.5 % off.  The offset is
+#: 0x54a21d2a of Moroz et al., Algorithm 1 (Energies 14, 1058, 2021), after an idea of Kahan's,
+#: and the same with the bias of double.  `root_half`, `root_mask` round to the 17 bits (float: 8)
+#: whose cube is exact.
+_FLOAT_FORMATS = (
     {
         "scalar": "double",
         "suffix": "",
@@ -108,6 +118,10 @@ _LOG1P_FORMATS = (
         "not_a_number": "0x7ff8000000000000ll",
         "minus_infinity": "0xfff0000000000000ull",
         "ln2": ("6.93147180369123816490e-01", "1.90821492927058770002e-10"),
+        "root_shift": 32,
+        "root_offset": "%d.0" % (2**52 + round((0x54A21D2A / 2**23 + 4 * (1023 - 127) / 3) * 2**20)),
+        "root_half": "0x0000000800000000ll",
+        "root_mask": "(int64_t)0xfffffff000000000ull",
         "coefficients": (
             "6.666666666666735130e-01",
             "3.999999999940941908e-01",
@@ -132,6 +146,10 @@ _LOG1P_FORMATS = (
         "not_a_number": "0x7fc00000",
         "minus_infinity": "0xff800000u",
         "ln2": ("6.9313812256e-01", "9.0580006145e-06"),
+        "root_shift": 8,
+        "root_offset": "%d.0" % (2**23 + round(0x54A21D2A / 2**8)),
+        "root_half": "0x00008000",
+        "root_mask": "(int32_t)0xffff0000u",
         "coefficients": ("0.66666662693", "0.40000972152", "0.28498786688", "0.24279078841"),
     },
 )
@@ -145,7 +163,7 @@ def _horner(variable, coefficients, suffix):
 
 
 def _sfem_log1p_lines(inline_qualifier, number):
-    """`sfem_log1p` for one floating-point format (`_LOG1P_FORMATS`)."""
+    """`sfem_log1p` for one floating-point format (`_FLOAT_FORMATS`)."""
     n = dict(number, inline=inline_qualifier)
     n["even"] = _horner("w", number["coefficients"][1::2], number["suffix"])
     n["odd"] = _horner("w", number["coefficients"][0::2], number["suffix"])
@@ -185,6 +203,53 @@ static %(inline)s %(scalar)s sfem_log1p(const %(scalar)s x) {
   const %(integer)s regular = -(%(integer)s)((ubits > 0) & (ubits < %(infinity)s));
   const %(integer)s special = ubits | (-(%(integer)s)(ubits < 0) & %(not_a_number)s) |
                           (-(%(integer)s)(ubits == 0) & (%(integer)s)%(minus_infinity)s);
+  bits = (bits & regular) | (special & ~regular);
+  %(scalar)s result;
+  __builtin_memcpy(&result, &bits, sizeof(result));
+  return result;
+#endif
+}
+""" % n
+    return text.splitlines()
+
+
+def _sfem_rcbrt_lines(inline_qualifier, number):
+    """`sfem_rcbrt` for one floating-point format (`_FLOAT_FORMATS`)."""
+    n = dict(number, inline=inline_qualifier)
+    series = ("1.0%s / 3.0%s", "2.0%s / 9.0%s", "14.0%s / 81.0%s")
+    n["correction"] = "e * (%s)" % _horner(
+        "e", [fraction % ((number["suffix"],) * 2) for fraction in series], ""
+    )
+    text = """\
+static %(inline)s %(scalar)s sfem_rcbrt(const %(scalar)s x) {
+#if defined(__CUDACC__)
+  return x < %(scalar)s(0) ? %(scalar)s(NAN) : ::rcbrt(x);
+#else
+  %(integer)s xbits;
+  __builtin_memcpy(&xbits, &x, sizeof(x));
+  %(integer)s bits = (%(integer)s)((%(unsigned)s)xbits >> %(root_shift)d) | %(integer_in_mantissa)s;
+  %(scalar)s upper;
+  __builtin_memcpy(&upper, &bits, sizeof(upper));
+  upper -= %(two_to_mantissa_bits)s%(suffix)s;
+  const %(scalar)s estimate = %(root_offset)s%(suffix)s - upper * (1.0%(suffix)s / 3.0%(suffix)s);
+  __builtin_memcpy(&bits, &estimate, sizeof(estimate));
+  bits = (%(integer)s)((%(unsigned)s)bits << %(root_shift)d);
+  %(scalar)s r;
+  __builtin_memcpy(&r, &bits, sizeof(r));
+  %(scalar)s e = 1.0%(suffix)s - x * SFEM_AS_WRITTEN(r * r * r);
+  r += SFEM_AS_WRITTEN(r * (%(correction)s));
+
+  __builtin_memcpy(&bits, &r, sizeof(r));
+  bits = (bits + %(root_half)s) & %(root_mask)s;
+  __builtin_memcpy(&r, &bits, sizeof(r));
+  e = 1.0%(suffix)s - SFEM_AS_WRITTEN(x * SFEM_AS_WRITTEN(r * r * r));
+  r += SFEM_AS_WRITTEN(r * (%(correction)s));
+
+  // not a number below 0, inf at 0, 0 at inf, not a number as it came
+  __builtin_memcpy(&bits, &r, sizeof(r));
+  const %(integer)s regular = -(%(integer)s)((xbits > 0) & (xbits < %(infinity)s));
+  const %(integer)s special = (-(%(integer)s)(xbits < 0) & %(not_a_number)s) | (-(%(integer)s)(xbits == 0) & %(infinity)s) |
+                          (-(%(integer)s)(xbits > %(infinity)s) & xbits);
   bits = (bits & regular) | (special & ~regular);
   %(scalar)s result;
   __builtin_memcpy(&result, &bits, sizeof(result));
@@ -241,8 +306,18 @@ def _sfem_math_function_lines(inline_qualifier="SFEM_INLINE"):
         "",
         "SFEM_PRECISE_FP_BEGIN",
     ]
-    for number in _LOG1P_FORMATS:
+    for number in _FLOAT_FORMATS:
         lines.extend(_sfem_log1p_lines(inline_qualifier, number))
+        lines.append("")
+    lines.extend([
+        "// x^(-1/3), from which J^(-2/3), J^(-4/3) and their derivatives are made: a loop with",
+        "// pow stays scalar.  Two corrections r (1 + e/3 + 2/9 e^2 + 14/81 e^3), e = 1 - x r^3,",
+        "// of an estimate from the bits; before the second, r is rounded to 17 bits (float: 8),",
+        "// whose cube is exact.  Not a number for x < 0, as pow: det F < 0 must not",
+        "// give a finite energy, which a cube root would.  For normal numbers, 0.6 ulp.",
+    ])
+    for number in _FLOAT_FORMATS:
+        lines.extend(_sfem_rcbrt_lines(inline_qualifier, number))
         lines.append("")
     lines[-1:] = ["SFEM_PRECISE_FP_END", ""]
     lines.extend(_sfem_continued_power_lines(inline_qualifier))
