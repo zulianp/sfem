@@ -583,12 +583,7 @@ namespace sfem {
 #endif
         }
 
-        if (space->has_semi_structured_mesh()) {
-            cc->impl_->contact_surface = SSMeshContactSurface::create(space, sidesets, es);
-        } else {
-            cc->impl_->contact_surface = MeshContactSurface::create(space, sidesets, es);
-        }
-
+        cc->impl_->contact_surface = ContactSurface::create(space, sidesets, es);
         cc->impl_->execution_space = es;
         cc->impl_->blas_           = sfem::blas<real_t>(es);
         {

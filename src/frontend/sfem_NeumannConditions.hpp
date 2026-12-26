@@ -35,6 +35,10 @@ namespace sfem {
             /// On a semi-structured mesh its level: `surface` has the faces of the macro elements, each with all
             /// its nodes, and `element_type` is of the micro elements' faces on them. Else 0.
             int                                   level{0};
+            /// The faces of `surface` in this rank's sidesets, the first ones; -1: all. Behind them, for a follower
+            /// pressure on a distributed mesh, are the loaded faces of the aura's elements: they complete the owned
+            /// rows, and the energy does not count them.
+            ptrdiff_t                             n_own_faces{-1};
             SharedBuffer<real_t>                  values;
             SharedBuffer<real_t>                  base_values;
             real_t                                value{0};
@@ -50,6 +54,7 @@ namespace sfem {
 
         static std::shared_ptr<NeumannConditions> create_from_env(const std::shared_ptr<FunctionSpace> &space);
 
+        /// Collective on a distributed mesh with a follower pressure, which there needs its sidesets.
         static std::shared_ptr<NeumannConditions> create(const std::shared_ptr<FunctionSpace> &space,
                                                          const std::vector<struct Condition>  &conditions);
 

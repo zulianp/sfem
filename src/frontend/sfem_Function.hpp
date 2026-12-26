@@ -63,6 +63,7 @@ namespace sfem {
 
     private:
         int write_numbered(const char *name, const real_t *const x, const size_t index);
+        int write_field(const char *name, const real_t *const x, const std::string &suffix);
 
         class Impl;
         std::unique_ptr<Impl> impl_;

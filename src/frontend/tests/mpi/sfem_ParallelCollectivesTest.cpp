@@ -155,6 +155,31 @@ int test_linear_newton_matches_serial() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The same disc under a pressure that turns with it, on a nonlinear material: the faces other ranks hold are in every
+// rank's rows and product, each face once in the energy the line search compares.
+int test_follower_pressure_matches_serial() {
+    auto        world = sfem::Communicator::world();
+    std::string yaml  = LOADED_DISC;
+    const auto  swap  = [&](const std::string &from, const std::string &to) { yaml.replace(yaml.find(from), from.size(), to); };
+    swap("GeneratedLinearElasticity", "GeneratedNeoHookeanOgden");
+    swap("{type: sideset, format: name, name: disc, component: 2, value: -1}",
+         "{type: pressure, format: name, name: disc, value: 0.1}");
+    Comparison c;
+    SFEM_TEST_ASSERT(compare(yaml.c_str(), c) == SFEM_SUCCESS);
+    if (world->rank() == 0) {
+        printf("  pressure on the disc: %d ranks against one, %.3g relative, Newton %d to %d over the ranks, %d serial\n",
+               world->size(),
+               (double)c.relative,
+               c.newton_min,
+               c.newton_max,
+               c.newton[0]);
+    }
+    SFEM_TEST_ASSERT(c.relative < 1e-8);
+    SFEM_TEST_ASSERT(c.newton_min == c.newton_max);
+    SFEM_TEST_ASSERT(c.newton[1] == c.newton[0] && c.newton[0] > 1);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The bar twisted to a torque over two steps: the torque is the sum over the ranks, the serial
 // one, and each rank sets the angle that gives it, the serial angle; every rank takes the same
 // inner solves. Rank 0 writes the distributed history, each rank its serial one.
@@ -288,6 +313,7 @@ int test_case_file_read_on_rank_zero() {
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_newton_matches_serial);
+    SFEM_RUN_TEST(test_follower_pressure_matches_serial);
     SFEM_RUN_TEST(test_torque_control_matches_serial);
     SFEM_RUN_TEST(test_observer_failure_on_one_rank);
     SFEM_RUN_TEST(test_case_file_read_on_rank_zero);

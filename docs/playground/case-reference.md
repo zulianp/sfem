@@ -364,7 +364,7 @@ contact:
 | `newton.max_it` | `30` | |
 | `newton.atol`, `newton.rtol` | `1e-9`, `1e-8` | Converged when the residual measure is below `max(atol, rtol × first)`. |
 | `newton.divergence_factor` | `1e4` | |
-| `newton.merit` | `auto` | `auto`, `energy`, `residual`. |
+| `newton.merit` | `auto` | `auto` (the energy where every operator has one, else the residual), `energy`, `residual`. |
 | `newton.fixed_iterations` | `false` | `true` accepts the state after `max_it` iterations. |
 | `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `contact.node_sdf.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and GeneratedMooneyRivlinProny; host or device. |
 | `newton.project_below_alpha` | `0` | With `tangent_projection: on_failure`: a step the line search shortened below this fraction (in [0, 1)) is not taken, and the iteration is repeated on the projected tangent, as for no decrease. On an indefinite tangent Newton's direction can stay a direction of descent only barely, and Newton then creeps on with tiny steps. The iteration's line reads `discarded, projected`. With `fixed_iterations` the short step of the last iteration is taken, no iteration being left to repeat it. `0`: off. Ignored, with a message, without `on_failure` and under `line_search.rule: damped`, whose step length does not measure the merit. Above the largest of `line_search.steps` it would discard every step, and is refused. |
@@ -507,8 +507,7 @@ Every `profile` (and `loads.profile`, `contact.node_sdf.release`) is a map with 
 - `output.path` needs `mesh.path`, because rank 0 gathers the fields onto the file's mesh;
 - `output.quantities` is not available;
 - `initial_conditions` need the mesh's node ids;
-- without contact, a nonlinear material needs `newton.line_search.enabled: false`: the energy and
-  residual merits are serial.
+- `newton.merit: energy` is not available: `auto` is the residual there.
 
 **On the device** (`execution_space: device`):
 

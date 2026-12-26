@@ -41,14 +41,14 @@ namespace sfem {
         virtual bool residual_at(const real_t /*step*/, real_t *const /*r*/) const { return false; }
     };
 
-    /// The sum of the operators' potentials, `Function::energy_merit`. Its slope is r . h.
+    /// The sum of the operators' potentials, `Function::energy_merit`. Its slope is r . h. On one rank only.
     std::shared_ptr<Merit> create_energy_merit(const std::shared_ptr<Function> &f);
 
     /// 1/2 ||R||^2, `Function::residual_merit`. Its slope along a Newton direction, K h = -r,
-    /// is -||r||^2.
+    /// is -||r||^2. On several ranks over their owned rows.
     std::shared_ptr<Merit> create_residual_merit(const std::shared_ptr<Function> &f);
 
-    /// "energy", "residual", or "auto": the energy where `f` has one, otherwise the residual.
+    /// "energy", "residual", or "auto": the energy where `f` has one, otherwise and on several ranks the residual.
     std::shared_ptr<Merit> create_merit(const std::shared_ptr<Function> &f, const std::string &choice);
 
 }  // namespace sfem

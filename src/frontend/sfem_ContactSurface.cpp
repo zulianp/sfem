@@ -34,6 +34,7 @@
 #include "sshex8.hpp"
 
 #include <cstring>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -133,9 +134,7 @@ namespace sfem {
             for (ptrdiff_t e = 0; e < ne; ++e) {
                 const idx_t old_id = row[e];
                 if (old_id < 0 || static_cast<ptrdiff_t>(old_id) >= n_old) {
-                    SFEM_ERROR("SSMeshContactSurface: surface id %ld is out of range (n=%ld)\n",
-                               (long)old_id,
-                               (long)n_old);
+                    SFEM_ERROR("ContactSurface: surface id %ld is out of range (n=%ld)\n", (long)old_id, (long)n_old);
                 }
                 row[e] = old_to_new[static_cast<size_t>(old_id)];
             }
@@ -222,195 +221,7 @@ namespace sfem {
     //     return {side_element_type, sides, surface_points, node_mapping};
     // }
 
-    class MeshContactSurface::Impl {
-    public:
-        std::shared_ptr<FunctionSpace>        space;
-        std::vector<std::shared_ptr<Sideset>> sidesets;
-
-        std::shared_ptr<Buffer<idx_t *>>  sides;
-        std::shared_ptr<Buffer<idx_t>>    node_mapping;
-        std::shared_ptr<Buffer<geom_t *>> surface_points;
-        std::shared_ptr<Buffer<geom_t *>> surface_points_rest;
-        SharedBuffer<real_t>              surface_displacement;  // 3 per point, in the execution space
-        smesh::ElemType                   element_type{smesh::INVALID};
-        enum ExecutionSpace               execution_space { EXECUTION_SPACE_HOST };
-
-#ifdef SFEM_ENABLE_CUDA
-        std::shared_ptr<Buffer<idx_t *>>  sides_device;
-        std::shared_ptr<Buffer<idx_t>>    node_mapping_device;
-        std::shared_ptr<Buffer<geom_t *>> surface_points_rest_device;
-        std::shared_ptr<Buffer<geom_t *>> surface_points_device;
-#endif
-
-        void collect_points(std::shared_ptr<Buffer<geom_t *>> &surface_points) {
-            SFEM_TRACE_SCOPE("MeshContactSurface::collect_points");
-
-            auto               mesh = space->mesh();
-            const ptrdiff_t    n    = node_mapping->size();
-            const idx_t *const idx  = node_mapping->data();
-            const int          dim  = mesh->spatial_dimension();
-            const int          pdim = static_cast<int>(surface_points->extent(0));
-
-            for (int d = 0; d < dim; d++) {
-                const geom_t *const x   = mesh->points()->data()[d];
-                geom_t *const       x_s = surface_points->data()[d];
-
-#pragma omp parallel for
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    x_s[i] = x[idx[i]];
-                }
-            }
-
-            for (int d = dim; d < pdim; ++d) {
-                geom_t *const x_s = surface_points->data()[d];
-#pragma omp parallel for
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    x_s[i] = geom_t(0);
-                }
-            }
-        }
-
-        void reset_points() {
-            SFEM_TRACE_SCOPE("MeshContactSurface::reset_points");
-            collect_points(surface_points);
-            collect_points(surface_points_rest);
-            sfem::blas<real_t>(execution_space)->zeros(surface_displacement->size(), surface_displacement->data());
-
-#ifdef SFEM_ENABLE_CUDA
-            if (EXECUTION_SPACE_DEVICE == this->execution_space) {
-                // FIXME: maybe this could be optimized by avoiding deallocating and allocating the buffer
-                surface_points_rest_device = smesh::to_device(surface_points);
-                surface_points_device      = smesh::to_device(surface_points);
-            }
-#endif
-        }
-
-        void displace_points(const real_t *disp) {
-            SFEM_TRACE_SCOPE("ContactConditions::displace_points");
-
-            auto            mesh = space->mesh();
-            const ptrdiff_t n    = node_mapping->size();
-            const int       dim  = mesh->spatial_dimension();
-
-#ifdef SFEM_ENABLE_CUDA
-            if (EXECUTION_SPACE_DEVICE == this->execution_space) {
-                if (!surface_points_device) {
-                    // Lazy initialization of the device buffer, from the rest positions so the
-                    // coordinates beyond dim are their zeros
-                    surface_points_device = smesh::to_device(surface_points);
-                }
-
-                cu_displace_surface_points(dim,
-                                           n,
-                                           node_mapping_device->data(),
-                                           surface_points_rest_device->data(),
-                                           disp,
-                                           surface_points_device->data(),
-                                           surface_displacement->data(),
-                                           nullptr);
-                return;
-            }
-#endif
-
-            const idx_t *const idx = node_mapping->data();
-
-            for (int d = 0; d < dim; d++) {
-                const geom_t *const x   = mesh->points()->data()[d];
-                geom_t *const       x_s = surface_points->data()[d];
-
-#pragma omp parallel for
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    const ptrdiff_t b = static_cast<ptrdiff_t>(idx[i]);
-                    x_s[i]            = x[b] + disp[b * dim + d];
-                }
-            }
-
-            real_t *const u_s = surface_displacement->data();
-#pragma omp parallel for
-            for (ptrdiff_t i = 0; i < n; ++i) {
-                const ptrdiff_t b = static_cast<ptrdiff_t>(idx[i]);
-                for (int d = 0; d < 3; ++d) u_s[i * 3 + d] = d < dim ? disp[b * dim + d] : real_t(0);
-            }
-        }
-    };
-
-    MeshContactSurface::MeshContactSurface() : impl_(std::make_unique<Impl>()) {}
-    MeshContactSurface::~MeshContactSurface() = default;
-    SharedBuffer<geom_t *> MeshContactSurface::points() { return impl_->surface_points; }
-    SharedBuffer<geom_t *> MeshContactSurface::rest_points() { return impl_->surface_points_rest; }
-    SharedBuffer<real_t>   MeshContactSurface::displacement() { return impl_->surface_displacement; }
-    SharedBuffer<idx_t *>  MeshContactSurface::elements() { return impl_->sides; }
-    SharedBuffer<idx_t>    MeshContactSurface::node_mapping() { return impl_->node_mapping; }
-
-#ifdef SFEM_ENABLE_CUDA
-    SharedBuffer<geom_t *> MeshContactSurface::points_device() { return impl_->surface_points_device; }
-    SharedBuffer<geom_t *> MeshContactSurface::rest_points_device() { return impl_->surface_points_rest_device; }
-    SharedBuffer<idx_t *>  MeshContactSurface::elements_device() { return impl_->sides_device; }
-    SharedBuffer<idx_t> MeshContactSurface::node_mapping_device() {
-        // Copied once, on first use, also for a surface built on the host.
-        if (!impl_->node_mapping_device) impl_->node_mapping_device = smesh::to_device(impl_->node_mapping);
-        return impl_->node_mapping_device;
-    }
-#endif
-
-    smesh::ElemType MeshContactSurface::element_type() const { return impl_->element_type; }
-
-    void MeshContactSurface::displace_points(const real_t *disp) { impl_->displace_points(disp); }
-    void MeshContactSurface::reset_points() { impl_->reset_points(); }
-
-    std::unique_ptr<MeshContactSurface> MeshContactSurface::create(const std::shared_ptr<FunctionSpace>        &space,
-                                                                   const std::vector<std::shared_ptr<Sideset>> &sidesets,
-                                                                   const enum ExecutionSpace                    es) {
-        auto            mesh = space->mesh();
-        smesh::ElemType st   = side_type(space->element_type());
-        if (st == smesh::INVALID) {
-            SFEM_ERROR("Invalid element type: %d\n", space->element_type());
-        }
-
-        auto mesh_for_surface = space->mesh();
-        auto sides = smesh::create_surface_from_sidesets(mesh_for_surface, sidesets).second;
-
-        idx_t    *idx          = nullptr;
-        ptrdiff_t n_contiguous = SFEM_PTRDIFF_INVALID;
-        remap_elements_to_contiguous_index(sides->extent(1), sides->extent(0), sides->data(), &n_contiguous, &idx);
-        auto node_mapping = sfem::manage_host_buffer(n_contiguous, idx);
-
-        // Create object
-        auto ret                    = std::make_unique<MeshContactSurface>();
-        ret->impl_->space           = space;
-        ret->impl_->sidesets        = sidesets;
-        ret->impl_->sides           = sides;
-        ret->impl_->node_mapping    = node_mapping;
-        // Three coordinates in 2D too, the last zero, as SSMeshContactSurface: the shell samplers
-        // read x, y and z.
-        ret->impl_->surface_points  = create_host_buffer<geom_t>(3, node_mapping->size());
-        ret->impl_->surface_points_rest  = create_host_buffer<geom_t>(3, node_mapping->size());
-        ret->impl_->surface_displacement = create_buffer<real_t>(3 * node_mapping->size(), es);
-        ret->impl_->element_type    = shell_type(side_type(space->element_type()));
-        if (ret->impl_->element_type == smesh::INVALID) {
-            SFEM_ERROR("Invalid element type: %d\n", space->element_type());
-        }
-        ret->impl_->execution_space = es;
-
-#ifdef SFEM_ENABLE_CUDA
-        if (es == EXECUTION_SPACE_DEVICE) {
-            ret->impl_->sides_device        = to_device(ret->impl_->sides);
-            ret->impl_->node_mapping_device = to_device(ret->impl_->node_mapping);
-        }
-#endif
-
-        return ret;
-    }
-
-    std::unique_ptr<MeshContactSurface> MeshContactSurface::create_from_file(const std::shared_ptr<FunctionSpace> &space,
-                                                                             const std::string                    &path,
-                                                                             const enum ExecutionSpace             es) {
-        SFEM_TRACE_SCOPE("MeshContactSurface::create_from_file");
-        auto sideset = Sideset::create_from_file(space->mesh()->comm(), smesh::Path(path));
-        return create(space, {sideset}, es);
-    }
-
-    class SSMeshContactSurface::Impl {
+    class ContactSurface::Impl {
     public:
         std::shared_ptr<FunctionSpace>        space;
         std::vector<std::shared_ptr<Sideset>> sidesets;
@@ -433,20 +244,16 @@ namespace sfem {
 #endif
 
         void collect_points(std::shared_ptr<Buffer<geom_t *>> &surface_points) {
-            SFEM_TRACE_SCOPE("SSMeshContactSurface::collect_points");
-
-            auto &ssmesh   = *space->mesh();
-            auto  sspoints = ssmesh.points();
+            SFEM_TRACE_SCOPE("ContactSurface::collect_points");
 
             auto               mesh = space->mesh();
-            auto               map  = geometry_node_mapping ? geometry_node_mapping : node_mapping;
-            const ptrdiff_t    n    = map->size();
-            const idx_t *const idx  = map->data();
+            const ptrdiff_t    n    = geometry_node_mapping->size();
+            const idx_t *const idx  = geometry_node_mapping->data();
             const int          dim  = mesh->spatial_dimension();
             const int          pdim = static_cast<int>(surface_points->extent(0));
 
             for (int d = 0; d < dim; d++) {
-                const geom_t *const x   = sspoints->data()[d];
+                const geom_t *const x   = mesh->points()->data()[d];
                 geom_t *const       x_s = surface_points->data()[d];
 
 #pragma omp parallel for
@@ -465,7 +272,7 @@ namespace sfem {
         }
 
         void reset_points() {
-            SFEM_TRACE_SCOPE("SSMeshContactSurface::reset_points");
+            SFEM_TRACE_SCOPE("ContactSurface::reset_points");
             collect_points(surface_points);
             collect_points(surface_points_rest);
             sfem::blas<real_t>(execution_space)->zeros(surface_displacement->size(), surface_displacement->data());
@@ -473,25 +280,25 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
             if (EXECUTION_SPACE_DEVICE == this->execution_space) {
                 // FIXME: maybe this could be optimized by avoiding deallocating and allocating the buffer
-                surface_points_rest_device = to_device(surface_points);
-                surface_points_device      = to_device(surface_points);
+                surface_points_rest_device = smesh::to_device(surface_points);
+                surface_points_device      = smesh::to_device(surface_points);
             }
 #endif
         }
 
         void displace_points(const real_t *disp) {
-            SFEM_TRACE_SCOPE("ContactConditions::displace_points_semistructured");
+            SFEM_TRACE_SCOPE("ContactSurface::displace_points");
 
             auto            mesh = space->mesh();
-            auto            map  = geometry_node_mapping ? geometry_node_mapping : node_mapping;
-            const ptrdiff_t n    = map->size();
+            const ptrdiff_t n    = geometry_node_mapping->size();
             const int       dim  = mesh->spatial_dimension();
 
 #ifdef SFEM_ENABLE_CUDA
             if (EXECUTION_SPACE_DEVICE == this->execution_space) {
                 if (!surface_points_device) {
-                    // Lazy initialization of the device buffer
-                    surface_points_device = smesh::create_device_buffer<geom_t>(dim, n);
+                    // Lazy initialization of the device buffer, from the rest positions so the
+                    // coordinates beyond dim are their zeros
+                    surface_points_device = smesh::to_device(surface_points);
                 }
 
                 cu_displace_surface_points(dim,
@@ -505,14 +312,11 @@ namespace sfem {
                 return;
             }
 #endif
-            auto &ssmesh   = *space->mesh();
-            auto  sspoints = ssmesh.points();
 
-            const idx_t *const idx = map->data();
-            const int          pdim = static_cast<int>(surface_points->extent(0));
+            const idx_t *const idx = geometry_node_mapping->data();
 
             for (int d = 0; d < dim; d++) {
-                const geom_t *const x   = sspoints->data()[d];
+                const geom_t *const x   = mesh->points()->data()[d];
                 geom_t *const       x_s = surface_points->data()[d];
 
 #pragma omp parallel for
@@ -528,135 +332,122 @@ namespace sfem {
                 const ptrdiff_t b = static_cast<ptrdiff_t>(idx[i]);
                 for (int d = 0; d < 3; ++d) u_s[i * 3 + d] = d < dim ? disp[b * dim + d] : real_t(0);
             }
+        }
 
-            for (int d = dim; d < pdim; ++d) {
-                geom_t *const x_s = surface_points->data()[d];
-#pragma omp parallel for
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    x_s[i] = geom_t(0);
-                }
+        // The faces of the sidesets on the mesh, their nodes numbered by node_mapping. A rank can hold none.
+        void collect_sides() {
+            element_type = shell_type(side_type(space->element_type()));
+            if (element_type == smesh::INVALID) {
+                SFEM_ERROR("Invalid element type: %d\n", space->element_type());
             }
+
+            node_mapping = sfem::create_host_buffer<idx_t>(0);
+            sides        = smesh::create_surface_from_sidesets(space->mesh(), sidesets).second;
+            if (!sides) sides = create_host_buffer<idx_t>(smesh::elem_num_nodes(element_type), 0);
+            if (sides->extent(1) > 0) {
+                idx_t    *idx          = nullptr;
+                ptrdiff_t n_contiguous = SFEM_PTRDIFF_INVALID;
+                remap_elements_to_contiguous_index(sides->extent(1), sides->extent(0), sides->data(), &n_contiguous, &idx);
+                node_mapping = sfem::manage_host_buffer(n_contiguous, idx);
+            }
+
+            pack_owned_contact_nodes(space->mesh(), node_mapping, sides, geometry_node_mapping);
+        }
+
+        // On a semi-structured mesh: the faces of the macro elements, and those of the micro elements on them.
+        void collect_semi_structured_sides() {
+            auto     &ssmesh = *space->mesh();
+            const int level  = smesh::semistructured_level(ssmesh);
+
+            smesh::ElemType family{smesh::INVALID};
+            std::tie(family, semi_structured_sides) = macro_sides(space->mesh(), sidesets);
+#ifdef SFEM_ENABLE_CUDA
+            if (execution_space == EXECUTION_SPACE_DEVICE && family != smesh::HEX8) {
+                SFEM_ERROR("ContactSurface: device contact is implemented for HEX SSQUAD faces only\n");
+            }
+#endif
+
+            node_mapping = sfem::create_host_buffer<idx_t>(0);
+            if (semi_structured_sides->extent(1) > 0) {
+                idx_t           *idx          = nullptr;
+                ptrdiff_t        n_contiguous = SFEM_PTRDIFF_INVALID;
+                std::vector<int> levels(smesh::sshex8_hierarchical_n_levels(level));
+                smesh::sshex8_hierarchical_mesh_levels(level, levels.size(), levels.data());
+
+                const auto remap = family == smesh::HEX8   ? smesh::ssquad4_hierarchical_remapping<idx_t>
+                                   : family == smesh::TET4 ? smesh::sstri_hierarchical_remapping<idx_t>
+                                                           : smesh::ssedge_hierarchical_remapping<idx_t>;
+                remap(level,
+                      levels.size(),
+                      levels.data(),
+                      semi_structured_sides->extent(1),
+                      ssmesh.n_nodes(),
+                      semi_structured_sides->data(),
+                      &idx,
+                      &n_contiguous);
+                node_mapping = sfem::manage_host_buffer(n_contiguous, idx);
+            }
+
+            pack_owned_contact_nodes(space->mesh(), node_mapping, semi_structured_sides, geometry_node_mapping);
+            std::tie(element_type, sides) = micro_sides(family, level, semi_structured_sides);
         }
     };
 
-    SSMeshContactSurface::SSMeshContactSurface() : impl_(std::make_unique<Impl>()) {}
-    SSMeshContactSurface::~SSMeshContactSurface() = default;
+    ContactSurface::ContactSurface() : impl_(std::make_unique<Impl>()) {}
+    ContactSurface::~ContactSurface() = default;
 
-    SharedBuffer<geom_t *> SSMeshContactSurface::points() { return impl_->surface_points; }
-    SharedBuffer<geom_t *> SSMeshContactSurface::rest_points() { return impl_->surface_points_rest; }
-    SharedBuffer<real_t>   SSMeshContactSurface::displacement() { return impl_->surface_displacement; }
-    SharedBuffer<idx_t *>  SSMeshContactSurface::elements() { return impl_->sides; }
-    SharedBuffer<idx_t>    SSMeshContactSurface::node_mapping() { return impl_->node_mapping; }
-    SharedBuffer<idx_t>    SSMeshContactSurface::geometry_node_mapping() {
-        return impl_->geometry_node_mapping ? impl_->geometry_node_mapping : impl_->node_mapping;
-    }
+    SharedBuffer<geom_t *> ContactSurface::points() { return impl_->surface_points; }
+    SharedBuffer<geom_t *> ContactSurface::rest_points() { return impl_->surface_points_rest; }
+    SharedBuffer<real_t>   ContactSurface::displacement() { return impl_->surface_displacement; }
+    SharedBuffer<idx_t *>  ContactSurface::elements() { return impl_->sides; }
+    SharedBuffer<idx_t *>  ContactSurface::semi_structured_elements() { return impl_->semi_structured_sides; }
+    SharedBuffer<idx_t>    ContactSurface::node_mapping() { return impl_->node_mapping; }
+    SharedBuffer<idx_t>    ContactSurface::geometry_node_mapping() { return impl_->geometry_node_mapping; }
 
 #ifdef SFEM_ENABLE_CUDA
-    SharedBuffer<geom_t *> SSMeshContactSurface::points_device() { return impl_->surface_points_device; }
-    SharedBuffer<geom_t *> SSMeshContactSurface::rest_points_device() { return impl_->surface_points_rest_device; }
-    SharedBuffer<idx_t *>  SSMeshContactSurface::elements_device() { return impl_->sides_device; }
-    SharedBuffer<idx_t> SSMeshContactSurface::node_mapping_device() {
+    SharedBuffer<geom_t *> ContactSurface::points_device() { return impl_->surface_points_device; }
+    SharedBuffer<geom_t *> ContactSurface::rest_points_device() { return impl_->surface_points_rest_device; }
+    SharedBuffer<idx_t *>  ContactSurface::elements_device() { return impl_->sides_device; }
+    SharedBuffer<idx_t>    ContactSurface::node_mapping_device() {
         // Copied once, on first use, also for a surface built on the host.
         if (!impl_->node_mapping_device) impl_->node_mapping_device = smesh::to_device(impl_->node_mapping);
         return impl_->node_mapping_device;
     }
 #endif
 
-    smesh::ElemType SSMeshContactSurface::element_type() const { return impl_->element_type; }
+    smesh::ElemType ContactSurface::element_type() const { return impl_->element_type; }
 
-    void SSMeshContactSurface::displace_points(const real_t *disp) { impl_->displace_points(disp); }
-    void SSMeshContactSurface::reset_points() { impl_->reset_points(); }
+    void ContactSurface::displace_points(const real_t *disp) { impl_->displace_points(disp); }
+    void ContactSurface::reset_points() { impl_->reset_points(); }
 
-    std::unique_ptr<SSMeshContactSurface> SSMeshContactSurface::create(const std::shared_ptr<FunctionSpace>        &space,
-                                                                       const std::vector<std::shared_ptr<Sideset>> &sidesets,
-                                                                       const enum ExecutionSpace                    es) {
-        auto     &ssmesh = *space->mesh();
-        const int level  = smesh::semistructured_level(ssmesh);
-
-        auto [family, semi_structured_sides] = macro_sides(space->mesh(), sidesets);
-
-        auto node_mapping = sfem::create_host_buffer<idx_t>(0);
-        if (semi_structured_sides->extent(1) > 0) {
-            idx_t           *idx          = nullptr;
-            ptrdiff_t        n_contiguous = SFEM_PTRDIFF_INVALID;
-            std::vector<int> levels(smesh::sshex8_hierarchical_n_levels(level));
-            smesh::sshex8_hierarchical_mesh_levels(level, levels.size(), levels.data());
-
-            if (family == smesh::HEX8) {
-                smesh::ssquad4_hierarchical_remapping(level,
-                                                      levels.size(),
-                                                      levels.data(),
-                                                      semi_structured_sides->extent(1),
-                                                      ssmesh.n_nodes(),
-                                                      semi_structured_sides->data(),
-                                                      &idx,
-                                                      &n_contiguous);
-            } else if (family == smesh::TET4) {
-                smesh::sstri_hierarchical_remapping(level,
-                                                    levels.size(),
-                                                    levels.data(),
-                                                    semi_structured_sides->extent(1),
-                                                    ssmesh.n_nodes(),
-                                                    semi_structured_sides->data(),
-                                                    &idx,
-                                                    &n_contiguous);
-            } else {
-                smesh::ssedge_hierarchical_remapping(level,
-                                                     levels.size(),
-                                                     levels.data(),
-                                                     semi_structured_sides->extent(1),
-                                                     ssmesh.n_nodes(),
-                                                     semi_structured_sides->data(),
-                                                     &idx,
-                                                     &n_contiguous);
-            }
-
-            node_mapping = sfem::manage_host_buffer(n_contiguous, idx);
+    std::shared_ptr<ContactSurface> ContactSurface::create(const std::shared_ptr<FunctionSpace>        &space,
+                                                           const std::vector<std::shared_ptr<Sideset>> &sidesets,
+                                                           const enum ExecutionSpace                    es) {
+        auto  ret            = std::make_shared<ContactSurface>();
+        auto &impl           = *ret->impl_;
+        impl.space           = space;
+        impl.sidesets        = sidesets;
+        impl.execution_space = es;
+        if (space->has_semi_structured_mesh()) {
+            impl.collect_semi_structured_sides();
+        } else {
+            impl.collect_sides();
         }
 
-        SharedBuffer<idx_t> geometry_node_mapping = node_mapping;
-        pack_owned_contact_nodes(space->mesh(), node_mapping, semi_structured_sides, geometry_node_mapping);
+        // Three coordinates in 2D too, the last zero: the shell samplers read x, y and z.
+        const ptrdiff_t n         = impl.geometry_node_mapping->size();
+        impl.surface_points       = create_host_buffer<geom_t>(3, n);
+        impl.surface_points_rest  = create_host_buffer<geom_t>(3, n);
+        impl.surface_displacement = create_buffer<real_t>(3 * n, es);
 
-        const auto [elem_type, sides] = micro_sides(family, level, semi_structured_sides);
-
-        auto ret                          = std::make_unique<SSMeshContactSurface>();
-        ret->impl_->space                 = space;
-        ret->impl_->sidesets              = sidesets;
-        ret->impl_->sides                 = sides;
-        ret->impl_->semi_structured_sides = semi_structured_sides;
-        ret->impl_->node_mapping          = node_mapping;
-        ret->impl_->geometry_node_mapping = geometry_node_mapping;
-        ret->impl_->surface_points        = create_host_buffer<geom_t>(3, geometry_node_mapping->size());
-        ret->impl_->surface_points_rest   = create_host_buffer<geom_t>(3, geometry_node_mapping->size());
-        ret->impl_->surface_displacement  = create_buffer<real_t>(3 * geometry_node_mapping->size(), es);
-        ret->impl_->element_type          = elem_type;
-        ret->impl_->execution_space       = es;
 #ifdef SFEM_ENABLE_CUDA
         if (es == EXECUTION_SPACE_DEVICE) {
-            if (family != smesh::HEX8) {
-                SFEM_ERROR("SSMeshContactSurface: device contact is implemented for HEX SSQUAD faces only\n");
-            }
-            ret->impl_->sides_device        = to_device(ret->impl_->sides);
-            ret->impl_->node_mapping_device = to_device(ret->impl_->node_mapping);
+            impl.sides_device        = to_device(impl.sides);
+            impl.node_mapping_device = to_device(impl.node_mapping);
         }
 #endif
 
         return ret;
     }
 
-    std::shared_ptr<Buffer<idx_t *>> SSMeshContactSurface::semi_structured_elements() { return impl_->semi_structured_sides; }
-
-    std::shared_ptr<ContactSurface> ContactSurface::create(const std::shared_ptr<FunctionSpace>        &space,
-                                                           const std::vector<std::shared_ptr<Sideset>> &sidesets,
-                                                           const enum ExecutionSpace                    es) {
-        assert(es == sfem::EXECUTION_SPACE_HOST);
-
-        if (space->has_semi_structured_mesh()) {
-            return SSMeshContactSurface::create(space, sidesets, es);
-        } else {
-            return MeshContactSurface::create(space, sidesets, es);
-        }
-    }
-
 }  // namespace sfem
-
