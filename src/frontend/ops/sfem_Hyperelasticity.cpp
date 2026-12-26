@@ -476,7 +476,7 @@ namespace sfem {
 
             // Objective and path-evaluated objective (smesh::HEX8 specialized forms)
             int objective(const ptrdiff_t    nelements,
-                          const ptrdiff_t    /*stride*/,  // elements assumed SoA with stride 1
+                          const ptrdiff_t    stride,
                           const ptrdiff_t    nnodes,
                           idx_t **const      elements,
                           geom_t **const     points,
@@ -505,7 +505,7 @@ namespace sfem {
 
                 return Hyperelasticity3::objective<8>(micro_kernel,
                                                       nelements,
-                                                      /*stride*/ 1,
+                                                      stride,
                                                       elements,
                                                       points,
                                                       u_stride,
@@ -517,7 +517,7 @@ namespace sfem {
             }
 
             int objective_steps(const ptrdiff_t    nelements,
-                                const ptrdiff_t    /*stride*/,  // elements assumed SoA with stride 1
+                                const ptrdiff_t    stride,
                                 const ptrdiff_t    nnodes,
                                 idx_t **const      elements,
                                 geom_t **const     points,
@@ -558,7 +558,7 @@ namespace sfem {
                 Hyperelasticity3 helper;
                 return helper.objective_steps<8>(micro_kernel,
                                                  nelements,
-                                                 /*stride*/ 1,
+                                                 stride,
                                                  elements,
                                                  points,
                                                  u_stride,
