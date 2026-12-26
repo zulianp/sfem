@@ -1,17 +1,18 @@
 #include "sfem_ALSelfContactSolver.hpp"
 
+#include "sfem_ALBlockJacobiPCG.hpp"
+#include "sfem_ALPairOps.hpp"
 #include "sfem_BSR.hpp"
 #include "sfem_BSRTangent.hpp"
 #include "sfem_Checkpoint.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
-#include "sfem_QuantBSRStore.hpp"
 #include "sfem_MixedPrecisionShiftableBlockSymJacobi.hpp"
+#include "sfem_QuantBSRStore.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_TeamOperator.hpp"
 #include "sfem_TeamReduction.hpp"
 #include "sfem_TimeScheme.hpp"
-#include "sfem_ALPairOps.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_mask.hpp"
 
@@ -148,10 +149,7 @@ namespace sfem {
         std::vector<real_t>                pc_u;
 
         // Fused CG
-        SharedBuffer<real_t> jinv;
-        SharedBuffer<real_t> f_r, f_z, f_p, f_Ap;
-        std::vector<real_t>  f_sums;
-        std::vector<real_t>  f_parts;
+        ALBlockJacobiPCG pcg;
 
         std::shared_ptr<Operator<real_t>>                A;
         std::shared_ptr<ConjugateGradient<real_t>>       cg;
@@ -986,172 +984,24 @@ namespace sfem {
             } else {
                 jacobi->set_diag(block_diag);
             }
-            if (fused) invert_block_diagonal();
-        }
-
-        /// jinv = the inverse of each node's symmetric 3 x 3 block of block_diag (cofactors), for the fused CG
-        void invert_block_diagonal() {
-            const ptrdiff_t n = nn;
-            if (!jinv || (ptrdiff_t)jinv->size() != 6 * n) jinv = create_host_buffer<real_t>(6 * n);
-            const real_t* const D  = block_diag->data();
-            real_t* const       Di = jinv->data();
-#pragma omp parallel for
-            for (ptrdiff_t a = 0; a < n; ++a) {
-                const real_t* const dd  = &D[6 * a];
-                const real_t        c00 = dd[3] * dd[5] - dd[4] * dd[4], c01 = dd[2] * dd[4] - dd[1] * dd[5], c02 = dd[1] * dd[4] - dd[2] * dd[3];
-                const real_t        c11 = dd[0] * dd[5] - dd[2] * dd[2], c12 = dd[1] * dd[2] - dd[0] * dd[4], c22 = dd[0] * dd[3] - dd[1] * dd[1];
-                const real_t        det = dd[0] * c00 + dd[1] * c01 + dd[2] * c02;
-                const real_t        s   = 1 / det;
-                real_t* const       o   = &Di[6 * a];
-                o[0] = c00 * s, o[1] = c01 * s, o[2] = c02 * s, o[3] = c11 * s, o[4] = c12 * s, o[5] = c22 * s;
-            }
+            if (fused) pcg.set_block_diagonal(nn, block_diag->data());
         }
 
         /// The thread's rows of y = A x (overwritten) and the team's x . A x
-        real_t fused_apply_dot(const Team& team, TeamReduction<real_t, 1>& sums, const real_t* const SFEM_RESTRICT x, real_t* const SFEM_RESTRICT y) {
+        real_t fused_apply_dot(const Team&                       team,
+                               ALBlockJacobiPCG::Sums&           sums,
+                               const real_t* const SFEM_RESTRICT x,
+                               real_t* const SFEM_RESTRICT       y) {
             if (qstore) {
                 real_t part = 0;
                 qstore->team_apply(team, x, y, true, &part);
                 contact_team_apply(team, x, y, &part);
-                f_parts[8 * (size_t)team.tid] = part;
-                team.barrier();
-                real_t sum = 0;
-                for (int t = 0; t < team.threads; ++t) sum += f_parts[8 * (size_t)t];
-                return sum;
+                return pcg.join(team, part);
             }
             const count_t* const rp = node_rowptr->data();
             const idx_t* const   ci = node_colidx->data();
-            real_t               out[1];
-            sums.sum(
-                    team,
-                    {real_t(0)},
-                    false,
-                    [&](const ptrdiff_t b, const ptrdiff_t e, real_t (&v)[1]) {
-                        for (ptrdiff_t k = b; k < e; ++k) y[k] = 0;
-                        if (f32) {
-                            bsr_spmv_rows<count_t, idx_t, float, real_t>(b / 3, e / 3, 3, 3, rp, rp + 1, ci, values32->data(), real_t(1), x, y);
-                        } else {
-                            bsr_spmv_rows(b / 3, e / 3, 3, 3, rp, rp + 1, ci, values->data(), real_t(1), x, y);
-                        }
-                        real_t acc = v[0];
-                        for (ptrdiff_t k = b; k < e; ++k) acc += x[k] * y[k];
-                        v[0] = acc;
-                    },
-                    out);
-            return out[0];
-        }
-
-        /// PCG with block Jacobi as sfem's ConjugateGradient runs it, its vector work fused into two passes per
-        /// iteration. Returns the iterations; *negative whether it stopped on non-positive curvature.
-        int fused_pcg(const real_t* const SFEM_RESTRICT b, real_t* const SFEM_RESTRICT x, bool* const negative) {
-            SFEM_TRACE_SCOPE("ALSelfContactSolver::fused_pcg");
-            const ptrdiff_t n = n_dofs();
-            if (!f_r || (ptrdiff_t)f_r->size() != n) {
-                f_r  = create_host_buffer<real_t>(n);
-                f_z  = create_host_buffer<real_t>(n);
-                f_p  = create_host_buffer<real_t>(n);
-                f_Ap = create_host_buffer<real_t>(n);
-            }
-            team_reduction_buffer(f_sums, n);
-            int nt = 1;
-#ifdef _OPENMP
-            nt = omp_get_max_threads();
-#endif
-            f_parts.assign(8 * (size_t)nt, 0);
-
-            real_t* const SFEM_RESTRICT       r          = f_r->data();
-            real_t* const SFEM_RESTRICT       z          = f_z->data();
-            real_t* const SFEM_RESTRICT       pp         = f_p->data();
-            real_t* const SFEM_RESTRICT       q          = f_Ap->data();
-            const real_t* const SFEM_RESTRICT Di         = jinv->data();
-            const real_t                      atol       = opts.atol, rtol = opts.rtol;
-            const int                         max_it     = opts.max_it;
-            int                               iterations = 0;
-            bool                              neg        = false;
-
-#pragma omp parallel
-            {
-                const Team               team = Team::current(n);
-                TeamReduction<real_t, 1> sums(f_sums.data(), team_chunk_count(n), nullptr);
-
-                const auto precondition = [&](const ptrdiff_t bb, const ptrdiff_t ee) {
-                    real_t acc = 0;
-                    for (ptrdiff_t i = bb; i < ee; i += 3) {
-                        const real_t* const dd = &Di[2 * i];
-                        const real_t        r0 = r[i], r1 = r[i + 1], r2 = r[i + 2];
-                        z[i]                   = dd[0] * r0 + dd[1] * r1 + dd[2] * r2;
-                        z[i + 1]               = dd[1] * r0 + dd[3] * r1 + dd[4] * r2;
-                        z[i + 2]               = dd[2] * r0 + dd[4] * r1 + dd[5] * r2;
-                        acc += r0 * z[i] + r1 * z[i + 1] + r2 * z[i + 2];
-                    }
-                    return acc;
-                };
-
-                real_t out[1];
-                for (ptrdiff_t i = team.begin; i < team.end; ++i) x[i] = 0, r[i] = b[i];
-                sums.sum(team, {real_t(0)}, false, [&](const ptrdiff_t bb, const ptrdiff_t ee, real_t (&v)[1]) { v[0] += precondition(bb, ee); }, out);
-                const real_t rtz0 = out[0];
-                real_t       rtz  = rtz0;
-                int          it   = 0;
-                bool         stop = rtz0 == 0, pending = false, mine_neg = false;
-                real_t       alpha = 0;
-
-                if (!stop) {
-                    for (ptrdiff_t i = team.begin; i < team.end; ++i) pp[i] = z[i];
-                    team.barrier();
-                    const real_t ptAp = fused_apply_dot(team, sums, pp, q);
-                    if (!(ptAp > 0)) {
-                        const real_t s = rtz / std::abs(ptAp);
-                        for (ptrdiff_t i = team.begin; i < team.end; ++i) x[i] = s * pp[i];
-                        mine_neg = true;
-                        stop     = true;
-                    } else {
-                        alpha   = rtz / ptAp;
-                        pending = true;
-                    }
-                }
-
-                for (; !stop && it < max_it; ++it) {
-                    sums.sum(
-                            team,
-                            {real_t(0)},
-                            false,
-                            [&](const ptrdiff_t bb, const ptrdiff_t ee, real_t (&v)[1]) {
-                                for (ptrdiff_t i = bb; i < ee; ++i) r[i] -= alpha * q[i];
-                                v[0] += precondition(bb, ee);
-                            },
-                            out);
-                    const real_t beta = out[0] / rtz;
-                    rtz               = out[0];
-
-                    for (ptrdiff_t i = team.begin; i < team.end; ++i) {
-                        x[i] += alpha * pp[i];
-                        pp[i] = z[i] + beta * pp[i];
-                    }
-                    pending = false;
-                    team.barrier();
-
-                    const real_t ptAp = fused_apply_dot(team, sums, pp, q);
-                    if (!(ptAp > 0)) {
-                        mine_neg = true;
-                        break;
-                    }
-                    alpha   = rtz / ptAp;
-                    pending = true;
-
-                    const real_t anorm = std::sqrt(rtz);
-                    if (anorm < atol || anorm / std::sqrt(rtz0) < rtol) break;
-                }
-
-                if (pending)
-                    for (ptrdiff_t i = team.begin; i < team.end; ++i) x[i] += alpha * pp[i];
-                if (team.leader()) {
-                    iterations = it;
-                    neg        = mine_neg;
-                }
-            }
-            *negative = neg;
-            return iterations;
+            return f32 ? ALBlockJacobiPCG::bsr_apply_dot(team, sums, rp, ci, values32->data(), x, y)
+                       : ALBlockJacobiPCG::bsr_apply_dot(team, sums, rp, ci, values->data(), x, y);
         }
 
         real_t* block_diagonal_buffer() {
@@ -1185,9 +1035,20 @@ namespace sfem {
                     p->data()[i]   = 0;
                 }
             }
-            if (fused && jinv) {
+            if (fused && pcg.ready()) {
+                SFEM_TRACE_SCOPE("ALSelfContactSolver::fused_pcg");
                 bool negative = false;
-                linear_its += fused_pcg(rhs->data(), p->data(), &negative);
+                linear_its += pcg.solve(
+                        n,
+                        rhs->data(),
+                        p->data(),
+                        opts.atol,
+                        opts.rtol,
+                        opts.max_it,
+                        [&](const Team& team, ALBlockJacobiPCG::Sums& sums, const real_t* const x, real_t* const y) {
+                            return fused_apply_dot(team, sums, x, y);
+                        },
+                        &negative);
                 return negative ? 2 : 1;
             }
             cg->apply(rhs->data(), p->data());
@@ -1947,10 +1808,22 @@ namespace sfem {
         ledger.add(C::STEP, impl.fixed_dofs);
 #endif
         // The step: the preconditioner, the CG's and the Newton's vectors
-        for (auto* b : {&impl.block_diag, &impl.jinv, &impl.f_r, &impl.f_z, &impl.f_p, &impl.f_Ap, &impl.M3, &impl.F, &impl.g, &impl.p, &impl.rhs,
-                        &impl.xtrial, &impl.xh, &impl.xa, &impl.d, &impl.d_prev, &impl.Ap, &impl.pos}) {
+        for (auto* b : {&impl.block_diag,
+                        &impl.M3,
+                        &impl.F,
+                        &impl.g,
+                        &impl.p,
+                        &impl.rhs,
+                        &impl.xtrial,
+                        &impl.xh,
+                        &impl.xa,
+                        &impl.d,
+                        &impl.d_prev,
+                        &impl.Ap,
+                        &impl.pos}) {
             ledger.add(C::STEP, *b);
         }
+        impl.pcg.account(ledger, C::STEP);
         ledger.add(C::STEP, impl.fixed);
         ledger.add(C::STEP, impl.active);
         ledger.add(C::STEP, impl.no_mask);
