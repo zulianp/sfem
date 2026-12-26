@@ -9,72 +9,28 @@ static SFEM_INLINE void sshex8_SoA_pack_elements(const int                      
                                                  scalar_t **const SFEM_RESTRICT eu,
                                                  scalar_t *const SFEM_RESTRICT  X) {
     int ledix = 0;
-    for (int zi = 0; zi < level; zi++) {
-        for (int yi = 0; yi < level; yi++) {
-            for (int xi = 0; xi < level; xi++) {
-                // Convert to standard HEX8 local ordering (see 3-4 and 6-7)
-                int lev[8] = {// Bottom
-                              sshex8_lidx(level, xi, yi, zi),
-                              sshex8_lidx(level, xi + 1, yi, zi),
-                              sshex8_lidx(level, xi + 1, yi + 1, zi),
-                              sshex8_lidx(level, xi, yi + 1, zi),
-                              // Top
-                              sshex8_lidx(level, xi, yi, zi + 1),
-                              sshex8_lidx(level, xi + 1, yi, zi + 1),
-                              sshex8_lidx(level, xi + 1, yi + 1, zi + 1),
-                              sshex8_lidx(level, xi, yi + 1, zi + 1)};
-
-                scalar_t *Xex = &X[ledix * 24];
-                scalar_t *Xey = &X[ledix * 24 + 8];
-                scalar_t *Xez = &X[ledix * 24 + 16];
-
-                for (int i = 0; i < 8; i++) {
-                    int lidx = lev[i];
-                    Xex[i]   = eu[0][lidx];
-                    Xey[i]   = eu[1][lidx];
-                    Xez[i]   = eu[2][lidx];
-                }
-
-                ledix++;
-            }
+    sshex8_micro_elements(level, [&](const int, const int, const int, const int *const SFEM_RESTRICT lev) {
+        scalar_t *const SFEM_RESTRICT Xe = &X[24 * ledix++];
+        for (int i = 0; i < 8; i++) {
+            Xe[i]      = eu[0][lev[i]];
+            Xe[8 + i]  = eu[1][lev[i]];
+            Xe[16 + i] = eu[2][lev[i]];
         }
-    }
+    });
 }
 
 static SFEM_INLINE void sshex8_SoA_unpack_add_elements(const int                           level,
                                                        const scalar_t *const SFEM_RESTRICT Y,
                                                        scalar_t **const SFEM_RESTRICT      v) {
     int ledix = 0;
-    for (int zi = 0; zi < level; zi++) {
-        for (int yi = 0; yi < level; yi++) {
-            for (int xi = 0; xi < level; xi++) {
-                // Convert to standard HEX8 local ordering (see 3-4 and 6-7)
-                int lev[8] = {// Bottom
-                              sshex8_lidx(level, xi, yi, zi),
-                              sshex8_lidx(level, xi + 1, yi, zi),
-                              sshex8_lidx(level, xi + 1, yi + 1, zi),
-                              sshex8_lidx(level, xi, yi + 1, zi),
-                              // Top
-                              sshex8_lidx(level, xi, yi, zi + 1),
-                              sshex8_lidx(level, xi + 1, yi, zi + 1),
-                              sshex8_lidx(level, xi + 1, yi + 1, zi + 1),
-                              sshex8_lidx(level, xi, yi + 1, zi + 1)};
-
-                const scalar_t *const SFEM_RESTRICT Yex = &Y[ledix * 24];
-                const scalar_t *const SFEM_RESTRICT Yey = &Y[ledix * 24 + 8];
-                const scalar_t *const SFEM_RESTRICT Yez = &Y[ledix * 24 + 16];
-
-                for (int i = 0; i < 8; i++) {
-                    int lidx = lev[i];
-                    v[0][lidx] += Yex[i];
-                    v[1][lidx] += Yey[i];
-                    v[2][lidx] += Yez[i];
-                }
-
-                ledix++;
-            }
+    sshex8_micro_elements(level, [&](const int, const int, const int, const int *const SFEM_RESTRICT lev) {
+        const scalar_t *const SFEM_RESTRICT Ye = &Y[24 * ledix++];
+        for (int i = 0; i < 8; i++) {
+            v[0][lev[i]] += Ye[i];
+            v[1][lev[i]] += Ye[8 + i];
+            v[2][lev[i]] += Ye[16 + i];
         }
-    }
+    });
 }
 
 // BLAS function declaration
