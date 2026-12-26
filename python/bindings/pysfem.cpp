@@ -3,6 +3,7 @@
 #include <nanobind/stl/shared_ptr.h>
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/tuple.h>
+#include <nanobind/stl/unique_ptr.h>
 #include <nanobind/stl/vector.h>
 
 #include <cstring>
@@ -231,31 +232,18 @@ NB_MODULE(pysfem, m) {
     // Add Input class binding
     nb::class_<Input>(m, "Input");
 
-    // Add YAMLNoIndent class bindings
-    nb::class_<YAMLNoIndent>(m, "YAMLNoIndent")
+    // get(key, default): the value of the key, read as the type of the default, or the default itself.
+    auto yaml_get = [](YAMLNoIndent &yaml, const std::string &key, auto value) {
+        yaml.get(key, value);
+        return value;
+    };
+    nb::class_<YAMLNoIndent, Input>(m, "YAMLNoIndent")
             .def_static("create_from_file", &YAMLNoIndent::create_from_file)
-            .def("parse", [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &input) { return yaml->parse(input); })
-            .def("get",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, ptrdiff_t &val) { return yaml->get(key, val); })
-            .def("get", [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, int &val) { return yaml->get(key, val); })
-            .def("get",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, double &val) { return yaml->get(key, val); })
-            .def("get",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, std::string &val) {
-                     return yaml->get(key, val);
-                 })
-            .def("require",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, ptrdiff_t &val) {
-                     return yaml->require(key, val);
-                 })
-            .def("require",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, int &val) { return yaml->require(key, val); })
-            .def("require",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, double &val) { return yaml->require(key, val); })
-            .def("require",
-                 [](std::shared_ptr<YAMLNoIndent> &yaml, const std::string &key, std::string &val) {
-                     return yaml->require(key, val);
-                 })
+            .def("parse", [](YAMLNoIndent &yaml, const std::string &input) { return yaml.parse(input); })
+            .def("get", [=](YAMLNoIndent &yaml, const std::string &key, const bool value) { return yaml_get(yaml, key, value); })
+            .def("get", [=](YAMLNoIndent &yaml, const std::string &key, const ptrdiff_t value) { return yaml_get(yaml, key, value); })
+            .def("get", [=](YAMLNoIndent &yaml, const std::string &key, const double value) { return yaml_get(yaml, key, value); })
+            .def("get", [=](YAMLNoIndent &yaml, const std::string &key, const std::string &value) { return yaml_get(yaml, key, value); })
             .def("key_exists", &YAMLNoIndent::key_exists);
 
     // Add create_ssmgc function bindings
@@ -336,19 +324,19 @@ NB_MODULE(pysfem, m) {
     nb::class_<IdxBuffer2D>(m, "IdxBuffer2D");
     nb::class_<sfem::Buffer<int>>(m, "Buffer<int>")
             .def(nb::init<>())
-            .def("data", [](sfem::Buffer<int> &b) { return b.data(); })
+            .def("data", [](const std::shared_ptr<sfem::Buffer<int>> &b) { return numpy_view_owned(b); })
             .def("size", &sfem::Buffer<int>::size);
     nb::class_<sfem::Buffer<long>>(m, "Buffer<long>")
             .def(nb::init<>())
-            .def("data", [](sfem::Buffer<long> &b) { return b.data(); })
+            .def("data", [](const std::shared_ptr<sfem::Buffer<long>> &b) { return numpy_view_owned(b); })
             .def("size", &sfem::Buffer<long>::size);
     nb::class_<sfem::Buffer<float>>(m, "Buffer<float>")
             .def(nb::init<>())
-            .def("data", [](sfem::Buffer<float> &b) { return b.data(); })
+            .def("data", [](const std::shared_ptr<sfem::Buffer<float>> &b) { return numpy_view_owned(b); })
             .def("size", &sfem::Buffer<float>::size);
     nb::class_<sfem::Buffer<double>>(m, "Buffer<double>")
             .def(nb::init<>())
-            .def("data", [](sfem::Buffer<double> &b) { return b.data(); })
+            .def("data", [](const std::shared_ptr<sfem::Buffer<double>> &b) { return numpy_view_owned(b); })
             .def("size", &sfem::Buffer<double>::size);
 
     m.def("len", [](const std::shared_ptr<sfem::Buffer<int>> &b) -> size_t { return b->size(); });
@@ -620,7 +608,10 @@ NB_MODULE(pysfem, m) {
                  })
             // DirichletConditions owns and frees the indices it is given: they are copied here.
             .def("add_condition",
-                 [](std::shared_ptr<DirichletConditions> &dc, nb::ndarray<idx_t> idx, const int component, const real_t value) {
+                 [](std::shared_ptr<DirichletConditions>                &dc,
+                    nb::ndarray<idx_t, nb::c_contig, nb::device::cpu> idx,
+                    const int                                          component,
+                    const real_t                                       value) {
                      const ptrdiff_t n     = idx.size();
                      auto            c_idx = (idx_t *)malloc(n * sizeof(idx_t));
                      memcpy(c_idx, idx.data(), n * sizeof(idx_t));
@@ -712,26 +703,36 @@ NB_MODULE(pysfem, m) {
     nb::class_<Operator_t>(m, "Operator")
             .def("__add__",
                  [](const std::shared_ptr<Operator_t> &l, const std::shared_ptr<Operator_t> &r) {
-                     assert(l->cols() == r->rows());
-                     return l + r;
+                     if (l->rows() != r->rows() || l->cols() != r->cols()) throw nb::value_error("Operator +: different sizes");
+
+                     // An operator may overwrite its output (an assembled matrix) or add to it (diag): the
+                     // right term goes into a buffer of its own, for either order to give the sum.
+                     auto blas = sfem::blas<real_t>(l->execution_space());
+                     auto temp = sfem::create_buffer<real_t>(r->rows(), r->execution_space());
+                     return sfem::make_op<real_t>(
+                             l->rows(),
+                             l->cols(),
+                             [=](const real_t *const x, real_t *const y) {
+                                 blas->zeros(temp->size(), temp->data());
+                                 r->apply(x, temp->data());
+                                 l->apply(x, y);
+                                 blas->axpy(temp->size(), 1, temp->data(), y);
+                             },
+                             l->execution_space());
                  })
             .def("__mul__", [](const std::shared_ptr<Operator_t> &l, const std::shared_ptr<Operator_t> &r) {
-                assert(l->cols() == r->rows());
+                if (l->cols() != r->rows()) throw nb::value_error("Operator *: the inner sizes differ");
 
-                auto temp = sfem::create_buffer<real_t>(l->rows(), l->execution_space());
+                auto blas = sfem::blas<real_t>(l->execution_space());
+                auto temp = sfem::create_buffer<real_t>(r->rows(), r->execution_space());
 
                 return sfem::make_op<real_t>(
                         l->rows(),
                         r->cols(),
                         [=](const real_t *const x, real_t *const y) {
-                            auto      data = temp->data();
-                            ptrdiff_t n    = l->rows();
-#pragma omp parallel for
-                            for (ptrdiff_t i = 0; i < n; i++) {
-                                data[i] = 0;
-                            }
-                            r->apply(x, data);
-                            l->apply(data, y);
+                            blas->zeros(temp->size(), temp->data());
+                            r->apply(x, temp->data());
+                            l->apply(temp->data(), y);
                         },
                         l->execution_space());
             });
@@ -944,7 +945,16 @@ NB_MODULE(pysfem, m) {
              const geom_t ymax = 1,
              const geom_t zmax = 1) {
               return Mesh::create_hex8_cube(sfem::Communicator::world(), nx, ny, nz, xmin, ymin, zmin, xmax, ymax, zmax);
-          });
+          },
+          nb::arg("nx")   = 1,
+          nb::arg("ny")   = 1,
+          nb::arg("nz")   = 1,
+          nb::arg("xmin") = 0,
+          nb::arg("ymin") = 0,
+          nb::arg("zmin") = 0,
+          nb::arg("xmax") = 1,
+          nb::arg("ymax") = 1,
+          nb::arg("zmax") = 1);
     m.def("create_quad4_square",
           [](const int    nx   = 1,
              const int    ny   = 1,
