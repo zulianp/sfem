@@ -1,7 +1,7 @@
 #include "sshex8_stencil_element_matrix_apply.hpp"
 
-#include "packed_elements.hpp"
 #include "sshex8.hpp"
+#include "sshex8_loops.hpp"
 #include "sshex8_skeleton_stencil.hpp"
 #include "stencil3.hpp"
 
@@ -16,62 +16,25 @@ int sshex8_stencil_element_matrix_apply_team(const int                          
                                         const scalar_t *const SFEM_RESTRICT g_element_matrix,
                                         const real_t *const SFEM_RESTRICT   u,
                                         real_t *const SFEM_RESTRICT         values) {
-    const int nxe  = sshex8_nxe(level);
-
-    {
-        // Allocation per thread
-        scalar_t      *eu = (scalar_t *)malloc(nxe * sizeof(scalar_t));
-        idx_t         *ev = (idx_t *)malloc(nxe * sizeof(idx_t));
-        accumulator_t *v  = (accumulator_t *)malloc(nxe * sizeof(accumulator_t));
+    SSHex8Nodes                    nodes(level);
+    SSHex8Values<scalar_t, 1>      eu(level);
+    SSHex8Values<accumulator_t, 1> v(level);
 
 #pragma omp for
-        for (ptrdiff_t e = 0; e < nelements; ++e) {
-            {
-                // Gather elemental data
-                for (int d = 0; d < nxe; d++) {
-                    ev[d] = elements[d][e];
-                }
+    for (ptrdiff_t e = 0; e < nelements; ++e) {
+        nodes.gather(elements, e);
+        eu.gather(nodes, 1, u);
+        v.clear();
 
-                for (int d = 0; d < nxe; d++) {
-                    eu[d] = u[ev[d]];
-                    assert(eu[d] == eu[d]);
-                }
+        const scalar_t *const element_matrix = &g_element_matrix[e * 64];
+        scalar_t              laplacian_stencil[3 * 3 * 3];
+        hex8_matrix_to_stencil(element_matrix, laplacian_stencil);
 
-                memset(v, 0, nxe * sizeof(accumulator_t));
-            }
+        sshex8_stencil(level + 1, level + 1, level + 1, laplacian_stencil, eu.data[0], v.data[0]);
+        sshex8_surface_stencil(
+                level + 1, level + 1, level + 1, 1, level + 1, (level + 1) * (level + 1), element_matrix, eu.data[0], v.data[0]);
 
-            const scalar_t *const element_matrix = &g_element_matrix[e * 64];
-
-            scalar_t laplacian_stencil[3 * 3 * 3];
-            hex8_matrix_to_stencil(element_matrix, laplacian_stencil);
-            sshex8_stencil(
-                // count
-                level + 1, level + 1, level + 1, 
-                // buffers
-                laplacian_stencil, eu, v);
-            
-            sshex8_surface_stencil(
-                    // count
-                    level + 1, level + 1, level + 1, 
-                    // stide
-                    1, level + 1, (level + 1) * (level + 1), 
-                    // buffers
-                    element_matrix, eu, v);
-
-            {
-                // Scatter elemental data
-                for (int d = 0; d < nxe; d++) {
-                    assert(v[d] == v[d]);
-#pragma omp atomic update
-                    values[ev[d]] += v[d];
-                }
-            }
-        }
-
-        // Clean-up
-        free(ev);
-        free(eu);
-        free(v);
+        v.scatter(nodes, 1, values);
     }
 
     return SFEM_SUCCESS;
@@ -104,63 +67,28 @@ int sshex8_stencil_element_matrix_apply_hyteg_team(const int                    
                                               const scalar_t *const SFEM_RESTRICT g_stencil,
                                               const real_t *const SFEM_RESTRICT   u,
                                               real_t *const SFEM_RESTRICT         values) {
-    const int nxe = sshex8_nxe(level);
-
-    {
-        // calloc: GCC cannot see the element loop fill all nxe entries before the stencil reads them.
-        scalar_t      *eu = (scalar_t *)calloc(nxe, sizeof(scalar_t));
-        idx_t         *ev = (idx_t *)malloc(nxe * sizeof(idx_t));
-        accumulator_t *v  = (accumulator_t *)malloc(nxe * sizeof(accumulator_t));
+    SSHex8Nodes                    nodes(level);
+    SSHex8Values<scalar_t, 1>      eu(level);
+    SSHex8Values<accumulator_t, 1> v(level);
 
 #pragma omp for
-        for (ptrdiff_t e = 0; e < nelements; ++e) {
-            for (int d = 0; d < nxe; d++) {
-                ev[d] = elements[d][e];
-            }
+    for (ptrdiff_t e = 0; e < nelements; ++e) {
+        nodes.gather(elements, e);
+        eu.gather(nodes, 1, u);
+        v.clear();
 
-            for (int d = 0; d < nxe; d++) {
-                eu[d] = u[ev[d]];
-                assert(eu[d] == eu[d]);
-            }
-
-            memset(v, 0, nxe * sizeof(accumulator_t));
-
-            const scalar_t *const element_matrix = &g_element_matrix[e * 64];
-            const scalar_t *const stencil        = &g_stencil[e * 27];
-            scalar_t             laplacian_stencil[3 * 3 * 3];
-            for (int d = 0; d < 3 * 3 * 3; ++d) {
-                laplacian_stencil[d] = stencil[d];
-            }
-
-            sshex8_stencil(
-                    level + 1,
-                    level + 1,
-                    level + 1,
-                    laplacian_stencil,
-                    eu,
-                    v);
-
-            sshex8_surface_stencil(
-                    level + 1,
-                    level + 1,
-                    level + 1,
-                    1,
-                    level + 1,
-                    (level + 1) * (level + 1),
-                    element_matrix,
-                    eu,
-                    v);
-
-            for (int d = 0; d < nxe; d++) {
-                assert(v[d] == v[d]);
-#pragma omp atomic update
-                values[ev[d]] += v[d];
-            }
+        const scalar_t *const element_matrix = &g_element_matrix[e * 64];
+        const scalar_t *const stencil        = &g_stencil[e * 27];
+        scalar_t              laplacian_stencil[3 * 3 * 3];
+        for (int d = 0; d < 3 * 3 * 3; ++d) {
+            laplacian_stencil[d] = stencil[d];
         }
 
-        free(ev);
-        free(eu);
-        free(v);
+        sshex8_stencil(level + 1, level + 1, level + 1, laplacian_stencil, eu.data[0], v.data[0]);
+        sshex8_surface_stencil(
+                level + 1, level + 1, level + 1, 1, level + 1, (level + 1) * (level + 1), element_matrix, eu.data[0], v.data[0]);
+
+        v.scatter(nodes, 1, values);
     }
 
     return SFEM_SUCCESS;
@@ -199,72 +127,20 @@ int sshex8_stencil_element_matrix_apply3_team(const int                         
                                          real_t *const SFEM_RESTRICT         outx,
                                          real_t *const SFEM_RESTRICT         outy,
                                          real_t *const SFEM_RESTRICT         outz) {
-    const int nxe = sshex8_nxe(level);
-    const int txe = sshex8_txe(level);
-
-    {
-        scalar_t *eu[3];
-        scalar_t *v[3];
-
-        for (int d = 0; d < 3; d++) {
-            eu[d] = (scalar_t *)malloc(nxe * sizeof(scalar_t));
-            v[d]  = (scalar_t *)malloc(nxe * sizeof(scalar_t));
-        }
-
-        idx_t    *ev = (idx_t *)malloc(nxe * sizeof(idx_t));
-        scalar_t *X  = (scalar_t *)malloc(txe * 24 * sizeof(scalar_t));
-        scalar_t *Y  = (scalar_t *)malloc(txe * 24 * sizeof(scalar_t));
-
-#pragma omp for
-        for (ptrdiff_t e = 0; e < nelements; ++e) {
-            for (int d = 0; d < nxe; d++) {
-                ev[d] = elements[d][e];
-            }
-
-            for (int d = 0; d < nxe; d++) {
-                const ptrdiff_t idx = ev[d] * u_stride;
-                eu[0][d]           = ux[idx];
-                eu[1][d]           = uy[idx];
-                eu[2][d]           = uz[idx];
-                assert(eu[0][d] == eu[0][d]);
-                assert(eu[1][d] == eu[1][d]);
-                assert(eu[2][d] == eu[2][d]);
-            }
-
-            sshex8_SoA_pack_elements(level, eu, X);
-            packed_elements_matmul_sym(24, txe, 24, &g_element_matrix[e * 24 * 24], X, Y);
-
-            for (int d = 0; d < 3; d++) {
-                memset(v[d], 0, nxe * sizeof(scalar_t));
-            }
-
-            sshex8_SoA_unpack_add_elements(level, Y, v);
-
-            for (int d = 0; d < nxe; d++) {
-                const ptrdiff_t idx = ev[d] * out_stride;
-
-#pragma omp atomic update
-                outx[idx] += v[0][d];
-
-#pragma omp atomic update
-                outy[idx] += v[1][d];
-
-#pragma omp atomic update
-                outz[idx] += v[2][d];
-            }
-        }
-
-        free(ev);
-        free(X);
-        free(Y);
-
-        for (int d = 0; d < 3; d++) {
-            free(eu[d]);
-            free(v[d]);
-        }
-    }
-
-    return SFEM_SUCCESS;
+    return sshex8_symmetric_matrix_apply_team(
+            level,
+            nelements,
+            1,
+            elements,
+            u_stride,
+            ux,
+            uy,
+            uz,
+            out_stride,
+            outx,
+            outy,
+            outz,
+            [&](const ptrdiff_t e, const SSHex8Nodes &, scalar_t *const) { return &g_element_matrix[e * 24 * 24]; });
 }
 
 // The plain entry point: one region around sshex8_stencil_element_matrix_apply3_team.
@@ -667,61 +543,23 @@ int sshex8_stencil_element_matrix_apply3_hyteg_stencil_team(
         real_t *const SFEM_RESTRICT         outx,
         real_t *const SFEM_RESTRICT         outy,
         real_t *const SFEM_RESTRICT         outz) {
-    const int nxe = sshex8_nxe(level);
-
-    {
-        scalar_t *eu[3];
-        scalar_t *v[3];
-
-        for (int d = 0; d < 3; d++) {
-            eu[d] = (scalar_t *)malloc(nxe * sizeof(scalar_t));
-            v[d]  = (scalar_t *)malloc(nxe * sizeof(scalar_t));
-        }
-
-        idx_t *ev = (idx_t *)malloc(nxe * sizeof(idx_t));
+    SSHex8Nodes               nodes(level);
+    SSHex8Values<scalar_t, 3> eu(level);
+    SSHex8Values<scalar_t, 3> v(level);
 
 #pragma omp for
-        for (ptrdiff_t e = 0; e < nelements; ++e) {
-            const scalar_t *const SFEM_RESTRICT category_stencils = &g_category_stencils[e * 27 * 27 * 9];
+    for (ptrdiff_t e = 0; e < nelements; ++e) {
+        const scalar_t *const SFEM_RESTRICT category_stencils = &g_category_stencils[e * 27 * 27 * 9];
 
-            sshex8_linear_elasticity_apply_interior_stencil_global(level,
-                                                                   e,
-                                                                   elements,
-                                                                   category_stencils,
-                                                                   u_stride,
-                                                                   ux,
-                                                                   uy,
-                                                                   uz,
-                                                                   out_stride,
-                                                                   outx,
-                                                                   outy,
-                                                                   outz);
+        sshex8_linear_elasticity_apply_interior_stencil_global(
+                level, e, elements, category_stencils, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
 
-            for (int d = 0; d < nxe; d++) {
-                ev[d] = elements[d][e];
-            }
+        nodes.gather(elements, e);
+        eu.gather(nodes, u_stride, ux, uy, uz);
 
-            for (int d = 0; d < nxe; d++) {
-                const ptrdiff_t idx = ev[d] * u_stride;
-                eu[0][d]           = ux[idx];
-                eu[1][d]           = uy[idx];
-                eu[2][d]           = uz[idx];
-                assert(eu[0][d] == eu[0][d]);
-                assert(eu[1][d] == eu[1][d]);
-                assert(eu[2][d] == eu[2][d]);
-            }
-
-            sshex8_linear_elasticity_zero_boundary(level, v);
-            sshex8_linear_elasticity_apply_boundary_stencils(level, category_stencils, eu, v);
-            sshex8_linear_elasticity_scatter_boundary(level, e, elements, v, out_stride, outx, outy, outz);
-        }
-
-        free(ev);
-
-        for (int d = 0; d < 3; d++) {
-            free(eu[d]);
-            free(v[d]);
-        }
+        sshex8_linear_elasticity_zero_boundary(level, v.data);
+        sshex8_linear_elasticity_apply_boundary_stencils(level, category_stencils, eu.data, v.data);
+        sshex8_linear_elasticity_scatter_boundary(level, e, elements, v.data, out_stride, outx, outy, outz);
     }
 
     return SFEM_SUCCESS;

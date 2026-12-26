@@ -9,43 +9,6 @@
 extern "C" {
 #endif
 
-int hex8_neohookean_active_strain_ogden_objective(const ptrdiff_t                   nelements,
-                                                  const ptrdiff_t                   stride,
-                                                  const ptrdiff_t                   nnodes,
-                                                  idx_t **const SFEM_RESTRICT       elements,
-                                                  geom_t **const SFEM_RESTRICT      points,
-                                                  const real_t                      mu,
-                                                  const real_t                      lambda,
-                                                  const ptrdiff_t                   Fa_stride,
-                                                  const real_t **const              Fa,
-                                                  const ptrdiff_t                   u_stride,
-                                                  const real_t *const SFEM_RESTRICT ux,
-                                                  const real_t *const SFEM_RESTRICT uy,
-                                                  const real_t *const SFEM_RESTRICT uz,
-                                                  const int                         is_element_wise,
-                                                  real_t *const SFEM_RESTRICT       out);
-
-int hex8_neohookean_active_strain_ogden_objective_steps(const ptrdiff_t                   nelements,
-                                                        const ptrdiff_t                   stride,
-                                                        const ptrdiff_t                   nnodes,
-                                                        idx_t **const SFEM_RESTRICT       elements,
-                                                        geom_t **const SFEM_RESTRICT      points,
-                                                        const real_t                      mu,
-                                                        const real_t                      lambda,
-                                                        const ptrdiff_t                   Fa_stride,
-                                                        const real_t **const              Fa,
-                                                        const ptrdiff_t                   u_stride,
-                                                        const real_t *const SFEM_RESTRICT ux,
-                                                        const real_t *const SFEM_RESTRICT uy,
-                                                        const real_t *const SFEM_RESTRICT uz,
-                                                        const ptrdiff_t                   inc_stride,
-                                                        const real_t *const SFEM_RESTRICT incx,
-                                                        const real_t *const SFEM_RESTRICT incy,
-                                                        const real_t *const SFEM_RESTRICT incz,
-                                                        const int                         nsteps,
-                                                        const real_t *const SFEM_RESTRICT steps,
-                                                        real_t *const SFEM_RESTRICT       out);
-
 int hex8_neohookean_ogden_active_strain_objective(const ptrdiff_t                   nelements,
                                                   const ptrdiff_t                   stride,
                                                   const ptrdiff_t                   nnodes,

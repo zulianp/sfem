@@ -8,10 +8,36 @@
 
 #include "sfem_sortreduce.hpp"
 
+#include "generic_hyperelasticity.hpp"
 #include "sfem_vec.hpp"
 #include "tet4_neohookean_ogden_inline_cpu.hpp"
 #include "tet4_neohookean_ogden_local.hpp"
 #include "tet4_partial_assembly_neohookean_inline.hpp"
+
+namespace {
+    SFEM_INLINE void tet4_adjugate_and_det(const scalar_t *const         lx,
+                                           const scalar_t *const         ly,
+                                           const scalar_t *const         lz,
+                                           scalar_t *const SFEM_RESTRICT adjugate,
+                                           scalar_t *const SFEM_RESTRICT det) {
+        tet4_adjugate_and_det_s(
+                lx[0], lx[1], lx[2], lx[3], ly[0], ly[1], ly[2], ly[3], lz[0], lz[1], lz[2], lz[3], adjugate, det);
+    }
+
+    struct Tet4ApplyS {
+        SFEM_INLINE void operator()(const scalar_t *const S_ikmn,
+                                    const scalar_t *const hx,
+                                    const scalar_t *const hy,
+                                    const scalar_t *const hz,
+                                    scalar_t *const       outx,
+                                    scalar_t *const       outy,
+                                    scalar_t *const       outz) const {
+            scalar_t inc_grad[9];
+            tet4_ref_inc_grad(hx, hy, hz, inc_grad);
+            tet4_apply_S_ikmn(S_ikmn, inc_grad, outx, outy, outz);
+        }
+    };
+}  // namespace
 
 int tet4_neohookean_ogden_objective(const ptrdiff_t                   nelements,
                                     const ptrdiff_t                   stride,
@@ -26,68 +52,30 @@ int tet4_neohookean_ogden_objective(const ptrdiff_t                   nelements,
                                     const real_t *const SFEM_RESTRICT uz,
                                     const int                         is_element_wise,
                                     real_t *const SFEM_RESTRICT       out) {
-    const geom_t *const x = points[0];
-    const geom_t *const y = points[1];
-    const geom_t *const z = points[2];
-
-    scalar_t sum = 0;
-#pragma omp parallel for reduction(+ : sum)
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[4];
-
-        scalar_t edispx[4];
-        scalar_t edispy[4];
-        scalar_t edispz[4];
-
-        scalar_t jacobian_adjugate[9];
-        scalar_t jacobian_determinant = 0;
-
-        for (int v = 0; v < 4; ++v) {
-            ev[v] = elements[v][i * stride];
-        }
-
-        for (int v = 0; v < 4; ++v) {
-            const ptrdiff_t idx = ev[v] * u_stride;
-            edispx[v]           = ux[idx];
-            edispy[v]           = uy[idx];
-            edispz[v]           = uz[idx];
-        }
-
-        tet4_adjugate_and_det_s(x[ev[0]],
-                                x[ev[1]],
-                                x[ev[2]],
-                                x[ev[3]],
-                                // Y-coordinates
-                                y[ev[0]],
-                                y[ev[1]],
-                                y[ev[2]],
-                                y[ev[3]],
-                                // Z-coordinates
-                                z[ev[0]],
-                                z[ev[1]],
-                                z[ev[2]],
-                                z[ev[3]],
-                                // Output
-                                jacobian_adjugate,
-                                &jacobian_determinant);
-
-        scalar_t v = 0;
-        tet4_neohookean_ogden_objective_integral(jacobian_adjugate, jacobian_determinant, mu, lambda, edispx, edispy, edispz, &v);
-        assert(v == v);
-
-        if (is_element_wise) {
-            out[i] = v;
-        } else {
-            sum += v;
-        }
-    }
-    if (!is_element_wise) *out += sum;
-
-    if (*out != *out) {
-        *out = 1e10;
-    }
-
-    return SFEM_SUCCESS;
+    return sfem::Hyperelasticity3::objective<4>(
+            [=](const ptrdiff_t,
+                const scalar_t *const lx,
+                const scalar_t *const ly,
+                const scalar_t *const lz,
+                const scalar_t *const eux,
+                const scalar_t *const euy,
+                const scalar_t *const euz,
+                scalar_t *const       value) {
+                scalar_t adjugate[9];
+                scalar_t det = 0;
+                tet4_adjugate_and_det(lx, ly, lz, adjugate, &det);
+                tet4_neohookean_ogden_objective_integral(adjugate, det, mu, lambda, eux, euy, euz, value);
+            },
+            nelements,
+            stride,
+            elements,
+            points,
+            u_stride,
+            ux,
+            uy,
+            uz,
+            is_element_wise,
+            out);
 }
 
 int tet4_neohookean_ogden_objective_steps(const ptrdiff_t                   nelements,
@@ -108,95 +96,41 @@ int tet4_neohookean_ogden_objective_steps(const ptrdiff_t                   nele
                                           const int                         nsteps,
                                           const real_t *const               steps,
                                           real_t *const SFEM_RESTRICT       out) {
-    const geom_t *const x = points[0];
-    const geom_t *const y = points[1];
-    const geom_t *const z = points[2];
-
-#pragma omp parallel
-    {
-        scalar_t *out_local = (scalar_t *)calloc(nsteps, sizeof(scalar_t));
-
-#pragma omp for
-        for (ptrdiff_t i = 0; i < nelements; ++i) {
-            idx_t ev[4];
-
-            scalar_t edispx[4];
-            scalar_t edispy[4];
-            scalar_t edispz[4];
-
-            scalar_t eincx[4];
-            scalar_t eincy[4];
-            scalar_t eincz[4];
-
-            scalar_t jacobian_adjugate[9];
-            scalar_t jacobian_determinant = 0;
-
-            for (int v = 0; v < 4; ++v) {
-                ev[v] = elements[v][i * stride];
-            }
-
-            for (int v = 0; v < 4; ++v) {
-                const ptrdiff_t idx = ev[v] * u_stride;
-                edispx[v]           = ux[idx];
-                edispy[v]           = uy[idx];
-                edispz[v]           = uz[idx];
-            }
-
-            for (int v = 0; v < 4; ++v) {
-                const ptrdiff_t idx = ev[v] * inc_stride;
-                eincx[v]            = incx[idx];
-                eincy[v]            = incy[idx];
-                eincz[v]            = incz[idx];
-            }
-
-            tet4_adjugate_and_det_s(x[ev[0]],
-                                    x[ev[1]],
-                                    x[ev[2]],
-                                    x[ev[3]],
-                                    // Y-coordinates
-                                    y[ev[0]],
-                                    y[ev[1]],
-                                    y[ev[2]],
-                                    y[ev[3]],
-                                    // Z-coordinates
-                                    z[ev[0]],
-                                    z[ev[1]],
-                                    z[ev[2]],
-                                    z[ev[3]],
-                                    // Output
-                                    jacobian_adjugate,
-                                    &jacobian_determinant);
-
-            tet4_neohookean_ogden_objective_steps_integral(jacobian_adjugate,
-                                                           jacobian_determinant,
-                                                           mu,
-                                                           lambda,
-                                                           edispx,
-                                                           edispy,
-                                                           edispz,
-                                                           eincx,
-                                                           eincy,
-                                                           eincz,
-                                                           nsteps,
-                                                           steps,
-                                                           out_local);
-        }
-
-        for (int s = 0; s < nsteps; s++) {
-#pragma omp atomic update
-            out[s] += out_local[s];
-        }
-
-        free(out_local);
-    }
-
-    for (int s = 0; s < nsteps; s++) {
-        if (out[s] != out[s]) {
-            out[s] = 1e10;
-        }
-    }
-
-    return SFEM_SUCCESS;
+    return sfem::Hyperelasticity3::objective_steps<4>(
+            [=](const ptrdiff_t,
+                const scalar_t *const lx,
+                const scalar_t *const ly,
+                const scalar_t *const lz,
+                const scalar_t *const eux,
+                const scalar_t *const euy,
+                const scalar_t *const euz,
+                const scalar_t *const eincx,
+                const scalar_t *const eincy,
+                const scalar_t *const eincz,
+                const int,
+                const real_t *const,
+                scalar_t *const values) {
+                scalar_t adjugate[9];
+                scalar_t det = 0;
+                tet4_adjugate_and_det(lx, ly, lz, adjugate, &det);
+                tet4_neohookean_ogden_objective_steps_integral(
+                        adjugate, det, mu, lambda, eux, euy, euz, eincx, eincy, eincz, nsteps, steps, values);
+            },
+            nelements,
+            stride,
+            elements,
+            points,
+            u_stride,
+            ux,
+            uy,
+            uz,
+            inc_stride,
+            incx,
+            incy,
+            incz,
+            nsteps,
+            steps,
+            out);
 }
 
 #ifndef NDEBUG
@@ -670,57 +604,31 @@ int tet4_neohookean_ogden_bsr(const ptrdiff_t                    nelements,
                                   const count_t *const SFEM_RESTRICT rowptr,
                                   const idx_t *const SFEM_RESTRICT   colidx,
                                   real_t *const SFEM_RESTRICT        values) {
-    const geom_t *const x = points[0];
-    const geom_t *const y = points[1];
-    const geom_t *const z = points[2];
-
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t         ev[4];
-        scalar_t      element_ux[4];
-        scalar_t      element_uy[4];
-        scalar_t      element_uz[4];
-        accumulator_t element_matrix[(4 * 3) * (4 * 3)] = {0};
-
-#pragma unroll(4)
-        for (int v = 0; v < 4; ++v) {
-            ev[v] = elements[v][i * stride];
-        }
-
-        for (int v = 0; v < 4; ++v) {
-            const ptrdiff_t idx = ev[v] * u_stride;
-            element_ux[v]       = ux[idx];
-            element_uy[v]       = uy[idx];
-            element_uz[v]       = uz[idx];
-        }
-
-        scalar_t jacobian_adjugate[9];
-        scalar_t jacobian_determinant = 0;
-        tet4_adjugate_and_det_s(x[ev[0]],
-                                x[ev[1]],
-                                x[ev[2]],
-                                x[ev[3]],
-                                // Y-coordinates
-                                y[ev[0]],
-                                y[ev[1]],
-                                y[ev[2]],
-                                y[ev[3]],
-                                // Z-coordinates
-                                z[ev[0]],
-                                z[ev[1]],
-                                z[ev[2]],
-                                z[ev[3]],
-                                // Output
-                                jacobian_adjugate,
-                                &jacobian_determinant);
-
-        tet4_neohookean_hessian(
-                jacobian_adjugate, jacobian_determinant, lambda, mu, element_ux, element_uy, element_uz, element_matrix);
-
-        tet4_local_to_global_bsr3(ev, element_matrix, rowptr, colidx, values);
-    }
-
-    return SFEM_SUCCESS;
+    return sfem::Hyperelasticity3::hessian<4>(
+            [=](const ptrdiff_t,
+                const scalar_t *const lx,
+                const scalar_t *const ly,
+                const scalar_t *const lz,
+                const scalar_t *const eux,
+                const scalar_t *const euy,
+                const scalar_t *const euz,
+                accumulator_t *const  element_matrix) {
+                scalar_t adjugate[9];
+                scalar_t det = 0;
+                tet4_adjugate_and_det(lx, ly, lz, adjugate, &det);
+                tet4_neohookean_hessian(adjugate, det, lambda, mu, eux, euy, euz, element_matrix);
+            },
+            [&](const idx_t *const ev, const accumulator_t *const element_matrix) {
+                tet4_local_to_global_bsr3(ev, element_matrix, rowptr, colidx, values);
+            },
+            nelements,
+            stride,
+            elements,
+            points,
+            u_stride,
+            ux,
+            uy,
+            uz);
 }
 
 int tet4_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t                      nelements,
@@ -734,62 +642,37 @@ int tet4_neohookean_ogden_hessian_partial_assembly(const ptrdiff_t              
                                                    const real_t *const SFEM_RESTRICT    uy,
                                                    const real_t *const SFEM_RESTRICT    uz,
                                                    metric_tensor_t *const SFEM_RESTRICT partial_assembly) {
-    const geom_t *const x = points[0];
-    const geom_t *const y = points[1];
-    const geom_t *const z = points[2];
-
-#pragma omp parallel for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t    ev[4];
-        scalar_t element_ux[4];
-        scalar_t element_uy[4];
-        scalar_t element_uz[4];
-
-        scalar_t jacobian_adjugate[9];
-        scalar_t jacobian_determinant = 0;
-
-        for (int v = 0; v < 4; ++v) {
-            ev[v] = elements[v][i * stride];
-        }
-
-        for (int v = 0; v < 4; ++v) {
-            const ptrdiff_t idx = ev[v] * u_stride;
-            element_ux[v]       = ux[idx];
-            element_uy[v]       = uy[idx];
-            element_uz[v]       = uz[idx];
-        }
-
-        tet4_adjugate_and_det_s(x[ev[0]],
-                                x[ev[1]],
-                                x[ev[2]],
-                                x[ev[3]],
-                                // Y-coordinates
-                                y[ev[0]],
-                                y[ev[1]],
-                                y[ev[2]],
-                                y[ev[3]],
-                                // Z-coordinates
-                                z[ev[0]],
-                                z[ev[1]],
-                                z[ev[2]],
-                                z[ev[3]],
-                                // Output
-                                jacobian_adjugate,
-                                &jacobian_determinant);
-
-        // FUTURE: Preprocessing (once per linearization)
-        scalar_t F[9] = {0};
-        tet4_F(jacobian_adjugate, jacobian_determinant, element_ux, element_uy, element_uz, F);
-        scalar_t S_ikmn[TET4_S_IKMN_SIZE] = {0};
-        neohookean_ogden_S_ikmn_add(jacobian_adjugate, jacobian_determinant, 1.0 / 6.0, F, mu, lambda, S_ikmn);
-
-        metric_tensor_t *const pai = &partial_assembly[i * TET4_S_IKMN_SIZE];
-        for (int k = 0; k < TET4_S_IKMN_SIZE; k++) {
-            pai[k] = S_ikmn[k];
-        }
-    }
-
-    return SFEM_SUCCESS;
+    return sfem::Hyperelasticity3::hessian_partial_assembly<4, TET4_S_IKMN_SIZE>(
+            [=](const ptrdiff_t,
+                const scalar_t *const  lx,
+                const scalar_t *const  ly,
+                const scalar_t *const  lz,
+                const scalar_t *const  eux,
+                const scalar_t *const  euy,
+                const scalar_t *const  euz,
+                metric_tensor_t *const out) {
+                scalar_t S_ikmn[TET4_S_IKMN_SIZE] = {0};
+                scalar_t adjugate[9];
+                scalar_t det = 0;
+                tet4_adjugate_and_det(lx, ly, lz, adjugate, &det);
+                // FUTURE: Preprocessing (once per linearization)
+                scalar_t F[9] = {0};
+                tet4_F(adjugate, det, eux, euy, euz, F);
+                neohookean_ogden_S_ikmn_add(adjugate, det, 1.0 / 6.0, F, mu, lambda, S_ikmn);
+                for (int k = 0; k < TET4_S_IKMN_SIZE; k++) {
+                    assert(S_ikmn[k] == S_ikmn[k]);
+                    out[k] = S_ikmn[k];
+                }
+            },
+            nelements,
+            stride,
+            elements,
+            points,
+            u_stride,
+            ux,
+            uy,
+            uz,
+            partial_assembly);
 }
 
 // Apply partially assembled operator
@@ -805,55 +688,8 @@ int tet4_neohookean_ogden_partial_assembly_apply_team(const ptrdiff_t           
                                                          real_t *const                              outx,
                                                          real_t *const                              outy,
                                                          real_t *const                              outz) {
-#pragma omp for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[4];
-
-        scalar_t element_hx[4];
-        scalar_t element_hy[4];
-        scalar_t element_hz[4];
-
-        accumulator_t element_outx[4];
-        accumulator_t element_outy[4];
-        accumulator_t element_outz[4];
-
-        for (int v = 0; v < 4; ++v) {
-            ev[v] = elements[v][i * stride];
-        }
-
-        for (int v = 0; v < 4; ++v) {
-            const ptrdiff_t idx = ev[v] * h_stride;
-            element_hx[v]       = hx[idx];
-            element_hy[v]       = hy[idx];
-            element_hz[v]       = hz[idx];
-        }
-
-        scalar_t inc_grad[9];
-        tet4_ref_inc_grad(element_hx, element_hy, element_hz, inc_grad);
-
-        const metric_tensor_t *const pai = &partial_assembly[i * TET4_S_IKMN_SIZE];
-        scalar_t                     S_ikmn[TET4_S_IKMN_SIZE];
-        for (int k = 0; k < TET4_S_IKMN_SIZE; k++) {
-            S_ikmn[k] = pai[k];
-        }
-
-        tet4_apply_S_ikmn(S_ikmn, inc_grad, element_outx, element_outy, element_outz);
-
-        for (int edof_i = 0; edof_i < 4; edof_i++) {
-            const ptrdiff_t idx = ev[edof_i] * out_stride;
-
-#pragma omp atomic update
-            outx[idx] += element_outx[edof_i];
-
-#pragma omp atomic update
-            outy[idx] += element_outy[edof_i];
-
-#pragma omp atomic update
-            outz[idx] += element_outz[edof_i];
-        }
-    }
-
-    return SFEM_SUCCESS;
+    return sfem::Hyperelasticity3::partial_assembly_apply_team<4, TET4_S_IKMN_SIZE>(
+            Tet4ApplyS{}, nelements, stride, elements, partial_assembly, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
 }
 
 // The plain entry point: one region around tet4_neohookean_ogden_partial_assembly_apply_team.
@@ -896,61 +732,20 @@ int tet4_neohookean_ogden_compressed_partial_assembly_apply_team(const ptrdiff_t
                                                                     real_t *const                           outx,
                                                                     real_t *const                           outy,
                                                                     real_t *const                           outz) {
-#pragma omp for
-    for (ptrdiff_t i = 0; i < nelements; ++i) {
-        idx_t ev[4];
-
-        scalar_t element_hx[4];
-        scalar_t element_hy[4];
-        scalar_t element_hz[4];
-
-        accumulator_t element_outx[4];
-        accumulator_t element_outy[4];
-        accumulator_t element_outz[4];
-
-        for (int v = 0; v < 4; ++v) {
-            ev[v] = elements[v][i * stride];
-        }
-
-        for (int v = 0; v < 4; ++v) {
-            const ptrdiff_t idx = ev[v] * h_stride;
-            element_hx[v]       = hx[idx];
-            element_hy[v]       = hy[idx];
-            element_hz[v]       = hz[idx];
-        }
-
-        // Load and decompress low precision tensor
-        const scalar_t            s   = scaling[i];
-        const compressed_t *const pai = &partial_assembly[i * TET4_S_IKMN_SIZE];
-        scalar_t                  S_ikmn[TET4_S_IKMN_SIZE];
-        for (int k = 0; k < TET4_S_IKMN_SIZE; k++) {
-            S_ikmn[k] = s * (scalar_t)(pai[k]);
-            assert(S_ikmn[k] == S_ikmn[k]);
-        }
-
-        scalar_t inc_grad[9];
-        tet4_ref_inc_grad(element_hx, element_hy, element_hz, inc_grad);
-        tet4_apply_S_ikmn(S_ikmn, inc_grad, element_outx, element_outy, element_outz);
-
-        for (int edof_i = 0; edof_i < 4; edof_i++) {
-            const ptrdiff_t idx = ev[edof_i] * out_stride;
-
-            assert(element_outx[edof_i] == element_outx[edof_i]);
-            assert(element_outy[edof_i] == element_outy[edof_i]);
-            assert(element_outz[edof_i] == element_outz[edof_i]);
-
-#pragma omp atomic update
-            outx[idx] += element_outx[edof_i];
-
-#pragma omp atomic update
-            outy[idx] += element_outy[edof_i];
-
-#pragma omp atomic update
-            outz[idx] += element_outz[edof_i];
-        }
-    }
-
-    return SFEM_SUCCESS;
+    return sfem::Hyperelasticity3::compressed_partial_assembly_apply_team<4, TET4_S_IKMN_SIZE>(Tet4ApplyS{},
+                                                                                               nelements,
+                                                                                               stride,
+                                                                                               elements,
+                                                                                               partial_assembly,
+                                                                                               scaling,
+                                                                                               h_stride,
+                                                                                               hx,
+                                                                                               hy,
+                                                                                               hz,
+                                                                                               out_stride,
+                                                                                               outx,
+                                                                                               outy,
+                                                                                               outz);
 }
 
 // The plain entry point: one region around tet4_neohookean_ogden_compressed_partial_assembly_apply_team.
