@@ -32,7 +32,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(HEX8_APPLY_BLOCK_SIZE) cu_affine_hex8_lin
                                                               T *const SFEM_RESTRICT                   g_outy,
                                                               T *const SFEM_RESTRICT                   g_outz) {
     static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
+    static const T   qx[2] = {0.21132486540518711775, 0.78867513459481288225};
     static const T   qw[2] = {1. / 2, 1. / 2};
 
     // static const int n_qp = 3;
@@ -297,7 +297,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_hex8_linear_elasticity_bsr
                                                             const idx_t *const SFEM_RESTRICT         colidx,
                                                             T *const SFEM_RESTRICT                   values) {
     static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
+    static const T   qx[2] = {0.21132486540518711775, 0.78867513459481288225};
     static const T   qw[2] = {1. / 2, 1. / 2};
 
     // static const int n_qp = 3;
@@ -477,7 +477,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_hex8_linear_elasticity_blo
                                                                        T *const        out4,
                                                                        T *const        out5) {
     static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
+    static const T   qx[2] = {0.21132486540518711775, 0.78867513459481288225};
     static const T   qw[2] = {1. / 2, 1. / 2};
 
     for (ptrdiff_t e = blockIdx.x * blockDim.x + threadIdx.x; e < nelements; e += blockDim.x * gridDim.x) {

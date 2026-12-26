@@ -30,7 +30,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_affine_sshex8_linear_elasticity_a
     static const int BLOCK_SIZE_3 = BLOCK_SIZE_2 * BLOCK_SIZE;
 
     static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
+    static const T   qx[2] = {0.21132486540518711775, 0.78867513459481288225};
     static const T   qw[2] = {1. / 2, 1. / 2};
 
     // "local" memory
@@ -1526,7 +1526,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS((LEVEL * LEVEL * LEVEL <= 512 ? LEVEL * L
     const bool is_element = xi < LEVEL && yi < LEVEL && threadIdx.z < LEVEL;
 
     static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
+    static const T   qx[2] = {0.21132486540518711775, 0.78867513459481288225};
     static const T   qw[2] = {1. / 2, 1. / 2};
 
     assert(is_element);
@@ -2220,7 +2220,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(256) cu_affine_sshex8_linear_elasticity_b
         T *const                                 out4,
         T *const                                 out5) {
     static const int n_qp  = 2;
-    static const T   qx[2] = {0.2113248654, 0.7886751346};
+    static const T   qx[2] = {0.21132486540518711775, 0.78867513459481288225};
     static const T   qw[2] = {1. / 2, 1. / 2};
 
     const int hex8_to_grid_map[8] = {// Bottom
@@ -2506,7 +2506,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_sshex8_linear_elasticity_apply_ke
                                                          T *const SFEM_RESTRICT            outx,
                                                          T *const SFEM_RESTRICT            outy,
                                                          T *const SFEM_RESTRICT            outz) {
-    const T        qx[2]    = {0.2113248654, 0.7886751346};
+    const T        qx[2]    = {0.21132486540518711775, 0.78867513459481288225};
     const T        qw[2]    = {1. / 2, 1. / 2};
     const T *const g_u[3]   = {ux, uy, uz};
     T *const       g_out[3] = {outx, outy, outz};
@@ -2584,7 +2584,7 @@ __global__ void SFEM_HIP_LAUNCH_BOUNDS(128) cu_sshex8_linear_elasticity_block_di
                                                                   T *const                          out3,
                                                                   T *const                          out4,
                                                                   T *const                          out5) {
-    const T   qx[2]              = {0.2113248654, 0.7886751346};
+    const T   qx[2]              = {0.21132486540518711775, 0.78867513459481288225};
     const T   qw[2]              = {1. / 2, 1. / 2};
     const int packed_diagonal[3] = {0, 3, 5};
     T *const  out[6]             = {out0, out1, out2, out3, out4, out5};

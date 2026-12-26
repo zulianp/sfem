@@ -454,11 +454,11 @@ static inline __device__ __host__ void diag_micro_kernel(const scalar_t         
 }
 
 static const int      n_qp    = 8;
-static const scalar_t h_qx[8] = {0.0, 1.0, 0.0, 0.0, 0.333333333333, 0.333333333333, 0.0, 0.333333333333};
+static const scalar_t h_qx[8] = {0.0, 1.0, 0.0, 0.0, 1. / 3, 1. / 3, 0.0, 1. / 3};
 
-static const scalar_t h_qy[8] = {0.0, 0.0, 1.0, 0.0, 0.333333333333, 0.0, 0.333333333333, 0.333333333333};
+static const scalar_t h_qy[8] = {0.0, 0.0, 1.0, 0.0, 1. / 3, 0.0, 1. / 3, 1. / 3};
 
-static const scalar_t h_qz[8] = {0.0, 0.0, 0.0, 1.0, 0.0, 0.333333333333, 0.333333333333, 0.333333333333};
+static const scalar_t h_qz[8] = {0.0, 0.0, 0.0, 1.0, 0.0, 1. / 3, 1. / 3, 1. / 3};
 
 static const scalar_t h_qw[8] = {0.025, 0.025, 0.025, 0.025, 0.225, 0.225, 0.225, 0.225};
 
