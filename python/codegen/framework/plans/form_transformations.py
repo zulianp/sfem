@@ -7,6 +7,7 @@ from codegen.framework.plans.loperand import (
     gradient_metric_scale,
     loperand_matrix,
 )
+from codegen.framework.plans.stress_increments import stress_from_rest
 from codegen.framework.forms.weak_forms import flux_form_from_energy
 from codegen.framework.fem.reference import sfem_mesh_reference_data
 
@@ -473,19 +474,25 @@ def kernel_arithmetic(expression):
     return cube_roots_once(stabilise_logs_near_one(expression))
 
 
-def cancel_residual_constants(coefficients):
+def cancel_residual_constants(fields, coefficients):
     """The residual's coefficients without the constants that cancel at rest.
 
-    `J - 1` and the like: against 113-bit arithmetic the Kelvin-Voigt residual of a TET4 had a
-    relative error of 1e-12 at a strain of 1e-4 and 4e-9 at 1e-8, and has 3e-16 at any.  Not for
-    the tangent, which is not small at rest: it has 2e-16 either way, and its product took 3 to
-    5 % longer on Grace.
+    Those of the stress first (`stress_from_rest`), then `J - 1` and the like: against 113-bit
+    arithmetic the Kelvin-Voigt residual of a TET4 had a relative error of 1e-12 at a strain of
+    1e-4 and 4e-9 at 1e-8, and has 3e-16 at any.  Not for the tangent, which is not small at rest:
+    it has 2e-16 either way, and its product took 3 to 5 % longer on Grace.
     """
+    entries = iter(
+        stress_from_rest(
+            [entry for coefficient in coefficients for entry in coefficient.gradient],
+            [symbol for field in fields for symbol in field.gradient + field.previous_gradient],
+        )
+    )
     return tuple(
         replace(
             coefficient,
             value=_cancel_constants(coefficient.value),
-            gradient=tuple(_cancel_constants(entry) for entry in coefficient.gradient),
+            gradient=tuple(_cancel_constants(next(entries)) for _ in coefficient.gradient),
         )
         for coefficient in coefficients
     )
