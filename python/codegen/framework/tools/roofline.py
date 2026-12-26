@@ -8,15 +8,13 @@ its peak memory bandwidth -- at the kernel's own arithmetic intensity.
 Both coordinates come from the generated tree rather than from a hand-kept
 table, which is the point of putting this here instead of in a spike:
 
-* **FLOPs per element** are counted from the printed arithmetic, reusing
-  ``flops_audit.count_flops`` so that a count here and a count there are weighed
-  on one scale.  Unlike that audit, this does not need a straight-line body: the
-  generated kernels put exactly one element's work in a loop over ``lane`` (a
-  blocked kernel) or over ``element`` (a scalar one), so the per-element scope
-  is identifiable and its body is straight-line inside.
+* **FLOPs per element** are counted in the kernel and in all it calls by
+  ``plans.kernel_operations``, as in the kernel's ``KernelDiagnostics`` record.
 
-* **Bytes per element** are counted from the memory references in those same
-  scopes, with each array's element width taken from the parameter that declares
+* **Bytes per element** are counted from the memory references of the kernel's
+  own per-element scopes -- the generated kernels put exactly one element's work
+  in a loop over ``lane`` (a blocked kernel) or over ``element`` (a scalar one)
+  -- with each array's element width taken from the parameter that declares
   it.  Two models are produced, because for a mesh kernel the truth depends on
   the connectivity and not on the kernel:
 
@@ -54,7 +52,7 @@ import os
 import re
 import sys
 
-from codegen.framework.tools.flops_audit import count_flops, function_body
+from codegen.framework.plans.kernel_operations import KernelSources
 
 
 class Machine(object):
@@ -390,6 +388,26 @@ def instantiation_bindings(kernel, template_names, instantiation_sources):
     return {}
 
 
+def function_body(source, signature_prefix):
+    """The brace-matched body of the first function whose head starts with this."""
+    start = source.find(signature_prefix)
+    if start < 0:
+        return None
+    open_brace = source.find("{", start)
+    if open_brace < 0:
+        return None
+    depth = 0
+    for index in range(open_brace, len(source)):
+        character = source[index]
+        if character == "{":
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0:
+                return source[open_brace + 1 : index]
+    return None
+
+
 def analyse_kernel(source, signature_prefix, widths, nodes_per_element=1.0,
                    instantiation_sources=(), overrides=None):
     """FLOPs and both byte models for one element of one kernel."""
@@ -422,18 +440,10 @@ def analyse_kernel(source, signature_prefix, widths, nodes_per_element=1.0,
 
     # Unweighted for the roofline's vertical axis: the ceiling it is drawn
     # against is an issue rate, so a divide is one operation there even though
-    # `plans/scheduling.py` prices it at eight for cost modelling.  Both are
+    # `plans/kernel_operations.py` weighs it as eight.  Both are
     # carried, because the weighted figure is the one the rest of the framework
     # quotes and the two must not be silently confused.
-    counted = [count_flops(scope) for scope in scopes]
-    flops = sum(
-        entry["add"] + entry["mul"] + entry["div"] + entry["call"] for entry in counted
-    )
-    weighted = sum(entry["weighted"] for entry in counted)
-    # An atomic read-modify-write is an add the body does not spell.
-    atomics = sum(len(re.findall(r"#pragma\s+omp\s+atomic", scope)) for scope in scopes)
-    flops += atomics
-    weighted += atomics
+    operations = KernelSources((source,)).operations("%s_impl" % kernel, True)
 
     detail = {}
     for scope in scopes:
@@ -476,8 +486,8 @@ def analyse_kernel(source, signature_prefix, widths, nodes_per_element=1.0,
     return {
         "kernel": kernel,
         "instantiation": bindings,
-        "flops_per_element": flops,
-        "weighted_flops_per_element": weighted,
+        "flops_per_element": sum(operations.counts()),
+        "weighted_flops_per_element": operations.flops,
         "streamed_bytes_per_element": streamed,
         "compulsory_bytes_per_element": compulsory,
         "arrays": detail,

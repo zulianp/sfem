@@ -13,7 +13,6 @@ class KernelExpressionPlan:
     coefficients: tuple = ()
     dependencies: object = None
     required_streams: tuple = ()
-    diagnostics: object = None
     fields: tuple = ()
     blocks: tuple = ()
     source: object = None

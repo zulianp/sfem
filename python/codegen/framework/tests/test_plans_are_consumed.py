@@ -69,6 +69,10 @@ STRUCTURAL_PLAN_TYPES = (
 #:   and the reduction policy of the CRS scatter.  The emitter had them as
 #:   string literals; it now spells what the plan defines.  The other five
 #:   assembly plans follow the same shape and are the obvious next step.
+#:
+#: Back in the list:
+#:   BlockPlan -- its one reader named the diagnostics record of a Jacobian
+#:   block, a kernel that does not exist; the records are gone.
 UNCONSUMED_PLAN_TYPES = frozenset(
     set(STRUCTURAL_PLAN_TYPES)
     - {
@@ -92,11 +96,6 @@ UNCONSUMED_PLAN_TYPES = frozenset(
         # first of these connections that moved logic rather than re-routing
         # a name.
         "DataStreamPlan",
-        # What a Jacobian block is called is BlockPlan's decision.  The
-        # emitter used to reach into the form block for its name; the plan
-        # factory that produces it also moved out of pipeline/driver.py,
-        # where emission could not have reached it even in principle.
-        "BlockPlan",
         # The order a local kernel's phases run in -- evaluate trial,
         # transform reference, evaluate material, contract test -- is the
         # plan's decision.  _assemble_local_phases walks it and the emitter
@@ -128,7 +127,6 @@ PLAN_FACTORIES = {
     "BlockPlan": (
         "block_plan_from_form_block",
         "block_plans_from_form_collection",
-        "jacobian_block_plan",
     ),
     "DataStreamPlan": ("local_kernel_stream_plans",),
     "LocalPhasePlan": ("residual_local_phase_plans",),
@@ -206,7 +204,7 @@ class PlansAreConsumedTest(unittest.TestCase):
         )
         self.assertEqual(
             unconsumed,
-            0,
+            1,
             "the number of unread structural plans changed to %d; update this "
             "expectation deliberately, and say why in the commit" % unconsumed,
         )

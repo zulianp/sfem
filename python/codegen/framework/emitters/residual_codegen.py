@@ -41,7 +41,6 @@ from codegen.framework.emitters.tensor_product_kernels import (
     width_factors as _width_factors,
     work_item_block_stride as _work_item_block_stride,
 )
-from codegen.framework.plans.flops import element_flops_plan
 from codegen.framework.plans.residual_model import ResidualEmissionModel
 from codegen.framework.plans.dependencies import (
     stepped_residual_dependencies,
@@ -88,10 +87,10 @@ from codegen.framework.emitters.ast_printer import (
     work_item_scope_header_lines,
     render_kernel_ast_lines,
 )
-from codegen.framework.plans.diagnostics import (
-    jacobian_action_diagnostic_cost,
-    jacobian_block_diagnostic_cost,
-    residual_diagnostic_cost,
+from codegen.framework.emitters.kernel_diagnostics_record import (
+    DiagnosticsRecord,
+    diagnostics_accessor_lines,
+    diagnostics_record_lines,
 )
 from codegen.framework.plans.diagnostics import reference_data_traffic
 from codegen.framework.plans.kernel_signature import (
@@ -130,8 +129,6 @@ from codegen.framework.plans.residual_structure import (
     residual_step_dependent_phases,
     published_patch_merit_kernels,
     publishes_scalar_jacobian_action,
-    published_jacobian_blocks,
-    jacobian_block_plan,
     residual_local_phase_plans,
     residual_mesh_phase_plans,
 )
@@ -458,7 +455,6 @@ def _diagnostics_header_source():
     inline_qualifier = _target().inline_qualifier()
     return "\n".join(
         _sfem_soa_diagnostics_header(
-            _target().diagnostic_work_item(),
             _target().header_guard_suffix(),
             inline_qualifier,
             inline_qualifier == "SFEM_INLINE",
@@ -2089,22 +2085,6 @@ def generate_coupled_residual_sfem_files(
         specialization.quadrature_rule,
         family,
     )
-    expected_diagnostics = [
-        "%s_residual_esoa" % element_prefix,
-    ]
-    expected_diagnostics.extend(
-        "%s_%s" % (element_prefix, jacobian_block_plan(block).name)
-        for block in published_jacobian_blocks(
-            system,
-            residual_codegen_dependencies(
-                system,
-                action_coeffs,
-                system.jacobian_action_dependencies(),
-            ),
-        )
-    )
-    expected_diagnostics.append("%s_jacobian_action_esoa" % element_prefix)
-    validate_diagnostics_plan_names(diagnostics_plan, expected_diagnostics)
     local_name = local_kernel.header if local_name is None else str(local_name)
     operator_name = mesh_kernel.source if operator_name is None else str(operator_name)
     # Whether there is an element-local kernel to put in a header at all.  A
@@ -2122,6 +2102,9 @@ def generate_coupled_residual_sfem_files(
         },
         unit_name,
         mixes_energy_and_residual,
+    )
+    validate_diagnostics_plan_names(
+        diagnostics_plan, ["%s_%s_esoa" % (element_prefix, form) for form in published_here]
     )
     local_files = published_local_kernel_files(published_here, unit_name)
     operator_files = published_mesh_operator_files(
@@ -6620,10 +6603,17 @@ def _operator_source(
     if emit_diagnostics:
         lines.extend(
             _residual_diagnostics_lines(
-                system, prefix, specialization, form_dependencies["jacobian_action"]
+                system,
+                prefix,
+                specialization,
+                {
+                    form: form_dependencies[form]
+                    for form in _published_forms(
+                        form_dependencies, unit_name, mixes_energy_and_residual
+                    )
+                },
             )
         )
-        lines.append("")
     # Which forms publish a kernel is the plan's answer, and the loop walks
     # what it returns: a form that contracts nothing has no element entry
     # point, rather than one wrapping an empty loop nest.
@@ -6939,19 +6929,6 @@ def _mixed_operator_source(
         "",
     ]
     lines.extend(affine_geometry_stream_helper_lines())
-    lines.extend(
-        _mixed_residual_diagnostics_lines(
-            system,
-            prefix,
-            element,
-            cell_specialization,
-            field_element_types,
-            residual_coeffs,
-            action_coeffs,
-            basis_family,
-        )
-    )
-    lines.append("")
     form_data = (
         (
             "residual",
@@ -6971,6 +6948,17 @@ def _mixed_operator_source(
                 system.jacobian_action_dependencies(),
             ),
         ),
+    )
+    form_dependencies = {form: dependencies for form, _, dependencies in form_data}
+    lines.extend(
+        _residual_diagnostics_lines(
+            system,
+            "%s_%s" % (prefix, element),
+            cell_specialization,
+            {form: form_dependencies[form] for form in _published_forms(form_dependencies)},
+            field_streams=MixedFieldLayout.create(system, rule, field_element_types).total_streams,
+            reference_data=_mixed_reference_data(rule, system, field_element_types, basis_family),
+        )
     )
     for form, coefficients, dependencies in form_data:
         # The operator's product is a team body (`kernel_target`).
@@ -7626,231 +7614,54 @@ def _mixed_triplet_group_names_from_prefix(prefix, layout):
     return (), ()
 
 
-def _residual_diagnostics_lines(system, prefix, specialization, action_dependencies):
-    rule = specialization.quadrature_rule
-    diagnostics = [
-        (
-            "%s_residual_esoa" % prefix,
-            residual_diagnostic_cost(system),
-            system.residual_dependencies(),
-            "residual",
-        )
-    ]
-    # The blocks that publish a kernel, which is the same list
-    # `generate_coupled_residual_sfem_files` asks the plan to carry.  Advertising
-    # a `KernelDiagnostics` record for a block that was never emitted describes a
-    # kernel nothing can call.
-    block_expressions = published_jacobian_blocks(system, action_dependencies)
-    for block in block_expressions:
-        # What a block is called is the plan's decision, not this function's.
-        block_plan = jacobian_block_plan(block)
-        diagnostics.append(
-            (
-                "%s_%s" % (prefix, block_plan.name),
-                jacobian_block_diagnostic_cost(system, block),
-                system.dependencies_for_expressions((block.expression,)),
-                block_plan.name,
-            )
-        )
-    diagnostics.append(
-        (
-            "%s_jacobian_action_esoa" % prefix,
-            jacobian_action_diagnostic_cost(system),
-            system.jacobian_action_dependencies(),
-            "jacobian_action",
-        )
-    )
-    lines = []
-    for public_name, cost, dependencies, form_name in diagnostics:
-        if lines:
-            lines.append("")
-        lines.extend(
-            _kernel_diagnostics_lines(
-                system,
-                public_name,
-                cost,
-                specialization,
-                dependencies,
-                form_name=form_name,
-            )
-        )
-    return lines
-
-
-def _mixed_residual_diagnostics_lines(
-    system,
-    prefix,
-    element,
-    specialization,
-    field_element_types,
-    residual_coeffs,
-    action_coeffs,
-    basis_family,
+def _residual_diagnostics_lines(
+    system, prefix, specialization, form_dependencies, *, field_streams=None, reference_data=None
 ):
-    diagnostics = (
-        (
-            "%s_%s_residual_esoa" % (prefix, element),
-            residual_diagnostic_cost(system),
-            residual_codegen_dependencies(
-                system,
-                residual_coeffs,
-                system.residual_dependencies(),
-            ),
-            "residual",
-        ),
-        (
-            "%s_%s_jacobian_action_esoa" % (prefix, element),
-            jacobian_action_diagnostic_cost(system),
-            residual_codegen_dependencies(
-                system,
-                action_coeffs,
-                system.jacobian_action_dependencies(),
-            ),
-            "jacobian_action",
-        ),
-    )
-    lines = []
-    for public_name, cost, dependencies, form_name in diagnostics:
-        if lines:
-            lines.append("")
-        lines.extend(
-            _mixed_kernel_diagnostics_lines(
-                system,
-                public_name,
-                cost,
-                specialization,
-                field_element_types,
-                dependencies,
-                basis_family,
-                form_name=form_name,
-            )
-        )
-    return lines
-
-
-def _mixed_kernel_diagnostics_lines(
-    system,
-    public_name,
-    cost,
-    specialization,
-    field_element_types,
-    dependencies,
-    basis_family,
-    form_name="",
-):
+    """One record per form that has a kernel, `{form: its dependencies}`."""
     rule = specialization.quadrature_rule
-    layout = MixedFieldLayout.create(system, rule, field_element_types)
-    return _kernel_diagnostics_lines(
-        system,
-        public_name,
-        cost,
-        specialization,
-        dependencies,
-        field_streams=layout.total_streams,
-        reference_data=_mixed_reference_data(rule, system, field_element_types, basis_family),
-        form_name=form_name,
-    )
-
-
-def _kernel_diagnostics_lines(
-    system,
-    public_name,
-    cost,
-    specialization,
-    dependencies,
-    *,
-    field_streams=None,
-    reference_data=None,
-    form_name="",
-):
-    rule = specialization.quadrature_rule
-    n_fields = len(system.fields)
     if field_streams is None:
-        field_streams = n_fields * rule.n_shape
-    geometry_streams = system.dim * system.dim + 1
+        field_streams = len(system.fields) * rule.n_shape
     if reference_data is None:
         reference_data = sfem_reference_data(rule)
-    reference_scalars, quadrature_weight_scalars = reference_data_traffic(
-        reference_data
-    )
-    variable_name = "%s_diagnostics_data" % public_name
-    # What the element costs beyond its material evaluation.  These two were
-    # literal zeros here, which made `total_flops` report the constitutive cost
-    # alone for every kernel this emitter prints.
-    flops = element_flops_plan(
-        form_name,
-        rule.element_type,
-        system.dim,
-        rule.n_qp,
-        rule.n_shape,
-        n_fields,
-        rule,
-        cost.flops,
-    )
-    lines = [
-        "namespace sfem {",
-        "namespace codegen {",
-        "",
-        "static const KernelDiagnostics %s = {" % variable_name,
-        '  "%s",' % public_name,
-        '  "%s",' % rule.element_type,
-        "  %d," % system.dim,
-        "  %d," % rule.n_qp,
-        "  %d," % rule.n_shape,
-        "  %d," % specialization.vector_size,
-        "  %d," % rule.order,
-        "  %d," % cost.adds,
-        "  %d," % cost.muls,
-        "  %d," % cost.divs,
-        "  %d," % cost.sqrts,
-        "  %d," % cost.pows,
-        "  %d," % cost.exps,
-        "  %d," % cost.logs,
-        "  %d," % cost.trigs,
-        "  %d," % cost.loads,
-        "  %d," % cost.stores,
-        "  %d," % cost.flops,
-        "  %d," % flops.affine_mesh_flops_per_element,
-        "  %d," % flops.isoparametric_mesh_flops_per_element,
-        "  %d," % cost.temporaries,
-        "  %d," % cost.estimated_registers,
-        "  %d," % geometry_streams,
-        "  %d," % reference_scalars,
-        "  %d," % quadrature_weight_scalars,
-        "  %d," % len(dependencies.parameters),
-        "  %d,"
-        % (
-            field_streams
-            * (int(dependencies.current) + int(dependencies.previous))
-        ),
-        "  %d," % (field_streams if dependencies.direction else 0),
-        "  %d," % field_streams,
-        "  1,",
-        "  1,",
-        "  1.0,",
-        "  1.0,",
-        "  8.0,",
-        "  12.0,",
-        "  16.0,",
-        "  20.0,",
-        "  20.0,",
-        "  24.0,",
-        "  1.0,",
-        "  1.0",
-        "};",
-        "",
-        "} // namespace codegen",
-        "} // namespace sfem",
-        "",
-        'extern "C" const sfem::codegen::KernelDiagnostics *%s(void) {'
-        % _target().entry_point_name("%s_diagnostics" % public_name),
-        "  return &sfem::codegen::%s;" % variable_name,
-        # Only the record is published.  See the note in
-        # `emitters/energy_codegen.py`: the intensity and print-rate helpers
-        # take the record and live in `kernel_diagnostics.hpp`, so wrapping
-        # each of them per kernel named a call the caller can already spell.
-        "}",
-    ]
+    reference_scalars, quadrature_weight_scalars = reference_data_traffic(reference_data)
+    lines = []
+    for form, dependencies in form_dependencies.items():
+        public_name = "%s_%s_esoa" % (prefix, form)
+        lines.extend(
+            [
+                "namespace sfem {",
+                "namespace codegen {",
+                "",
+                *diagnostics_record_lines(
+                    DiagnosticsRecord(
+                        public_name=public_name,
+                        element_type=rule.element_type,
+                        dim=system.dim,
+                        n_qp=rule.n_qp,
+                        n_shape=rule.n_shape,
+                        vector_size=specialization.vector_size,
+                        quadrature_order=rule.order,
+                        geometry_streams=system.dim * system.dim + 1,
+                        reference_scalars=reference_scalars,
+                        quadrature_weight_scalars=quadrature_weight_scalars,
+                        material_scalars=len(dependencies.parameters),
+                        u_streams=field_streams
+                        * (int(dependencies.current) + int(dependencies.previous)),
+                        h_streams=field_streams if dependencies.direction else 0,
+                        affine_point_scalars=0,
+                        isoparametric_point_scalars=0,
+                        output_reads_per_element=field_streams,
+                        output_writes_per_element=field_streams,
+                    )
+                ),
+                "",
+                "} // namespace codegen",
+                "} // namespace sfem",
+                "",
+                *diagnostics_accessor_lines(public_name),
+                "",
+            ]
+        )
     return lines
 
 

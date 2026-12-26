@@ -57,40 +57,18 @@ static const KernelDiagnostics two_phase_flow_tri3_residual_esoa_diagnostics_dat
   3,
   16,
   4,
-  27,
-  44,
-  9,
-  1,
-  11,
-  2,
-  0,
-  0,
-  35,
-  17,
-  206,
-  486,
-  648,
-  15,
-  28,
   5,
   54,
   6,
   21,
   12,
   0,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {462, 666, 102, 6, 48, 12, 0, 0},
+  {462, 666, 102, 6, 48, 12, 0, 0}
 };
 
 } // namespace codegen
@@ -98,222 +76,6 @@ static const KernelDiagnostics two_phase_flow_tri3_residual_esoa_diagnostics_dat
 
 extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_tri3_residual_esoa_diagnostics(void) {
   return &sfem::codegen::two_phase_flow_tri3_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_tri3_jacobian_p_w_p_w_diagnostics_data = {
-  "two_phase_flow_tri3_jacobian_p_w_p_w",
-  "TRI3",
-  2,
-  6,
-  3,
-  16,
-  4,
-  19,
-  38,
-  9,
-  1,
-  5,
-  1,
-  0,
-  0,
-  24,
-  17,
-  166,
-  486,
-  648,
-  16,
-  27,
-  5,
-  54,
-  6,
-  14,
-  6,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_tri3_jacobian_p_w_p_w_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_tri3_jacobian_p_w_p_w_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_tri3_jacobian_p_w_p_c_diagnostics_data = {
-  "two_phase_flow_tri3_jacobian_p_w_p_c",
-  "TRI3",
-  2,
-  6,
-  3,
-  16,
-  4,
-  13,
-  24,
-  8,
-  0,
-  6,
-  1,
-  0,
-  0,
-  22,
-  12,
-  127,
-  486,
-  648,
-  11,
-  20,
-  5,
-  54,
-  6,
-  14,
-  6,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_tri3_jacobian_p_w_p_c_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_tri3_jacobian_p_w_p_c_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_tri3_jacobian_p_c_p_w_diagnostics_data = {
-  "two_phase_flow_tri3_jacobian_p_c_p_w",
-  "TRI3",
-  2,
-  6,
-  3,
-  16,
-  4,
-  11,
-  24,
-  10,
-  0,
-  5,
-  0,
-  0,
-  0,
-  24,
-  10,
-  120,
-  486,
-  648,
-  9,
-  21,
-  5,
-  54,
-  6,
-  16,
-  6,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_tri3_jacobian_p_c_p_w_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_tri3_jacobian_p_c_p_w_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_tri3_jacobian_p_c_p_c_diagnostics_data = {
-  "two_phase_flow_tri3_jacobian_p_c_p_c",
-  "TRI3",
-  2,
-  6,
-  3,
-  16,
-  4,
-  20,
-  36,
-  10,
-  0,
-  6,
-  0,
-  0,
-  0,
-  26,
-  16,
-  142,
-  486,
-  648,
-  15,
-  28,
-  5,
-  54,
-  6,
-  16,
-  6,
-  6,
-  6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_tri3_jacobian_p_c_p_c_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_tri3_jacobian_p_c_p_c_diagnostics_data;
 }
 
 namespace sfem {
@@ -327,40 +89,18 @@ static const KernelDiagnostics two_phase_flow_tri3_jacobian_action_esoa_diagnost
   3,
   16,
   4,
-  41,
-  83,
-  14,
-  1,
-  9,
-  1,
-  0,
-  0,
-  39,
-  41,
-  277,
-  486,
-  648,
-  39,
-  29,
   5,
   54,
   6,
   21,
   6,
   6,
+  0,
+  0,
   6,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  6,
+  {672, 1284, 162, 6, 36, 6, 0, 0},
+  {672, 1284, 162, 6, 36, 6, 0, 0}
 };
 
 } // namespace codegen

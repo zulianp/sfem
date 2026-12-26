@@ -9,16 +9,13 @@ class KernelDiagnosticsEntryPlan:
     expression_name: str
     form_order: FormOrder
     dependencies: object
-    cost: object = None
     mesh_signature: object = None
     local_signature: object = None
     reference_dataset: object = None
-    block_name: str = ""
 
     def __post_init__(self):
         public_name = str(self.public_name)
         expression_name = str(self.expression_name)
-        block_name = str(self.block_name)
         if not public_name:
             raise ValueError("diagnostics entry requires a public name")
         if not expression_name:
@@ -26,7 +23,6 @@ class KernelDiagnosticsEntryPlan:
         object.__setattr__(self, "public_name", public_name)
         object.__setattr__(self, "expression_name", expression_name)
         object.__setattr__(self, "form_order", FormOrder(self.form_order))
-        object.__setattr__(self, "block_name", block_name)
 
     @property
     def uses_current(self):
@@ -49,7 +45,6 @@ class KernelDiagnosticsEntryPlan:
             "public_name": self.public_name,
             "expression_name": self.expression_name,
             "form_order": self.form_order.value,
-            "block_name": self.block_name,
             "uses_current": self.uses_current,
             "uses_previous": self.uses_previous,
             "uses_direction": self.uses_direction,
@@ -132,7 +127,7 @@ def kernel_diagnostics_plan_from_plan(
                 local_by_order,
             )
         )
-    elif kind == "residual_soa":
+    elif kind in ("residual_soa", "mixed_residual_soa"):
         entries.extend(
             _residual_diagnostics_entries(
                 unit,
@@ -140,18 +135,6 @@ def kernel_diagnostics_plan_from_plan(
                 reference_data_plan,
                 mesh_signature,
                 local_by_order,
-                include_block_entries=True,
-            )
-        )
-    elif kind == "mixed_residual_soa":
-        entries.extend(
-            _residual_diagnostics_entries(
-                unit,
-                operator_prefix,
-                reference_data_plan,
-                mesh_signature,
-                local_by_order,
-                include_block_entries=False,
             )
         )
     elif kind == "boundary_residual_soa":
@@ -277,7 +260,6 @@ def _residual_diagnostics_entries(
     reference_data_plan,
     mesh_signature,
     local_by_order,
-    include_block_entries,
 ):
     by_order = {plan.form_order: plan for plan in unit.expression_plans}
     entries = []
@@ -293,18 +275,6 @@ def _residual_diagnostics_entries(
             )
         )
     action_plan = by_order.get(FormOrder.TWO)
-    if action_plan is not None and include_block_entries:
-        for block_name in _diagnostic_block_names(unit, action_plan):
-            entries.append(
-                _entry_from_expression_plan(
-                    "%s_%s" % (operator_prefix, block_name),
-                    action_plan,
-                    mesh_signature,
-                    local_by_order,
-                    reference_data_plan.isoparametric,
-                    block_name=block_name,
-                )
-            )
     if action_plan is not None:
         entries.append(
             _entry_from_expression_plan(
@@ -334,108 +304,19 @@ def _boundary_diagnostics_entries(unit, operator_prefix, mesh_signature, local_b
     return tuple(entries)
 
 
-def _diagnostic_block_names(unit, action_plan):
-    """Names of the Jacobian-action blocks, in field order.
-
-    The *component* blocks, because those are the kernels.  A vector field is
-    one block in the collection's own 2-form metadata -- `form_2_u_u` for a
-    displacement -- and that grouping is the right answer for the form layer
-    and the wrong one here: `plans.residual_model.residual_emission_model`
-    hands the emitter `component_blocks_for`, so the block entry points it
-    publishes are `jacobian_u0_u0` and its siblings, one per pair of
-    components.  Reading the grouped names promised one record called
-    `jacobian_u_u` for four kernels that exist under other names, and
-    generation refused with "diagnostics plan is missing entries".
-
-    It stayed hidden because nothing reached this branch with a vector field
-    and a non-zero Jacobian: a multi-field system takes the mixed path, which
-    asks for no block entries, and a body force's Jacobian is identically zero
-    so it publishes no blocks at all.  A material whose whole residual is one
-    vector field is the first, and it is what the combined residual unit of a
-    mixed energy/residual material is.
-    """
-    collection = unit.form_collection
-    try:
-        blocks = collection.component_blocks_for(FormOrder.TWO)
-    except (AttributeError, ValueError):
-        blocks = ()
-    names = tuple(block.name for block in blocks if getattr(block, "name", ""))
-    if names:
-        return names
-    names = tuple(getattr(block, "name", str(block)) for block in action_plan.blocks)
-    if names:
-        return names
-    return ()
-
-
 def _entry_from_expression_plan(
     public_name,
     expression_plan,
     mesh_signature,
     local_by_order,
     reference_dataset,
-    block_name="",
 ):
-    diagnostic_graph = expression_plan.diagnostics
-    cost = diagnostic_graph.cost if diagnostic_graph is not None else None
-    if cost is None and hasattr(expression_plan.expression_graph, "cost"):
-        cost = expression_plan.expression_graph.cost
     return KernelDiagnosticsEntryPlan(
         public_name,
         expression_plan.name,
         expression_plan.form_order,
         expression_plan.dependencies,
-        cost=cost,
         mesh_signature=mesh_signature,
         local_signature=local_by_order.get(expression_plan.form_order),
         reference_dataset=reference_dataset,
-        block_name=block_name,
     )
-
-
-# ---------------------------------------------------------------------------
-# Cost of a residual kernel's diagnostic entries.
-#
-# Every generated kernel carries FLOP and arithmetic-intensity reporting, which
-# the PRD asks for so performance analyses can be produced automatically.  The
-# numbers come from the scheduling layer's cost model, and choosing which
-# kernels are measured and under which temporary naming is a planning decision.
-#
-# Both residual emitters computed these inline, with the same three call shapes
-# written out twice -- once in the coupled path and once in the mixed one.  The
-# temporary prefixes matter: they name the intermediates in the scheduled graph
-# and so feed into the cost, which is why they are fixed here rather than left
-# to each caller.
-# ---------------------------------------------------------------------------
-
-
-def residual_diagnostic_cost(system):
-    """Cost of evaluating the residual for one element."""
-    from codegen.framework.plans.scheduling import build_residual_graph
-
-    return build_residual_graph(system, "residual_diagnostics_tmp").cost
-
-
-def jacobian_action_diagnostic_cost(system):
-    """Cost of applying the Jacobian to one element's worth of data.
-
-    This is the matrix-free apply, the kernel the framework exists to make
-    fast, so its cost is the number most worth reporting accurately.
-    """
-    from codegen.framework.plans.scheduling import build_jacobian_action_graph
-
-    return build_jacobian_action_graph(
-        system, temporary_prefix="jacobian_action_diagnostics_tmp"
-    ).cost
-
-
-def jacobian_block_diagnostic_cost(system, block):
-    """Cost of one row/column block of the Jacobian action."""
-    from codegen.framework.symbolic.core import KernelExpressions
-    from codegen.framework.plans.scheduling import build_expression_graph
-
-    return build_expression_graph(
-        KernelExpressions().jacobian_action(block.expression, block.name),
-        data_symbols=system.jacobian_action_data_symbols(),
-        temporary_prefix="%s_diagnostics_tmp" % block.name,
-    ).cost

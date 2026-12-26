@@ -419,65 +419,11 @@ namespace sfem {
   }
 
     double GeneratedBodyForce::flops_apply() const {
-    double total = 0;
-    if (!impl_->domains) {
-      return total;
-    }
-
-    const int dim = impl_->space->mesh()->spatial_dimension();
-    impl_->domains->iterate([&](const OpDomain &domain) {
-      const ptrdiff_t nelements = domain.block->n_elements();
-      if (dim == 2) {
-        {
-          const sfem::codegen::KernelDiagnostics *const diagnostics = body_force_jacobian_action_2d_esoa_diagnostics(domain.element_type);
-          if (diagnostics) {
-            total += impl_->jacobian_action_uses_affine ? sfem::codegen::KernelDiagnostics_total_flops_affine_mesh(diagnostics, nelements) : sfem::codegen::KernelDiagnostics_total_flops_isoparametric_mesh(diagnostics, nelements);
-          }
-        }
-      }
-      if (dim == 3) {
-        {
-          const sfem::codegen::KernelDiagnostics *const diagnostics = body_force_jacobian_action_3d_esoa_diagnostics(domain.element_type);
-          if (diagnostics) {
-            total += impl_->jacobian_action_uses_affine ? sfem::codegen::KernelDiagnostics_total_flops_affine_mesh(diagnostics, nelements) : sfem::codegen::KernelDiagnostics_total_flops_isoparametric_mesh(diagnostics, nelements);
-          }
-        }
-      }
-      return SFEM_SUCCESS;
-    });
-
-    return total;
+    return 0;
   }
 
     size_t GeneratedBodyForce::memory_traffic_bytes_apply() const {
-    size_t total = 0;
-    if (!impl_->domains) {
-      return total;
-    }
-
-    const int dim = impl_->space->mesh()->spatial_dimension();
-    impl_->domains->iterate([&](const OpDomain &domain) {
-      const ptrdiff_t nelements = domain.block->n_elements();
-      if (dim == 2) {
-        {
-          const sfem::codegen::KernelDiagnostics *const diagnostics = body_force_jacobian_action_2d_esoa_diagnostics(domain.element_type);
-          if (diagnostics) {
-            total += impl_->jacobian_action_uses_affine ? sfem::codegen::KernelDiagnostics_total_bytes_affine_mesh(diagnostics, nelements, sizeof(geom_t), sizeof(real_t), sizeof(real_t)) : sfem::codegen::KernelDiagnostics_total_bytes_isoparametric_mesh(diagnostics, nelements, sizeof(geom_t), sizeof(real_t), sizeof(real_t));
-          }
-        }
-      }
-      if (dim == 3) {
-        {
-          const sfem::codegen::KernelDiagnostics *const diagnostics = body_force_jacobian_action_3d_esoa_diagnostics(domain.element_type);
-          if (diagnostics) {
-            total += impl_->jacobian_action_uses_affine ? sfem::codegen::KernelDiagnostics_total_bytes_affine_mesh(diagnostics, nelements, sizeof(geom_t), sizeof(real_t), sizeof(real_t)) : sfem::codegen::KernelDiagnostics_total_bytes_isoparametric_mesh(diagnostics, nelements, sizeof(geom_t), sizeof(real_t), sizeof(real_t));
-          }
-        }
-      }
-      return SFEM_SUCCESS;
-    });
-
-    return total;
+    return 0;
   }
 
   int GeneratedBodyForce::initialize(const std::vector<std::string> &block_names) {

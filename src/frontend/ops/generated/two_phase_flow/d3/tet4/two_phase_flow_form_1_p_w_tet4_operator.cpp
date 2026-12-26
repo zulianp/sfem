@@ -57,40 +57,18 @@ static const KernelDiagnostics two_phase_flow_form_1_p_w_tet4_residual_esoa_diag
   4,
   16,
   4,
-  37,
-  56,
-  9,
-  1,
-  11,
-  2,
-  0,
-  0,
-  44,
-  17,
-  228,
-  2255,
-  3498,
-  15,
-  35,
   10,
   176,
   11,
-  26,
+  19,
   16,
   0,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {1042, 1364, 220, 11, 66, 22, 0, 0},
+  {1042, 1364, 220, 11, 66, 22, 0, 0}
 };
 
 } // namespace codegen
@@ -98,60 +76,6 @@ static const KernelDiagnostics two_phase_flow_form_1_p_w_tet4_residual_esoa_diag
 
 extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_form_1_p_w_tet4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::two_phase_flow_form_1_p_w_tet4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics two_phase_flow_form_1_p_w_tet4_jacobian_action_esoa_diagnostics_data = {
-  "two_phase_flow_form_1_p_w_tet4_jacobian_action_esoa",
-  "TET4",
-  3,
-  11,
-  4,
-  16,
-  4,
-  61,
-  109,
-  14,
-  1,
-  9,
-  1,
-  0,
-  0,
-  50,
-  41,
-  323,
-  2255,
-  3498,
-  39,
-  36,
-  10,
-  176,
-  11,
-  26,
-  8,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *two_phase_flow_form_1_p_w_tet4_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::two_phase_flow_form_1_p_w_tet4_jacobian_action_esoa_diagnostics_data;
 }
 
 extern "C" int two_phase_flow_form_1_p_w_tet4_residual_esoa(

@@ -57,9 +57,6 @@ extern "C" int cu_navier_stokes_form_1_u_proteus_hex27_proteus_hex8_residual_a_m
         void *const RSTR p_out,
         void *const stream
 );
-extern "C" const sfem::codegen::KernelDiagnostics * cu_navier_stokes_form_1_u_proteus_hex27_proteus_hex8_jacobian_action_esoa_diagnostics(
-        void
-);
 extern "C" const sfem::codegen::KernelDiagnostics * cu_navier_stokes_form_1_u_proteus_hex27_proteus_hex8_residual_esoa_diagnostics(
         void
 );
@@ -194,12 +191,6 @@ extern "C" int cu_navier_stokes_form_1_u_hex27_hex8_residual_a_msoa(
     const ConnectivityOrder<27> proteus_elements_order{{0, 8, 1, 11, 24, 9, 3, 10, 2, 16, 20, 17, 23, 26, 21, 19, 22, 18, 4, 12, 5, 15, 25, 13, 7, 14, 6}};
     permute_connectivity<idx_t, 27><<<1, 27, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
     return cu_navier_stokes_form_1_u_proteus_hex27_proteus_hex8_residual_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, convection_scale, dt, f0, f1, f2, nu, rho, current_stride, u_data, p_data, previous_stride, u_old_data, p_old_data, out_stride, u_out, p_out, stream);
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * cu_navier_stokes_form_1_u_hex27_hex8_jacobian_action_esoa_diagnostics(
-        void
-) {
-    return cu_navier_stokes_form_1_u_proteus_hex27_proteus_hex8_jacobian_action_esoa_diagnostics();
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_navier_stokes_form_1_u_hex27_hex8_residual_esoa_diagnostics(

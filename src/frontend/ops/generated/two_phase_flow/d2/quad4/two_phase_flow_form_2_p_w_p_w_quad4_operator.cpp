@@ -146,9 +146,6 @@ extern "C" int two_phase_flow_form_2_p_w_p_w_proteus_quad4_jacobian_action_a_mso
 extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_2_p_w_p_w_proteus_quad4_jacobian_action_esoa_diagnostics(
         void
 );
-extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_2_p_w_p_w_proteus_quad4_residual_esoa_diagnostics(
-        void
-);
 
 extern "C" int two_phase_flow_form_2_p_w_p_w_quad4_jacobian_action_i_maos(
         const int scalar_bytes,
@@ -342,10 +339,4 @@ extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_2_p_w_p_
         void
 ) {
     return two_phase_flow_form_2_p_w_p_w_proteus_quad4_jacobian_action_esoa_diagnostics();
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_2_p_w_p_w_quad4_residual_esoa_diagnostics(
-        void
-) {
-    return two_phase_flow_form_2_p_w_p_w_proteus_quad4_residual_esoa_diagnostics();
 }

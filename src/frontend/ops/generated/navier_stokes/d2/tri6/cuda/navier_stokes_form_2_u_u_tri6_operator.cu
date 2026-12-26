@@ -49,60 +49,6 @@ __host__ __device__ __forceinline__ const s_t *ageom_stream(
 namespace sfem {
 namespace codegen {
 
-static const KernelDiagnostics navier_stokes_form_2_u_u_tri6_residual_esoa_diagnostics_data = {
-  "navier_stokes_form_2_u_u_tri6_residual_esoa",
-  "TRI6",
-  2,
-  6,
-  6,
-  16,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  2,
-  0,
-  774,
-  1080,
-  0,
-  0,
-  5,
-  108,
-  6,
-  0,
-  0,
-  0,
-  12,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_navier_stokes_form_2_u_u_tri6_residual_esoa_diagnostics(void) {
-  return &sfem::codegen::navier_stokes_form_2_u_u_tri6_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
 static const KernelDiagnostics navier_stokes_form_2_u_u_tri6_jacobian_action_esoa_diagnostics_data = {
   "navier_stokes_form_2_u_u_tri6_jacobian_action_esoa",
   "TRI6",
@@ -111,40 +57,18 @@ static const KernelDiagnostics navier_stokes_form_2_u_u_tri6_jacobian_action_eso
   6,
   16,
   4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  2,
-  0,
-  774,
-  1080,
-  0,
-  0,
   5,
   108,
   6,
   4,
   12,
   12,
+  0,
+  0,
   12,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  12,
+  {714, 1074, 174, 0, 0, 0, 0, 0},
+  {840, 1230, 174, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

@@ -51,40 +51,18 @@ static const KernelDiagnostics body_force_proteus_quad4_residual_esoa_diagnostic
   4,
   16,
   2,
-  0,
-  4,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  5,
-  2,
-  4,
-  468,
-  640,
-  0,
-  3,
   5,
   8,
   2,
   3,
   0,
   0,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {48, 60, 0, 0, 0, 0, 0, 0},
+  {116, 132, 0, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -92,60 +70,6 @@ static const KernelDiagnostics body_force_proteus_quad4_residual_esoa_diagnostic
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_body_force_proteus_quad4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::body_force_proteus_quad4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics body_force_proteus_quad4_jacobian_action_esoa_diagnostics_data = {
-  "body_force_proteus_quad4_jacobian_action_esoa",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  2,
-  0,
-  468,
-  640,
-  0,
-  0,
-  5,
-  8,
-  2,
-  0,
-  0,
-  0,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *cu_body_force_proteus_quad4_jacobian_action_esoa_diagnostics(void) {
-  return &sfem::codegen::body_force_proteus_quad4_jacobian_action_esoa_diagnostics_data;
 }
 
 namespace sfem {

@@ -93,9 +93,6 @@ extern "C" int cu_two_phase_flow_form_1_p_w_proteus_hex8_residual_a_msoa(
         void *const RSTR p_c_out,
         void *const stream
 );
-extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_1_p_w_proteus_hex8_jacobian_action_esoa_diagnostics(
-        void
-);
 extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_1_p_w_proteus_hex8_residual_esoa_diagnostics(
         void
 );
@@ -273,12 +270,6 @@ extern "C" int cu_two_phase_flow_form_1_p_w_hex8_residual_a_msoa(
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
     return cu_two_phase_flow_form_1_p_w_proteus_hex8_residual_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C_kw1, K_0, K_1, K_2, K_3, K_4, K_5, K_6, K_7, K_8, P_r, S_res, dt, kappa_T, m, mu_w, p_wr, porosity, rho_w0, current_stride, p_w, p_c, previous_stride, p_w_old, p_c_old, out_stride, p_w_out, p_c_out, stream);
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_1_p_w_hex8_jacobian_action_esoa_diagnostics(
-        void
-) {
-    return cu_two_phase_flow_form_1_p_w_proteus_hex8_jacobian_action_esoa_diagnostics();
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_two_phase_flow_form_1_p_w_hex8_residual_esoa_diagnostics(

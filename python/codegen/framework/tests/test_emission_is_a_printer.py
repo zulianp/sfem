@@ -383,8 +383,7 @@ PLAN_INPUTS = (
 #: only for the reference arrays its own signature takes, so one that never
 #: reads `shape` is not billed for it; the residual recipe counts the rule's
 #: full data.  Collapsing them would have started charging kernels for tables
-#: they do not read, and the numbers feed `tools/flops_audit.py`, which is how
-#: the roofline is generated rather than written.
+#: they do not read.
 #:
 #: 109 -> 107: the adjugate alias, which had its own answer already in hand.
 #:
@@ -454,7 +453,11 @@ PLAN_INPUTS = (
 #: reference gradients, so every form that read a field's value fell back to the
 #: quadrature body and its tables.  Folding the shape values and the weight as
 #: well left `_uses_constant_p1_expansion` asking one question, of the rule.
-BUDGET = 96
+#:
+#: 96 -> 93: what an element costs.  The emitters handed the plan of the flop
+#: model the kernel's variant, its geometry and its second graph; the operations
+#: are now counted in the finished kernel, `plans.kernel_operations`.
+BUDGET = 93
 
 
 def _tested_names(test):

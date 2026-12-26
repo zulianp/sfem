@@ -1,6 +1,5 @@
 import ctypes
 import os
-import re
 import shutil
 import subprocess
 import tempfile
@@ -21,6 +20,7 @@ from codegen.framework.forms.residual import (
 from codegen.framework.forms.forms import FormOrder
 from codegen.framework.plans.diagnostics import KernelDiagnosticsEntryPlan, KernelDiagnosticsPlan
 from codegen.framework.plans.emission import emission_plan_for_element
+from codegen.framework.plans.kernel_operations import with_counted_operations
 from codegen.framework.symbolic import ExpressionRole
 from codegen.framework.fem.reference import sfem_element_quadrature_rule
 from codegen.framework.plans.scheduling import (
@@ -28,7 +28,6 @@ from codegen.framework.plans.scheduling import (
     build_residual_graph,
 )
 from codegen.framework.plans.residual_model import residual_emission_model_from_system
-from codegen.framework.plans.residual_structure import jacobian_block_plan
 
 from codegen.framework.fem.tensor_product import tensor_product_cartesian_shape_order
 from codegen.framework.pipeline.driver import generated_include_dirs
@@ -48,9 +47,8 @@ def _element_emission_plan(element, vector_size=16, quadrature_order=None):
 
 
 def _diagnostics_plan(prefix, system):
-    """The records a material's plan asks for: the residual, the blocks and the action."""
+    """The records a material's plan asks for: the residual and the action."""
     names = [("residual_esoa", FormOrder.ONE)]
-    names += [(jacobian_block_plan(block).name, FormOrder.TWO) for block in system.jacobian_blocks()]
     names += [("jacobian_action_esoa", FormOrder.TWO)]
     return KernelDiagnosticsPlan(
         prefix,
@@ -583,11 +581,7 @@ class CoupledResidualSystemTest(unittest.TestCase):
                     % element.lower(),
                     operator_source,
                 )
-                self.assertIn(
-                    "coupled_diffusion_%s_jacobian_u_v_diagnostics"
-                    % element.lower(),
-                    operator_source,
-                )
+                self.assertNotIn("_jacobian_u_v_diagnostics", operator_source)
                 # The rates come from the shared helpers and those records, with no wrapper
                 # per kernel.
                 self.assertIn(
@@ -609,23 +603,11 @@ class CoupledResidualSystemTest(unittest.TestCase):
                     tuple(file.source for file in files),
                     tuple(file.source for file in regenerated),
                 )
-                residual_cost = build_residual_graph(system).cost
-                diagnostic_match = re.search(
-                    r"coupled_diffusion_%s_residual_esoa_diagnostics_data = \{"
-                    r".*?\"%s\",\s*%d,\s*\d+,\s*\d+,\s*16,\s*\d+,"
-                    r"\s*(\d+),\s*(\d+),\s*(\d+),"
-                    % (element.lower(), element, dim),
-                    operator_source,
-                    re.DOTALL,
-                )
-                self.assertIsNotNone(diagnostic_match)
-                self.assertEqual(
-                    tuple(map(int, diagnostic_match.groups())),
-                    (
-                        residual_cost.adds,
-                        residual_cost.muls,
-                        residual_cost.divs,
-                    ),
+                counted = with_counted_operations(source_by_path)["coupled_diffusion_%s_operator.cpp" % element.lower()]
+                self.assertEqual(counted.count("  {/* affine operations */},"), 0)
+                self.assertRegex(
+                    counted,
+                    r"coupled_diffusion_%s_residual_esoa_diagnostics_data = \{[^{]*\{[1-9]\d*, [1-9]" % element.lower(),
                 )
                 if element in ("QUAD4", "HEX8"):
                     self.assertIn("tensor_evaluate", local_source)

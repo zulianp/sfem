@@ -915,7 +915,7 @@
         <tr><td>lane-major staging</td><td>&mdash; <b>no shared component exists</b></td><td>private in all three emitters; the one gap that is a missing component rather than a bypassed one</td></tr>
       </table>
 
-      <p><b>It publishes no FLOP or arithmetic-intensity function.</b> The goal asks for them on every kernel, so that performance reports are generated rather than written. The energy and matrix-format kernels have them; <code>plans/flops</code> cannot see this family at all, so the roofline that motivated the whole variant has to be assembled by hand.</p>
+      <p><b>It publishes no FLOP or arithmetic-intensity function.</b> The goal asks for them on every kernel, so that performance reports are generated rather than written. The energy and matrix-format kernels have them; the count cannot see this family at all, so the roofline that motivated the whole variant has to be assembled by hand.</p>
 
       <p><b>Scalar type still multiplies symbols, and the ratchet does not say so.</b> <b>69 <code>_float</code> entry points</b> are in the shipped tree &mdash; 36 inexact, 26 boundary, 7 MRKV <code>hessian_bsr</code>. The first two families are excused <em>by filename</em> in <code>test_precision_variants_share_a_body</code>&rsquo;s <code>_UNCONVERTED</code> list, so only the seven fail. An exemption keyed on a path is the same shape of hiding place as a snapshot exemption, and Part 2&rsquo;s &ldquo;zero <code>_float</code> entry points remain&rdquo; should be read against it.</p>
 
@@ -1717,7 +1717,10 @@ const scalar_t e1 = -fff0 * u0 + fff0 * u1 + fff1 * u2 + fff2 * u3 - x3 - x4;</c
   three different ways; that they agree where they overlap was established by measuring
   &mdash; (8, 2) for HEX8, QUAD4 and PROTEUS_HEX8, (18, 3) for HEX27 &mdash; not by reading
   the code. <code>reproducibility --all</code> would not have caught a wrong one either: it
-  compares kernel answers, and a diagnostics count is not one.</p>
+  compares kernel answers, and a diagnostics count is not one.
+  The operations were in fact wrong in 424 of 431 host kernels, by factors from 0.24 to 6.
+  <code>plans/kernel_operations.py</code> now counts them in the emitted kernel, and
+  <code>test_kernel_operations</code> runs kernels with a scalar that counts.</p>
   <div class="tbl-wrap">
   <table>
     <thead><tr><th style="width:26%">Gate</th><th style="width:44%">What it catches</th><th style="width:30%">Status</th></tr></thead>
@@ -1731,7 +1734,7 @@ const scalar_t e1 = -fff0 * u0 + fff0 * u1 + fff1 * u2 + fff2 * u3 - x3 - x4;</c
       <tr><td class="m">test_layering</td><td>Any import pointing down the stack.</td><td><span class="chip c-ok">0 violations</span></td></tr>
       <tr><td class="m">test_module_imports</td><td>A test module that stops loading — caught three real breakages the other gates missed.</td><td><span class="chip c-ok">all load</span></td></tr>
       <tr><td class="m">test_emitters_do_not_analyse</td><td>An emitter deciding what to emit by analysing symbols.</td><td><span class="chip c-ok">shrink-only</span></td></tr>
-      <tr><td class="m">test_plans_are_consumed</td><td>A plan losing its only consumer.</td><td><span class="chip c-ok">0 of 10 unread</span></td></tr>
+      <tr><td class="m">test_plans_are_consumed</td><td>A plan losing its only consumer.</td><td><span class="chip c-ok">1 of 10 unread</span></td></tr>
       <tr><td class="m">test_emission_is_a_printer</td><td>A decision entering emission, or an improvement not being recorded — it fails in both directions.</td><td><span class="chip c-ok">200, exact</span></td></tr>
       <tr><td class="m">ctest</td><td>The library building and the operators giving right answers in it.</td><td><span class="chip c-ok">43/43 at 700cef824</span></td></tr>
       <tr><td class="m">Python suite</td><td>Everything else.</td><td><span class="chip c-part">424 tests · 16 F · 12 E — see OP 7</span></td></tr>

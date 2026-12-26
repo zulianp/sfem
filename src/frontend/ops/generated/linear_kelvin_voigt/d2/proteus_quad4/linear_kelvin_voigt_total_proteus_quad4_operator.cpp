@@ -57,40 +57,18 @@ static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_residual_
   4,
   16,
   2,
-  18,
-  16,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  17,
-  8,
-  34,
-  468,
-  640,
-  6,
-  11,
   5,
   8,
   2,
   5,
   16,
   0,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {368, 408, 32, 0, 0, 0, 0, 0},
+  {436, 480, 32, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -98,222 +76,6 @@ static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_residual_
 
 extern "C" const sfem::codegen::KernelDiagnostics *linear_kelvin_voigt_total_proteus_quad4_residual_esoa_diagnostics(void) {
   return &sfem::codegen::linear_kelvin_voigt_total_proteus_quad4_residual_esoa_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0_diagnostics_data = {
-  "linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  5,
-  7,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  9,
-  2,
-  12,
-  468,
-  640,
-  1,
-  9,
-  5,
-  8,
-  2,
-  5,
-  0,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0_diagnostics(void) {
-  return &sfem::codegen::linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1_diagnostics_data = {
-  "linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  4,
-  6,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  9,
-  2,
-  10,
-  468,
-  640,
-  1,
-  9,
-  5,
-  8,
-  2,
-  5,
-  0,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1_diagnostics(void) {
-  return &sfem::codegen::linear_kelvin_voigt_total_proteus_quad4_jacobian_u0_u1_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0_diagnostics_data = {
-  "linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  4,
-  6,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  9,
-  2,
-  10,
-  468,
-  640,
-  1,
-  9,
-  5,
-  8,
-  2,
-  5,
-  0,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0_diagnostics(void) {
-  return &sfem::codegen::linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u0_diagnostics_data;
-}
-
-namespace sfem {
-namespace codegen {
-
-static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1_diagnostics_data = {
-  "linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1",
-  "PROTEUS_QUAD4",
-  2,
-  4,
-  4,
-  16,
-  2,
-  5,
-  7,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  9,
-  2,
-  12,
-  468,
-  640,
-  1,
-  9,
-  5,
-  8,
-  2,
-  5,
-  0,
-  8,
-  8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
-};
-
-} // namespace codegen
-} // namespace sfem
-
-extern "C" const sfem::codegen::KernelDiagnostics *linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1_diagnostics(void) {
-  return &sfem::codegen::linear_kelvin_voigt_total_proteus_quad4_jacobian_u1_u1_diagnostics_data;
 }
 
 namespace sfem {
@@ -327,40 +89,18 @@ static const KernelDiagnostics linear_kelvin_voigt_total_proteus_quad4_jacobian_
   4,
   16,
   2,
-  11,
-  17,
-  0,
-  0,
-  0,
-  0,
-  0,
-  0,
-  13,
-  9,
-  28,
-  468,
-  640,
-  7,
-  9,
   5,
   8,
   2,
   5,
   0,
   8,
+  0,
+  0,
   8,
-  1,
-  1,
-  1.0,
-  1.0,
-  8.0,
-  12.0,
-  16.0,
-  20.0,
-  20.0,
-  24.0,
-  1.0,
-  1.0
+  8,
+  {240, 276, 16, 0, 0, 0, 0, 0},
+  {308, 348, 16, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen

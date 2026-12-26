@@ -144,17 +144,6 @@ class SfemSoAWeakForm:
             ],
         )
 
-    def diagnostic_expressions(self, has_direction=False):
-        expressions = [self.energy_density]
-        expressions.extend(tuple(self.first_piola()))
-        if has_direction:
-            trial_gradient = tuple(
-                sp.symbols("trial_grad[%d]" % i)
-                for i in range(self.n_field_components * self.dim)
-            )
-            expressions.extend(tuple(self.linearized_first_piola(trial_gradient)))
-        return tuple(expressions)
-
 
 @dataclass(frozen=True)
 class SfemSoAFluxForm:

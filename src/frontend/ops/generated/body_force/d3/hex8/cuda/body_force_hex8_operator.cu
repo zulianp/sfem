@@ -42,9 +42,6 @@ extern "C" int cu_body_force_proteus_hex8_residual_a_msoa(
         void *const RSTR u2_out,
         void *const stream
 );
-extern "C" const sfem::codegen::KernelDiagnostics * cu_body_force_proteus_hex8_jacobian_action_esoa_diagnostics(
-        void
-);
 extern "C" const sfem::codegen::KernelDiagnostics * cu_body_force_proteus_hex8_residual_esoa_diagnostics(
         void
 );
@@ -171,12 +168,6 @@ extern "C" int cu_body_force_hex8_residual_a_msoa(
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
     return cu_body_force_proteus_hex8_residual_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_det0, density, g0, g1, g2, out_stride, u0_out, u1_out, u2_out, stream);
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * cu_body_force_hex8_jacobian_action_esoa_diagnostics(
-        void
-) {
-    return cu_body_force_proteus_hex8_jacobian_action_esoa_diagnostics();
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_body_force_hex8_residual_esoa_diagnostics(

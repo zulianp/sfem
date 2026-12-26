@@ -2790,13 +2790,16 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
                 affine_flags=("residual_uses_affine",),
             )
         )
-        performance_cases["apply"].append(
-            _performance_case(
-                element,
-                ("%s_jacobian_action_esoa_diagnostics" % stem,),
-                affine_flags=("jacobian_action_uses_affine",),
+        # A load has no Jacobian action: no kernel, so no record to ask.
+        action_record = "%s_jacobian_action_esoa_diagnostics" % stem
+        if _c_abi_function_exists(kernel_sources, action_record):
+            performance_cases["apply"].append(
+                _performance_case(
+                    element,
+                    (action_record,),
+                    affine_flags=("jacobian_action_uses_affine",),
+                )
             )
-        )
         residual_pointer_params = []
         if residual_dependencies.current:
             residual_pointer_params.append("const real_t *")

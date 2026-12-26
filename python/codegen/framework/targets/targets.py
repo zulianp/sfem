@@ -239,9 +239,6 @@ class TargetPlatform:
     def work_item_name(self, name, component):
         return "%s_%s%d" % (str(name), self.work_item_index(), int(component))
 
-    def diagnostic_work_item(self):
-        return self.work_item_index()
-
     def work_item_scope_node(self, body=()):
         """One work-item scope: a lane loop, or a bare block where it is a thread.
 
@@ -999,9 +996,6 @@ class CUDATarget(TargetPlatform):
 
     def work_item_name(self, name, component):
         return "%s_value%d" % (str(name), int(component))
-
-    def diagnostic_work_item(self):
-        return "scalar"
 
     def scatter_add_lines(self, lhs, rhs, indent, pragma_indent=None):
         """`pragma_indent` is accepted and ignored: there is no pragma to place."""

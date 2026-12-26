@@ -75,9 +75,6 @@ extern "C" int two_phase_flow_form_1_p_w_proteus_quad4_residual_a_msoa(
         void *const RSTR p_w_out,
         void *const RSTR p_c_out
 );
-extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_1_p_w_proteus_quad4_jacobian_action_esoa_diagnostics(
-        void
-);
 extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_1_p_w_proteus_quad4_residual_esoa_diagnostics(
         void
 );
@@ -182,12 +179,6 @@ extern "C" int two_phase_flow_form_1_p_w_quad4_residual_a_msoa(
         elements[2]
     };
     return two_phase_flow_form_1_p_w_proteus_quad4_residual_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, C_kw1, K_0, K_1, K_2, K_3, P_r, S_res, dt, kappa_T, m, mu_w, p_wr, porosity, rho_w0, current_stride, p_w, p_c, previous_stride, p_w_old, p_c_old, out_stride, p_w_out, p_c_out);
-}
-
-extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_1_p_w_quad4_jacobian_action_esoa_diagnostics(
-        void
-) {
-    return two_phase_flow_form_1_p_w_proteus_quad4_jacobian_action_esoa_diagnostics();
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * two_phase_flow_form_1_p_w_quad4_residual_esoa_diagnostics(
