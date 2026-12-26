@@ -413,6 +413,43 @@ int test_cg_exact_preconditioner() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Preconditioners that are symmetric but not positive definite: r.z is no square of a norm. CG converges with them, and
+// says so: by the residual's own norm. With the negative of a positive definite one its steps are that one's.
+int test_cg_indefinite_preconditioner() {
+    const ptrdiff_t n = 40;
+    V               A = laplacian(n), b(n);
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        A[i * n + i] += 0.1 * (i % 5);
+        b[i] = 1 + std::sin(real_t(i));
+    }
+    const auto solve = [&](const std::function<bool(ptrdiff_t)> &negative, V &x) {
+        V d(n);
+        for (ptrdiff_t i = 0; i < n; ++i) d[i] = negative(i) ? -A[i * n + i] : A[i * n + i];
+        auto jacobi = sfem::create_shiftable_jacobi(buffer(d), H);
+        auto cg     = sfem::create_cg<real_t>(dense(A, n), H);
+        cg->verbose = false;
+        cg->set_rtol(1e-8);
+        cg->set_atol(1e-14);
+        cg->set_max_it(200);
+        cg->set_preconditioner_op(jacobi);
+        x.assign(n, 0);
+        return cg->apply(b.data(), x.data()) == SFEM_SUCCESS ? cg->iterations() : -1;
+    };
+    V         definite, x;
+    const int reference = solve([](ptrdiff_t) { return false; }, definite);
+    const int opposite  = solve([](ptrdiff_t) { return true; }, x);
+    printf("  Jacobi %d iterations, its negative %d\n", reference, opposite);
+    SFEM_TEST_ASSERT(reference > 0 && std::abs(opposite - reference) <= 3);
+    SFEM_TEST_ASSERT(max_difference(x, definite) < 1e-6);
+    for (const int every : {2, 5, 20}) {
+        const int steps = solve([every](const ptrdiff_t i) { return i % every == 1; }, x);
+        printf("  one entry of %d negative: %d iterations\n", every, steps);
+        SFEM_TEST_ASSERT(steps > 0 && steps < 200);
+        SFEM_TEST_ASSERT(max_difference(x, definite) < 1e-6);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // iterations() is the number of steps taken, at most max_it: CG makes one product a step and one for
 // the first residual, BiCGStab two a step, one where it stops half way.
 int test_iterations_are_the_steps() {
@@ -649,6 +686,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_chebyshev_preconditioned);
     SFEM_RUN_TEST(test_not_finite_stops);
     SFEM_RUN_TEST(test_cg_exact_preconditioner);
+    SFEM_RUN_TEST(test_cg_indefinite_preconditioner);
     SFEM_RUN_TEST(test_iterations_are_the_steps);
     SFEM_RUN_TEST(test_shifted_penalty_reused);
     SFEM_RUN_TEST(test_operator_replaced);

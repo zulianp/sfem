@@ -26,7 +26,7 @@ namespace {
 
     /// CG on A = diag(d), M the 3 x 3 block Jacobi of the blocks `blocks` (6 a node), rhs b
     Outcome solve(const sfem::ExecutionSpace es, const std::vector<real_t> &d, const std::vector<real_t> &blocks,
-                  const std::vector<real_t> &b, const bool stop_on_negative_curvature) {
+                  const std::vector<real_t> &b, const bool stop_on_negative_curvature, const int max_it = 400) {
         const ptrdiff_t n    = (ptrdiff_t)d.size();
         auto            to   = [&](const std::vector<real_t> &v) {
             auto h = sfem::create_host_buffer<real_t>(v.size());
@@ -49,7 +49,7 @@ namespace {
 
         auto cg = sfem::create_cg<real_t>(A, es);
         cg->set_preconditioner_op(M);
-        cg->set_max_it(400);
+        cg->set_max_it(max_it);
         cg->set_rtol(1e-12);
         cg->set_atol(1e-30);
         cg->set_stop_on_negative_curvature(stop_on_negative_curvature);
@@ -117,6 +117,31 @@ int test_run_converges_with_the_stop_on() {
     SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(std::abs(host.iterations - device.iterations) <= 1);
     SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+    return SFEM_TEST_SUCCESS;
+}
+
+// Blocks of M that are negative at some nodes: r.z is no norm. The run hands over to the host's loop at the first
+// r.z < 0, which goes on by the residual's norm: the host's outcome. With eigenvalues of both signs CG takes many more
+// iterations (the 50: 4000), and rounding moves their number.
+int test_run_with_an_indefinite_preconditioner() {
+    const int max_it = 10000;
+    for (const int every : {1, 50, 4000}) {
+        std::vector<real_t> d, blocks, b;
+        problem(20000, 0, d, blocks, b);
+        for (size_t node = 0; node < 20000; node += every) {
+            for (int k = 0; k < 6; ++k) blocks[6 * node + k] *= -1;
+        }
+        const auto host   = solve(sfem::EXECUTION_SPACE_HOST, d, blocks, b, false, max_it);
+        const auto device = solve(sfem::EXECUTION_SPACE_DEVICE, d, blocks, b, false, max_it);
+        printf("  one block of %d negative: host %d iterations, device %d, |dx|/|x| %.2e\n",
+               every,
+               host.iterations,
+               device.iterations,
+               rel_diff(device.x, host.x));
+        SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(std::abs(host.iterations - device.iterations) <= (every == 1 ? 2 : host.iterations / 5));
+        SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -190,6 +215,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_run_stops_on_negative_curvature_as_the_host);
     SFEM_RUN_TEST(test_run_converges_with_the_stop_on);
+    SFEM_RUN_TEST(test_run_with_an_indefinite_preconditioner);
     SFEM_RUN_TEST(test_consecutive_runs_end_as_the_host);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
