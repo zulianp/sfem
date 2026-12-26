@@ -585,6 +585,19 @@ namespace sfem {
         return bad ? fmin(m, real_t(0)) : m;
     }
 
+    /// A node's symmetric 3 x 3 block (xx xy xz yy yz zz) for the block Jacobi: itself where it is positive
+    /// definite, else its absolute row sums on the diagonal (the exact tangent's blocks can be indefinite).
+    SFEM_HOST_DEVICE SFEM_INLINE void al_make_positive_definite(real_t* const d) {
+        const real_t m2  = d[0] * d[3] - d[1] * d[1];
+        const real_t det = d[0] * (d[3] * d[5] - d[4] * d[4]) - d[1] * (d[1] * d[5] - d[2] * d[4]) + d[2] * (d[1] * d[4] - d[2] * d[3]);
+        if (d[0] > 0 && d[3] > 0 && d[5] > 0 && m2 > 0 && det > real_t(1e-6) * d[0] * d[3] * d[5]) return;
+        const real_t xy = fabs(d[1]), xz = fabs(d[2]), yz = fabs(d[4]);
+        d[0] = fabs(d[0]) + xy + xz;
+        d[3] = fabs(d[3]) + xy + yz;
+        d[5] = fabs(d[5]) + xz + yz;
+        d[1] = d[2] = d[4] = 0;
+    }
+
 }  // namespace sfem
 
 #endif  // SFEM_AL_PAIR_KERNELS_HPP

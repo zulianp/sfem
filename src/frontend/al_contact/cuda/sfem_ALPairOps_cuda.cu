@@ -199,6 +199,32 @@ namespace sfem {
             }
         }
 
+        __global__ void block_diag_positive_kernel(const ptrdiff_t n_nodes, real_t* const D) {
+            SFEM_AL_LOOP(a, n_nodes) al_make_positive_definite(&D[6 * a]);
+        }
+
+        __global__ void block_diag_extract_kernel(const ptrdiff_t      n_nodes,
+                                                  const count_t* const rowptr,
+                                                  const idx_t* const   colidx,
+                                                  const float* const   values,
+                                                  real_t* const        D) {
+            SFEM_AL_LOOP(a, n_nodes) {
+                for (count_t q = rowptr[a]; q < rowptr[a + 1]; ++q) {
+                    if (colidx[q] != (idx_t)a) continue;
+                    for (int s = 0; s < 6; ++s) D[6 * a + s] = values[9 * (ptrdiff_t)q + 3 * SYM_ROW[s] + SYM_COL[s]];
+                    break;
+                }
+            }
+        }
+
+        __global__ void block_diag_add_diagonal_kernel(const ptrdiff_t n_nodes, const real_t* const diag, real_t* const D) {
+            SFEM_AL_LOOP(a, n_nodes) {
+                D[6 * a] += diag[3 * a];
+                D[6 * a + 3] += diag[3 * a + 1];
+                D[6 * a + 5] += diag[3 * a + 2];
+            }
+        }
+
         __global__ void block_diag_fixed_kernel(const ptrdiff_t n_nodes, const char* const fixed, real_t* const D) {
             SFEM_AL_LOOP(a, n_nodes) {
                 if (!(fixed[3 * a] || fixed[3 * a + 1] || fixed[3 * a + 2])) continue;
@@ -891,6 +917,26 @@ namespace sfem {
             SFEM_CHECK_LAUNCH(stream);
         }
         block_diag_fixed_kernel<<<grid_for(n_nodes), BLOCK, 0, s>>>(n_nodes, fixed, D);
+        SFEM_CHECK_LAUNCH(stream);
+    }
+
+    void d_al_extract_block_diag(const ptrdiff_t      n_nodes,
+                                 const count_t* const rowptr,
+                                 const idx_t* const   colidx,
+                                 const float* const   values,
+                                 real_t* const        D,
+                                 void* const          stream) {
+        block_diag_extract_kernel<<<grid_for(n_nodes), BLOCK, 0, as_stream(stream)>>>(n_nodes, rowptr, colidx, values, D);
+        SFEM_CHECK_LAUNCH(stream);
+    }
+
+    void d_al_block_diag_add_diagonal(const ptrdiff_t n_nodes, const real_t* const diag, real_t* const D, void* const stream) {
+        block_diag_add_diagonal_kernel<<<grid_for(n_nodes), BLOCK, 0, as_stream(stream)>>>(n_nodes, diag, D);
+        SFEM_CHECK_LAUNCH(stream);
+    }
+
+    void d_al_make_positive_definite(const ptrdiff_t n_nodes, real_t* const D, void* const stream) {
+        block_diag_positive_kernel<<<grid_for(n_nodes), BLOCK, 0, as_stream(stream)>>>(n_nodes, D);
         SFEM_CHECK_LAUNCH(stream);
     }
 

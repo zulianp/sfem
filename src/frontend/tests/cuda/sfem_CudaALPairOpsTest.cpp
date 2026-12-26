@@ -381,6 +381,19 @@ int test_pair_loops_match_the_host() {
         SFEM_TEST_ASSERT(host_of(dAp_rows_only->data(), n) == Ap_rows_only);
         SFEM_TEST_ASSERT(all_close(D, host_of(dD->data(), 6 * s.nn)));
 
+        // A diagonal added to the blocks, some of which it makes indefinite, and their repair
+        std::vector<real_t> diag(n);
+        for (ptrdiff_t i = 0; i < n; ++i) diag[i] = i % 7 == 0 ? -100 : real_t(0.5);
+        auto ddiag = device_of(diag);
+        d_al_block_diag_add_diagonal(s.nn, ddiag->data(), dD->data(), stream);
+        d_al_make_positive_definite(s.nn, dD->data(), stream);
+        cudaDeviceSynchronize();
+        for (ptrdiff_t a = 0; a < s.nn; ++a) {
+            D[6 * a] += diag[3 * a], D[6 * a + 3] += diag[3 * a + 1], D[6 * a + 5] += diag[3 * a + 2];
+            al_make_positive_definite(&D[6 * a]);
+        }
+        SFEM_TEST_ASSERT(all_close(D, host_of(dD->data(), 6 * s.nn)));
+
         // Multipliers, their write-back and the gap statistics
         std::vector<int> active(K);
         auto             dactive = device_of(std::vector<int>(K));

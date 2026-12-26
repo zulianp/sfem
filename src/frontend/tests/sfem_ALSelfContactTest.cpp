@@ -328,6 +328,23 @@ int test_multiplier_update_projects() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The block Jacobi's blocks: a positive definite one stays, whatever the scales of its rows; any other becomes
+// its absolute row sums.
+int test_blocks_are_made_positive_definite() {
+    real_t good[6] = {100, 0.5, 0, 1, 0.1, 1e-3 + 0.02}, kept[6];
+    std::copy(good, good + 6, kept);
+    al_make_positive_definite(good);
+    SFEM_TEST_ASSERT(std::equal(good, good + 6, kept));
+    real_t indefinite[6] = {1, 2, -3, 1, 0, 5};
+    al_make_positive_definite(indefinite);
+    const real_t sums[6] = {6, 0, 0, 3, 0, 8};
+    SFEM_TEST_ASSERT(std::equal(indefinite, indefinite + 6, sums));
+    real_t singular[6] = {1, 1, 1, 1, 1, 1};
+    al_make_positive_definite(singular);
+    SFEM_TEST_ASSERT(singular[0] == 3 && singular[1] == 0 && singular[5] == 3);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The gradient gathers the pairs' forces node by node, through the node -> pair-slot table, in slot order: the
 // same bits as adding the pairs one after the other (al_gradient_and_kernels), and the same bits on every
 // thread count. Many pairs on few nodes, both slot counts (on a quad skin the slots a pair does not fill
@@ -807,6 +824,44 @@ output:
     return SFEM_TEST_SUCCESS;
 }
 
+// Without a projected tangent (this material has none) a step whose tangent has no Cholesky factor fails and is halved.
+// It used to end the process.
+int test_material_without_projection_cuts_the_step() {
+    const auto dir  = temp_dir("sfem_al_self_unprojected_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    const std::string csv = dir + "/history.csv";
+    auto pg = assemble_twist(mesh, {"material={type: GeneratedNeoHookeanOgden, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    const int run  = pg->run();
+    double    cuts = 0, steps = 0;
+    for (auto &row : sfem::test::read_history(csv)) cuts += row["step"] > 0 ? row["attempts"] - 1 : 0, steps = row["step"];
+    printf("  run %d, %g steps, %g cut-backs\n", run, steps, cuts);
+    SFEM_TEST_ASSERT(steps >= 29 && (cuts > 0 || run != SFEM_SUCCESS));
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The report counts the CG solves that max_it stopped.
+int test_capped_linear_solves_are_reported() {
+    const auto dir  = temp_dir("sfem_al_self_capped_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    for (const bool fused : {false, true}) {
+        const std::string csv = dir + (fused ? "/fused.csv" : "/history.csv");
+        const std::string cg  = std::string("contact.al_self.linear={type: cg, max_it: 5, fused: ") + (fused ? "true}" : "false}");
+        auto              pg  = assemble_twist(mesh, {cg, "time.t_end=0.04", "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        double capped = 0;
+        for (auto &row : sfem::test::read_history(csv)) capped += row["capped"];
+        printf("  fused %d: %g capped solves\n", fused, capped);
+        SFEM_TEST_ASSERT(capped > 0);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Every impact as a new pair (new_pairs all, not each vertex's earliest) folds the sheet without crossing too.
 int test_all_new_pairs_fold_without_crossing() {
     const auto dir  = temp_dir("sfem_al_self_all_pairs_");
@@ -1018,6 +1073,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_linearisation_is_the_closest_points);
     SFEM_RUN_TEST(test_contact_terms_match_finite_differences);
     SFEM_RUN_TEST(test_multiplier_update_projects);
+    SFEM_RUN_TEST(test_blocks_are_made_positive_definite);
     SFEM_RUN_TEST(test_gathered_gradient_is_the_scatter);
     SFEM_RUN_TEST(test_quad_closest_point_matches_sampling);
     SFEM_RUN_TEST(test_patch_closest_points_match_sampling);
@@ -1028,6 +1084,8 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_faces_starting_within_the_witness_do_not_stall);
+    SFEM_RUN_TEST(test_material_without_projection_cuts_the_step);
+    SFEM_RUN_TEST(test_capped_linear_solves_are_reported);
     SFEM_RUN_TEST(test_all_new_pairs_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_inverting_start_retries_from_the_last_state);

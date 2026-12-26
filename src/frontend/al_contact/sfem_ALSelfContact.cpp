@@ -2083,7 +2083,9 @@ namespace sfem {
                                         const int                         step,
                                         const real_t                      t,
                                         const real_t* const SFEM_RESTRICT x,
-                                        const real_t* const SFEM_RESTRICT v) const {
+                                        const real_t* const SFEM_RESTRICT v,
+                                        const int                         level,
+                                        const int                         streak) const {
         const auto&    impl = *impl_;
         const ALPairs& P    = *impl.pairs;
         const size_t   n    = (size_t)impl.n_dofs(), K = (size_t)P.size;
@@ -2095,7 +2097,7 @@ namespace sfem {
         auto c  = Checkpoint::create(Communicator::self(), o, step, t);
         if (!c) return SFEM_FAILURE;
         const auto host = MEMORY_SPACE_HOST;
-        int        err  = c->put_numbers("al", {{"n_dofs", (double)n}, {"n_pairs", (double)K}});
+        int        err  = c->put_numbers("al", {{"n_dofs", (double)n}, {"n_pairs", (double)K}, {"level", (double)level}, {"streak", (double)streak}});
         err             = err || c->put_bytes("x", x, n * sizeof(real_t), host) || c->put_bytes("v", v, n * sizeof(real_t), host);
         err             = err || c->put_bytes("al.kind", P.kind->data(), K * sizeof(int), host);
         err             = err || c->put_bytes("al.first", P.first->data(), K * sizeof(idx_t), host);
@@ -2116,7 +2118,9 @@ namespace sfem {
                                        int* const        step,
                                        real_t* const     t,
                                        real_t* const     x,
-                                       real_t* const     v) {
+                                       real_t* const     v,
+                                       int* const        level,
+                                       int* const        streak) {
         auto&     impl = *impl_;
         const int n    = (int)impl.n_dofs();
         int       K    = 0;
@@ -2203,6 +2207,8 @@ namespace sfem {
                 (int)nd != n) {
                 SFEM_ERROR("ALSelfContact: %s is not a checkpoint of this mesh\n", c->file().c_str());
             }
+            if (level && numbers.count("level")) *level = (int)numbers["level"];
+            if (streak && numbers.count("streak")) *streak = (int)numbers["streak"];
             K               = (int)np;
             P               = ALPairs::create(K);
             const auto host = MEMORY_SPACE_HOST;

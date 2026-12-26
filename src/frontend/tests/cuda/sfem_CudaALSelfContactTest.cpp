@@ -124,6 +124,9 @@ int test_device_qbsr16_sheet_folds() {
     // on the f16 rounding's path, and two host runs of one binary kept 40 and 61 with 10 active each
     SFEM_TEST_ASSERT(std::abs(device.max_active - host.max_active) <= 0.2 * host.max_active + 2);
     SFEM_TEST_ASSERT(device.dmin > 0.5 * host.dmin && device.dmin < 2 * host.dmin);
+    // The store assembles in windows of rows: a block Jacobi of the last window alone converges too, in five times
+    // the iterations
+    SFEM_TEST_ASSERT(device.newton <= 2 * host.newton);
     return SFEM_TEST_SUCCESS;
 }
 
