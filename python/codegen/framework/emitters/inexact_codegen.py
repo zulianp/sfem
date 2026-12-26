@@ -977,7 +977,6 @@ def unit_header_source(unit_name, element_plan, units, parameters):
         _struct(struct),
         "  using element = %s;" % element_plan.struct_name,
         "  using contraction = inexact_contract_d%d<%s>;" % (plan.dim, _CPP_BOOL[plan.symmetric]),
-        "  static constexpr int DIM = %d;" % plan.dim,
         "  static constexpr int NC = %d;" % plan.tangent_components,
         "  static constexpr bool symmetric = %s;" % _CPP_BOOL[plan.symmetric],
         "  static constexpr bool reads_state = %s;" % _CPP_BOOL[reads_state],

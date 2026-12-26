@@ -12,7 +12,6 @@ namespace codegen {
 struct mooney_rivlin_kelvin_voigt_total_tet4_inexact {
   using element = inexact_tet4_q1;
   using contraction = inexact_contract_d3<false>;
-  static constexpr int DIM = 3;
   static constexpr int NC = 81;
   static constexpr bool symmetric = false;
   static constexpr bool reads_state = true;

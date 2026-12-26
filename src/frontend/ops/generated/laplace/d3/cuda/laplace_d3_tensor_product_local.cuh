@@ -281,7 +281,7 @@ struct laplace_d3_tensor_product_apply_point {
   template <typename s_t>
   static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
                                                const s_t *const RSTR grad_h_ref,
-                                               const s_t *const RSTR gu_ref,
+                                               const s_t *const RSTR,
                                                const s_t *const RSTR adj,
                                                const s_t det,
                                                const s_t qw,

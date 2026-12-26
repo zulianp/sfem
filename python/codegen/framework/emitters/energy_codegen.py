@@ -60,6 +60,7 @@ from codegen.framework.plans.form_emission import (
     element_api_field_roles,
     form_material_parameter_names,
     form_reads_current,
+    state_parameter_names,
     form_reads_direction,
     publishes_objective_steps,
     form_accumulation,
@@ -1884,7 +1885,7 @@ def _sfem_soa_tensor_product_apply_point_struct(form, name, dim):
         "  template <typename s_t>",
         "  static __device__ __forceinline__ void point(const s_t *const RSTR parameters,",
         "                                               const s_t *const RSTR grad_h_ref,",
-        "                                               const s_t *const RSTR gu_ref,",
+        "                                               const s_t *const RSTR%s," % (" gu_ref" if uses_current else ""),
         "                                               const s_t *const RSTR adj,",
         "                                               const s_t det,",
         "                                               const s_t qw,",
@@ -1947,7 +1948,12 @@ def _sfem_soa_direct_hessian_point_tangent_function(form, name, dim, reference_i
         "const int q",
         "const s_t *const RSTR adj",
         "const s_t det",
-        *_sfem_reference_gradient_vector_params(dim),
+        *(
+            ("const s_t *const RSTR %s" % name).rstrip()
+            for name in state_parameter_names(
+                form, tuple(_sfem_reference_gradient_vector_name(component) for component in range(dim))
+            )
+        ),
         "const s_t *const RSTR q_weight",
         *_form_material_parameter_declarations(form),
         *quadrature_fields.block_parameters(quadrature_fields.quadrature_field_streams(form)),

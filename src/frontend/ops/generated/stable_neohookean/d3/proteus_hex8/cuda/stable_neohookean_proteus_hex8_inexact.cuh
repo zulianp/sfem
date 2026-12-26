@@ -12,7 +12,6 @@ namespace codegen {
 struct stable_neohookean_proteus_hex8_inexact {
   using element = inexact_proteus_hex8_q8;
   using contraction = inexact_contract_d3<true>;
-  static constexpr int DIM = 3;
   static constexpr int NC = 45;
   static constexpr bool symmetric = true;
   static constexpr bool reads_state = true;

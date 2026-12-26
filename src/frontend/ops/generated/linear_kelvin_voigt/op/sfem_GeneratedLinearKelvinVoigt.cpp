@@ -713,7 +713,7 @@ namespace sfem {
                       const real_t *const direction,
                       real_t *const out,
                       const ElementScope scope) {
-    (void)team;
+
 
     if (auto term = time_scheme_term(impl_->time_scheme); term && scope != ElementScope::SHARED_AND_AURA) {
       if (term->team_apply(team, state, direction, out, scope) != SFEM_SUCCESS) {

@@ -268,6 +268,12 @@ def form_reads_current(form, default):
     return _form_dependency(form, "current", default)
 
 
+def state_parameter_names(form, names):
+    """The names of parameters only the current state needs, blank where the form does not read it: the
+    parameters stay, for the callers of every form are the same."""
+    return tuple(names) if form_reads_current(form, default=True) else ("",) * len(names)
+
+
 def form_reads_direction(form, default):
     """Whether a form reads a direction, with the same fallback."""
     return _form_dependency(form, "direction", default)
