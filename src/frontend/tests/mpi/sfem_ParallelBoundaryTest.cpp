@@ -310,7 +310,10 @@ int test_contact_solution() {
     auto world = sfem::Communicator::world();
     auto sdf   = ball_sdf();
     auto input = std::make_shared<sfem::YAMLNoIndent>();
-    input->parse("max_it: 100\natol: 1e-10\nrtol: 1e-9\nenable_mixed_precision: false\ncoarse_op_type: MF\n");
+    // float32 does not reach the tolerances of float64
+    const bool single = sizeof(real_t) == 4;
+    input->parse(std::string(single ? "atol: 1e-6\nrtol: 1e-4\n" : "atol: 1e-10\nrtol: 1e-9\n") +
+                 "max_it: 100\nenable_mixed_precision: false\ncoarse_op_type: MF\n");
     for (const auto type : {smesh::HEX8, smesh::TET4}) {
         Space               space[2];
         std::vector<real_t> u[2];
@@ -348,7 +351,7 @@ int test_contact_solution() {
                    smesh::type_to_string(type), iterations[1], iterations[0], error);
         }
         SFEM_TEST_ASSERT(world->max(failed) == 0);
-        SFEM_TEST_ASSERT(error < (sizeof(real_t) == 4 ? 1e-3 : 1e-6));
+        SFEM_TEST_ASSERT(error < (single ? 1e-3 : 1e-6));
         // The coarser levels have the contact of all the ranks
         SFEM_TEST_EQ(iterations[1], iterations[0]);
     }
