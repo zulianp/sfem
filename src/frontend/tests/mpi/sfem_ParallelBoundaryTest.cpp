@@ -349,6 +349,8 @@ int test_contact_solution() {
         }
         SFEM_TEST_ASSERT(world->max(failed) == 0);
         SFEM_TEST_ASSERT(error < (sizeof(real_t) == 4 ? 1e-3 : 1e-6));
+        // The coarser levels have the contact of all the ranks
+        SFEM_TEST_EQ(iterations[1], iterations[0]);
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -449,8 +451,9 @@ int test_compressed_field() {
         const std::vector<real_t> x = field(*space, 0, 1);
         sfem::Output              output(space);
         output.set_output_dir(smesh::Path(folder));
-        SFEM_TEST_ASSERT(output.write("x", x.data()) == SFEM_SUCCESS);
         const std::string path = folder + "/x." + std::string(smesh::TypeToString<real_t>::value());
+        std::remove(path.c_str());  // of a run that failed
+        SFEM_TEST_ASSERT(output.write("x", x.data()) == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(!std::ifstream(path).good());
         SFEM_TEST_ASSERT(std::ifstream(path + ".smz").good());
         auto read = smesh::Buffer<real_t>::from_file(smesh::Path(path + ".smz"));
@@ -483,6 +486,11 @@ int test_pressure_without_sidesets() {
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
+    if (sfem::Communicator::world()->size() == 1) {
+        printf("sfem_ParallelBoundaryTest: nothing tested, it needs several ranks\n");
+        SFEM_UNIT_TEST_FINALIZE();
+        return SFEM_UNIT_TEST_ERR();
+    }
     SFEM_RUN_TEST(test_loads);
     SFEM_RUN_TEST(test_contact_surface);
 #ifdef SFEM_ENABLE_SRESAMPLE
