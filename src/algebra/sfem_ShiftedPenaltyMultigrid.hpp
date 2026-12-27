@@ -8,6 +8,7 @@
 #include <fstream>
 #include <functional>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -22,6 +23,7 @@
 #include "sfem_tpl_blas.hpp"
 
 #include "sfem_aliases.hpp"
+#include "sfem_precision.hpp"
 
 #include "smesh_device_buffer.hpp"
 #include "smesh_env.hpp"
@@ -267,9 +269,13 @@ namespace sfem {
                 }
             }
 
+            // The iterate of the last iteration whose residual did not fall, kept from the first such iteration on
+            SharedBuffer<T> x_stagnated;
+
             bool converged = false;
             for (iterations_ = 0; iterations_ < max_it_; iterations_++) {
-                T rnorm_previous = 10000000000;
+                T    rnorm_previous = 10000000000;
+                bool stagnated      = false;
 
                 if (!smesh::Env::read<bool>("UPDATE_CONSTRAINTS_IN_NONLINEAR_CYCLE", false)) {
                     if (update_constraints_) {
@@ -297,6 +303,7 @@ namespace sfem {
 
                     bool stagnation = (std::abs(residual_norm / rnorm_previous) > stagnation_threshold);
                     rnorm_previous  = residual_norm;
+                    stagnated       = stagnation;
                     if (stagnation && is_root_rank()) {
                         printf("Stagnation detected\n");
                     }
@@ -347,7 +354,7 @@ namespace sfem {
                     //     count_lagr_mult_updates++;
                     // }
 
-                    penetration_tol = penetration_tol / pow(penalty_param_, penetration_tol_exp);
+                    penetration_tol = std::max(T(1e-20), T(penetration_tol / pow(penalty_param_, penetration_tol_exp)));
                     omega           = std::max(atol_, omega_factor * omega / penalty_param_);
 
                 } else {
@@ -402,6 +409,22 @@ namespace sfem {
                 if (norm_pen < atol_ && (norm_residual < residual_atol || norm_residual / residual_norm_0 < rtol_)) {
                     converged = true;
                     break;
+                }
+
+                // Its cycles move the iterate by no more than its rounding: the solution as far as it can be computed,
+                // whatever the tolerance.
+                if (stagnated && norm_pen < atol_) {
+                    const T* const y = mem->solution->data();
+                    if (x_stagnated) {
+                        blas_->zaxpby(n_dofs, 1, y, -1, x_stagnated->data(), correction->data());
+                        if (reduce_norm2(n_dofs, correction->data()) <= 64 * std::numeric_limits<T>::epsilon() * reduce_norm2(n_dofs, y)) {
+                            converged = true;
+                            break;
+                        }
+                    } else {
+                        x_stagnated = create_buffer(level_alloc(finest_level()));
+                    }
+                    blas_->copy(n_dofs, y, x_stagnated->data());
                 }
             }
 
@@ -1625,8 +1648,8 @@ namespace sfem {
         T    max_penalty_param_{10000};
         T    penalty_param_{10};
         T    penalty_param_increase{10};
-        T    atol_{1e-10};
-        T    rtol_{1e-10};
+        T    atol_{by_precision<T>(1e-10, 1e-5)};
+        T    rtol_{by_precision<T>(1e-10, 1e-5)};
         T    residual_atol_{0};  // 0: atol_
         T    penetration_tol_exp{0.9};
         T    omega_factor{100};

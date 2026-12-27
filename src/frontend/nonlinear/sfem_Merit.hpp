@@ -31,6 +31,9 @@ namespace sfem {
         /// dm/ds at s = 0 along h, given the residual r at x and m0 = m(x).
         virtual real_t slope(const real_t *const x, const real_t *const r, const real_t *const h, const real_t m0) = 0;
 
+        /// Whether `slope` is r . h: at any point where the residual is known it is then the merit's slope there.
+        virtual bool residual_is_gradient() const { return false; }
+
         /// Whether one call evaluates many steps for about the cost of one, so a line search
         /// asks for its whole schedule at once rather than step by step.
         virtual bool batched() const = 0;

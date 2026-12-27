@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <limits>
 #include <vector>
 
 #include "sfem_Function.hpp"
@@ -52,6 +53,7 @@ namespace sfem {
         SharedBuffer<real_t>                                      dx;
         SharedBuffer<real_t>                                      moved;
         SharedBuffer<real_t>                                      increment;
+        SharedBuffer<real_t>                                      trial;
         std::shared_ptr<Merit>                                    default_merit;
         std::vector<std::function<void(const NewtonIteration &)>> monitors;
 
@@ -70,6 +72,23 @@ namespace sfem {
             }
             measure = step->measure(x, r->data());
             return SFEM_SUCCESS;
+        }
+
+        /// Whether the step s along dx decreases a merit whose values are too close to tell: by its slope at both
+        /// ends, which the residual gives with digits to spare (the approximate Wolfe condition of Hager and Zhang,
+        /// "A new conjugate gradient method with guaranteed descent and an efficient line search", SIAM J. Optim.
+        /// 16, 2005). Then the residual at x + s dx is in r.
+        bool descends(Merit &merit, const real_t *const x, const real_t s, const real_t slope, const real_t c1) {
+            if (!merit.residual_is_gradient() || !(slope < 0)) return false;
+            if (!trial) trial = create_buffer<real_t>(ndofs, f->execution_space());
+            blas->zaxpby(ndofs, 1, x, s, dx->data(), trial->data());
+            StepMeasure measure;
+            if (residual(trial->data(), measure) == SFEM_SUCCESS && std::isfinite(measure.value) &&
+                merit.slope(trial->data(), r->data(), dx->data(), 0) <= (2 * c1 - 1) * slope) {
+                return true;
+            }
+            f->update(x);
+            return false;
         }
 
         /// What the last linearised solve fell back on, into the report's totals.
@@ -119,7 +138,7 @@ namespace sfem {
     void NewtonSolver::account(MemoryLedger &ledger) const {
         auto &impl = *impl_;
         if (impl.step) impl.step->account(ledger);
-        for (auto *buffer : {&impl.r, &impl.dx, &impl.moved, &impl.increment}) ledger.add(MemoryLedger::NEWTON, *buffer);
+        for (auto *buffer : {&impl.r, &impl.dx, &impl.moved, &impl.increment, &impl.trial}) ledger.add(MemoryLedger::NEWTON, *buffer);
     }
     NewtonOptions       &NewtonSolver::options() { return impl_->options; }
 
@@ -192,6 +211,9 @@ namespace sfem {
             // The iteration is repeated from the same x (project_below_alpha), whose merit the
             // nonmonotone window already holds.
             bool repeated = false;
+            // What the residual has to fall below after a step whose decrease the merit could not show, or that
+            // changed x by no more than its rounding: such steps can go on for as many iterations as there are.
+            real_t unseen = std::numeric_limits<real_t>::infinity();
             for (int it = 0;; ++it) {
                 log.iteration = count;
 
@@ -208,6 +230,10 @@ namespace sfem {
                 if (!std::isfinite(log.measure.value)) return NonlinearReport::Status::NON_FINITE;
                 if ((log.measure.value <= tol || solved) && log.measure.admissible) return NonlinearReport::Status::CONVERGED;
                 if (log.measure.value > opts.divergence_factor * std::max(report.reference, tol)) return NonlinearReport::Status::DIVERGED;
+                if (log.measure.value >= unseen && log.measure.admissible && !opts.fixed_iterations) {
+                    return NonlinearReport::Status::CONVERGED_AT_RESOLUTION;
+                }
+                unseen = std::numeric_limits<real_t>::infinity();
                 if (it == opts.max_it) return opts.fixed_iterations ? NonlinearReport::Status::ITERATIONS_DONE : NonlinearReport::Status::MAX_IT;
 
                 log.projected = projected;
@@ -231,7 +257,9 @@ namespace sfem {
                 impl.count_fallbacks(report);
                 report.iterations = ++count;
 
-                if (!std::isfinite(impl.reductions->norm2(dx))) return NonlinearReport::Status::STEP_FAILED;
+                const real_t size = impl.reductions->norm2(dx);
+                if (!std::isfinite(size)) return NonlinearReport::Status::STEP_FAILED;
+                const bool rounding = size > 0 && size <= 64 * std::numeric_limits<real_t>::epsilon() * impl.reductions->norm2(x);
 
                 if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected && impl.step->met_negative_curvature()) {
                     // The tangent is indefinite here (CG's curvature is a global sum, the same on
@@ -243,6 +271,7 @@ namespace sfem {
                     continue;
                 }
 
+                bool descends = false;
                 if (merit) {
                     const real_t m0    = merit->at(x, r);
                     const real_t slope = merit->slope(x, r, dx, m0);
@@ -253,11 +282,30 @@ namespace sfem {
                     repeated               = false;
                     const real_t reference = *std::max_element(recent.begin(), recent.end());
                     log.line_search        = line_search.search(*merit, x, dx, m0, slope, reference);
+                    if (log.line_search.status == LineSearchResult::Status::NO_DECREASE && rounding && log.measure.admissible) {
+                        log.line_search.status = LineSearchResult::Status::AT_RESOLUTION;
+                    }
+                    if (opts.line_search.enabled && opts.line_search.rule == LineSearchOptions::Rule::ARMIJO &&
+                        log.line_search.status != LineSearchResult::Status::NON_FINITE && std::abs(slope) < LineSearch::resolution(m0)) {
+                        // Below the merit's resolution its rounding picks the step: a short one, or none. The
+                        // first step of the schedule, as long as it halves the residual.
+                        const real_t s = opts.line_search.steps.front();
+                        descends       = log.line_search.alpha != s && impl.descends(*merit, x, s, slope, opts.line_search.c1);
+                        if (descends) {
+                            log.line_search.status = LineSearchResult::Status::ACCEPTED;
+                            log.line_search.alpha  = s;
+                            log.line_search.merit  = m0;
+                            unseen                 = log.measure.value / 2;
+                        } else if (log.line_search.status == LineSearchResult::Status::ACCEPTED) {
+                            unseen = log.measure.value;
+                        }
+                    }
                 } else {
                     log.line_search        = LineSearchResult();
                     log.line_search.status = LineSearchResult::Status::ACCEPTED;
                     log.line_search.alpha  = 1;
                 }
+                if (rounding) unseen = log.measure.value / 2;
 
                 switch (log.line_search.status) {
                     case LineSearchResult::Status::ACCEPTED:
@@ -312,7 +360,7 @@ namespace sfem {
                 }
                 if (opts.stop_after_full_step && log.line_search.alpha == 1) return NonlinearReport::Status::FULL_STEP;
                 solved = linear && !log.linear_capped && log.line_search.alpha == 1;
-                known  = merit && merit->residual_at(log.line_search.alpha, r);
+                known  = descends || (merit && merit->residual_at(log.line_search.alpha, r));
             }
         };
 

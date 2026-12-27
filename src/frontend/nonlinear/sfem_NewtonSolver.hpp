@@ -8,6 +8,7 @@
 #include "sfem_LineSearch.hpp"
 #include "sfem_LinearizedStep.hpp"
 #include "sfem_NonlinearSolver.hpp"
+#include "sfem_precision.hpp"
 
 namespace sfem {
     class MemoryLedger;
@@ -38,8 +39,8 @@ namespace sfem {
         /// accepted unconverged (ITERATIONS_DONE), as a fixed number of damped iterations does.
         bool fixed_iterations{false};
         /// Converged when the step's measure is at most max(atol, rtol * its first value).
-        real_t atol{real_t(1e-9)};
-        real_t rtol{real_t(1e-8)};
+        real_t atol{by_precision<real_t>(1e-9, 1e-6)};
+        real_t rtol{by_precision<real_t>(1e-8, 1e-5)};
         /// Diverged when the measure exceeds this multiple of its first value.
         real_t divergence_factor{real_t(1e4)};
         /// A step whose prescribed values moved carries the increment in fractions, halving one

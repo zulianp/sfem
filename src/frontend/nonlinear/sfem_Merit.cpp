@@ -47,6 +47,8 @@ namespace sfem {
                 return blas_->dot(ndofs_, r, h);
             }
 
+            bool residual_is_gradient() const override { return true; }
+
             bool batched() const override { return true; }
 
         private:

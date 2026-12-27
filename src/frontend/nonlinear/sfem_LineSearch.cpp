@@ -136,9 +136,12 @@ namespace sfem {
         // A merit can only see a decrease while it is larger than the rounding in evaluating it,
         // and near the solution it is not: the decrease falls with the square of the step and the
         // rounding does not move.
-        const real_t floor = 64 * std::numeric_limits<real_t>::epsilon() * std::max(std::abs(m0), real_t(1));
-        result.status      = std::abs(slope) < floor ? LineSearchResult::Status::AT_RESOLUTION : LineSearchResult::Status::NO_DECREASE;
+        result.status = std::abs(slope) < resolution(m0) ? LineSearchResult::Status::AT_RESOLUTION : LineSearchResult::Status::NO_DECREASE;
         return result;
+    }
+
+    real_t LineSearch::resolution(const real_t m0) {
+        return 64 * std::numeric_limits<real_t>::epsilon() * std::max(std::abs(m0), real_t(1));
     }
 
 }  // namespace sfem

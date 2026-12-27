@@ -48,13 +48,19 @@ one component, 0, and no `profile`: the problem has no time. What differs:
 | `loads.neumann[].value` | | The flux `kappa du/dn` into the domain. |
 | `dirichlet_conditions` | **required** | They fix the solution's constant. |
 | `solver.linear.format` | `MF` | An assembled format (`CRS`, `SELL`, `DIA`, ...) runs on one rank and on the host; on the device only `CRS`, in a build with `SFEM_ENABLE_CUSPARSE`. |
-| `solver.linear.rtol` | `1e-8` | On the residual, relative to that of the prescribed values alone. CG stops on `sqrt(r . z)`, `z` the preconditioned residual; where the residual is not there yet, it goes on with what is left. |
+| `solver.linear.rtol` | `1e-8`; float32 `1e-5` | On the residual, relative to that of the prescribed values alone. CG stops on `sqrt(r . z)`, `z` the preconditioned residual; where the residual is not there yet, it goes on with what is left. |
 | `solver.linear.max_it` | `10000` | Of the whole solve, also where CG goes on. |
 | `output.path` | none | `<path>/mesh` and `<path>/out/u.000000000.float64`: on a semi-structured mesh its micro elements; on several ranks one mesh and one field, written by all. |
 
 The run prints the elements, dofs, iterations, the relative residual, and the times of the set-up and
 the solve. It fails where the residual stays above `rtol`; the output is written all the same. Where rounding
-keeps the residual above a tight `rtol`, 1e-6 is enough: the coordinates are in single precision.
+keeps the residual above a tight `rtol`, 1e-6 is enough: the coordinates are in single precision. And where a
+further solve would only change the last digits of `u`, the solution is as good as `real_t` allows, whatever its
+residual.
+
+In a float32 build the residual's rounding grows with the square of the cells along a side and of the elements'
+aspect. On a box 50 times flatter than wide, 16 cells through its thickness, the solution is 2 % off, and the run
+says that it did not converge: use float64 there.
 
 A semi-structured mesh (`mesh.semistructured_level`) is not a refined one: its elements are those of
 `mesh.box` or `mesh.path`, HEX8 or TET4, each with a lattice of nodes, and the operator works on them as
