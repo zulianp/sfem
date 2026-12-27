@@ -450,6 +450,38 @@ int test_cg_indefinite_preconditioner() {
     return SFEM_TEST_SUCCESS;
 }
 
+// r.z = 0 where r is not: with a preconditioner that is indefinite, or zero where the residual is not. CG has no
+// direction to go on in, at the start or after a step, and has not solved the system.
+int test_cg_without_a_direction() {
+    const ptrdiff_t n    = 40;
+    const real_t    none = std::numeric_limits<real_t>::infinity();  // its inverse, the preconditioner's entry, is zero
+    struct {
+        const char *name;
+        real_t      even, odd, b_even;
+        int         iterations;
+    } const cases[] = {{"indefinite", 1, -1, 1, 0}, {"zero on b", 1, none, 0, 0}, {"zero on half of b", 1, none, 1, 1}};
+    V A(n * n, 0);
+    for (ptrdiff_t i = 0; i < n; ++i) A[i * n + i] = 1;
+    for (const auto &c : cases) {
+        V d(n), b(n, 1), x(n, 0);
+        for (ptrdiff_t i = 0; i < n; ++i) {
+            d[i] = i % 2 ? c.odd : c.even;
+            if (i % 2 == 0) b[i] = c.b_even;
+        }
+        auto jacobi = sfem::create_shiftable_jacobi(buffer(d), H);
+        jacobi->set_relaxation_parameter(1);
+        auto cg     = sfem::create_cg<real_t>(dense(A, n), H);
+        cg->verbose = false;
+        cg->set_preconditioner_op(jacobi);
+        const int status = cg->apply(b.data(), x.data());
+        printf("  %s: status %d after %d iterations, |x - b| %g\n", c.name, status, cg->iterations(), max_difference(x, b));
+        SFEM_TEST_ASSERT(max_difference(x, b) == 1);
+        SFEM_TEST_ASSERT(cg->iterations() == c.iterations);
+        SFEM_TEST_ASSERT(status != SFEM_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // iterations() is the number of steps taken, at most max_it: CG makes one product a step and one for
 // the first residual, BiCGStab two a step, one where it stops half way.
 int test_iterations_are_the_steps() {
@@ -687,6 +719,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_not_finite_stops);
     SFEM_RUN_TEST(test_cg_exact_preconditioner);
     SFEM_RUN_TEST(test_cg_indefinite_preconditioner);
+    SFEM_RUN_TEST(test_cg_without_a_direction);
     SFEM_RUN_TEST(test_iterations_are_the_steps);
     SFEM_RUN_TEST(test_shifted_penalty_reused);
     SFEM_RUN_TEST(test_operator_replaced);

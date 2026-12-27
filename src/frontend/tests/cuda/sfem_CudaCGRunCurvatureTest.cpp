@@ -8,6 +8,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <limits>
 #include <thread>
 #include <vector>
 
@@ -145,6 +146,42 @@ int test_run_with_an_indefinite_preconditioner() {
     return SFEM_TEST_SUCCESS;
 }
 
+// M is zero at every second entry: the first step solves the others, and leaves r.z = 0 with the residual there. The
+// run has not converged.
+int test_run_without_a_direction() {
+    const ptrdiff_t     n = 60000;
+    auto                h = sfem::create_host_buffer<real_t>(n);
+    for (ptrdiff_t i = 0; i < n; ++i) h->data()[i] = i % 2 ? std::numeric_limits<real_t>::infinity() : real_t(1);
+    for (const auto es : {sfem::EXECUTION_SPACE_HOST, sfem::EXECUTION_SPACE_DEVICE}) {
+        const bool device = es == sfem::EXECUTION_SPACE_DEVICE;
+        auto       ctx    = sfem::ExecutionContext(es);
+        auto       blas   = sfem::blas<real_t>(ctx);
+        auto       rhs    = sfem::create_buffer<real_t>(n, es);
+        auto       x      = sfem::create_buffer<real_t>(n, es);
+        blas->values(n, 1, rhs->data());
+        blas->zeros(n, x->data());
+        auto A = sfem::make_op<real_t>(
+                n, n, [blas, n](const real_t *const in, real_t *const out) { blas->axpy(n, 1, in, out); }, ctx);
+        auto M = sfem::create_shiftable_jacobi(device ? smesh::to_device(h) : h, es);
+        M->set_relaxation_parameter(1);
+        auto cg = sfem::create_cg<real_t>(A, es);
+        cg->set_preconditioner_op(M);
+        cg->set_verbose(false);
+        const int  status = cg->apply(rhs->data(), x->data());
+        const auto result = device ? smesh::to_host(x) : x;
+        printf("  no direction, %s: status %d after %d iterations, x %g and %g\n",
+               device ? "device" : "host",
+               status,
+               cg->iterations(),
+               double(result->data()[0]),
+               double(result->data()[1]));
+        SFEM_TEST_ASSERT(status != SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(cg->iterations() == 1);
+        SFEM_TEST_ASSERT(result->data()[0] == 1 && result->data()[1] == 0);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 namespace {
     /// Exits the process when the scope is not left within `seconds`: a device run that never stops hangs
     /// in its stream synchronisation.
@@ -216,6 +253,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_run_stops_on_negative_curvature_as_the_host);
     SFEM_RUN_TEST(test_run_converges_with_the_stop_on);
     SFEM_RUN_TEST(test_run_with_an_indefinite_preconditioner);
+    SFEM_RUN_TEST(test_run_without_a_direction);
     SFEM_RUN_TEST(test_consecutive_runs_end_as_the_host);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

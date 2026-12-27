@@ -608,7 +608,8 @@ int test_transfers_between_levels() {
         std::shared_ptr<smesh::Mesh> mesh;
     } cases[] = {{"HEX8", sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 1, 1)},
                  {"TET4", sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 1, 1)},
-                 {"TET4, two blocks", create_two_block_tet4_cube(2, 2, 1)}};
+                 {"TET4, two blocks", create_two_block_tet4_cube(2, 2, 1)},
+                 {"HEX8 + TET4", sfem::Mesh::create_hex8_tet4_cube(sfem::Communicator::self(), 2, 1, 1)}};
     const int levels[][2] = {{2, 1}, {4, 2}, {8, 4}, {3, 1}, {6, 3}};
 
     for (const auto &c : cases) {
@@ -636,17 +637,21 @@ int test_transfers_between_levels() {
                 double off_device = 0;
 
 #ifdef SFEM_ENABLE_CUDA
-                const auto device = sfem::EXECUTION_SPACE_DEVICE;
-                auto       du_f = sfem::create_buffer<real_t>(n_fine, device), dv_c = sfem::create_buffer<real_t>(n_coarse, device);
-                auto       p = sfem::create_hierarchical_prolongation(coarse, fine, device);
-                auto       r = sfem::create_hierarchical_restriction(fine, coarse, device);
-                SFEM_TEST_ASSERT(p->apply(smesh::to_device(u_c)->data(), du_f->data()) == SFEM_SUCCESS);
-                SFEM_TEST_ASSERT(r->apply(smesh::to_device(v_f)->data(), dv_c->data()) == SFEM_SUCCESS);
-                auto hu_f = smesh::to_host(du_f), hv_c = smesh::to_host(dv_c);
-                for (ptrdiff_t i = 0; i < n_fine; ++i)
-                    off_device = std::max(off_device, (double)std::fabs(hu_f->data()[i] - u_f->data()[i]));
-                for (ptrdiff_t i = 0; i < n_coarse; ++i)
-                    off_device = std::max(off_device, (double)std::fabs(hv_c->data()[i] - v_c->data()[i]));
+                // The device's transfers are for meshes of one family
+                const bool one_family = c.mesh->element_type(0) == c.mesh->element_type(c.mesh->n_blocks() - 1);
+                if (one_family) {
+                    const auto device = sfem::EXECUTION_SPACE_DEVICE;
+                    auto       du_f = sfem::create_buffer<real_t>(n_fine, device), dv_c = sfem::create_buffer<real_t>(n_coarse, device);
+                    auto       p = sfem::create_hierarchical_prolongation(coarse, fine, device);
+                    auto       r = sfem::create_hierarchical_restriction(fine, coarse, device);
+                    SFEM_TEST_ASSERT(p->apply(smesh::to_device(u_c)->data(), du_f->data()) == SFEM_SUCCESS);
+                    SFEM_TEST_ASSERT(r->apply(smesh::to_device(v_f)->data(), dv_c->data()) == SFEM_SUCCESS);
+                    auto hu_f = smesh::to_host(du_f), hv_c = smesh::to_host(dv_c);
+                    for (ptrdiff_t i = 0; i < n_fine; ++i)
+                        off_device = std::max(off_device, (double)std::fabs(hu_f->data()[i] - u_f->data()[i]));
+                    for (ptrdiff_t i = 0; i < n_coarse; ++i)
+                        off_device = std::max(off_device, (double)std::fabs(hv_c->data()[i] - v_c->data()[i]));
+                }
 #endif
                 printf("  %s, level %d to %d, %d per node: transpose %.1e, device %.1e\n",
                        c.name,

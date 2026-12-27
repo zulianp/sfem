@@ -1,6 +1,7 @@
 // Lists of boundary conditions with a mistake in them are refused, and loads and pressures in the assembly of a matrix.
 #include "sfem_test.hpp"
 
+#include <cmath>
 #include <cstdlib>
 #include <string>
 #include <vector>
@@ -119,6 +120,17 @@ int test_lists_from_the_environment() {
     SFEM_TEST_ASSERT(!neumann("0,1,2", "1"));
     SFEM_TEST_ASSERT(!neumann("0", "1,1,1"));
     SFEM_TEST_ASSERT(!neumann("3", "1"));
+
+    // Prisms have sides of two types: the sideset's faces say which
+    fs = FunctionSpace::create(smesh::extrude(Mesh::create_tri3_square(Communicator::self(), 2, 2, 0, 0, 1, 1), 1, 2), 3);
+    SFEM_TEST_ASSERT(plane(fs->mesh(), 1)->write(smesh::Path(folder)) == SFEM_SUCCESS);
+    auto on_prisms = neumann("2", "3");
+    SFEM_TEST_ASSERT(on_prisms != nullptr);
+    std::vector<real_t> x(fs->n_dofs(), 0), g(fs->n_dofs(), 0);
+    SFEM_TEST_ASSERT(on_prisms->gradient(x.data(), g.data()) == SFEM_SUCCESS);
+    real_t sum = 0;
+    for (const real_t v : g) sum += v;
+    SFEM_TEST_ASSERT(std::abs(std::abs(sum) - 3) < 1e-5);
     return SFEM_TEST_SUCCESS;
 }
 

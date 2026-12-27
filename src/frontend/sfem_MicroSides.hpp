@@ -23,6 +23,9 @@ namespace sfem {
             const std::shared_ptr<smesh::Mesh>                 &mesh,
             const std::vector<std::shared_ptr<smesh::Sideset>> &sidesets);
 
+    /// Its buffer for no faces of the family `family`.
+    smesh::SharedBuffer<idx_t *> no_macro_sides(const smesh::ElemType family, const int level);
+
     /// The faces of the micro elements on `sides`, the faces of macro elements of the family HEX8, TET4 or
     /// QUAD4 at `level`, and their shell type: those of face e are the entries [e k, (e + 1) k), k = level^2,
     /// or level in 2D.

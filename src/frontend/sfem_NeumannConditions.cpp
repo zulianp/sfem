@@ -376,6 +376,13 @@ namespace sfem {
         impl_->space = space;
     }
 
+    // A value for each of the rank's `n` faces, or none.
+    static bool value_per_face(const NeumannConditions::Condition &c, const ptrdiff_t n) {
+        if (!c.values || ptrdiff_t(c.values->size()) == n) return true;
+        SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
+        return false;
+    }
+
     // Whether the conditions write inside a vector of the space and read inside their values. The
     // components are every rank's alike; the values are the rank's own, and a mistake in them ends the job.
     static bool inside(const std::shared_ptr<FunctionSpace>                   &space,
@@ -386,11 +393,7 @@ namespace sfem {
                 fprintf(stderr, "NeumannConditions: component %d of %d\n", c.component, block_size);
                 return false;
             }
-            const ptrdiff_t n = n_own_faces(c);
-            if (c.values && ptrdiff_t(c.values->size()) != n) {
-                SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
-                return false;
-            }
+            if (!value_per_face(c, n_own_faces(c))) return false;
         }
         return true;
     }
@@ -425,8 +428,6 @@ namespace sfem {
             }
         }
 
-        auto st = shell_type(side_type(space->element_type()));
-
         printf("conds = %d, splitter=%c\n", count, splitter[0]);
 
         // NODESET/SIDESET
@@ -440,6 +441,7 @@ namespace sfem {
                 cneumann_conditions.component = 0;
 
                 if (SFEM_NEUMANN_SURFACE) {
+                    const auto  st      = shell_type(side_type(space->element_type()));
                     std::string pattern = pch;
                     pattern += "/i*.raw";
                     std::vector<std::string> paths = smesh::find_files(pattern);
@@ -1164,6 +1166,71 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
+    /// `c` for each type its faces have: hexahedra next to tetrahedra, and wedges alone, have quadrilaterals and
+    /// triangles. On several ranks for each type its blocks can have, so that all the ranks have the same conditions.
+    static std::vector<NeumannConditions::Condition> by_face_type(const Mesh &mesh, const NeumannConditions::Condition &c) {
+        const bool distributed = on_several_ranks(mesh);
+        const auto family      = [&](const Sideset &s) {
+            const auto type = mesh.block(s.block_id())->element_type();
+            return smesh::is_semistructured_type(type) ? smesh::ss_source_family(type) : type;
+        };
+
+        std::vector<smesh::ElemType> types;
+        const auto                   add = [&](const smesh::ElemType type) {
+            if (std::find(types.begin(), types.end(), type) == types.end()) types.push_back(type);
+        };
+        for (const auto &s : c.sidesets) {
+            const auto type = family(*s);
+            if (smesh::elem_sides_homogeneous(type)) {
+                if (distributed || s->size() > 0) add(smesh::side_type(type));
+            } else if (distributed) {
+                for (int side = 0; side < smesh::elem_num_sides(type); ++side) add(smesh::side_type(type, side));
+            } else {
+                for (ptrdiff_t i = 0; i < s->size(); ++i) add(smesh::side_type(type, s->lfi()->data()[i]));
+            }
+        }
+        if (types.size() <= 1) return {c};
+
+        ptrdiff_t n = 0;
+        for (const auto &s : c.sidesets) n += s->size();
+        if (!value_per_face(c, n)) return {c};
+
+        std::vector<NeumannConditions::Condition> ret;
+        for (const auto type : types) {
+            auto part = c;
+            part.sidesets.clear();
+            std::vector<real_t> values;
+            ptrdiff_t           offset = 0;
+            for (const auto &s : c.sidesets) {
+                std::vector<ptrdiff_t> faces;
+                for (ptrdiff_t i = 0; i < s->size(); ++i) {
+                    if (smesh::side_type(family(*s), s->lfi()->data()[i]) == type) faces.push_back(i);
+                }
+                if (c.values) {
+                    for (const auto i : faces) values.push_back(c.values->data()[offset + i]);
+                }
+                offset += s->size();
+                if (ptrdiff_t(faces.size()) == s->size()) {
+                    part.sidesets.push_back(s);
+                } else if (!faces.empty()) {
+                    auto parent = create_host_buffer<element_idx_t>(faces.size());
+                    auto lfi    = create_host_buffer<smesh::i16>(faces.size());
+                    for (size_t i = 0; i < faces.size(); ++i) {
+                        parent->data()[i] = s->parent()->data()[faces[i]];
+                        lfi->data()[i]    = s->lfi()->data()[faces[i]];
+                    }
+                    part.sidesets.push_back(Sideset::create(s->comm(), parent, lfi, s->block_id()));
+                }
+            }
+            if (c.values) {
+                part.values = create_host_buffer<real_t>(values.size());
+                std::copy(values.begin(), values.end(), part.values->data());
+            }
+            ret.push_back(part);
+        }
+        return ret;
+    }
+
     /// The faces of `sidesets` on this rank and their element type, on a semi-structured mesh those of the macro
     /// elements. Without a face there can be no surface.
     static std::pair<smesh::ElemType, SharedBuffer<idx_t *>> surface_of(const FunctionSpace                         &space,
@@ -1279,7 +1346,11 @@ namespace sfem {
     std::shared_ptr<NeumannConditions> NeumannConditions::create(const std::shared_ptr<FunctionSpace> &space,
                                                                  const std::vector<struct Condition>  &conditions) {
         auto nc               = std::make_unique<NeumannConditions>(space);
-        nc->impl_->conditions = conditions;
+        for (const auto &c : conditions) {
+            const bool from_sidesets = !c.surface && c.n_own_faces < 0;
+            const auto parts = from_sidesets ? by_face_type(*space->mesh(), c) : std::vector<struct Condition>{c};
+            nc->impl_->conditions.insert(nc->impl_->conditions.end(), parts.begin(), parts.end());
+        }
 
         std::map<std::vector<std::shared_ptr<Sideset>>, std::pair<smesh::ElemType, SharedBuffer<idx_t *>>> sideset_to_surface;
 

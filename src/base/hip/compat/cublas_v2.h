@@ -12,6 +12,9 @@
 #define cublasCreate hipblasCreate
 #define cublasDestroy hipblasDestroy
 #define cublasSetStream hipblasSetStream
+#define cublasSetPointerMode hipblasSetPointerMode
+#define CUBLAS_POINTER_MODE_HOST HIPBLAS_POINTER_MODE_HOST
+#define CUBLAS_POINTER_MODE_DEVICE HIPBLAS_POINTER_MODE_DEVICE
 
 #define cublasSaxpy hipblasSaxpy
 #define cublasDaxpy hipblasDaxpy

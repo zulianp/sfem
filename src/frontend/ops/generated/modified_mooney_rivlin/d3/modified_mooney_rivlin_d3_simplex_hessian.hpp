@@ -124,7 +124,7 @@ static SFEM_INLINE void modified_mooney_rivlin_d3_simplex_direct_hessian_referen
     const s_t weak_hess_tmp11 = gu0*gu4;
     const s_t weak_hess_tmp12 = gu5*gu6;
     const s_t weak_hess_tmp13 = gu3*gu7;
-    const s_t weak_hess_tmp14 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp12 + gu2*weak_hess_tmp13 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp11 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp11 - weak_hess_tmp5 - weak_hess_tmp6);
+    const s_t weak_hess_tmp14 = sfem_log1p_scalar(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp12 + gu2*weak_hess_tmp13 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp11 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp11 - weak_hess_tmp5 - weak_hess_tmp6);
     const s_t weak_hess_tmp15 = weak_hess_tmp10*weak_hess_tmp4;
     const s_t weak_hess_tmp16 = weak_hess_tmp14*weak_hess_tmp15;
     const s_t weak_hess_tmp17 = sfem_rcbrt(weak_hess_tmp8);
@@ -549,7 +549,7 @@ static SFEM_INLINE void modified_mooney_rivlin_d3_simplex_tet4_direct_hessian_el
   const s_t hessian_tmp12 = gu0*gu4;
   const s_t hessian_tmp13 = gu5*gu6;
   const s_t hessian_tmp14 = gu3*gu7;
-  const s_t hessian_tmp15 = sfem_log1p(gu0*gu8 - gu0*hessian_tmp8 + gu0 + gu1*hessian_tmp13 + gu2*hessian_tmp14 + gu4*gu8 - gu4*hessian_tmp6 + gu4 + gu8*hessian_tmp12 - gu8*hessian_tmp4 + gu8 + hessian_tmp12 - hessian_tmp4 - hessian_tmp6 - hessian_tmp8);
+  const s_t hessian_tmp15 = sfem_log1p_scalar(gu0*gu8 - gu0*hessian_tmp8 + gu0 + gu1*hessian_tmp13 + gu2*hessian_tmp14 + gu4*gu8 - gu4*hessian_tmp6 + gu4 + gu8*hessian_tmp12 - gu8*hessian_tmp4 + gu8 + hessian_tmp12 - hessian_tmp4 - hessian_tmp6 - hessian_tmp8);
   const s_t hessian_tmp16 = hessian_tmp11*hessian_tmp3;
   const s_t hessian_tmp17 = hessian_tmp15*hessian_tmp16;
   const s_t hessian_tmp18 = sfem_rcbrt(hessian_tmp9);

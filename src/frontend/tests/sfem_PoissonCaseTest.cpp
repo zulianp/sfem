@@ -20,6 +20,7 @@
 #include "sfem_PoissonCase.hpp"
 #include "sfem_Transfer.hpp"
 #include "sfem_test.hpp"
+#include "smesh_semistructured.hpp"
 
 namespace {
     using Overrides = std::vector<std::string>;
@@ -493,6 +494,8 @@ int test_file_sidesets() {
         auto upper = mesh->select_elements([](const geom_t, const geom_t, const geom_t z) { return z > 1; });
         SFEM_TEST_ASSERT(upper.size() == 1 && mesh->split_block(upper[0].second, "upper") == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(mesh->write(smesh::Path(dir.string()) / "column") == SFEM_SUCCESS);
+        auto refined = smesh::to_semistructured(2, sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 2, 2), true, false);
+        SFEM_TEST_ASSERT(refined && refined->write(smesh::Path(dir.string()) / "refined") == SFEM_SUCCESS);
         for (const bool top : {false, true}) {
             auto sides = sfem::Sideset::create_from_selector(
                     mesh, [=](const geom_t, const geom_t, const geom_t z) { return top ? z > 2 - 1e-5 : z < 1e-5; });
@@ -570,6 +573,7 @@ int test_file_sidesets() {
         SFEM_TEST_ASSERT(assemble(COLUMN, {whole, "mesh.reorder=hilbert3"}) == nullptr);
         SFEM_TEST_ASSERT(assemble(COLUMN, {planes, own}) == nullptr);
         SFEM_TEST_ASSERT(assemble(COLUMN, {planes, bottom, fine}) == nullptr);
+        SFEM_TEST_ASSERT(assemble(COLUMN, {"mesh.path=" + d + "/refined", fine}) == nullptr);  // refined already
     }
     comm->barrier();
     if (root()) std::filesystem::remove_all(dir);

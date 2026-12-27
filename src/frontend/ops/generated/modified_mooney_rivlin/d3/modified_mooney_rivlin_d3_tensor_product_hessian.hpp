@@ -118,7 +118,7 @@ static SFEM_INLINE void modified_mooney_rivlin_d3_tensor_product_direct_hessian_
     const s_t weak_hess_tmp11 = gu0*gu4;
     const s_t weak_hess_tmp12 = gu5*gu6;
     const s_t weak_hess_tmp13 = gu3*gu7;
-    const s_t weak_hess_tmp14 = sfem_log1p(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp12 + gu2*weak_hess_tmp13 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp11 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp11 - weak_hess_tmp5 - weak_hess_tmp6);
+    const s_t weak_hess_tmp14 = sfem_log1p_scalar(gu0*gu8 - gu0*weak_hess_tmp0 + gu0 + gu1*weak_hess_tmp12 + gu2*weak_hess_tmp13 + gu4*gu8 - gu4*weak_hess_tmp6 + gu4 + gu8*weak_hess_tmp11 - gu8*weak_hess_tmp5 + gu8 - weak_hess_tmp0 + weak_hess_tmp11 - weak_hess_tmp5 - weak_hess_tmp6);
     const s_t weak_hess_tmp15 = weak_hess_tmp10*weak_hess_tmp4;
     const s_t weak_hess_tmp16 = weak_hess_tmp14*weak_hess_tmp15;
     const s_t weak_hess_tmp17 = sfem_rcbrt(weak_hess_tmp8);

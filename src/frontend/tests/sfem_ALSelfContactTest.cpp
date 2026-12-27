@@ -335,6 +335,12 @@ int test_blocks_are_made_positive_definite() {
     std::copy(good, good + 6, kept);
     al_make_positive_definite(good);
     SFEM_TEST_ASSERT(std::equal(good, good + 6, kept));
+    // I + c n n^T, a penalty along the diagonal of the cube
+    const real_t c = sizeof(real_t) == 8 ? 1e6 : 1e2, c3 = c / 3;
+    real_t       stiff[6] = {1 + c3, c3, c3, 1 + c3, c3, 1 + c3};
+    std::copy(stiff, stiff + 6, kept);
+    al_make_positive_definite(stiff);
+    SFEM_TEST_ASSERT(std::equal(stiff, stiff + 6, kept));
     real_t indefinite[6] = {1, 2, -3, 1, 0, 5};
     al_make_positive_definite(indefinite);
     const real_t sums[6] = {6, 0, 0, 3, 0, 8};
@@ -862,6 +868,28 @@ int test_capped_linear_solves_are_reported() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A follower pressure on the sheet: it adds nothing to the block diagonal, which the material gives.
+int test_follower_pressure_on_the_sheet() {
+    const auto dir  = temp_dir("sfem_al_self_pressure_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    for (const std::string linear : {"cholmod", "cg"}) {
+        const std::string csv = dir + "/" + linear + ".csv";
+        auto              pg  = assemble_twist(mesh,
+                                 {"loads={neumann: [{type: pressure, format: name, name: top, value: 5}]}",
+                                  "mesh.sidesets=[{name: neg, plane: {axis: y, at: min}}, {name: pos, plane: {axis: y, at: max}}, "
+                                                "{name: top, plane: {axis: x, at: max}}]",
+                                  "contact.al_self.linear={type: " + linear + "}",
+                                  "time.t_end=0.04",
+                                  "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(sfem::test::read_history(csv).size() >= 2);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Every impact as a new pair (new_pairs all, not each vertex's earliest) folds the sheet without crossing too.
 int test_all_new_pairs_fold_without_crossing() {
     const auto dir  = temp_dir("sfem_al_self_all_pairs_");
@@ -1086,6 +1114,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_faces_starting_within_the_witness_do_not_stall);
     SFEM_RUN_TEST(test_material_without_projection_cuts_the_step);
     SFEM_RUN_TEST(test_capped_linear_solves_are_reported);
+    SFEM_RUN_TEST(test_follower_pressure_on_the_sheet);
     SFEM_RUN_TEST(test_all_new_pairs_fold_without_crossing);
     SFEM_RUN_TEST(test_restart_in_contact_matches_straight_run);
     SFEM_RUN_TEST(test_inverting_start_retries_from_the_last_state);

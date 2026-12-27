@@ -31,8 +31,10 @@ namespace {
     int test_log1p_matches_the_library() {
         for (const double x : kProbes) {
             const double ours = sfem::codegen::sfem_log1p(x);
+            const double scalar = sfem::codegen::sfem_log1p_scalar(x);
             const double reference = std::log1p(x);
             SFEM_TEST_ASSERT(std::abs(ours - reference) <= 1e-15 * std::abs(reference));
+            SFEM_TEST_ASSERT(std::abs(scalar - reference) <= 1e-15 * std::abs(reference));
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -73,7 +75,9 @@ namespace {
 
         for (int i = 0; i < n; ++i) {
             const double reference = std::log1p(static_cast<double>(in[i]));
+            const float  scalar    = sfem::codegen::sfem_log1p_scalar(in[i]);
             SFEM_TEST_ASSERT(std::abs(out[i] - reference) <= 2e-7 * std::abs(reference));
+            SFEM_TEST_ASSERT(std::abs(scalar - reference) <= 2e-7 * std::abs(reference));
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -96,6 +100,9 @@ namespace {
         for (int i = 0; i < 4; ++i) {
             Bits bits;
             std::memcpy(&bits, &out[i], sizeof(bits));
+            SFEM_TEST_ASSERT((bits & exponent) == exponent);
+            const T scalar = sfem::codegen::sfem_log1p_scalar(in[i]);
+            std::memcpy(&bits, &scalar, sizeof(bits));
             SFEM_TEST_ASSERT((bits & exponent) == exponent);
         }
         return SFEM_TEST_SUCCESS;

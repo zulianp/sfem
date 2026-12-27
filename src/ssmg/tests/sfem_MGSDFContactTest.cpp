@@ -479,8 +479,8 @@ static int run_ssmgc_on_ss_mesh(const std::shared_ptr<sfem::Mesh>               
         SFEM_ERROR("run_ssmgc_on_ss_mesh: no contact faces on any rank\n");
     }
 
-    if (!smesh::is_hex_ss_family(ss->element_type(0))) {
-        setenv("SFEM_COARSE_OP_TYPE", sfem::op_type::MATRIX_FREE, 1);
+    for (const auto &block : ss->blocks()) {
+        if (!smesh::is_hex_ss_family(block->element_type())) setenv("SFEM_COARSE_OP_TYPE", sfem::op_type::MATRIX_FREE, 1);
     }
 
     auto fs = sfem::FunctionSpace::create(ss, block_size);
@@ -658,6 +658,34 @@ int test_tet_ssmgc() {
     return run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05));
 }
 
+// The contact on the hexahedra of a mesh, its first block, and on its tetrahedra.
+int test_hex8_tet4_ssmgc() {
+    auto comm = sfem::Communicator::self();
+    auto sdf  = smesh::create_sdf(
+            comm, 16, 8, 16, -0.1, -0.2, -0.1, 1.1, 0.2, 1.1, [](const geom_t x, const geom_t y, const geom_t z) -> geom_t {
+                const geom_t cx = 0.5, cy = -0.5, cz = 0.5, radius = 0.5;
+                const geom_t dx = cx - x, dy = cy - y, dz = cz - z;
+                return radius - sqrt(dx * dx + dy * dy + dz * dz);
+            });
+    for (const bool top : {false, true}) {
+        auto mesh = sfem::Mesh::create_hex8_tet4_cube(comm, 2, 2, 2);
+        auto x    = mesh->points()->data();
+        for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {  // turned: z = 0, or z = 1, comes to y = 0
+            const geom_t y = x[1][i], z = x[2][i];
+            x[1][i] = top ? 1 - z : z;
+            x[2][i] = top ? y : 1 - y;
+        }
+        auto ss   = smesh::to_semistructured(2, mesh, true, false);
+        auto side = sfem::Sideset::create_from_selector(
+                ss, [](const geom_t /*x*/, const geom_t y, const geom_t /*z*/) -> bool { return y > -1e-5 && y < 1e-5; });
+        for (const auto &s : side) {
+            SFEM_TEST_ASSERT(s->size() == 0 || smesh::is_tet_ss_family(ss->element_type(s->block_id())) == top);
+        }
+        SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, side, sdf, real_t(-0.05)) == SFEM_TEST_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_quad2d_ssmgc() {
     auto quad = sfem::Mesh::create_quad4_square(sfem::Communicator::self(), 2, 2, 0, 0, 1, 1);
     auto ss   = smesh::to_semistructured(2, quad, true, false);
@@ -740,6 +768,7 @@ int main(int argc, char *argv[]) {
         SFEM_RUN_TEST(test_checkerboard_hex_ssmgc);
         SFEM_RUN_TEST(test_checkerboard_hex_ssmgc_generated);
         SFEM_RUN_TEST(test_tet_ssmgc);
+        SFEM_RUN_TEST(test_hex8_tet4_ssmgc);
         SFEM_RUN_TEST(test_quad2d_ssmgc);
         SFEM_RUN_TEST(test_function_is_linear);
         SFEM_RUN_TEST(test_contact_neohookean);

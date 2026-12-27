@@ -3,11 +3,9 @@
 #include <stddef.h>
 #include <algorithm>
 #include <cstddef>
-#include <limits>
 #include <memory>
 
 #include "sfem_MemoryLedger.hpp"
-#include "sfem_MultiDomainOp.hpp"
 #include "sfem_aliases.hpp"
 #include "smesh_exchange.hpp"
 #include "smesh_mesh.hpp"
@@ -148,44 +146,12 @@ namespace sfem {
                                               smesh::Buffer<idx_t>::own(rowptr[n_nodes], colidx, free, smesh::MEMORY_SPACE_HOST));
         }
 
-        /// The couplings of a semi-structured mesh's micro elements. smesh has them for one block of hexahedra;
-        /// of other meshes it couples all the nodes of a macro element.
-        int initialize_micro_element_graph() {
-            const auto n_blocks   = static_cast<smesh::block_idx_t>(mesh->n_blocks());
-            bool       hex_or_tet = true;
-            for (smesh::block_idx_t b = 0; b < n_blocks; ++b) {
-                const auto type = mesh->element_type(b);
-                hex_or_tet      = hex_or_tet && (smesh::is_hex_ss_family(type) || smesh::is_tet_ss_family(type));
-            }
-            if (!hex_or_tet || (n_blocks == 1 && smesh::is_hex_ss_family(mesh->element_type(0)))) {
-                node_to_node_graph = mesh->node_to_node_graph();
-                return SFEM_SUCCESS;
-            }
-
-            std::vector<smesh::ElemType>       types;
-            std::vector<ptrdiff_t>             n_elements;
-            std::vector<const idx_t *const *>  elements;
-            std::vector<SharedBuffer<idx_t *>> rows;
-            for (smesh::block_idx_t b = 0; b < n_blocks; ++b) {
-                const auto type = mesh->element_type(b);
-                for (int m = 0; m < micro_elements_per_element(type); ++m) {
-                    rows.push_back(micro_element_rows(type, m, mesh->elements(b)));
-                    types.push_back(micro_element_type(type));
-                    n_elements.push_back(mesh->n_elements(b));
-                    elements.push_back(rows.back()->data());
-                }
-            }
-            if (types.size() > std::numeric_limits<smesh::block_idx_t>::max()) {
-                SFEM_ERROR("FunctionSpace: %zu groups of micro elements, too many for a matrix graph\n", types.size());
-                return SFEM_FAILURE;
-            }
-            node_to_node_graph = create_graph(types, n_elements, elements, mesh->n_nodes());
-            return node_to_node_graph ? SFEM_SUCCESS : SFEM_FAILURE;
-        }
-
         int initialize_node_to_node_graph() {
             if (node_to_node_graph) return SFEM_SUCCESS;
-            if (mesh && mesh_all_semistructured(*mesh)) return initialize_micro_element_graph();
+            if (mesh && mesh_all_semistructured(*mesh)) {
+                node_to_node_graph = mesh->node_to_node_graph();
+                return node_to_node_graph ? SFEM_SUCCESS : SFEM_FAILURE;
+            }
 
             // This is for nodal discretizations (CG)
             bool types_match_mesh = true;

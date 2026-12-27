@@ -258,7 +258,7 @@ namespace sfem {
             std::shared_ptr<SparseBlockVector<T>> sbv;
             std::shared_ptr<Buffer<uint16_t>>     count;
             std::shared_ptr<Buffer<idx_t *>>      sides;
-            std::shared_ptr<Buffer<idx_t>>        mapping;
+            SurfaceNodes                          nodes;  // what `sides` numbers; the constraints are at the owned ones
             std::shared_ptr<Function>             function;
 
             void print(std::ostream &os = std::cout) {
@@ -273,7 +273,7 @@ namespace sfem {
                     os << "no count\n";
 
                 os << "sides:        " << sides->extent(0) << " x " << sides->extent(1) << "\n";
-                os << "mapping:      " << mapping->size() << "\n";
+                os << "mapping:      " << nodes.owned->size() << "\n";
                 os << "ndofs:        " << function->space()->n_dofs() << "\n";
                 os << "-----------------------\n";
             }
@@ -288,154 +288,94 @@ namespace sfem {
 
         void check() {
             for (auto &l : levels) {
-                if (l->count && static_cast<ptrdiff_t>(l->mapping->size()) > static_cast<ptrdiff_t>(l->count->size())) {
-                    SFEM_ERROR("Mapping larger than incidence count! %ld > %ld\n", l->mapping->size(), (long)l->count->size());
+                if (l->count && l->nodes.owned->size() > l->count->size()) {
+                    SFEM_ERROR("Mapping larger than incidence count! %ld > %ld\n",
+                               (long)l->nodes.owned->size(),
+                               (long)l->count->size());
                 }
             }
 
             const int nlevels = levels.size();
             for (int l = 0; l < nlevels - 1; l++) {
-                if (static_cast<ptrdiff_t>(levels[l]->mapping->size()) != restrict_penalization[l]->cols()) {
+                if (static_cast<ptrdiff_t>(levels[l]->nodes.owned->size()) != restrict_penalization[l]->cols()) {
                     SFEM_ERROR("Mapping and restrict_penalization inconsistent sizes! %ld != %ld\n",
-                               levels[l]->mapping->size(),
-                               restrict_penalization[l]->cols());
+                               (long)levels[l]->nodes.owned->size(),
+                               (long)restrict_penalization[l]->cols());
                 }
             }
         }
 
-        static ptrdiff_t surface_n_nodes(const SharedBuffer<idx_t *> &sides, const ptrdiff_t n_owned) {
-            if (!sides || sides->extent(1) == 0) {
-                return n_owned;
+        // The coarse level's nodes among the fine level's, whose positions `sides` holds. On several ranks the
+        // sides are renumbered, in a copy.
+        static SurfaceNodes coarse_surface_nodes(const SurfaceNodes          &fine,
+                                                 const std::shared_ptr<Mesh> &fine_mesh,
+                                                 const std::shared_ptr<Mesh> &coarse_mesh,
+                                                 SharedBuffer<idx_t *>       &sides) {
+            const ptrdiff_t n_sides = sides->extent(1);
+            if (!fine.exchange) {
+                // The hierarchical numbering has the coarse nodes first
+                const ptrdiff_t n =
+                        n_sides ? smesh::nxe_max_node_id(n_sides, sides->extent(0), sides->data()) + ptrdiff_t(1) : ptrdiff_t(0);
+                return SurfaceNodes::create(coarse_mesh, view(fine.owned, 0, n), sides);
             }
-            const ptrdiff_t max_id = smesh::nxe_max_node_id(sides->extent(1), sides->extent(0), sides->data());
-            if (max_id < 0) {
-                return n_owned;
-            }
-            const ptrdiff_t n_geom = max_id + 1;
-            return n_geom > n_owned ? n_geom : n_owned;
-        }
 
-        static ptrdiff_t owned_prefix_from_sides(const SharedBuffer<idx_t *> &sides, const ptrdiff_t n_owned) {
-            if (n_owned <= 0 || !sides || sides->extent(1) == 0) {
-                return 0;
-            }
-            ptrdiff_t n_prefix = 0;
-            auto      data     = sides->data();
-            for (int r = 0; r < static_cast<int>(sides->extent(0)); ++r) {
-                for (ptrdiff_t e = 0; e < static_cast<ptrdiff_t>(sides->extent(1)); ++e) {
-                    const idx_t id = data[r][e];
-                    if (id >= 0 && static_cast<ptrdiff_t>(id) < n_owned && static_cast<ptrdiff_t>(id) + 1 > n_prefix) {
-                        n_prefix = static_cast<ptrdiff_t>(id) + 1;
+            const auto fine_id   = fine_mesh->distributed()->node_mapping()->data();
+            const auto coarse_id = coarse_mesh->distributed()->node_mapping()->data();
+            const auto copy      = create_host_buffer<idx_t>(sides->extent(0), n_sides);
+            const auto numbers   = create_host_buffer<idx_t>(fine.all->size());
+            std::fill_n(numbers->data(), numbers->size(), SFEM_IDX_INVALID);
+            std::unordered_map<smesh::large_idx_t, idx_t> number_of;
+            for (size_t r = 0; r < sides->extent(0); ++r) {
+                for (ptrdiff_t e = 0; e < n_sides; ++e) {
+                    const idx_t i      = sides->data()[r][e];
+                    idx_t      &number = numbers->data()[i];
+                    if (number == SFEM_IDX_INVALID) {
+                        number = static_cast<idx_t>(number_of.size());
+                        number_of.emplace(fine_id[fine.all->data()[i]], number);
                     }
+                    copy->data()[r][e] = number;
                 }
             }
-            return n_prefix;
+
+            const auto nodes = create_host_buffer<idx_t>(number_of.size());
+            size_t     found = 0;
+            for (ptrdiff_t i = 0; i < coarse_mesh->n_nodes(); ++i) {
+                const auto it = number_of.find(coarse_id[i]);
+                if (it == number_of.end()) continue;
+                nodes->data()[it->second] = static_cast<idx_t>(i);
+                ++found;
+            }
+            if (found != number_of.size()) {
+                SFEM_ERROR("create_ssmgc: %ld contact nodes are missing on the derefined mesh\n", (long)(number_of.size() - found));
+            }
+            sides = copy;
+            return SurfaceNodes::create(coarse_mesh, nodes, sides);
         }
 
-        static std::shared_ptr<Operator<T>> maybe_pad_surface_restrict(const std::shared_ptr<Operator<T>> &op,
-                                                                       const ptrdiff_t                     n_from_owned,
-                                                                       const ptrdiff_t                     n_from_geom,
-                                                                       const ptrdiff_t                     n_to_owned,
-                                                                       const ptrdiff_t                     n_to_geom,
-                                                                       const int                           block_size,
-                                                                       const ExecutionSpace                es) {
-            if (n_from_geom == n_from_owned && n_to_geom == n_to_owned) {
+        // `op`, from this rank's faces, completed between the ranks (host: ContactConditions refuses the
+        // device on several ranks).
+        static std::shared_ptr<Operator<T>> restriction_between_ranks(const std::shared_ptr<Operator<T>> &op,
+                                                                      const SurfaceNodes                 &fine,
+                                                                      const SurfaceNodes                 &coarse,
+                                                                      const int                           block_size,
+                                                                      const ExecutionSpace                es) {
+            if (!fine.exchange) {
                 return op;
             }
-            auto from_pad = create_host_buffer<T>(n_from_geom * block_size);
-            auto to_pad   = create_host_buffer<T>(n_to_geom * block_size);
+            const auto x_all = create_host_buffer<T>(fine.all->size() * block_size);
+            const auto y_all = create_host_buffer<T>(coarse.all->size() * block_size);
             return make_op<T>(
-                    n_to_owned * block_size,
-                    n_from_owned * block_size,
+                    coarse.owned->size() * block_size,
+                    fine.owned->size() * block_size,
                     [=](const T *const x, T *const y) {
-                        std::memset(from_pad->data(), 0, sizeof(T) * static_cast<size_t>(n_from_geom * block_size));
-                        if (n_from_owned > 0) {
-                            std::memcpy(from_pad->data(), x, sizeof(T) * static_cast<size_t>(n_from_owned * block_size));
-                        }
-                        std::memset(to_pad->data(), 0, sizeof(T) * static_cast<size_t>(n_to_geom * block_size));
-                        op->apply(from_pad->data(), to_pad->data());
-                        if (n_to_owned > 0) {
-                            std::memcpy(y, to_pad->data(), sizeof(T) * static_cast<size_t>(n_to_owned * block_size));
-                        }
+                        std::copy_n(x, fine.owned->size() * block_size, x_all->data());
+                        fine.exchange->gather(x_all->data(), block_size);
+                        std::fill_n(y_all->data(), y_all->size(), T(0));
+                        op->apply(x_all->data(), y_all->data());
+                        coarse.exchange->scatter_add(y_all->data(), block_size);
+                        std::copy_n(y_all->data(), coarse.owned->size() * block_size, y);
                     },
                     es);
-        }
-
-        static SharedBuffer<idx_t> filter_owned_volume_idx(const SharedBuffer<idx_t> &mapping, const ptrdiff_t n_owned) {
-            if (!mapping || mapping->size() == 0 || n_owned <= 0) {
-                return mapping;
-            }
-            auto            md          = mapping->data();
-            const ptrdiff_t n           = mapping->size();
-            ptrdiff_t       first_ghost = n;
-            for (ptrdiff_t i = 0; i < n; ++i) {
-                if (md[i] >= n_owned) {
-                    first_ghost = i;
-                    break;
-                }
-            }
-            for (ptrdiff_t i = first_ghost; i < n; ++i) {
-                if (md[i] < n_owned) {
-                    SFEM_ERROR("create_ssmgc: coarse contact mapping is not an owned prefix (idx %ld is owned after ghost)\n",
-                               (long)i);
-                }
-            }
-            if (first_ghost == n) {
-                return mapping;
-            }
-            return view(mapping, 0, first_ghost);
-        }
-
-        static SharedBuffer<idx_t> remap_contact_mapping_to_coarse(const SharedBuffer<idx_t>            &fine_mapping,
-                                                                   const ptrdiff_t                       n_coarse_contact,
-                                                                   const std::shared_ptr<FunctionSpace> &fine_space,
-                                                                   const std::shared_ptr<FunctionSpace> &coarse_space) {
-            if (n_coarse_contact <= 0) {
-                return create_host_buffer<idx_t>(0);
-            }
-            if (static_cast<ptrdiff_t>(fine_mapping->size()) < n_coarse_contact) {
-                SFEM_ERROR("create_ssmgc: fine mapping size %ld smaller than coarse contact nodes %ld\n",
-                           (long)fine_mapping->size(),
-                           (long)n_coarse_contact);
-            }
-
-            auto       fm  = fine_space ? fine_space->mesh() : nullptr;
-            auto       cm  = coarse_space ? coarse_space->mesh() : nullptr;
-            const bool mpi = fm && fm->is_distributed() && fm->comm() && fm->comm()->size() > 1 && fm->distributed() &&
-                             fm->distributed()->node_mapping() && cm && cm->is_distributed() && cm->distributed() &&
-                             cm->distributed()->node_mapping();
-            if (!mpi) {
-                return view(fine_mapping, 0, n_coarse_contact);
-            }
-
-            const ptrdiff_t n_fine_local   = fm->n_nodes();
-            const ptrdiff_t n_coarse_local = cm->n_nodes();
-            auto            fmap           = fm->distributed()->node_mapping()->data();
-            auto            cmap           = cm->distributed()->node_mapping()->data();
-
-            std::unordered_map<smesh::large_idx_t, idx_t> gid_to_coarse;
-            gid_to_coarse.reserve(static_cast<size_t>(n_coarse_local));
-            for (ptrdiff_t j = 0; j < n_coarse_local; ++j) {
-                gid_to_coarse.emplace(cmap[j], static_cast<idx_t>(j));
-            }
-
-            auto out     = create_host_buffer<idx_t>(n_coarse_contact);
-            auto od      = out->data();
-            auto fm_data = fine_mapping->data();
-            for (ptrdiff_t i = 0; i < n_coarse_contact; ++i) {
-                const idx_t fl = fm_data[i];
-                if (fl < 0 || static_cast<ptrdiff_t>(fl) >= n_fine_local) {
-                    SFEM_ERROR("create_ssmgc: fine contact mapping index %ld is out of range (n_nodes=%ld)\n",
-                               (long)fl,
-                               (long)n_fine_local);
-                }
-                auto it = gid_to_coarse.find(fmap[fl]);
-                if (it == gid_to_coarse.end()) {
-                    SFEM_ERROR("create_ssmgc: coarse contact node is missing on the derefined mesh (fine local %ld)\n", (long)fl);
-                }
-                od[i] = it->second;
-            }
-            return out;
         }
 
         static void zero_sbv_data(const std::shared_ptr<SparseBlockVector<T>> &sbv) {
@@ -581,8 +521,8 @@ namespace sfem {
                 auto fine = levels[0];
                 fine->sbv = sfem::create_sparse_block_vector(contact_conds->node_mapping(es), normal_prod);
 
-                fine->sides   = contact_conds->ss_sides();
-                fine->mapping = contact_conds->node_mapping();
+                fine->sides = contact_conds->ss_sides();
+                fine->nodes = contact_conds->surface_nodes();
 
                 host_sides.push_back(fine->sides);
 
@@ -604,44 +544,36 @@ namespace sfem {
                 const int coarse_level =
                         coarse_space->has_semi_structured_mesh() ? smesh::semistructured_level(*coarse_space->mesh()) : 1;
 
-                const auto fam          = smesh::ss_source_family(fine_space->element_type());
-                const auto side_family  = fam == smesh::TET4 ? smesh::TRI3 : (fam == smesh::QUAD4 ? smesh::EDGE2 : smesh::QUAD4);
+                // The surface can be on any block: its faces have the type, not the space
+                const auto face         = contact_conds->surface_element_type();
+                const auto side_family  = face == smesh::TRISHELL3 ? smesh::TRI3 : (face == smesh::EDGESHELL2 ? smesh::EDGE2 : smesh::QUAD4);
                 auto       coarse_sides = smesh::derefine_elements(side_family, level, coarse_level, host_sides[i - 1]);
+                coarse->nodes = coarse_surface_nodes(fine->nodes, fine_space->mesh(), coarse_space->mesh(), coarse_sides);
                 coarse->sides = coarse_sides;
                 host_sides.push_back(coarse->sides);
 
-                const ptrdiff_t n_fine_owned           = fine->mapping->size();
-                const ptrdiff_t n_coarse_contact_nodes = owned_prefix_from_sides(coarse_sides, n_fine_owned);
-                coarse->mapping =
-                        remap_contact_mapping_to_coarse(fine->mapping, n_coarse_contact_nodes, fine_space, coarse_space);
-                {
-                    auto cm = coarse_space->mesh();
-                    if (cm && cm->is_distributed() && cm->comm() && cm->comm()->size() > 1 && cm->distributed()) {
-                        coarse->mapping = filter_owned_volume_idx(coarse->mapping, cm->distributed()->n_nodes_owned());
-                    }
-                }
-
                 auto coarse_normal_prod =
-                        sfem::create_buffer<T>(sym_block_size * coarse->mapping->size(), sfem::MEMORY_SPACE_HOST);
-                coarse->sbv = sfem::create_sparse_block_vector(coarse->mapping, coarse_normal_prod);
+                        sfem::create_buffer<T>(sym_block_size * coarse->nodes.owned->size(), sfem::MEMORY_SPACE_HOST);
+                coarse->sbv = sfem::create_sparse_block_vector(coarse->nodes.owned, coarse_normal_prod);
 
-                // fine->sides is already on the device. The node-id scan is a host walk.
-                const ptrdiff_t n_from_geom = surface_n_nodes(host_sides[i - 1], n_fine_owned);
-                const ptrdiff_t n_to_owned  = coarse->mapping->size();
-                const ptrdiff_t n_to_geom   = surface_n_nodes(coarse_sides, n_to_owned);
+                const ptrdiff_t n_from = fine->nodes.all->size();
+                const ptrdiff_t n_to   = coarse->nodes.all->size();
 
-                fine->count = sfem::create_host_buffer<uint16_t>(n_from_geom);
+                fine->count = sfem::create_host_buffer<uint16_t>(n_from);
                 {
-                    const auto fam = smesh::ss_source_family(fine_space->element_type());
-                    if (fam == smesh::TET4) {
+                    if (side_family == smesh::TRI3) {
                         smesh::sstri_element_node_incidence_count(
                                 level, 1, fine->sides->extent(1), host_sides[i - 1]->data(), fine->count->data());
-                    } else if (fam == smesh::QUAD4) {
+                    } else if (side_family == smesh::EDGE2) {
                         smesh::ssedge_element_node_incidence_count(
                                 level, 1, fine->sides->extent(1), host_sides[i - 1]->data(), fine->count->data());
                     } else {
                         smesh::ssquad4_element_node_incidence_count(
                                 level, 1, fine->sides->extent(1), host_sides[i - 1]->data(), fine->count->data());
+                    }
+                    if (fine->nodes.exchange) {
+                        fine->nodes.exchange->scatter_add(fine->count->data(), 1);
+                        fine->nodes.exchange->gather(fine->count->data(), 1);
                     }
                 }
 
@@ -654,32 +586,30 @@ namespace sfem {
 #endif
 
                 auto sbv_rest = make_op(smesh::SurfaceRestrict<real_t>::create(level,
-                                                                               fine_space->element_type(),
-                                                                               n_from_geom,
+                                                                               face,
+                                                                               n_from,
                                                                                fine->sides,
                                                                                fine->count,
                                                                                coarse_level,
-                                                                               coarse_space->element_type(),
-                                                                               n_to_geom,
+                                                                               face,
+                                                                               n_to,
                                                                                coarse->sides,
                                                                                es,
                                                                                sym_block_size));
-                restrict_sbv.push_back(maybe_pad_surface_restrict(
-                        sbv_rest, n_fine_owned, n_from_geom, n_to_owned, n_to_geom, sym_block_size, es));
+                restrict_sbv.push_back(restriction_between_ranks(sbv_rest, fine->nodes, coarse->nodes, sym_block_size, es));
 
                 auto pen_rest = make_op(smesh::SurfaceRestrict<real_t>::create(level,
-                                                                               fine_space->element_type(),
-                                                                               n_from_geom,
+                                                                               face,
+                                                                               n_from,
                                                                                fine->sides,
                                                                                fine->count,
                                                                                coarse_level,
-                                                                               coarse_space->element_type(),
-                                                                               n_to_geom,
+                                                                               face,
+                                                                               n_to,
                                                                                coarse->sides,
                                                                                es,
                                                                                1));
-                restrict_penalization.push_back(
-                        maybe_pad_surface_restrict(pen_rest, n_fine_owned, n_from_geom, n_to_owned, n_to_geom, 1, es));
+                restrict_penalization.push_back(restriction_between_ranks(pen_rest, fine->nodes, coarse->nodes, 1, es));
             }
         }
 

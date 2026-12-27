@@ -173,6 +173,25 @@ class StressIncrementsTest(unittest.TestCase):
                 with self.subTest(stress=label):
                     self.assertEqual(written, emitted)
 
+    def test_a_material_with_a_stress_at_rest_keeps_it(self):
+        g, mu = sp.symbols("gu:4"), sp.Symbol("mu")
+        F = sp.Matrix(2, 2, [1 + g[0], g[1], g[2], 1 + g[3]])
+        C, J = F.T * F, F.det()
+        energies = {
+            "stiffer along y": mu / 2 * (C[0, 0] + 2 * C[1, 1] - 3) - mu * sp.log(J),
+            "a root in front": mu / 2 * (C[0, 0] + 2 * C[1, 1]) / J ** sp.Rational(2, 3),
+        }
+        for name, energy in energies.items():
+            written = tuple(sp.diff(energy, symbol) for symbol in g)
+            emitted = stress_from_rest(written, g)
+            self.assertNotEqual(written, emitted)
+            for strain in (0, 1e-8, 0.1):
+                with self.subTest(energy=name, strain=strain):
+                    point = self._point(written, g, strain, 5)
+                    identity, error = self._error(written, _program(emitted), point)
+                    self.assertLess(identity, 1e-35)
+                    self.assertLess(error, 2e-14)
+
     def test_an_expression_without_an_increment_is_left_as_it_is(self):
         """An unknown function of the gradient has a value at rest, and no rule for its increment."""
         g, mu = sp.symbols("g mu")

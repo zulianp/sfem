@@ -260,7 +260,7 @@ namespace sfem {
 
         // The stops before the step, in the x and r update that reads the sums anyway: every block sees
         // the same sums and skips the update, the first marks the stop, after which the decision and the
-        // batch's later iterations do nothing. r.z = 0: converged (1), the step is 0 / 0. A sum that is
+        // batch's later iterations do nothing. r.z = 0: no direction to go on in (5). A sum that is
         // not finite, or p.Ap = 0: failed (2). The curvature stop
         // (CGDeviceRun::stop_on_negative_curvature): 3.
         template <typename T>
@@ -268,7 +268,7 @@ namespace sfem {
             const T rtz = s[RUN_RTZ_NEW], ptAp = s[RUN_PTAP];
             int     stop = 0;
             if (rtz == T(0)) {
-                stop = 1;
+                stop = 5;
             } else if (!isfinite(rtz) || !isfinite(ptAp)) {
                 stop = 2;
             } else if (!(ptAp > T(0))) {
@@ -496,6 +496,7 @@ namespace sfem {
                 result.iterations         = int(scalars.host[0]);
                 result.converged          = scalars.host[1] == T(1);
                 result.negative_curvature = scalars.host[1] == T(3);
+                result.no_direction       = scalars.host[1] == T(5);
                 if (scalars.host[1] == T(4)) {
                     SFEM_CUDA_CHECK(cudaMemcpyAsync(scalars.host, s + RUN_RTZ, sizeof(T), cudaMemcpyDeviceToHost, stream));
                     SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));

@@ -1443,8 +1443,9 @@ namespace sfem {
 #endif
             if (options.storage != ALSelfContactOptions::Storage::F64 || options.fused) {
                 fprintf(stderr,
-                        "ALSelfContactSolver: %ld dofs, below cg_min_dofs: CHOLMOD solves the linear systems, storage and fused are not used\n",
-                        (long)impl.n_dofs());
+                        "ALSelfContactSolver: CHOLMOD solves the linear systems (%ld dofs%s): storage and fused are not used\n",
+                        (long)impl.n_dofs(),
+                        options.linear == ALSelfContactOptions::Linear::AUTO ? ", below cg_min_dofs" : "");
             }
         }
         impl.opts.linear = linear;

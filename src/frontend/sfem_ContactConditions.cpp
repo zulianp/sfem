@@ -333,38 +333,9 @@ namespace sfem {
             return volume_ex_.get();
         }
 
-        // Scatter-add a surface nodal field through volume ghosts so interface nodes
-        // match serial lumped averages. Every rank must enter (empty contact included).
-        void complete_surface_nodal(real_t *const surf, const ptrdiff_t n_surf) {
-            auto *ex = volume_exchange();
-            if (!ex) {
-                return;
-            }
-            auto            mesh    = space->mesh();
-            const ptrdiff_t n_local = mesh->distributed()->n_nodes_local();
-            auto            vol     = create_host_buffer<real_t>(n_local);
-            auto            vd      = vol->data();
-            std::memset(vd, 0, sizeof(real_t) * static_cast<size_t>(n_local));
-            auto gmap = contact_surface->geometry_node_mapping();
-            if (gmap && surf && n_surf > 0) {
-                auto            gd  = gmap->data();
-                const ptrdiff_t n_g = std::min(n_surf, static_cast<ptrdiff_t>(gmap->size()));
-                for (ptrdiff_t i = 0; i < n_g; ++i) {
-                    const ptrdiff_t v = gd[i];
-                    if (v >= 0 && v < n_local) {
-                        vd[v] += surf[i];
-                    }
-                }
-            }
-            ex->scatter_add(vd, 1);
-            if (gmap && surf && n_surf > 0) {
-                auto            gd  = gmap->data();
-                const ptrdiff_t n_g = std::min(n_surf, static_cast<ptrdiff_t>(gmap->size()));
-                for (ptrdiff_t i = 0; i < n_g; ++i) {
-                    const ptrdiff_t v = gd[i];
-                    surf[i]           = (v >= 0 && v < n_local) ? vd[v] : real_t(0);
-                }
-            }
+        // The sum over the ranks of a field on the surface's geometry nodes, at the owned ones. Every rank takes part.
+        void complete_surface_nodal(real_t *const surf) {
+            if (contact_surface->nodes().exchange) contact_surface->nodes().exchange->scatter_add(surf, 1);
         }
 
         void gather_volume(real_t *const x) {
@@ -455,8 +426,9 @@ namespace sfem {
 
             const bool mpi = is_mpi();
 
-            if (contact_surface->node_mapping()->size() == 0) {
-                mass_vector = create_host_buffer<real_t>(0);
+            // A rank can have faces without owning a node of them, and own nodes that only other ranks' faces are at.
+            if (contact_surface->elements()->extent(1) == 0) {
+                mass_vector = create_host_buffer<real_t>(contact_surface->geometry_node_mapping()->size());
             } else {
                 auto st = contact_surface->element_type();
                 auto surface_mesh = std::make_shared<Mesh>(
@@ -492,8 +464,7 @@ namespace sfem {
             }
 
             if (mpi) {
-                const ptrdiff_t n_geom = mass_vector ? static_cast<ptrdiff_t>(mass_vector->size()) : 0;
-                complete_surface_nodal(mass_vector && n_geom > 0 ? mass_vector->data() : nullptr, n_geom);
+                complete_surface_nodal(mass_vector->data());
             }
 
             real_t area = 0;
@@ -522,6 +493,10 @@ namespace sfem {
     };
 
     std::shared_ptr<Buffer<idx_t *>> ContactConditions::ss_sides() { return impl_->contact_surface->semi_structured_elements(); }
+
+    smesh::ElemType ContactConditions::surface_element_type() const { return impl_->contact_surface->element_type(); }
+
+    const SurfaceNodes &ContactConditions::surface_nodes() const { return impl_->contact_surface->nodes(); }
 
     ptrdiff_t ContactConditions::n_constrained_dofs() const { return impl_->contact_surface->node_mapping()->size(); }
 
@@ -807,7 +782,7 @@ namespace sfem {
         if (mpi && impl_->normals) {
             const int dim = impl_->space->mesh()->spatial_dimension();
             for (int d = 0; d < dim; ++d) {
-                impl_->complete_surface_nodal(impl_->normals->data()[d], n_geom);
+                impl_->complete_surface_nodal(impl_->normals->data()[d]);
             }
             auto nx = impl_->normals->data()[0];
             auto ny = dim > 1 ? impl_->normals->data()[1] : nullptr;
@@ -976,7 +951,7 @@ namespace sfem {
         }
 
         if (mpi) {
-            impl_->complete_surface_nodal(gap, n_geom);
+            impl_->complete_surface_nodal(gap);
             auto wbuf = create_host_buffer<real_t>(n_geom > 0 ? n_geom : 0);
             auto w    = n_geom > 0 ? wbuf->data() : nullptr;
             if (w) {
@@ -990,7 +965,7 @@ namespace sfem {
                                                                     cs->points()->data(),
                                                                     w);
             }
-            impl_->complete_surface_nodal(w, n_geom);
+            impl_->complete_surface_nodal(w);
             for (ptrdiff_t i = 0; i < n_geom; ++i) {
                 if (w && w[i] != real_t(0) && gap) {
                     gap[i] /= w[i];

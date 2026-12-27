@@ -3040,6 +3040,22 @@ int main() {
                     minimum_matches=minimum_matches,
                 )
 
+    def test_element_matrices_call_the_scalar_logarithm(self):
+        """The vectorizable one is for the loops over lanes: a TET4 assembly took 15 % longer with it."""
+        with tempfile.TemporaryDirectory() as out_dir:
+            gen.generate(neohookean_ogden, out_dir, elements=("TRI3", "QUAD4"))
+            for family in ("simplex", "tensor_product"):
+                with self.subTest(family=family):
+                    header = os.path.join(out_dir, "d2", "neohookean_ogden_d2_%s_%s.hpp")
+                    with open(header % (family, "hessian")) as source:
+                        matrices = source.read()
+                    with open(header % (family, "local")) as source:
+                        lanes = source.read()
+                    self.assertIn("sfem_log1p_scalar(", matrices)
+                    self.assertNotIn("sfem_log1p(", matrices)
+                    self.assertIn("sfem_log1p(", lanes)
+                    self.assertNotIn("sfem_log1p_scalar(", lanes)
+
     def test_kernel_math_vectorizes_in_double_and_in_float(self):
         """One loop per function and format.
 

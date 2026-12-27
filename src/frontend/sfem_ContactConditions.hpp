@@ -1,6 +1,7 @@
 #ifndef SFEM_CONTACT_CONDITIONS_HPP
 #define SFEM_CONTACT_CONDITIONS_HPP
 
+#include "sfem_ContactSurface.hpp"
 #include "sfem_Function.hpp"
 #include "smesh_grid.hpp"
 
@@ -136,6 +137,10 @@ namespace sfem {
         int full_apply_boundary_mass_inverse(const real_t *const r, real_t *const s);
 
         SharedBuffer<idx_t *> ss_sides();
+        /// The shell type of the surface's faces, on a semi-structured mesh of those of the micro elements.
+        smesh::ElemType surface_element_type() const;
+        /// The nodes ss_sides() numbers.
+        const SurfaceNodes &surface_nodes() const;
 
     private:
         class Impl;

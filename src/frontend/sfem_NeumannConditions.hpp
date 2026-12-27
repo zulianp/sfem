@@ -54,6 +54,7 @@ namespace sfem {
         static std::shared_ptr<NeumannConditions> create_from_env(const std::shared_ptr<FunctionSpace> &space);
 
         /// Collective on a distributed mesh with a follower pressure, which there needs its sidesets.
+        /// A condition whose sidesets have faces of two types becomes two in conditions().
         static std::shared_ptr<NeumannConditions> create(const std::shared_ptr<FunctionSpace> &space,
                                                          const std::vector<struct Condition>  &conditions);
 
@@ -121,6 +122,9 @@ namespace sfem {
 
         int hessian_diag(const real_t *const x, real_t *const values) override;
         int hessian_block_diag_sym(const real_t *const, real_t *const) override { return SFEM_SUCCESS; }
+        /// A follower pressure adds nothing to the blocks: what they are for, a preconditioner or a scale,
+        /// takes them from the material.
+        bool hessian_block_diag_sym_supported() const override { return true; }
 
         bool      is_linear() const override;
         ptrdiff_t n_dofs_domain() const override;

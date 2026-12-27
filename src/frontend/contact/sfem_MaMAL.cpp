@@ -591,6 +591,10 @@ namespace sfem {
 
             std::vector<std::shared_ptr<smesh::Mesh>> galerkin_contact_surfaces(n_levels());
             contact_surface = smesh::skin(mesh);
+            if (!contact_surface) {
+                SFEM_ERROR("MaMAL has no mesh of the surface of %s elements!\n", type_to_string(mesh->element_type(0)));
+                return;
+            }
 
             galerkin_contact_surfaces[0] = contact_surface;
             for (int i = 1; i < n_levels(); ++i) {

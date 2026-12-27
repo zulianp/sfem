@@ -215,9 +215,14 @@ class _Stress:
 
     def _increments_of_groups(self, groups):
         common = self._common_root([term for terms in groups for term in terms])
-        return [
-            common * self._increment(sp.Add(*(term / common for term in terms))) for terms in groups
-        ]
+        entries = []
+        for terms in groups:
+            terms = [term / common for term in terms]
+            increment = self._increment(sp.Add(*terms))
+            # Zero where the terms cancel; the stress at rest of an entry whose terms do not.
+            rest = sp.expand(sp.Add(*(self._at_rest(term) for term in terms)))
+            entries.append(common * (increment + rest))
+        return entries
 
     def _common_root(self, terms):
         """`J**(-2/3)` of `J**(-2/3)` and `J**(-5/3)`: the roots stay outside of the increments."""

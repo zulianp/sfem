@@ -473,9 +473,13 @@ namespace sfem {
             const T rtz0 = e.dot(r, z);
             T       rtz  = rtz0;
 
-            if (rtz == 0) {
-                return SFEM_SUCCESS;
-            }
+            // r.z = 0 leaves no direction to go on in. With an M that is positive definite r is zero, up to underflow;
+            // with one that is singular or indefinite it need not be.
+            const auto no_direction = [&]() {
+                const T r_norm = sqrt(e.dot(r, r));
+                return r_norm <= atol || r_norm <= rtol * r_norm0 ? SFEM_SUCCESS : SFEM_FAILURE;
+            };
+            if (rtz == 0) return no_direction();
 
             // |r|_M = sqrt(r.z), for an M that is positive definite. With a symmetric one that is not, each step is still
             // the minimum of A's energy over the directions so far: the solve goes on, measured by |r| from the first
@@ -551,6 +555,7 @@ namespace sfem {
                             negative_curvature_ = true;
                             return SFEM_SUCCESS;
                         }
+                        if (ran.no_direction) return no_direction();
                         if (!(ran.rtz < 0)) return ran.converged ? SFEM_SUCCESS : SFEM_FAILURE;
                         // It stopped after the first step with r.z < 0: the loop below goes on from there.
                         it   = ran.iterations;
@@ -566,9 +571,8 @@ namespace sfem {
                 e.apply(M, r, z, apply_overwrites_output);
 
                 const T rtz_new = e.dot(r, z);
-                // Converged in M's norm, if it has one: the next direction is zero, and the step along it 0 / 0.
                 if (rtz_new == 0) {
-                    info = by_r ? SFEM_FAILURE : SFEM_SUCCESS;
+                    info = no_direction();
                     break;
                 }
                 if (!std::isfinite(rtz_new)) break;

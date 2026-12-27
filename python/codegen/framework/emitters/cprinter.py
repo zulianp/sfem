@@ -30,6 +30,8 @@ class _SfemCCodePrinter(C99CodePrinter):
         # keeps the small part of `x` and still vectorizes.
         self.known_functions = dict(self.known_functions)
         self.known_functions["sfem_log1p"] = "sfem_log1p"
+        # The same for a kernel that takes one point at a time (`one_point_arithmetic`).
+        self.known_functions["sfem_log1p_scalar"] = "sfem_log1p_scalar"
         # `x^(-1/3)`, the root every power in thirds is made from (`cube_roots_once`).
         self.known_functions["sfem_rcbrt"] = "sfem_rcbrt"
 
@@ -213,6 +215,21 @@ static %(inline)s %(scalar)s sfem_log1p(const %(scalar)s x) {
     return text.splitlines()
 
 
+def _sfem_log1p_scalar_lines(inline_qualifier):
+    """`sfem_log1p` for one number at a time: libm's logarithm, and what `1 + x` rounded away."""
+    return [
+        "// The same for a kernel that takes one point at a time, as the element matrices: with",
+        "// libm's log and no division. In them the vectorizable form cost a TET4 assembly 15 %.",
+        "// Beyond |x| = 1/2 nothing is corrected.  Below 1.2 ulp to there (float: 1.7), 1.9 above.",
+        "template <typename T>",
+        "static %s T sfem_log1p_scalar(const T x) {" % inline_qualifier,
+        "  const T u = SFEM_AS_WRITTEN(T(1) + x);",
+        "  const T lost = SFEM_AS_WRITTEN(SFEM_AS_WRITTEN(T(1) - u) + x);",
+        "  return std::log(u) + (T(2) * std::fabs(x) < T(1) ? lost * (T(2) - u) : T(0));",
+        "}",
+    ]
+
+
 def _sfem_rcbrt_lines(inline_qualifier, number):
     """`sfem_rcbrt` for one floating-point format (`_FLOAT_FORMATS`)."""
     n = dict(number, inline=inline_qualifier)
@@ -274,7 +291,8 @@ def _sfem_math_function_lines(inline_qualifier="SFEM_INLINE"):
         "// libm log1p is accurate but is a call with no vector form.  This one is",
         "// arithmetic only and vectorizes in a simd loop: FreeBSD's log on",
         "// f = 2^-k x + (2^-k - 1), both terms exact and f = x for k = 0.  Below",
-        "// 0.8 ulp in double and 1.4 in float (1.5 with fast-math).  The selection at the end",
+        "// 0.9 ulp, and 1.5 for 1 + x in [sqrt(2), 3/2), where ln 2 and log(1 + f) cancel, in",
+        "// double and in float, with fast-math and without.  The selection at the end",
         "// is made with masks: gcc moves the sums behind a `?:`, and a loop with",
         "// arithmetic that may trap in a branch stays scalar.",
         "//",
@@ -309,6 +327,9 @@ def _sfem_math_function_lines(inline_qualifier="SFEM_INLINE"):
     ]
     for number in _FLOAT_FORMATS:
         lines.extend(_sfem_log1p_lines(inline_qualifier, number))
+        lines.append("")
+    if "__device__" not in inline_qualifier:
+        lines.extend(_sfem_log1p_scalar_lines(inline_qualifier))
         lines.append("")
     lines.extend([
         "// x^(-1/3), from which J^(-2/3), J^(-4/3) and their derivatives are made: a loop with",

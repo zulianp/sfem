@@ -90,7 +90,7 @@ static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_direct_hessian_referen
     const s_t weak_hess_tmp5 = pow_m2(weak_hess_tmp4);
     const s_t weak_hess_tmp6 = kappa*weak_hess_tmp5;
     const s_t weak_hess_tmp7 = weak_hess_tmp1*weak_hess_tmp6;
-    const s_t weak_hess_tmp8 = sfem_log1p(gu0*gu3 + gu0 + gu3 - weak_hess_tmp2);
+    const s_t weak_hess_tmp8 = sfem_log1p_scalar(gu0*gu3 + gu0 + gu3 - weak_hess_tmp2);
     const s_t weak_hess_tmp9 = sfem_rcbrt(weak_hess_tmp4);
     const s_t weak_hess_tmp10 = pow_2(weak_hess_tmp9);
     const s_t weak_hess_tmp11 = pow_2(gu2);
@@ -212,7 +212,7 @@ static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_tri3_direct_hessian_el
   const s_t hessian_tmp5 = pow_m2(hessian_tmp4);
   const s_t hessian_tmp6 = hessian_tmp5*kappa;
   const s_t hessian_tmp7 = hessian_tmp0*hessian_tmp6;
-  const s_t hessian_tmp8 = sfem_log1p(gu0*gu3 + gu0 + gu3 - hessian_tmp1);
+  const s_t hessian_tmp8 = sfem_log1p_scalar(gu0*gu3 + gu0 + gu3 - hessian_tmp1);
   const s_t hessian_tmp9 = sfem_rcbrt(hessian_tmp4);
   const s_t hessian_tmp10 = pow_2(hessian_tmp9);
   const s_t hessian_tmp11 = pow_2(hessian_tmp2);
