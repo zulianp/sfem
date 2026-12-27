@@ -174,6 +174,7 @@ namespace sfem {
                                                      const smesh::SharedBuffer<smesh::mask_t>& constraints_mask,
                                                      const bool                                compact_nodes) {
         auto surface = smesh::skin(mesh);
+        if (!surface) return nullptr;
 
         if (smesh::is_semistructured_type(mesh->element_type(0))) {
             surface = smesh::ssquad_to_quad4(surface);

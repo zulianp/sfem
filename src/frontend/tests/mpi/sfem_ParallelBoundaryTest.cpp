@@ -40,7 +40,10 @@ namespace {
                      const int                                  level,
                      const int                                  block_size,
                      const int                                  n = 4) {
-        auto mesh = sfem::Mesh::create_cube(comm, type, n, n, n, 0, 0, 0, 1, 1, 1);
+        // INVALID: hexahedra below tetrahedra
+        auto mesh = type == smesh::WEDGE6    ? smesh::extrude(sfem::Mesh::create_tri3_square(comm, n, n, 0, 0, 1, 1), 1, n)
+                    : type == smesh::INVALID ? sfem::Mesh::create_hex8_tet4_cube(comm, n, n, n)
+                                             : sfem::Mesh::create_cube(comm, type, n, n, n, 0, 0, 0, 1, 1, 1);
         if (level > 1) mesh = smesh::to_semistructured(level, mesh, true, false);
         return sfem::FunctionSpace::create(mesh, block_size);
     }
@@ -118,10 +121,14 @@ namespace {
         int             level;
     };
 
-    const Kind kinds[4] = {{"HEX8", smesh::HEX8, 1},
+    // On the last three a load can be on faces of two types
+    const Kind kinds[7] = {{"HEX8", smesh::HEX8, 1},
                            {"TET4", smesh::TET4, 1},
                            {"SSHEX8", smesh::HEX8, 4},
-                           {"SSTET4", smesh::TET4, 4}};
+                           {"SSTET4", smesh::TET4, 4},
+                           {"WEDGE6", smesh::WEDGE6, 1},
+                           {"HEX8 and TET4", smesh::INVALID, 1},
+                           {"SSHEX8 and SSTET4", smesh::INVALID, 4}};
 
     int report(const char *const what, const double error) {
         if (sfem::Communicator::world()->rank() == 0 && !(error < tolerance))
@@ -189,6 +196,7 @@ int test_contact_surface() {
     int  wrong = 0;
     for (const auto &kind : kinds) {
         for (const auto &set : sets) {
+            if (&set == sets && &kind >= kinds + 4) continue;  // faces of two types
             std::map<Key, int> nodes[2];
             real_t             faces[2] = {0, 0}, area[2][3] = {};
             real_t             error = 0;

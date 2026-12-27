@@ -95,6 +95,7 @@ namespace sfem {
             mesh    = smesh::to_semistructured(level, mesh, true, false);
             refined = true;
         }
+        if (!mesh) return SFEM_FAILURE;  // with a message from smesh, as for a mesh that is refined in the file
         packed                = read<bool>(node, "packed", true);
         renumber              = read<bool>(node, "renumber", true);
         const auto basis_name = read_string(node, "basis", "micro");

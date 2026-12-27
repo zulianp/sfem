@@ -5,6 +5,9 @@
 #include <cstdio>
 #include <vector>
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include "sfem_API.hpp"
 #include "sfem_NeumannConditions.hpp"
 
@@ -407,7 +410,40 @@ int test_neumann_yaml_profile() {
 }
 #endif
 
+// A value for each face, or the job ends: with faces of one type and of two. In processes of their own, before the
+// library is initialised in this one: threads and MPI do not survive a fork.
+static int test_number_of_values(int argc, char *argv[]) {
+    for (const bool two_types : {false, true}) {
+        for (const int missing : {0, 1, -1}) {
+            std::fflush(nullptr);
+            const pid_t pid = fork();
+            if (pid < 0) return EXIT_FAILURE;
+            if (!pid) {
+                auto context = sfem::initialize(argc, argv);
+                auto self    = sfem::Communicator::self();
+                auto mesh    = two_types ? sfem::Mesh::create_hex8_tet4_cube(self, 2, 2, 2) : sfem::Mesh::create_hex8_cube(self, 2, 2, 2);
+                sfem::NeumannConditions::Condition c;
+                c.sidesets  = sfem::Sideset::create_from_selector(mesh, [](const geom_t x, const geom_t, const geom_t) { return x < 1e-5; });
+                ptrdiff_t n = 0;
+                for (const auto &s : c.sidesets) n += s->size();
+                c.values = sfem::create_host_buffer<real_t>(n - missing);
+                auto op  = sfem::NeumannConditions::create(sfem::FunctionSpace::create(mesh, 1), {c});
+                _exit(op ? EXIT_SUCCESS : 2);
+            }
+            int status = 0;
+            waitpid(pid, &status, 0);
+            const bool accepted = WIFEXITED(status) && WEXITSTATUS(status) == EXIT_SUCCESS;
+            if (accepted != (missing == 0)) {
+                std::printf("%d values too few, faces of %d types: %s\n", missing, two_types ? 2 : 1, accepted ? "accepted" : "refused");
+                return EXIT_FAILURE;
+            }
+        }
+    }
+    return EXIT_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
+    if (test_number_of_values(argc, argv) != EXIT_SUCCESS) return EXIT_FAILURE;
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_tri3_follower_pressure);
     SFEM_RUN_TEST(test_quad4_follower_pressure);

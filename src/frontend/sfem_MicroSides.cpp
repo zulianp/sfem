@@ -57,15 +57,7 @@ namespace sfem {
 
         if (parts.size() == 1) return {family, parts[0]};
 
-        if (parts.empty()) {
-            int nxe = (level + 1) * (level + 1);
-            if (family == smesh::TET4) {
-                nxe = smesh::sstri_nxe(level);
-            } else if (family == smesh::QUAD4) {
-                nxe = smesh::ssedge_nxe(level);
-            }
-            return {family, smesh::create_host_buffer<idx_t>(nxe, 0)};
-        }
+        if (parts.empty()) return {family, no_macro_sides(family, level)};
 
         const int nxe = static_cast<int>(parts[0]->extent(0));
         ptrdiff_t ne  = 0;
@@ -84,6 +76,16 @@ namespace sfem {
             off += p->extent(1);
         }
         return {family, ret};
+    }
+
+    smesh::SharedBuffer<idx_t *> no_macro_sides(const smesh::ElemType family, const int level) {
+        int nxe = (level + 1) * (level + 1);
+        if (family == smesh::TET4) {
+            nxe = smesh::sstri_nxe(level);
+        } else if (family == smesh::QUAD4) {
+            nxe = smesh::ssedge_nxe(level);
+        }
+        return smesh::create_host_buffer<idx_t>(nxe, 0);
     }
 
     std::pair<smesh::ElemType, smesh::SharedBuffer<idx_t *>> micro_sides(const smesh::ElemType                family,

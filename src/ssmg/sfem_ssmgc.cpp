@@ -544,8 +544,9 @@ namespace sfem {
                 const int coarse_level =
                         coarse_space->has_semi_structured_mesh() ? smesh::semistructured_level(*coarse_space->mesh()) : 1;
 
-                const auto fam          = smesh::ss_source_family(fine_space->element_type());
-                const auto side_family  = fam == smesh::TET4 ? smesh::TRI3 : (fam == smesh::QUAD4 ? smesh::EDGE2 : smesh::QUAD4);
+                // The surface can be on any block: its faces have the type, not the space
+                const auto face         = contact_conds->surface_element_type();
+                const auto side_family  = face == smesh::TRISHELL3 ? smesh::TRI3 : (face == smesh::EDGESHELL2 ? smesh::EDGE2 : smesh::QUAD4);
                 auto       coarse_sides = smesh::derefine_elements(side_family, level, coarse_level, host_sides[i - 1]);
                 coarse->nodes = coarse_surface_nodes(fine->nodes, fine_space->mesh(), coarse_space->mesh(), coarse_sides);
                 coarse->sides = coarse_sides;
@@ -560,11 +561,10 @@ namespace sfem {
 
                 fine->count = sfem::create_host_buffer<uint16_t>(n_from);
                 {
-                    const auto fam = smesh::ss_source_family(fine_space->element_type());
-                    if (fam == smesh::TET4) {
+                    if (side_family == smesh::TRI3) {
                         smesh::sstri_element_node_incidence_count(
                                 level, 1, fine->sides->extent(1), host_sides[i - 1]->data(), fine->count->data());
-                    } else if (fam == smesh::QUAD4) {
+                    } else if (side_family == smesh::EDGE2) {
                         smesh::ssedge_element_node_incidence_count(
                                 level, 1, fine->sides->extent(1), host_sides[i - 1]->data(), fine->count->data());
                     } else {
@@ -586,12 +586,12 @@ namespace sfem {
 #endif
 
                 auto sbv_rest = make_op(smesh::SurfaceRestrict<real_t>::create(level,
-                                                                               fine_space->element_type(),
+                                                                               face,
                                                                                n_from,
                                                                                fine->sides,
                                                                                fine->count,
                                                                                coarse_level,
-                                                                               coarse_space->element_type(),
+                                                                               face,
                                                                                n_to,
                                                                                coarse->sides,
                                                                                es,
@@ -599,12 +599,12 @@ namespace sfem {
                 restrict_sbv.push_back(restriction_between_ranks(sbv_rest, fine->nodes, coarse->nodes, sym_block_size, es));
 
                 auto pen_rest = make_op(smesh::SurfaceRestrict<real_t>::create(level,
-                                                                               fine_space->element_type(),
+                                                                               face,
                                                                                n_from,
                                                                                fine->sides,
                                                                                fine->count,
                                                                                coarse_level,
-                                                                               coarse_space->element_type(),
+                                                                               face,
                                                                                n_to,
                                                                                coarse->sides,
                                                                                es,

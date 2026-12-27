@@ -35,6 +35,7 @@
 #include "sshex8.hpp"
 
 #include <cstring>
+#include <limits>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -342,9 +343,26 @@ namespace sfem {
             }
         }
 
+        // The type of the surface's faces, `type` of the `n` of this rank: one without a face takes the others'.
+        smesh::ElemType type_on_all_ranks(const smesh::ElemType type, const ptrdiff_t n) const {
+            const auto mesh = space->mesh();
+            if (!mesh->is_distributed()) return type;
+            const int none  = std::numeric_limits<int>::min();
+            const int last  = mesh->comm()->max(n > 0 ? int(type) : none);
+            const int first = -mesh->comm()->max(n > 0 ? -int(type) : none + 1);
+            if (last == none) return type;
+            if (first != last) {
+                SFEM_ERROR("ContactSurface: faces of %s and of %s in one surface are not supported\n",
+                           smesh::type_to_string(static_cast<smesh::ElemType>(first)),
+                           smesh::type_to_string(static_cast<smesh::ElemType>(last)));
+            }
+            return static_cast<smesh::ElemType>(last);
+        }
+
         // The faces of the sidesets on the mesh, their nodes numbered by node_mapping. A rank can hold none.
         void collect_sides() {
-            element_type = shell_type(side_type(space->element_type()));
+            // Until the faces are known: a prism has triangles and quadrilaterals
+            element_type = shell_type(smesh::side_type(space->element_type(), 0));
             if (element_type == smesh::INVALID) {
                 SFEM_ERROR("Invalid element type: %d\n", space->element_type());
             }
@@ -357,6 +375,7 @@ namespace sfem {
                 element_type                  = shell_type(element_type);
                 if (!sides) SFEM_ERROR("ContactSurface: no surface of one element type from the %td faces\n", n_sides);
             }
+            element_type = type_on_all_ranks(element_type, n_sides);
             if (!sides) sides = create_host_buffer<idx_t>(smesh::elem_num_nodes(element_type), 0);
             if (sides->extent(1) > 0) {
                 idx_t    *idx          = nullptr;
@@ -375,6 +394,10 @@ namespace sfem {
 
             smesh::ElemType family{smesh::INVALID};
             std::tie(family, semi_structured_sides) = macro_sides(space->mesh(), sidesets);
+            if (const auto of_all = type_on_all_ranks(family, semi_structured_sides->extent(1)); of_all != family) {
+                family                = of_all;
+                semi_structured_sides = no_macro_sides(family, level);
+            }
 #ifdef SFEM_ENABLE_CUDA
             if (execution_space == EXECUTION_SPACE_DEVICE && family != smesh::HEX8) {
                 SFEM_ERROR("ContactSurface: device contact is implemented for HEX SSQUAD faces only\n");

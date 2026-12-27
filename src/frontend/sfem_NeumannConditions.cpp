@@ -376,6 +376,13 @@ namespace sfem {
         impl_->space = space;
     }
 
+    // A value for each of the rank's `n` faces, or none.
+    static bool value_per_face(const NeumannConditions::Condition &c, const ptrdiff_t n) {
+        if (!c.values || ptrdiff_t(c.values->size()) == n) return true;
+        SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
+        return false;
+    }
+
     // Whether the conditions write inside a vector of the space and read inside their values. The
     // components are every rank's alike; the values are the rank's own, and a mistake in them ends the job.
     static bool inside(const std::shared_ptr<FunctionSpace>                   &space,
@@ -386,11 +393,7 @@ namespace sfem {
                 fprintf(stderr, "NeumannConditions: component %d of %d\n", c.component, block_size);
                 return false;
             }
-            const ptrdiff_t n = n_own_faces(c);
-            if (c.values && ptrdiff_t(c.values->size()) != n) {
-                SFEM_ERROR("NeumannConditions: %td values for %td sides\n", ptrdiff_t(c.values->size()), n);
-                return false;
-            }
+            if (!value_per_face(c, n_own_faces(c))) return false;
         }
         return true;
     }
@@ -425,8 +428,6 @@ namespace sfem {
             }
         }
 
-        auto st = shell_type(side_type(space->element_type()));
-
         printf("conds = %d, splitter=%c\n", count, splitter[0]);
 
         // NODESET/SIDESET
@@ -440,6 +441,7 @@ namespace sfem {
                 cneumann_conditions.component = 0;
 
                 if (SFEM_NEUMANN_SURFACE) {
+                    const auto  st      = shell_type(side_type(space->element_type()));
                     std::string pattern = pch;
                     pattern += "/i*.raw";
                     std::vector<std::string> paths = smesh::find_files(pattern);
@@ -1179,13 +1181,19 @@ namespace sfem {
         };
         for (const auto &s : c.sidesets) {
             const auto type = family(*s);
-            if (distributed) {
+            if (smesh::elem_sides_homogeneous(type)) {
+                if (distributed || s->size() > 0) add(smesh::side_type(type));
+            } else if (distributed) {
                 for (int side = 0; side < smesh::elem_num_sides(type); ++side) add(smesh::side_type(type, side));
             } else {
                 for (ptrdiff_t i = 0; i < s->size(); ++i) add(smesh::side_type(type, s->lfi()->data()[i]));
             }
         }
         if (types.size() <= 1) return {c};
+
+        ptrdiff_t n = 0;
+        for (const auto &s : c.sidesets) n += s->size();
+        if (!value_per_face(c, n)) return {c};
 
         std::vector<NeumannConditions::Condition> ret;
         for (const auto type : types) {

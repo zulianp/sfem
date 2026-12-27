@@ -494,6 +494,8 @@ namespace sfem {
 
     std::shared_ptr<Buffer<idx_t *>> ContactConditions::ss_sides() { return impl_->contact_surface->semi_structured_elements(); }
 
+    smesh::ElemType ContactConditions::surface_element_type() const { return impl_->contact_surface->element_type(); }
+
     const SurfaceNodes &ContactConditions::surface_nodes() const { return impl_->contact_surface->nodes(); }
 
     ptrdiff_t ContactConditions::n_constrained_dofs() const { return impl_->contact_surface->node_mapping()->size(); }
