@@ -164,7 +164,7 @@ int test_the_assembled_tangent_is_the_action() {
         }
         const real_t e = worst_relative(ndofs, product->data(), action->data());
         printf("  %td dofs: |K d - J d| / |J d| = %.3g\n", ndofs, (double)e);
-        SFEM_TEST_ASSERT(e < 1e-12);
+        SFEM_TEST_ASSERT(e < sfem::test::tol(1e-12, 3e-6));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -211,13 +211,14 @@ int test_the_merit_differentiates_to_the_residual() {
     real_t slope = 0;
     for (ptrdiff_t i = 0; i < ndofs; ++i) slope += g->data()[i] * jd->data()[i];
 
-    const real_t eps = real_t(1e-3), steps[2] = {eps, -eps};
+    // The merit of a linear residual is quadratic: a central difference is exact with any step.
+    const real_t eps = sfem::by_precision<real_t>(1e-3, 0.5), steps[2] = {eps, -eps};
     real_t       values[2] = {0, 0};
     SFEM_TEST_ASSERT(f->residual_merit(x->data(), d->data(), 2, steps, values) == SFEM_SUCCESS);
     const real_t fd = (values[0] - values[1]) / (2 * eps);
     printf("  slope %.12g, central difference %.12g\n", (double)slope, (double)fd);
     SFEM_TEST_ASSERT(std::abs(slope) > 0);
-    SFEM_TEST_ASSERT(std::abs(fd - slope) <= real_t(1e-8) * std::abs(slope));
+    SFEM_TEST_ASSERT(std::abs(fd - slope) <= sfem::test::tol(1e-8, 5e-6) * std::abs(slope));
     return SFEM_TEST_SUCCESS;
 }
 

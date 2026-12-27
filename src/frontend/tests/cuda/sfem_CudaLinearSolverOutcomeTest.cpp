@@ -56,7 +56,7 @@ namespace {
         auto       s   = sfem::create_cg<real_t>(product(ctx, diagonal(overflow), es), es);
         s->set_verbose(false);  // a verbose CG reads every iteration on the host: no device run
         s->set_max_it(400);
-        s->set_rtol(1e-12);
+        s->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-6));
         s->set_atol(1e-30);
         if (preconditioned) {
             V blocks(6 * nodes, 0);
@@ -83,7 +83,7 @@ namespace {
         s->set_device_runs(in_runs);
         s->set_max_eig(100);
         s->set_max_it(4000);
-        s->set_rtol(1e-10);
+        s->set_rtol(sfem::by_precision<real_t>(1e-10, 1e-6));
         s->set_atol(1e-14);
         V ub(n);
         for (ptrdiff_t i = 0; i < n; ++i) ub[i] = 10 + real_t(i % 7);
@@ -133,7 +133,7 @@ int test_cg() {
         print(preconditioned ? "block Jacobi CG" : "CG", host, good);
         SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && good.status == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(std::abs(host.iterations - good.iterations) <= 1);
-        SFEM_TEST_ASSERT(max_difference(good.x, host.x) < 1e-7);
+        SFEM_TEST_ASSERT(max_difference(good.x, host.x) < sfem::test::tol(1e-7, 3e-4));
 
         const auto host_bad = cg(sfem::EXECUTION_SPACE_HOST, true, preconditioned);
         const auto bad      = cg(sfem::EXECUTION_SPACE_DEVICE, true, preconditioned);
@@ -153,7 +153,7 @@ int test_mprgp() {
         print(in_runs ? "MPRGP in runs" : "MPRGP step by step", host, good);
         SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && good.status == SFEM_SUCCESS);
         SFEM_TEST_ASSERT((good.runs > 0) == in_runs);
-        SFEM_TEST_ASSERT(max_difference(good.x, host.x) < 1e-6);
+        SFEM_TEST_ASSERT(max_difference(good.x, host.x) < sfem::test::tol(1e-6, 5e-6));
 
         const auto host_bad = mprgp(sfem::EXECUTION_SPACE_HOST, true, false);
         const auto bad      = mprgp(sfem::EXECUTION_SPACE_DEVICE, true, in_runs);

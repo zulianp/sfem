@@ -24,7 +24,7 @@ int test_smooth_ramp() {
     SFEM_TEST_ASSERT(p.value(0) == 1);
     SFEM_TEST_ASSERT(p.value(1) == 3);
     SFEM_TEST_ASSERT(std::abs(p.value(0.4) - 2) < 1e-12);
-    SFEM_TEST_ASSERT(std::abs(p.value(0.3) - (2 - std::sqrt(2.) / 2)) < 1e-12);
+    SFEM_TEST_ASSERT(std::abs(p.value(0.3) - (2 - std::sqrt(2.) / 2)) < sfem::test::tol(1e-12, 5e-7));
     const real_t h = 1e-6;
     SFEM_TEST_ASSERT(std::abs(p.value(0.2 + h) - 1) < 1e-9);
     SFEM_TEST_ASSERT(std::abs(p.value(0.6 - h) - 3) < 1e-9);

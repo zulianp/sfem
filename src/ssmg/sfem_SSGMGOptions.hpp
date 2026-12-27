@@ -4,6 +4,7 @@
 #include <string>
 
 #include "sfem_defs.hpp"
+#include "sfem_precision.hpp"
 
 namespace sfem {
 
@@ -23,7 +24,7 @@ namespace sfem {
         std::string coarse_format{op_type::MATRIX_FREE};
         /// At most so many cycles, to a residual below atol or below rtol times that of the initial guess.
         int    max_it{40};
-        real_t atol{real_t(1e-10)};
+        real_t atol{by_precision<real_t>(1e-10, 1e-5)};
         real_t rtol{0};
         bool   verbose{true};
 

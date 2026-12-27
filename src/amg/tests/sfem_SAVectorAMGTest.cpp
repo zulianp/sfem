@@ -471,7 +471,7 @@ int test_linear_elasticity_sa_vector_amg() {
     }
 
     const real_t final_residual = residual_norm(solve_op, rhs, x_sa, work);
-    SFEM_TEST_ASSERT(final_residual < initial_residual * static_cast<real_t>(1e-4));
+    SFEM_TEST_ASSERT(final_residual < initial_residual * sfem::test::tol(1e-4, 3e-4));
 
     smesh::create_directory("amg");
     mesh->write(smesh::Path("amg/mesh"));

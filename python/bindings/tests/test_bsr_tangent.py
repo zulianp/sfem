@@ -13,6 +13,7 @@ CELLS = {
     "TET4": [(0, 1, 2, 6), (0, 5, 1, 6), (0, 2, 3, 6), (0, 3, 7, 6), (0, 4, 5, 6), (0, 7, 4, 6)],
 }
 OPERATORS = ("GeneratedNeoHookeanOgden", "GeneratedSaintVenantKirchhoff", "LinearElasticity")
+FLOAT32 = np.dtype(sfem.real_t) == np.float32
 
 
 def box(elem_type, n=(3, 2, 2)):
@@ -54,14 +55,15 @@ class BSRTangentTest(unittest.TestCase):
         self.rng = np.random.default_rng(0)
 
     def state(self, p):
-        return (p @ self.rng.normal(scale=0.05, size=(3, 3))).ravel() + self.rng.normal(scale=0.02, size=p.size)
+        x = (p @ self.rng.normal(scale=0.05, size=(3, 3))).ravel() + self.rng.normal(scale=0.02, size=p.size)
+        return x.astype(sfem.real_t)
 
     def test_matches_the_matrix_free_hessian_and_the_gradient(self):
         for elem_type in CELLS:
             for op_name in OPERATORS:
                 with self.subTest(elem_type=elem_type, op=op_name):
                     fun, p = function(elem_type, op_name)
-                    x, h = self.state(p), self.rng.normal(size=p.size)
+                    x, h = self.state(p), self.rng.normal(size=p.size).astype(sfem.real_t)
                     tangent = sfem.BSRTangent.create(fun)
                     tangent.assemble(sfem.view(x))
                     Kh = dense(tangent) @ h
@@ -71,8 +73,8 @@ class BSRTangentTest(unittest.TestCase):
                     self.assertLess(np.linalg.norm(mf - Kh), tol)
                     self.assertLess(np.linalg.norm(accumulate(lambda a, y: sfem.apply(tangent.op(), a, y), h) - Kh), tol)
 
-                    eps = 1e-5
-                    g = [accumulate(lambda a, y: sfem.gradient(fun, a, y), x + s * eps * h) for s in (1, -1)]
+                    eps, tol = (1e-3, 1e-3 * np.linalg.norm(Kh)) if FLOAT32 else (1e-5, tol)
+                    g = [accumulate(lambda a, y: sfem.gradient(fun, a, y), (x + s * eps * h).astype(x.dtype)) for s in (1, -1)]
                     self.assertLess(np.linalg.norm((g[0] - g[1]) / (2 * eps) - Kh), tol)
 
     def test_reassembles_in_place(self):
@@ -80,12 +82,12 @@ class BSRTangentTest(unittest.TestCase):
         tangent = sfem.BSRTangent.create(fun)
         values = tangent.values()
         x = self.state(p)
-        tangent.assemble(sfem.view(np.zeros(p.size)))
+        tangent.assemble(sfem.view(np.zeros(p.size, dtype=sfem.real_t)))
         at_rest = values.copy()
         tangent.assemble(sfem.view(x))
         self.assertGreater(np.abs(values - at_rest).max(), 1e-3)
-        tangent.assemble(sfem.view(np.zeros(p.size)))
-        np.testing.assert_allclose(values, at_rest, rtol=0, atol=1e-12)
+        tangent.assemble(sfem.view(np.zeros(p.size, dtype=sfem.real_t)))
+        np.testing.assert_allclose(values, at_rest, rtol=0, atol=1e-6 if FLOAT32 else 1e-12)
 
     def test_arrays_outlive_the_tangent(self):
         fun, p = function("HEX8", "GeneratedNeoHookeanOgden")

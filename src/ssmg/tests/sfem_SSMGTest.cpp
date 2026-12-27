@@ -50,14 +50,14 @@ namespace {
 
         auto cg     = sfem::create_cg<real_t>(sfem::create_linear_operator(sfem::op_type::MATRIX_FREE, f, nullptr, es), es);
         cg->verbose = false;
-        cg->set_rtol(1e-12);
+        cg->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-7));
         cg->set_max_it(20000);
         SFEM_TEST_ASSERT(cg->apply(b->data(), ref->data()) == SFEM_SUCCESS);
 
         auto mg = sfem::create_ssmg<MG>(f, es);
         SFEM_TEST_ASSERT(mg != nullptr);
         mg->set_max_it(30);
-        mg->set_atol(1e-10);
+        mg->set_atol(sfem::by_precision<real_t>(1e-10, 1e-6));
         if constexpr (std::is_same_v<MG, sfem::ShiftedPenaltyMultigrid<real_t>>) {
             auto bound = sfem::create_buffer<real_t>(n, es);
             blas->values(n, 1e4, bound->data());
@@ -72,7 +72,7 @@ namespace {
                block_size,
                mg->n_levels(),
                (double)error);
-        SFEM_TEST_ASSERT(error < 1e-6);
+        SFEM_TEST_ASSERT(error < sfem::test::tol(1e-6, 5e-4));
         return SFEM_TEST_SUCCESS;
     }
 }  // namespace

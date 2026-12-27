@@ -6,7 +6,7 @@
 //   contact.node_sdf:
 //     shift, cutoff       the obstacle moved along its normal; nodes farther than cutoff ignored
 //     release: <profile>  a start inside the obstacle, let out of it as the profile goes 0 to 1
-//     gap_tol             the penetration the step accepts (default 1e-10 of the body's size)
+//     gap_tol             the penetration the step accepts (default 1e-10 of the body's size; float32 1e-6)
 //     curvature           the obstacle's curvature in the tangent
 //     qp: {max_it, rtol, accept_capped, capped_projects}
 
@@ -25,6 +25,7 @@
 #include "sfem_Obstacle.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_log.hpp"
+#include "sfem_precision.hpp"
 
 #include "smesh_sideset.hpp"
 
@@ -118,7 +119,7 @@ namespace sfem {
         options.rtol = build.newton.rtol;
         // Contact is resolved to this fraction of the body's size, or to gap_tol (a length).
         const real_t extent = build.box.extent();
-        options.gap_tol     = read<real_t>(keys, "gap_tol", real_t(1e-10) * extent);
+        options.gap_tol     = read<real_t>(keys, "gap_tol", by_precision<real_t>(1e-10, 1e-6) * extent);
         auto qp             = child(keys, "qp");
         options.qp_max_it   = read<int>(qp, "max_it", options.qp_max_it);
         options.qp_rtol     = read<real_t>(qp, "rtol", options.qp_rtol);

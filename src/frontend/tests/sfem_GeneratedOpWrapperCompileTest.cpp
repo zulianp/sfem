@@ -276,13 +276,13 @@ int test_forcing_operator_reports_its_linear_work() {
 
     real_t value = 0;
     SFEM_TEST_ASSERT(op->value(state->data(), &value) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(std::fabs(value - expected) <= 1e-12 * std::fabs(expected) + 1e-16);
+    SFEM_TEST_ASSERT(std::fabs(value - expected) <= sfem::test::tol(1e-12, 1e-6) * std::fabs(expected) + sfem::test::tol(1e-16, 0));
 
     // And it accumulates rather than clearing: `Function::value` sums every
     // operator into one scalar and does not zero between them.
     real_t accumulated = 1.25;
     SFEM_TEST_ASSERT(op->value(state->data(), &accumulated) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(std::fabs(accumulated - (1.25 + expected)) <= 1e-12 * std::fabs(expected) + 1e-16);
+    SFEM_TEST_ASSERT(std::fabs(accumulated - (1.25 + expected)) <= 1e-12 * std::fabs(expected) + sfem::test::tol(1e-16, 1e-7));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -339,7 +339,7 @@ int test_body_force_matches_the_lumped_construction() {
         }
     }
     SFEM_TEST_ASSERT(scale > 0);
-    SFEM_TEST_ASSERT(worst <= 1e-10 * scale);
+    SFEM_TEST_ASSERT(worst <= sfem::test::tol(1e-10, 2e-7) * scale);
 
     // And the potential is the linear work, the identity the traction already
     // pins: `value(x) == gradient(x) . x`, accumulating rather than assigning.
@@ -354,7 +354,7 @@ int test_body_force_matches_the_lumped_construction() {
     SFEM_TEST_ASSERT(expected_work != 0);
     real_t value = 0;
     SFEM_TEST_ASSERT(op->value(state->data(), &value) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(std::fabs(value - expected_work) <= 1e-10 * std::fabs(expected_work));
+    SFEM_TEST_ASSERT(std::fabs(value - expected_work) <= sfem::test::tol(1e-10, 2e-7) * std::fabs(expected_work));
     return SFEM_TEST_SUCCESS;
 }
 

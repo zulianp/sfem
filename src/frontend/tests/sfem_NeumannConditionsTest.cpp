@@ -36,7 +36,8 @@ namespace {
             h->data()[i] = real_t(0.002) * ((i % 7) - 3);
         }
 
-        const real_t eps = 1e-6;
+        // The follower load's force is quadratic in the displacement: a central difference is exact with any step.
+        const real_t eps = sfem::by_precision<real_t>(1e-6, 0.5);
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
             xp->data()[i] = x->data()[i] + eps * h->data()[i];
             xm->data()[i] = x->data()[i] - eps * h->data()[i];
@@ -54,9 +55,9 @@ namespace {
         real_t vp = 0, vm = 0;
         SFEM_TEST_ASSERT(op->value(xp->data(), &vp) == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(op->value(xm->data(), &vm) == SFEM_SUCCESS);
-        SFEM_TEST_APPROXEQ((vp - vm) / (2 * eps), dot(ndofs, g->data(), h->data()), 1e-9);
+        SFEM_TEST_APPROXEQ((vp - vm) / (2 * eps), dot(ndofs, g->data(), h->data()), sfem::test::tol(1e-9, 1e-6));
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
-            SFEM_TEST_APPROXEQ((gp->data()[i] - gm->data()[i]) / (2 * eps), ah->data()[i], 2e-9);
+            SFEM_TEST_APPROXEQ((gp->data()[i] - gm->data()[i]) / (2 * eps), ah->data()[i], sfem::test::tol(2e-9, 6e-7));
         }
 
         auto rowptr = sfem::create_host_buffer<count_t>(nnodes + 1);
@@ -78,7 +79,7 @@ namespace {
                 }
             }
         }
-        SFEM_ASSERT_ARRAY_APPROX_EQ(ndofs, mh->data(), ah->data(), 1e-12);
+        SFEM_ASSERT_ARRAY_APPROX_EQ(ndofs, mh->data(), ah->data(), sfem::test::tol(1e-12, 5e-9));
         return SFEM_TEST_SUCCESS;
     }
 
@@ -144,10 +145,10 @@ int test_tri3_follower_pressure() {
     }
     SFEM_TEST_ASSERT(op->gradient(zero->data(), g0->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(op->gradient(translation->data(), gt->data()) == SFEM_SUCCESS);
-    SFEM_ASSERT_ARRAY_APPROX_EQ(space->n_dofs(), g0->data(), gt->data(), 1e-13);
+    SFEM_ASSERT_ARRAY_APPROX_EQ(space->n_dofs(), g0->data(), gt->data(), sfem::test::tol(1e-13, 2e-7));
     real_t translated_value = 0;
     SFEM_TEST_ASSERT(op->value(translation->data(), &translated_value) == SFEM_SUCCESS);
-    SFEM_TEST_APPROXEQ(translated_value, 0, 1e-13);
+    SFEM_TEST_APPROXEQ(translated_value, 0, sfem::test::tol(1e-13, 5e-8));
     for (int d = 0; d < 3; ++d) {
         real_t resultant = 0;
         for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) resultant += g0->data()[3 * i + d];
@@ -273,7 +274,7 @@ int test_refined_mesh() {
         std::vector<real_t> a(space->n_dofs(), 0), b(space->n_dofs(), 0);
         SFEM_TEST_ASSERT(sfem::NeumannConditions::create(space, {all})->gradient(nullptr, a.data()) == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(sfem::NeumannConditions::create(space, single)->gradient(nullptr, b.data()) == SFEM_SUCCESS);
-        SFEM_ASSERT_ARRAY_APPROX_EQ(space->n_dofs(), a.data(), b.data(), 1e-12);
+        SFEM_ASSERT_ARRAY_APPROX_EQ(space->n_dofs(), a.data(), b.data(), sfem::test::tol(1e-12, 2e-7));
 
         // One polynomial per macro element has other loads.
         space->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);

@@ -65,12 +65,14 @@ namespace sfem {
                         const count_t* const SFEM_RESTRICT rowptr,
                         const idx_t* const SFEM_RESTRICT   colidx,
                         real_t* const SFEM_RESTRICT        values) const;
+#if !SFEM_REAL_T_IS_FLOAT32
         /// The same in single precision, assembled so by the generated operator (Op::hessian_bsr_typed)
         int hessian_bsr(const real_t* const SFEM_RESTRICT  x,
                         const bool                         projected,
                         const count_t* const SFEM_RESTRICT rowptr,
                         const idx_t* const SFEM_RESTRICT   colidx,
                         float* const SFEM_RESTRICT         values) const;
+#endif
 
         /// D += the diagonal 3 x 3 blocks of the tangent at x, exact or projected, 6 per node (00, 01, 02, 11,
         /// 12, 22)

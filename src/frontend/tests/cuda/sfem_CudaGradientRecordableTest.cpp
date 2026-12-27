@@ -66,7 +66,7 @@ namespace {
         }
         printf("%-42s %-6s largest %.3e, apart %.3e\n", name, element, (double)most, (double)apart);
         SFEM_TEST_ASSERT(std::isfinite(most) && most > 0);
-        SFEM_TEST_ASSERT(apart <= 1e-10 * most);
+        SFEM_TEST_ASSERT(apart <= sfem::test::tol(1e-10, 2e-6) * most);
         return SFEM_TEST_SUCCESS;
     }
 

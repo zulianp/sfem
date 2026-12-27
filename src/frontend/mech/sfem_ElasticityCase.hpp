@@ -73,7 +73,7 @@ namespace sfem {
     ///     release: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}
     ///                                        # a start inside the obstacle is let out of it as this
     ///                                        # profile goes from 0 to 1 (quasi_static)
-    ///     gap_tol: 1e-10                     # the penetration accepted (default 1e-10 of the size)
+    ///     gap_tol: 1e-10                     # the penetration accepted (default 1e-10 of the size; float32 1e-6)
     ///     curvature: true                    # the obstacle's curvature in the tangent
     ///     qp: {max_it: 20000, rtol: 1e-10}   # accept_capped: true takes a QP its max_it stopped as
     ///                                        # the step; capped_projects: true (with
@@ -82,7 +82,7 @@ namespace sfem {
     ///   ssmgc:                               # the ssmgc backend's keys
     ///     gap: nodal                         # nodal (the SDF at each node) or dual_weighted (over
     ///                                        # each node's surface patch, dual basis)
-    ///     gap_tol: 1e-8                      # the penetration accepted (default 1e-8 of the size)
+    ///     gap_tol: 1e-8                      # the penetration accepted (default 1e-8 of the size; float32 1e-6)
     ///     curvature: true                    # mu_i C_i in the tangent (nodal gap; default with it)
     ///     solver: {penalty_param: 10, coarse_op_type: BSR}  # SSMGC's own keys, over the step's:
     ///                                        # atol gap_tol/10, rtol newton.rtol, max_it 300, full
@@ -100,6 +100,7 @@ namespace sfem {
     /// solver:
     ///   newton: {max_it: 30, atol: 1e-9, rtol: 1e-8, divergence_factor: 1e4, merit: auto,
     ///            line_search: {enabled: true, steps: [1, 0.5, 0.25], c1: 1e-4, batched: true}}
+    ///                                        # where real_t is float32: atol 1e-6, rtol 1e-5
     ///                                        # line_search.rule: armijo (merit decrease) or damped
     ///                                        # (damping x the step, shortened only past an inverted
     ///                                        # element: line_search.damping: 0.8)

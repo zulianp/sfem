@@ -30,7 +30,7 @@ namespace sfem {
     ///   - {type: sideset, format: name, name: bottom, value: 0, component: 0}
     /// solver:
     ///   linear:                              # type: cg | bcgs | multigrid
-    ///     {type: cg, format: MF, preconditioner: auto, rtol: 1e-8, max_it: 10000,
+    ///     {type: cg, format: MF, preconditioner: auto, rtol: 1e-8, max_it: 10000,  # rtol 1e-5 in float32
     ///      multigrid: {smoother: chebyshev, smoothing_steps: 5, cycle: V, coarse_format: MF}}
     /// output: {path: output_poisson}         # none without a path
     /// ```

@@ -88,13 +88,14 @@ solver: {newton: {verbose: false}, linear: {type: bcgs, preconditioner: none}}
 
 int test_prony_stored_tangent() {
     for (const char *t_end : {"1", "2"}) {
-        auto pg = assemble(PRONY_TORSION, {std::string("time.t_end=") + t_end});
+        auto pg = assemble(PRONY_TORSION,
+                           {std::string("time.t_end=") + t_end, sizeof(real_t) == 4 ? "solver.newton.atol=1e-5" : "solver.newton.atol=1e-11"});
         SFEM_TEST_ASSERT(pg != nullptr);
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         for (const char *store : {"points", "element_matrix"}) {
             const real_t error = stored_against_exact(*pg, store, "f64");
             printf("Prony t = %s, %s f64: stored vs exact %.3e\n", t_end, store, (double)error);
-            SFEM_TEST_ASSERT(error >= 0 && error < 1e-12);
+            SFEM_TEST_ASSERT(error >= 0 && error < sfem::test::tol(1e-12, 2e-6));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -108,7 +109,7 @@ int test_kelvin_voigt_stored_tangent() {
     for (const char *store : {"points", "element_matrix"}) {
         const real_t error = stored_against_exact(*pg, store, "f64");
         printf("Kelvin-Voigt %s f64: stored vs exact %.3e\n", store, (double)error);
-        SFEM_TEST_ASSERT(error >= 0 && error < 1e-12);
+        SFEM_TEST_ASSERT(error >= 0 && error < sfem::test::tol(1e-12, 2e-6));
     }
     return SFEM_TEST_SUCCESS;
 }

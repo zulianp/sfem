@@ -152,7 +152,7 @@ namespace sfem {
                     const real_t z1 = lt[0][i] - mu * s1, z2 = lt[1][i] - mu * s2;
                     const real_t nz    = std::sqrt(z1 * z1 + z2 * z2);
                     const bool   stick = nz <= R;
-                    const real_t zh[2] = {z1 / std::max(nz, real_t(1e-300)), z2 / std::max(nz, real_t(1e-300))};
+                    const real_t zh[2] = {z1 / std::max(nz, AL_TINY), z2 / std::max(nz, AL_TINY)};
 
                     const real_t gn  = -gam[i] * pn;
                     const real_t gs1 = -(stick ? z1 : R * zh[0]) * gam[i];
@@ -172,7 +172,7 @@ namespace sfem {
                     if (!M3) continue;
 
                     const real_t hn  = mu * gam[i] * (all_pairs || pn > 0 ? 1 : 0);
-                    const real_t fac = stick ? 1 : R / std::max(nz, real_t(1e-300));
+                    const real_t fac = stick ? 1 : R / std::max(nz, AL_TINY);
 
                     real_t Hs[2][2];
                     for (int a = 0; a < 2; ++a) {
@@ -219,8 +219,8 @@ namespace sfem {
 
                     real_t n1 = z1, n2 = z2;
                     if (!(nz <= R)) {
-                        n1 = R / std::max(nz, real_t(1e-300)) * z1;
-                        n2 = R / std::max(nz, real_t(1e-300)) * z2;
+                        n1 = R / std::max(nz, AL_TINY) * z1;
+                        n2 = R / std::max(nz, AL_TINY) * z2;
                     }
 
                     if (!active[i]) n1 = n2 = 0;
@@ -332,7 +332,7 @@ namespace sfem {
                     A[a][q] = s;
                     tr += A[a][a];
                 }
-                for (int a = 0; a < q; ++a) A[a][a] += 1e-10 * tr / q + 1e-300;
+                for (int a = 0; a < q; ++a) A[a][a] += by_precision<real_t>(1e-10, 1e-6) * tr / q + AL_TINY;
 
                 // Gaussian elimination with partial pivoting
                 for (int c = 0; c < q; ++c) {
@@ -555,7 +555,7 @@ namespace sfem {
 
                 const real_t dist = std::sqrt(al_dot3(r, r));
                 real_t       n[3], t1[3], t2[3];
-                for (int d = 0; d < 3; ++d) n[d] = r[d] / std::max(dist, real_t(1e-300));
+                for (int d = 0; d < 3; ++d) n[d] = r[d] / std::max(dist, AL_TINY);
                 al_tangent_basis(n, t1, t2);
                 for (int d = 0; d < 3; ++d) {
                     fr[d][i]     = n[d];
@@ -1403,7 +1403,7 @@ namespace sfem {
                     for (ptrdiff_t i = 0; i < n; ++i) xs[i] = y[i] + r * pp[i];
                     E1 = L(xs);
                     if (E1 <= E0 + real_t(1e-4) * r * slope ||
-                        (std::isfinite(E1) && std::abs(E1 - E0) <= real_t(1e-12) * std::max(real_t(1), std::abs(E0)))) {
+                        (std::isfinite(E1) && std::abs(E1 - E0) <= AL_SMALL * std::max(real_t(1), std::abs(E0)))) {
                         break;
                     }
                     r /= 2;
@@ -1563,7 +1563,7 @@ namespace sfem {
             const real_t* const fext = body->external_force()->data();
             real_t              s    = 0;
             for (ptrdiff_t i = 0; i < 3 * n; ++i) s += fext[i] * fext[i];
-            impl.tol = params.tol > 0 ? params.tol : real_t(1e-6) * std::max(real_t(1), std::sqrt(s));
+            impl.tol = params.tol > 0 ? params.tol : by_precision<real_t>(1e-6, 1e-4) * std::max(real_t(1), std::sqrt(s));
         }
 
         impl.g             = create_host_buffer<real_t>(3 * n);
@@ -1723,7 +1723,7 @@ namespace sfem {
                     nt += t[d] * t[d];
                 }
                 nt                  = std::sqrt(nt);
-                const real_t s      = nt > R ? R / std::max(nt, real_t(1e-300)) : 1;
+                const real_t s      = nt > R ? R / std::max(nt, AL_TINY) : 1;
                 p.lambda->data()[i] = l;
                 for (int d = 0; d < 3; ++d) p.lambda_t->data()[d][i] = s * t[d];
             }
@@ -1821,7 +1821,7 @@ namespace sfem {
                     den += dp[i] * dp[i];
                 }
 
-                const real_t sl = num / (alpha_prev * den + real_t(1e-300));
+                const real_t sl = num / (alpha_prev * den + AL_TINY);
                 if (sl < -1) {
                     clipped = -1 / sl < omega_min;
                     omega   = std::max(omega_min, -1 / sl);
@@ -1848,7 +1848,7 @@ namespace sfem {
 
             real_t ref = 0;
             for (ptrdiff_t i = 0; i < lin->size; ++i) ref = std::max(ref, lin->lambda->data()[i]);
-            ref = std::max(ref, real_t(1e-300));
+            ref = std::max(ref, AL_TINY);
 
             info.outer = k + 1;
             info.newton += nit;
@@ -2041,7 +2041,7 @@ namespace sfem {
         real_t* const sm         = sorted_min->data();
         for (ptrdiff_t i = 0; i < n_faces; ++i) sm[i] = fm[ord[i]];
 
-        const real_t tol   = real_t(1e-9) * impl.h * impl.h * impl.h;
+        const real_t tol   = by_precision<real_t>(1e-9, 1e-5) * impl.h * impl.h * impl.h;
         ptrdiff_t    count = 0;
 
 #pragma omp parallel for reduction(+ : count)

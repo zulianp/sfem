@@ -655,7 +655,7 @@ namespace sfem {
             tangent = BSRTangent::create(f, ExecutionContext(es, stream), f32 ? 4 : (int)sizeof(real_t));
             if (!tangent) SFEM_ERROR("ALSelfContactSolver: no device BSR tangent of the function\n");
             const auto vt = tangent->values_type();
-            if (vt != smesh::SMESH_FLOAT32 && vt != smesh::SMESH_FLOAT64) SFEM_ERROR("ALSelfContactSolver: device BSR tangent values neither f32 nor f64\n");
+            if (vt != smesh::SMESH_FLOAT32 && vt != smesh::TypeToEnum<real_t>::value()) SFEM_ERROR("ALSelfContactSolver: device BSR tangent values neither f32 nor real_t\n");
             // sfem's BSR kernel on the tangent's arrays, then the pairs and the identity rows in one launch (the
             // tangent's own op() copies the prescribed dofs in launches of its own)
             A = make_op<real_t>(
@@ -667,8 +667,8 @@ namespace sfem {
                             d_bsr_spmv_native<count_t, idx_t, float, real_t>(
                                     rows, 3, tangent->rowptr(), tangent->colidx(), (const float*)tangent->values(), real_t(1), x, y, stream);
                         } else {
-                            d_bsr_spmv_native<count_t, idx_t, double, real_t>(
-                                    rows, 3, tangent->rowptr(), tangent->colidx(), (const double*)tangent->values(), real_t(1), x, y, stream);
+                            d_bsr_spmv_native<count_t, idx_t, real_t, real_t>(
+                                    rows, 3, tangent->rowptr(), tangent->colidx(), (const real_t*)tangent->values(), real_t(1), x, y, stream);
                         }
                         pairs_and_fixed_rows(x, y);
                     },
@@ -1062,12 +1062,12 @@ namespace sfem {
             {
                 const count_t* const rp  = node_rowptr->data();
                 const real_t* const  v   = values->data();
-                real_t* const        out = cholmod->values();
+                double* const        out = cholmod->values();
 #pragma omp parallel for
                 for (ptrdiff_t i = 0; i < nn; ++i) {
                     const count_t begin = rp[i], ncols = rp[i + 1] - rp[i];
                     for (int a = 0; a < 3; ++a) {
-                        real_t* const dest = out + 9 * (ptrdiff_t)begin + 3 * (ptrdiff_t)ncols * a;
+                        double* const dest = out + 9 * (ptrdiff_t)begin + 3 * (ptrdiff_t)ncols * a;
                         for (count_t k = begin; k < begin + ncols; ++k)
                             for (int b = 0; b < 3; ++b) dest[3 * (k - begin) + b] = v[9 * k + 3 * a + b];
                     }
@@ -1196,7 +1196,7 @@ namespace sfem {
                         axpy_into(y, r, pp, xs);
                         E1 = L(xs);
                         if (E1 <= E0 + real_t(1e-4) * r * slope ||
-                            (std::isfinite(E1) && std::abs(E1 - E0) <= real_t(1e-12) * std::max(real_t(1), std::abs(E0)))) {
+                            (std::isfinite(E1) && std::abs(E1 - E0) <= AL_SMALL * std::max(real_t(1), std::abs(E0)))) {
                             break;
                         }
                         r /= 2;
@@ -1627,7 +1627,7 @@ namespace sfem {
                     num += (d[i] - dp[i]) * dp[i];
                     den += dp[i] * dp[i];
                 }
-                const real_t sl = num / (alpha_prev * den + real_t(1e-300));
+                const real_t sl = num / (alpha_prev * den + AL_TINY);
                 if (sl < -1) {
                     clipped = -1 / sl < omega_min;
                     omega   = std::max(omega_min, -1 / sl);
@@ -1659,7 +1659,7 @@ namespace sfem {
             if (k + 1 >= params.kmin) beta *= 1 - alpha;
 
             for (ptrdiff_t i = 0; !impl.dev && i < lin.size; ++i) ref = std::max(ref, lin.lambda->data()[i]);
-            ref = std::max(ref, real_t(1e-300));
+            ref = std::max(ref, AL_TINY);
 
             info.outer = k + 1;
             info.newton += nit;
@@ -1873,8 +1873,8 @@ namespace sfem {
         const auto&               impl    = *impl_;
         const ptrdiff_t           n_faces = impl.faces->extent(1);
         const ptrdiff_t           n_edges = impl.edges_host->extent(1);
-        const real_t              tol     = real_t(1e-9) * impl.h * impl.h * impl.h;  // triangles: on the signed volumes
-        const real_t              qtol    = real_t(1e-12) * impl.h;                   // quads
+        const real_t              tol     = by_precision<real_t>(1e-9, 1e-5) * impl.h * impl.h * impl.h;  // triangles: on the signed volumes
+        const real_t              qtol    = by_precision<real_t>(1e-12, 1e-5) * impl.h;                   // quads
 
 #ifdef SFEM_ENABLE_CUDA
         // On the device: the same sweep and tests in kernels, the elements' determinants beside them

@@ -21,6 +21,7 @@
 #include "sfem_UnconstrainedStep.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_log.hpp"
+#include "sfem_precision.hpp"
 #include "smesh_common.hpp"
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_Function_incore_cuda.hpp"
@@ -134,7 +135,7 @@ namespace sfem {
             options.format                     = op_type::MATRIX_FREE;
             options.max_it                     = 10000;
             options.stop_on_negative_curvature = false;
-            options.rtol                       = read<real_t>(ln, "rtol", 1e-8);
+            options.rtol                       = read<real_t>(ln, "rtol", by_precision<real_t>(1e-8, 1e-5));
             read_linear_solver_options(ln, options);
             step = UnconstrainedStep::create(f, es, options);
             return step ? SFEM_SUCCESS : SFEM_FAILURE;
@@ -214,10 +215,19 @@ namespace sfem {
         int          status = SFEM_SUCCESS;
         impl.iterations     = 0;
         // An assembled matrix and the gradient read the geometry (geom_t) in different ways: they agree to its precision.
-        const real_t precision = 1e-6;
+        const real_t precision = by_precision<real_t>(1e-6, 1e-5);
         // CG stops on sqrt(r . M^-1 r), where |r| can be well above the tolerance (flat elements, multigrid): then it
         // solves for what is left. |r| may not follow at first (coefficients that jump): then it aims lower.
         real_t aim = 1;
+        // The residual's rounding grows with the refinement and with flat elements, in float32 above any tolerance:
+        // what a further solve then adds to u is the rounding of u. A tolerance below real_t's own rounding stays unmet.
+        const ptrdiff_t n_owned = impl.fs->n_dofs_owned();
+        const auto      norm    = [&](const real_t *const x) { return std::sqrt(comm->sum(double(blas->dot(n_owned, x, x)))); };
+        const auto      rounded = [&]() {
+            constexpr real_t eps = std::numeric_limits<real_t>::epsilon();
+            return rtol >= eps && norm(du->data()) <= 64 * eps * norm(u);
+        };
+        bool at_resolution = false;
         for (real_t before = std::numeric_limits<real_t>::max();; before = impl.relative_residual) {
             blas->zeros(n, du->data());
             status = impl.step->solve(u, r->data(), du->data());
@@ -227,9 +237,12 @@ namespace sfem {
             if (residual() != SFEM_SUCCESS) return SFEM_FAILURE;
             const real_t r1        = impl.step->measure(u, r->data()).value;
             impl.relative_residual = r0 > 0 ? r1 / r0 : r1;
-            if (status != SFEM_SUCCESS || impl.relative_residual <= rtol || impl.iterations >= max_it) break;
-            if (!(impl.relative_residual < before / 2)) {
-                if (impl.relative_residual <= precision || aim < 1e-6) break;
+            if (impl.relative_residual <= rtol) break;
+            const bool stays = !(impl.relative_residual < before / 2), last = impl.iterations >= max_it;
+            at_resolution = (stays || last) && rounded();
+            if (at_resolution || last) break;
+            if (stays) {
+                if (status != SFEM_SUCCESS || impl.relative_residual <= precision || aim < 1e-6) break;
                 aim /= 10;
             }
             impl.step->set_rtol(aim * rtol / (2 * impl.relative_residual));
@@ -240,7 +253,7 @@ namespace sfem {
         const double solved = smesh::time_seconds();
 
         // The equation's own residual, not the one the solver carried.
-        if (impl.relative_residual <= rtol) {
+        if (impl.relative_residual <= rtol || at_resolution) {
             status = SFEM_SUCCESS;
         } else if (!(impl.relative_residual <= precision) || impl.iterations >= max_it) {
             status = SFEM_FAILURE;

@@ -57,7 +57,8 @@ int test_bdf2_inertia_potential_derivatives() {
     SFEM_TEST_ASSERT(op.gradient(x->data(), g->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(op.apply(x->data(), h->data(), ah->data()) == SFEM_SUCCESS);
 
-    const real_t eps = 1e-6;
+    // The potential is quadratic: a central difference is exact with any step.
+    const real_t eps = sfem::by_precision<real_t>(1e-6, 1);
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
         x_p->data()[i] = x->data()[i] + eps * h->data()[i];
         x_m->data()[i] = x->data()[i] - eps * h->data()[i];
@@ -69,13 +70,13 @@ int test_bdf2_inertia_potential_derivatives() {
     SFEM_TEST_ASSERT(op.value(x_m->data(), &v_m) == SFEM_SUCCESS);
     const real_t fd_value = (v_p - v_m) / (2 * eps);
     const real_t gdoth    = dot(ndofs, g->data(), h->data());
-    SFEM_TEST_ASSERT(std::abs(fd_value - gdoth) < 1e-8);
+    SFEM_TEST_ASSERT(std::abs(fd_value - gdoth) < sfem::test::tol(1e-8, 1e-6));
 
     SFEM_TEST_ASSERT(op.gradient(x_p->data(), g_p->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(op.gradient(x_m->data(), g_m->data()) == SFEM_SUCCESS);
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
         const real_t fd_apply = (g_p->data()[i] - g_m->data()[i]) / (2 * eps);
-        SFEM_TEST_ASSERT(std::abs(fd_apply - ah->data()[i]) < 1e-8);
+        SFEM_TEST_ASSERT(std::abs(fd_apply - ah->data()[i]) < sfem::test::tol(1e-8, 3e-7));
     }
 
     return SFEM_TEST_SUCCESS;
@@ -202,7 +203,7 @@ int test_inertia_potential_device_matches_host() {
     real_t host_value = 0, device_value = 0;
     SFEM_TEST_ASSERT(host_op.value(x->data(), &host_value) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(device_op.value(d_x->data(), &device_value) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(std::abs(host_value - device_value) <= 1e-10 * std::abs(host_value) + 1e-14);
+    SFEM_TEST_ASSERT(std::abs(host_value - device_value) <= sfem::test::tol(1e-10, 1e-6) * std::abs(host_value) + 1e-14);
 
     // The gradient and the action, compared component by component.
     auto host_g   = sfem::create_host_buffer<real_t>(ndofs);
@@ -223,9 +224,9 @@ int test_inertia_potential_device_matches_host() {
     auto back_ah  = smesh::to_host(d_ah);
     auto back_dia = smesh::to_host(d_dia);
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
-        SFEM_TEST_ASSERT(std::abs(host_g->data()[i] - back_g->data()[i]) <= 1e-12);
-        SFEM_TEST_ASSERT(std::abs(host_ah->data()[i] - back_ah->data()[i]) <= 1e-12);
-        SFEM_TEST_ASSERT(std::abs(host_dia->data()[i] - back_dia->data()[i]) <= 1e-12);
+        SFEM_TEST_ASSERT(std::abs(host_g->data()[i] - back_g->data()[i]) <= sfem::test::tol(1e-12, 3e-7));
+        SFEM_TEST_ASSERT(std::abs(host_ah->data()[i] - back_ah->data()[i]) <= sfem::test::tol(1e-12, 3e-7));
+        SFEM_TEST_ASSERT(std::abs(host_dia->data()[i] - back_dia->data()[i]) <= sfem::test::tol(1e-12, 3e-7));
     }
 
     // And the line-search 0-form, which is the reduction once per step.
@@ -237,7 +238,7 @@ int test_inertia_potential_device_matches_host() {
                      SFEM_SUCCESS);
     for (int s = 0; s < 3; ++s) {
         SFEM_TEST_ASSERT(std::abs(host_steps[s] - device_steps[s]) <=
-                         1e-10 * std::abs(host_steps[s]) + 1e-14);
+                         sfem::test::tol(1e-10, 1e-6) * std::abs(host_steps[s]) + 1e-14);
     }
     // The two sparse assemblies, which are the only part of this operator that
     // is not a vector operation and so the only part with a kernel of its own.
@@ -269,7 +270,7 @@ int test_inertia_potential_device_matches_host() {
         auto back_crs = smesh::to_host(d_crs);
         SFEM_TEST_ASSERT(host_crs->data()[0] != real_t(0));
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
-            SFEM_TEST_ASSERT(std::abs(host_crs->data()[i] - back_crs->data()[i]) <= 1e-12);
+            SFEM_TEST_ASSERT(std::abs(host_crs->data()[i] - back_crs->data()[i]) <= sfem::test::tol(1e-12, 3e-7));
         }
 
         auto brow = sfem::create_host_buffer<count_t>(n_nodes + 1);
@@ -293,7 +294,7 @@ int test_inertia_potential_device_matches_host() {
         auto back_bsr = smesh::to_host(d_bsr);
         SFEM_TEST_ASSERT(host_bsr->data()[0] != real_t(0));
         for (ptrdiff_t k = 0; k < n_nodes * bs * bs; ++k) {
-            SFEM_TEST_ASSERT(std::abs(host_bsr->data()[k] - back_bsr->data()[k]) <= 1e-12);
+            SFEM_TEST_ASSERT(std::abs(host_bsr->data()[k] - back_bsr->data()[k]) <= sfem::test::tol(1e-12, 3e-7));
         }
     }
 
@@ -312,7 +313,7 @@ int test_inertia_potential_device_matches_host() {
 
         SFEM_TEST_ASSERT(host_sym->data()[0] != real_t(0));
         for (ptrdiff_t k = 0; k < n_nodes * packed; ++k) {
-            SFEM_TEST_ASSERT(std::abs(host_sym->data()[k] - back_sym->data()[k]) <= 1e-12);
+            SFEM_TEST_ASSERT(std::abs(host_sym->data()[k] - back_sym->data()[k]) <= sfem::test::tol(1e-12, 3e-7));
         }
     }
 
@@ -367,7 +368,7 @@ int test_inertia_potential_steps_match_the_stepped_value() {
         }
         real_t direct = 0;
         SFEM_TEST_ASSERT(op.value(point->data(), &direct) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(std::abs(stepped[s] - direct) <= 1e-12 * (1 + std::abs(direct)));
+        SFEM_TEST_ASSERT(std::abs(stepped[s] - direct) <= sfem::test::tol(1e-12, 4e-7) * (1 + std::abs(direct)));
     }
 
     // And it accumulates rather than assigns, as every 0-form here does.
@@ -412,17 +413,17 @@ int test_consistent_inertia_potential() {
     // The value is quadratic: a central difference is exact up to rounding.
     std::vector<real_t> g(ndofs, 0);
     SFEM_TEST_ASSERT(consistent.gradient(x.data(), g.data()) == SFEM_SUCCESS);
-    const real_t steps[] = {real_t(1e-3), real_t(-1e-3), real_t(0), real_t(2.5)};
+    const real_t eps = sfem::by_precision<real_t>(1e-3, 1), steps[] = {eps, -eps, real_t(0), real_t(2.5)};
     std::vector<real_t> stepped(4, 0);
     SFEM_TEST_ASSERT(consistent.value_steps(x.data(), h.data(), 4, steps, stepped.data()) == SFEM_SUCCESS);
     const real_t slope = dot(ndofs, g.data(), h.data());
-    SFEM_TEST_ASSERT(std::abs((stepped[0] - stepped[1]) / real_t(2e-3) - slope) <= 1e-8 * std::abs(slope));
+    SFEM_TEST_ASSERT(std::abs((stepped[0] - stepped[1]) / (2 * eps) - slope) <= sfem::test::tol(1e-8, 1e-5) * std::abs(slope));
     for (int s = 0; s < 4; ++s) {
         std::vector<real_t> point(ndofs);
         for (ptrdiff_t i = 0; i < ndofs; ++i) point[i] = x[i] + steps[s] * h[i];
         real_t direct = 0;
         SFEM_TEST_ASSERT(consistent.value(point.data(), &direct) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(std::abs(stepped[s] - direct) <= 1e-12 * (1 + std::abs(direct)));
+        SFEM_TEST_ASSERT(std::abs(stepped[s] - direct) <= sfem::test::tol(1e-12, 3e-8) * (1 + std::abs(direct)));
     }
 
     // The matrix against the action, and the action of ones against the lumped diagonal.
@@ -454,8 +455,8 @@ int test_consistent_inertia_potential() {
     }
     printf("  matrix against action %.3g, row sums against the lumped diagonal %.3g\n", (double)(worst / mscale),
            (double)(rows / scale));
-    SFEM_TEST_ASSERT(worst <= 1e-12 * mscale);
-    SFEM_TEST_ASSERT(rows <= 1e-12 * scale);
+    SFEM_TEST_ASSERT(worst <= sfem::test::tol(1e-12, 6e-7) * mscale);
+    SFEM_TEST_ASSERT(rows <= sfem::test::tol(1e-12, 4e-7) * scale);
     return SFEM_TEST_SUCCESS;
 }
 

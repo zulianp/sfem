@@ -131,7 +131,7 @@ namespace {
         // The energy is a polynomial of degree 6 in u: the central differences converge as eps^2.
         const real_t slope = blas->dot(n, g->data(), d->data());
         real_t       value_error = 1e30, apply_error = 1e30;
-        for (int k = 3; k <= 7; ++k) {
+        for (int k = sizeof(real_t) == 4 ? 2 : 3; k <= 7; ++k) {
             const real_t eps = std::pow(real_t(10), -real_t(k));
             real_t       vp = 0, vm = 0;
             blas->zeros(n, gp->data());
@@ -156,9 +156,9 @@ namespace {
         const real_t bsr_error = relative_difference(n, trial->data(), Hd->data());
         printf("  %s: |g(0)| %.1e, gradient %.1e, apply %.1e, bsr %.1e\n",
                smesh::type_to_string(element), (double)rest, (double)value_error, (double)apply_error, (double)bsr_error);
-        SFEM_TEST_ASSERT(value_error < 1e-7);
-        SFEM_TEST_ASSERT(apply_error < 1e-7);
-        SFEM_TEST_ASSERT(bsr_error < 1e-12);
+        SFEM_TEST_ASSERT(value_error < sfem::test::tol(1e-7, 1e-3));
+        SFEM_TEST_ASSERT(apply_error < sfem::test::tol(1e-7, 5e-4));
+        SFEM_TEST_ASSERT(bsr_error < sfem::test::tol(1e-12, 7e-6));
         return SFEM_TEST_SUCCESS;
     }
 

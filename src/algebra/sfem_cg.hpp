@@ -18,6 +18,7 @@
 #include "sfem_BLAS_openmp.hpp"
 #include "sfem_ConjugateGradientKernels_openmp.hpp"
 #include "sfem_SolverExec.hpp"
+#include "sfem_precision.hpp"
 
 // https://en.wikipedia.org/wiki/Conjugate_gradient_method
 namespace sfem {
@@ -37,7 +38,7 @@ namespace sfem {
         std::function<void(T*)> interceptor;
 
         // Solver parameters
-        T              rtol{1e-10};
+        T              rtol{by_precision<T>(1e-10, 1e-7)};
         T              atol{1e-16};
         int            max_it{10000};
         int            check_each{1};

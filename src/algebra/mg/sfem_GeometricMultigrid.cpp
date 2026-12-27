@@ -14,6 +14,7 @@
 #include "sfem_Transfer.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
+#include "sfem_precision.hpp"
 #include "smesh_env.hpp"
 #include "smesh_semistructured.hpp"
 
@@ -254,7 +255,7 @@ namespace sfem {
             auto cg = sfem::create_cg<real_t>(ops.back(), es);
             cg->set_max_it(10000);
             cg->verbose = false;
-            cg->set_rtol(1e-10);
+            cg->set_rtol(by_precision<real_t>(1e-10, 1e-7));
             cg->set_atol(1e-14);
             coarse_solver = cg;
         }

@@ -84,6 +84,9 @@ namespace sfem {
             return search(merit, x, h, m0, slope, m0);
         }
 
+        /// The smallest decrease a merit of value `m0` can show: the rounding in evaluating it.
+        static real_t resolution(const real_t m0);
+
         const LineSearchOptions &options() const { return options_; }
 
     private:

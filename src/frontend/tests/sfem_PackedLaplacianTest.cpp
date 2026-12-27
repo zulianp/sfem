@@ -57,7 +57,7 @@ int test_packed_laplacian() {
     SFEM_TEST_ASSERT(laplacian->apply(nullptr, h->data(), y_ref->data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(packed_laplacian->apply(nullptr, h->data(), y_packed->data()) == SFEM_SUCCESS);
 
-    SFEM_ASSERT_ARRAY_APPROX_EQ(ndofs, y_ref->data(), y_packed->data(), 1e-10);
+    SFEM_ASSERT_ARRAY_APPROX_EQ(ndofs, y_ref->data(), y_packed->data(), sfem::test::tol(1e-10, 3e-5));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -102,7 +102,7 @@ static int check_neohookean_ogden(const std::shared_ptr<sfem::Mesh> &mesh, const
     real_t scale = 0;
     for (ptrdiff_t i = 0; i < ndofs; ++i) scale = std::max(scale, std::abs(y_ref->data()[i]));
     SFEM_TEST_ASSERT(scale > 0);
-    SFEM_ASSERT_ARRAY_APPROX_EQ(ndofs, y_ref->data(), y_packed->data(), 1e-12 * scale);
+    SFEM_ASSERT_ARRAY_APPROX_EQ(ndofs, y_ref->data(), y_packed->data(), sfem::test::tol(1e-12, 7e-7) * scale);
     return SFEM_TEST_SUCCESS;
 }
 

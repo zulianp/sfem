@@ -81,7 +81,7 @@ namespace {
             printf("  %-6s noise %.2f ndof=%td: value %.3e (host %.6g) gradient %.3e apply %.3e\n", smesh::type_to_string(element),
                    (double)noise, ndofs, (double)value_error, (double)v_h, (double)gradient_error, (double)apply_error);
             SFEM_TEST_ASSERT(std::isfinite(v_h));
-            SFEM_TEST_ASSERT(std::max({value_error, gradient_error, apply_error}) < 1e-10);
+            SFEM_TEST_ASSERT(std::max({value_error, gradient_error, apply_error}) < sfem::test::tol(1e-10, 3e-6));
         }
         return SFEM_TEST_SUCCESS;
     }

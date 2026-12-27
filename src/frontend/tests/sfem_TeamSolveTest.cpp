@@ -91,7 +91,7 @@ namespace {
         auto cg     = sfem::create_cg<real_t>(A, sfem::EXECUTION_SPACE_HOST);
         if (M) cg->set_preconditioner_op(M);
         cg->verbose = false;
-        cg->set_rtol(1e-10);
+        cg->set_rtol(sfem::by_precision<real_t>(1e-10, 1e-7));
         cg->set_atol(0);
         cg->set_max_it(5000);
         std::vector<real_t> x((size_t)p.n, 0);
@@ -125,7 +125,7 @@ int test_team_cg_matches_the_vector_by_vector_run() {
     }
     printf("  %ld dofs: team CG %d iterations %.4f s (%.1f us/it), plain %d %.4f s (%.1f us/it), |x_team - x_plain| / |x_plain| = %.2e\n",
            (long)p.n, it_team, t_team, 1e6 * t_team / it_team, it_plain, t_plain, 1e6 * t_plain / it_plain, std::sqrt(num / den));
-    SFEM_TEST_ASSERT(std::sqrt(num / den) < 1e-8);
+    SFEM_TEST_ASSERT(std::sqrt(num / den) < sfem::test::tol(1e-8, 5e-6));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -145,7 +145,7 @@ namespace {
                what, (long)p.n, it_team, t_team, it_plain, t_plain, std::sqrt(num / den));
         SFEM_TEST_ASSERT(it_team > 2);
         SFEM_TEST_ASSERT(std::abs(it_team - it_plain) <= 1);
-        SFEM_TEST_ASSERT(std::sqrt(num / den) < 1e-8);
+        SFEM_TEST_ASSERT(std::sqrt(num / den) < sfem::test::tol(1e-8, 5e-6));
         return SFEM_TEST_SUCCESS;
     }
 }  // namespace
@@ -215,7 +215,7 @@ int test_team_bicgstab() {
         for (int k = 0; k < 2; ++k) {
             auto solver     = sfem::create_bcgs<real_t>(k ? p.A : plain(p.A), sfem::EXECUTION_SPACE_HOST);
             solver->verbose = false;
-            solver->set_rtol(1e-10);
+            solver->set_rtol(sfem::by_precision<real_t>(1e-10, 1e-7));
             solver->set_atol(0);
             solver->set_max_it(5000);
             if (precond) solver->set_preconditioner_op(k ? std::shared_ptr<sfem::Operator<real_t>>(jacobi) : plain(jacobi));
@@ -233,7 +233,7 @@ int test_team_bicgstab() {
         // BiCGStab's iteration count follows the rounding of its sums: on x86-64 the plain solver
         // alone takes 63, 65 and 66 iterations (Jacobi) at 1, 4 and 16 threads. Within 10%.
         SFEM_TEST_ASSERT(std::abs(its[1] - its[0]) <= std::max(2, its[0] / 10));
-        SFEM_TEST_ASSERT(std::sqrt(num / den) < 1e-7);
+        SFEM_TEST_ASSERT(std::sqrt(num / den) < sfem::test::tol(1e-7, 2e-5));
     }
     return SFEM_TEST_SUCCESS;
 }

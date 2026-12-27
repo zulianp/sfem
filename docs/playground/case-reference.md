@@ -181,7 +181,7 @@ Rigid rotations of a sideset (host only).
 | `center` | `[x, y, z]` | `[0, 0, 0]` | A point on the axis. |
 | `angle` | real | | The angle, times `profile(t)`. Exactly one of `angle` or `control`. |
 | `control.torque` | real, not 0 | **required** with `control` | The angle is found at which the reaction torque is `torque * profile(t)`. At most one rotation may be torque-controlled. |
-| `control.tol`, `control.max_it` | real, int | `1e-6` (relative to the larger of the target and `torque`), `20` | |
+| `control.tol`, `control.max_it` | real, int | `1e-6` (float32: `1e-5`; relative to the larger of the target and `torque`), `20` | |
 | `profile` | [profile](#profiles) | constant 1 | |
 | `release` | time | | The constraint is removed from the first step that ends at or after this time. |
 | `hold_axial` | bool | `false` | The face also keeps its position along the axis (otherwise free); a release frees it too. |
@@ -272,11 +272,11 @@ and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
 | Key | Type | Default | Meaning |
 |---|---|---|---|
 | `curvature` | bool | `true` | The obstacle's curvature in the Newton tangent. |
-| `gap_tol` | length | `1e-10` × extent | Admitted penetration. |
+| `gap_tol` | length | `1e-10` × extent; float32 `1e-6` | Admitted penetration. |
 | `shift` | real | `0` | A clearance kept from the obstacle. |
 | `cutoff` | real | `10000` | No contact for a node farther than this. |
 | `release` | [profile](#profiles) | | A start inside the obstacle is let out of it as the profile goes from 0 to 1. |
-| `qp.max_it`, `qp.rtol` | int, real | `20000`, `1e-10` | The QP's limits. |
+| `qp.max_it`, `qp.rtol` | int, real | `20000`, `1e-10`; float32 `1e-6` | The QP's limits. |
 | `qp.accept_capped` | bool | `false` | Accept a QP stopped by `max_it` as the step. |
 | `qp.capped_projects` | bool | `false` | With `solver.newton.tangent_projection: on_failure`: a QP that `max_it` stopped on the tangent itself counts as negative curvature, and Newton repeats the iteration on the projected tangent (MPRGP can stall on an indefinite tangent without meeting a direction of negative curvature). It comes before `accept_capped`, which then takes a capped QP on the projected tangent. The step that carries a prescribed boundary increment, which Newton takes whole, falls back as without it (curvature capped, diagonal shifted). Ignored, with a message, without `on_failure`. |
 
@@ -286,7 +286,7 @@ and an SFEM built with `SFEM_ENABLE_SRESAMPLE`. The body approaches it along
 |---|---|---|---|
 | `gap` | `nodal`, `dual_weighted` | `nodal` | The gap at each node, or weighted over its surface patch. |
 | `curvature` | bool | `true` with the nodal gap | The obstacle's curvature in the Newton tangent (nodal gap only). |
-| `gap_tol` | length | `1e-8` × extent | Admitted penetration. |
+| `gap_tol` | length | `1e-8` × extent; float32 `1e-6` | Admitted penetration. |
 | `solver` | map | | Passed through to SSMGC (e.g. `penalty_param`, `coarse_op_type`, `nlsmooth_steps`), over the step's own settings. |
 
 `contact.al_self` (Zheng, Luo and Li's incremental-potential augmented Lagrangian: each step an
@@ -317,7 +317,7 @@ the bilinear faces and checks HEX8 elements for inversion at their corners, cent
 | `ccd.witness` | real >= 0 | `0.5` | The face-face query's witness distance, times `delta`: two faces coming within it report that time (never later than their contact). Exact search for tangential first contacts costs ~ curvature L^2 / `ccd.tol` boxes; the constraint keeps the surfaces `delta` apart, so a pair found within a fraction of `delta` is a pair anyway. |
 | `check_intersections` | bool | `true` | Every committed step is checked for a surface crossing (an edge through a face; on quad skins with `ccd.face_face`, also two faces cutting each other along a loop no edge crosses) and an inverted element; either fails the run. |
 | `linear.type` | `auto`, `cholmod`, `cg` | `auto` | The Newton systems: `auto` takes CHOLMOD below `cg_min_dofs` (default `10000`), CG (block Jacobi) above; CG always in a build without `SFEM_ENABLE_CHOLMOD`, and on the device (`cholmod` is refused there). |
-| `linear.rtol`, `linear.atol`, `linear.max_it` | | `1e-6`, `1e-10`, `1000` | CG's. |
+| `linear.rtol`, `linear.atol`, `linear.max_it` | | `1e-6` (float32: `1e-4`), `1e-10`, `1000` | CG's. |
 | `linear.storage` | `f64`, `f32`, `qbsr16`, `qbsr8`, `qbsr32` | `f64` | CG's tangent: double, single, or the material's quantized BSR beside the contact blocks. On the device: the function's BSR tangent (f64, f32) or the device's quantized store, the pairs' operator matrix-free beside it. |
 | `linear.fused` | bool | `false` | A fused CG pass (host only; ignored on the device, whose CG runs batches of iterations as one graph). |
 | `verbose` | int | `0` | `1`: outer iterations, `2`: Newton, `3`: CG residuals. |
@@ -362,7 +362,7 @@ contact:
 | Key | Default | Meaning |
 |---|---|---|
 | `newton.max_it` | `30` | |
-| `newton.atol`, `newton.rtol` | `1e-9`, `1e-8` | Converged when the residual measure is below `max(atol, rtol × first)`. |
+| `newton.atol`, `newton.rtol` | `1e-9`, `1e-8`; float32 `1e-6`, `1e-5` | Converged when the residual measure is below `max(atol, rtol × first)`, or where rounding lets neither the merit nor the residual fall further (`converged_at_resolution`). |
 | `newton.divergence_factor` | `1e4` | |
 | `newton.merit` | `auto` | `auto` (the energy where every operator has one, else the residual), `energy`, `residual`. |
 | `newton.fixed_iterations` | `false` | `true` accepts the state after `max_it` iterations. |
@@ -434,7 +434,7 @@ solver:
 | `history_csv` | none | A CSV row per step: status, iterations and probe values. Independent of `path`. |
 | `fields` | `[]` | Written beside the displacement: `velocity`, `acceleration` (dynamic), `material_reaction`, `gap`, `contact_force` (with an obstacle). |
 | `quantities` | `false` | `path/quantities.yaml`: objective and reaction resultants per step; one rank only. |
-| `history_snapshots` | none | `{times: [...], path}`: the Prony history at those step times, per block and group the history the kernels read and each stored term, averaged per element (`<path>/<k>/<block>.<group>.{Shist,H<i>}.float64`, [component][element]; `path` defaults to `path/history`). One rank, a Prony material. |
+| `history_snapshots` | none | `{times: [...], path}`: the Prony history at those step times, per block and group the history the kernels read and each stored term, averaged per element (`<path>/<k>/<block>.<group>.{Shist,H<i>}.float64`, `.float32` in a float32 build, [component][element]; `path` defaults to `path/history`). One rank, a Prony material. |
 | `probes` | `[]` | Columns of the history; see below. |
 | `checkpoint` | none | `{path, every_steps, every_seconds, keep, wall_limit, async, io}`: checkpoints a run can be restarted from (`restart`); see below. Not with `steady`. |
 

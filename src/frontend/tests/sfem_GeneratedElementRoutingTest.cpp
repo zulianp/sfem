@@ -105,13 +105,13 @@ namespace {
             ++failures;
             return;
         }
-        real_t xg = 0, hg = 0, ha = 0;
+        double xg = 0, hg = 0, ha = 0;
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
-            xg += x->data()[i] * g->data()[i];
-            hg += h->data()[i] * g->data()[i];
-            ha += h->data()[i] * a->data()[i];
+            xg += double(x->data()[i]) * g->data()[i];
+            hg += double(h->data()[i]) * g->data()[i];
+            ha += double(h->data()[i]) * a->data()[i];
         }
-        const real_t band = 1e-10 * (std::abs(xg) + std::abs(hg) + std::abs(ha));
+        const real_t band = sfem::test::tol(1e-10, 1e-6) * (std::abs(xg) + std::abs(hg) + std::abs(ha));
         bool         ok   = band > 0 && std::abs(value - xg / 2) <= band;
         for (int s = 0; s < nsteps; ++s) {
             const real_t t = steps[s];

@@ -182,7 +182,7 @@ int test_generated_navier_stokes_team() {
         diff += (one->data()[i] - all->data()[i]) * (one->data()[i] - all->data()[i]);
     }
     SFEM_TEST_ASSERT(norm > 0);
-    SFEM_TEST_ASSERT(std::sqrt(diff) <= 1e-12 * std::sqrt(norm));
+    SFEM_TEST_ASSERT(std::sqrt(diff) <= sfem::test::tol(1e-12, 1e-6) * std::sqrt(norm));
     return SFEM_TEST_SUCCESS;
 }
 

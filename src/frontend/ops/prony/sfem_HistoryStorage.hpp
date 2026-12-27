@@ -112,14 +112,21 @@ namespace sfem {
 
     namespace prony {
         /// A uniform number in [0, 1) from a write's seed and a value's position: splitmix64.
-        /// One definition for the host and the device loops, so both draw the same numbers.
-        SFEM_DEVICE_INLINE real_t uniform(const uint64_t seed, const uint64_t k) {
+        /// One definition for the host and the device loops, so both draw the same numbers.  In float64
+        /// whatever real_t is, and added there: in float32 the largest numbers round to 1, and the sum
+        /// x + u rounds up more often than x's fraction says once x is large.
+        SFEM_DEVICE_INLINE double uniform(const uint64_t seed, const uint64_t k) {
             uint64_t z = seed + (k + 1) * 0x9e3779b97f4a7c15ull;
             z          = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
             z          = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
             z          = z ^ (z >> 31);
-            return static_cast<real_t>(z >> 11) * real_t(1.0 / 9007199254740992.0);
+            return static_cast<double>(z >> 11) * (1.0 / 9007199254740992.0);
         }
+
+        /// A scaled codec's tensors below this are stored as zero: the scale of a smaller one, a float, and its inverse
+        /// leave the numbers of real_t, and the codes come back infinite or not a number. A held load takes a fast
+        /// term's history there in some thirty steps.
+        constexpr double SMALLEST_SCALED = 1.0 / (1ull << 50) / (1ull << 50);  // 2^-100
 
         /// The step of a grid store: the largest power of two 2^L with 2^(L-1) <= tolerance *
         /// max_abs (smesh's level_for_bound), so the rounding error is at most that; one while
@@ -187,7 +194,7 @@ namespace sfem {
         static inline half_t encode(const real_t v, const real_t inv_scale) { return static_cast<half_t>(v * inv_scale); }
 
         static inline scaling_t scale_for(const real_t max_abs) {
-            if (!(max_abs > 0)) return 1;
+            if (!(max_abs > prony::SMALLEST_SCALED)) return 1;
             // In double, as on the device, so both pick the same exponent in a float build.
             return static_cast<scaling_t>(std::exp2(std::ceil(std::log2(static_cast<double>(max_abs))) - 14));
         }
@@ -208,8 +215,8 @@ namespace sfem {
         static inline T encode(const real_t v, const real_t inv_scale) { return clamp(std::nearbyint(v * inv_scale)); }
 
         /// Rounded up with the probability of the remainder: u uniform in [0, 1).
-        static inline T encode(const real_t v, const real_t inv_scale, const real_t u) {
-            return clamp(std::floor(v * inv_scale + u));
+        static inline T encode(const real_t v, const real_t inv_scale, const double u) {
+            return clamp(std::floor(static_cast<double>(v * inv_scale) + u));
         }
 
         static inline T clamp(real_t code) {
@@ -218,7 +225,7 @@ namespace sfem {
         }
 
         static inline scaling_t scale_for(const real_t max_abs) {
-            if (!(max_abs > 0)) return 1;
+            if (!(max_abs > prony::SMALLEST_SCALED)) return 1;
             return static_cast<scaling_t>(max_abs / LARGEST_CODE);
         }
     };

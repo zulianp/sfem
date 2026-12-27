@@ -51,7 +51,7 @@ namespace {
         auto cg = sfem::create_cg<real_t>(A, es);
         cg->set_preconditioner_op(M);
         cg->set_max_it(max_it);
-        cg->set_rtol(1e-12);
+        cg->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-6));
         cg->set_atol(1e-30);
         cg->set_stop_on_negative_curvature(stop_on_negative_curvature);
         cg->set_verbose(false);  // a verbose CG reads every iteration on the host: no device run
@@ -104,7 +104,7 @@ int test_run_stops_on_negative_curvature_as_the_host() {
     SFEM_TEST_ASSERT(host.negative && device.negative);
     SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(host.iterations == device.iterations);
-    SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+    SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < sfem::test::tol(1e-8, 2e-5));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -117,16 +117,18 @@ int test_run_converges_with_the_stop_on() {
     SFEM_TEST_ASSERT(!host.negative && !device.negative);
     SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(std::abs(host.iterations - device.iterations) <= 1);
-    SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+    SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < sfem::test::tol(1e-8, 2e-6));
     return SFEM_TEST_SUCCESS;
 }
 
 // Blocks of M that are negative at some nodes: r.z is no norm. The run hands over to the host's loop at the first
 // r.z < 0, which goes on by the residual's norm: the host's outcome. With eigenvalues of both signs CG takes many more
-// iterations (the 50: 4000), and rounding moves their number.
+// iterations (the 50: 4000), and rounding moves their number: in float32 a last digit of b takes the host alone from
+// 440 to more than 10000 (the 4000), and those two are left out there.
 int test_run_with_an_indefinite_preconditioner() {
     const int max_it = 10000;
     for (const int every : {1, 50, 4000}) {
+        if (every != 1 && sizeof(real_t) == 4) continue;
         std::vector<real_t> d, blocks, b;
         problem(20000, 0, d, blocks, b);
         for (size_t node = 0; node < 20000; node += every) {
@@ -141,7 +143,7 @@ int test_run_with_an_indefinite_preconditioner() {
                rel_diff(device.x, host.x));
         SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(std::abs(host.iterations - device.iterations) <= (every == 1 ? 2 : host.iterations / 5));
-        SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+        SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < sfem::test::tol(1e-8, 5e-6));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -243,7 +245,7 @@ int test_consecutive_runs_end_as_the_host() {
         SFEM_TEST_ASSERT(host.status == SFEM_SUCCESS && device.status == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(host.negative == device.negative);
         SFEM_TEST_ASSERT(std::abs(host.iterations - device.iterations) <= (host.negative ? 0 : 1));
-        SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < 1e-8);
+        SFEM_TEST_ASSERT(rel_diff(device.x, host.x) < sfem::test::tol(1e-8, 3e-6));
     }
     return SFEM_TEST_SUCCESS;
 }

@@ -5,6 +5,7 @@
 #include "sfem_ALPairs.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
+#include "sfem_precision.hpp"
 
 #include <functional>
 #include <memory>
@@ -42,7 +43,7 @@ namespace sfem {
                                         ///< lower bound of a softening mu_stall_factor)
         real_t tol_len_rel{1e-2};     ///< Caught-up path and complementarity: tol_len_rel delta
         bool   exact_first{true};     ///< Exact elastic tangent first, projected on failure (else projected only)
-        real_t tol{-1};               ///< Gradient tolerance; < 0: 1e-6 max(1, |f_ext|)
+        real_t tol{-1};               ///< Gradient tolerance; < 0: 1e-6 (float32: 1e-4) max(1, |f_ext|)
         int    ccd_max_depth{69};     ///< sccd narrow phase
         real_t ccd_tol{1e-8};         ///< sccd narrow phase
         int    pair_selection{0};     ///< New pairs: 0 the earliest impact of a vertex (paper), 1 every impact
@@ -51,7 +52,7 @@ namespace sfem {
         int    anderson{0};           ///< Anderson depth on the multipliers once the path has caught up (0: off, at most 8)
         int       linear_solver{-1};     ///< Newton systems: 0 CHOLMOD, 1 PCG with 3x3 block Jacobi (of the projected tangent), -1 by size
         ptrdiff_t pcg_min_dofs{10000};   ///< linear_solver -1: PCG from this many dofs on, CHOLMOD below
-        real_t linear_rtol{1e-6};     ///< PCG: relative residual tolerance
+        real_t linear_rtol{by_precision<real_t>(1e-6, 1e-4)};  ///< PCG: relative residual tolerance
         real_t linear_atol{1e-10};    ///< PCG: absolute residual tolerance
         int    linear_bsr{1};         ///< PCG: the matrix as 3 x 3 BSR (1) or scalar CRS (0); CHOLMOD always CRS
         int    linear_f32{0};         ///< PCG on BSR: the matrix held and applied in single precision (1), the material's

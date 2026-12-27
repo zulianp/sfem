@@ -74,9 +74,9 @@ namespace sfem {
         SFEM_DEVICE_INLINE int64_t grid_code(const real_t v, const real_t inv, const bool stochastic, const uint64_t seed, const uint64_t k) {
             const real_t x = v * inv;
 #ifdef __CUDA_ARCH__
-            return static_cast<int64_t>(stochastic ? floor(x + uniform(seed, k)) : nearbyint(x));
+            return static_cast<int64_t>(stochastic ? floor(static_cast<double>(x) + uniform(seed, k)) : nearbyint(x));
 #else
-            return static_cast<int64_t>(stochastic ? std::floor(x + uniform(seed, k)) : std::nearbyint(x));
+            return static_cast<int64_t>(stochastic ? std::floor(static_cast<double>(x) + uniform(seed, k)) : std::nearbyint(x));
 #endif
         }
 

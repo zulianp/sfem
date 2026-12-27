@@ -115,7 +115,7 @@ namespace {
             }
         }
 
-        const real_t tol = real_t(1e-9) * std::max(real_t(1), max_all);
+        const real_t tol = sfem::test::tol(1e-9, 1e-6) * std::max(real_t(1), max_all);
         std::printf("homogeneous deformation %s: interior_nodes=%td max_interior=%.6e max_all=%.6e tol=%.6e\n",
                     sfem::type_to_string(element_type),
                     n_interior,
@@ -187,7 +187,7 @@ namespace {
             max_abs       = std::max(max_abs, std::abs(assembled[i] - expected[i]));
             max_reference = std::max(max_reference, std::abs(expected[i]));
         }
-        const real_t tol = real_t(1e-10) * std::max(real_t(1), max_reference);
+        const real_t tol = sfem::test::tol(1e-10, 2e-6) * std::max(real_t(1), max_reference);
         std::printf("assembled vs matrix-free %s [%s]: max_abs=%.6e reference=%.6e tol=%.6e\n",
                     sfem::type_to_string(element_type),
                     label,

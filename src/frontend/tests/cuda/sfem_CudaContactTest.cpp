@@ -95,7 +95,7 @@ struct TestOutput {
     real_t                          e_pen;
     std::shared_ptr<Buffer<real_t>> lagr_ub;
 
-    int compare(const struct TestOutput &other, const real_t tol = 1e-7) const {
+    int compare(const struct TestOutput &other, const real_t tol = sfem::test::tol(1e-7, 1e-5)) const {
         SFEM_TEST_ASSERT(x != nullptr);
         SFEM_TEST_ASSERT(other.x != nullptr);
         SFEM_TEST_ASSERT(rhs != nullptr);

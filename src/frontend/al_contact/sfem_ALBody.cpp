@@ -235,6 +235,7 @@ namespace sfem {
         return err;
     }
 
+#if !SFEM_REAL_T_IS_FLOAT32
     int ALBody::hessian_bsr(const real_t* const SFEM_RESTRICT  x,
                             const bool                         projected,
                             const count_t* const SFEM_RESTRICT rowptr,
@@ -248,6 +249,7 @@ namespace sfem {
         op.set_tangent_projection(false);
         return err;
     }
+#endif
 
     int ALBody::hessian_block_diag(const real_t* const SFEM_RESTRICT x, const bool projected, real_t* const SFEM_RESTRICT D) const {
         SFEM_TRACE_SCOPE("ALBody::hessian_block_diag");

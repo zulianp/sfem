@@ -26,10 +26,10 @@ namespace {
 
         std::vector<real_t> ones(n, 1), m1(n, 0);
         SFEM_TEST_ASSERT(op->apply(nullptr, ones.data(), m1.data()) == SFEM_SUCCESS);
-        real_t total = 0;
+        double total = 0;
         for (auto v : m1) total += v;
         // Three components, each carrying the body's mass.
-        SFEM_TEST_ASSERT(std::abs(total - 3 * rho * volume) <= 1e-12 * 3 * rho * volume);
+        SFEM_TEST_ASSERT(std::abs(total - 3 * rho * volume) <= sfem::test::tol(1e-12, 7e-6) * 3 * rho * volume);
 
         if (row_sums) {
             // The lumped mass is the row-summed consistent one.
@@ -43,7 +43,7 @@ namespace {
                 scale = std::max(scale, std::abs(m1[i]));
             }
             // The semi-structured LumpedMass works from single-precision Jacobians (jacobian_t).
-            SFEM_TEST_ASSERT(worst <= (fs->has_semi_structured_mesh() ? 1e-6 : 1e-12) * scale);
+            SFEM_TEST_ASSERT(worst <= (fs->has_semi_structured_mesh() ? 1e-6 : sfem::test::tol(1e-12, 3e-6)) * scale);
         }
 
         auto f = sfem::Function::create(fs);
@@ -69,7 +69,7 @@ namespace {
         }
         printf("  %s, %td dofs: total %.12g (expected %.12g), |K h - M h| / |M h| = %.3g\n",
                label, n, (double)total, (double)(3 * rho * volume), (double)(worst / scale));
-        SFEM_TEST_ASSERT(worst <= 1e-12 * scale);
+        SFEM_TEST_ASSERT(worst <= sfem::test::tol(1e-12, 4e-6) * scale);
         return SFEM_TEST_SUCCESS;
     }
 }  // namespace
@@ -111,7 +111,7 @@ int test_tet10() {
     }
     printf("  TET10 lumped (HRZ): total %.12g (expected %.12g), smallest %.3g\n", (double)total, (double)(3 * volume_of_box), (double)smallest);
     SFEM_TEST_ASSERT(smallest > 0);
-    SFEM_TEST_ASSERT(std::abs(total - 3 * volume_of_box) <= 1e-12 * 3 * volume_of_box);
+    SFEM_TEST_ASSERT(std::abs(total - 3 * volume_of_box) <= sfem::test::tol(1e-12, 6e-6) * 3 * volume_of_box);
     return SFEM_TEST_SUCCESS;
 }
 

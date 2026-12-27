@@ -2,6 +2,7 @@
 
 #include <cholmod.h>
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 #include <type_traits>
@@ -10,7 +11,6 @@ namespace sfem {
 
     static_assert(std::is_same<count_t, int>::value && std::is_same<idx_t, int>::value,
                   "CholmodSolver uses CHOLMOD's int interface");
-    static_assert(std::is_same<real_t, double>::value, "CholmodSolver requires double precision");
 
     class CholmodSolver::Impl {
     public:
@@ -42,7 +42,7 @@ namespace sfem {
 
         void set_values(const real_t* const SFEM_RESTRICT values) {
             const count_t nnz = ((const count_t*)A->p)[n];
-            std::memcpy(A->x, values, sizeof(real_t) * nnz);
+            std::copy(values, values + nnz, (double*)A->x);
         }
     };
 
@@ -68,7 +68,7 @@ namespace sfem {
 
         std::memcpy(impl.A->p, rowptr->data(), sizeof(count_t) * (n + 1));
         std::memcpy(impl.A->i, colidx->data(), sizeof(idx_t) * nnz);
-        std::memset(impl.A->x, 0, sizeof(real_t) * nnz);
+        std::memset(impl.A->x, 0, sizeof(double) * nnz);
 
         impl.common.supernodal = CHOLMOD_SUPERNODAL;
         impl.LL                = cholmod_analyze(impl.A, &impl.common);
@@ -85,7 +85,7 @@ namespace sfem {
         return SFEM_SUCCESS;
     }
 
-    real_t* CholmodSolver::values() { return impl_->A ? (real_t*)impl_->A->x : nullptr; }
+    double* CholmodSolver::values() { return impl_->A ? (double*)impl_->A->x : nullptr; }
 
     bool CholmodSolver::factorise_cholesky(const real_t* const SFEM_RESTRICT values) {
         impl_->set_values(values);
@@ -129,9 +129,9 @@ namespace sfem {
 
         // A zero or non-finite pivot leaves the factor unusable: D is the first entry of each column
         const count_t* const Lp = (const count_t*)impl.LDL->p;
-        const real_t* const  Lx = (const real_t*)impl.LDL->x;
+        const double* const  Lx = (const double*)impl.LDL->x;
         for (ptrdiff_t j = 0; j < impl.n; ++j) {
-            const real_t d = Lx[Lp[j]];
+            const double d = Lx[Lp[j]];
             if (!std::isfinite(d) || d == 0) return false;
         }
 
@@ -148,10 +148,10 @@ namespace sfem {
         }
 
         cholmod_dense* B = cholmod_allocate_dense(impl.n, 1, impl.n, CHOLMOD_REAL, &impl.common);
-        std::memcpy(B->x, b, sizeof(real_t) * impl.n);
+        std::copy(b, b + impl.n, (double*)B->x);
 
         cholmod_dense* X = cholmod_solve(CHOLMOD_A, impl.last, B, &impl.common);
-        std::memcpy(x, X->x, sizeof(real_t) * impl.n);
+        std::copy((const double*)X->x, (const double*)X->x + impl.n, x);
 
         cholmod_free_dense(&X, &impl.common);
         cholmod_free_dense(&B, &impl.common);

@@ -57,7 +57,7 @@ constraints:
     sideset: right
     axis: x
     center: [0, 0.5, 0.5]
-    control: {torque: 5e-3, tol: 1e-7}
+    control: {torque: 5e-3}
     profile: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}
 regime: quasi_static
 time: {dt: 0.5, t_end: 1}
@@ -149,7 +149,7 @@ int test_linear_newton_matches_serial() {
                c.newton_max,
                c.newton[0]);
     }
-    SFEM_TEST_ASSERT(c.relative < 1e-8);
+    SFEM_TEST_ASSERT(c.relative < sfem::test::tol(1e-8, 5e-6));
     SFEM_TEST_ASSERT(c.newton_min == c.newton_max);
     SFEM_TEST_ASSERT(c.newton[1] == c.newton[0] && c.newton[0] > 0);
     return SFEM_TEST_SUCCESS;
@@ -174,7 +174,7 @@ int test_follower_pressure_matches_serial() {
                c.newton_max,
                c.newton[0]);
     }
-    SFEM_TEST_ASSERT(c.relative < 1e-8);
+    SFEM_TEST_ASSERT(c.relative < sfem::test::tol(1e-8, 5e-6));
     SFEM_TEST_ASSERT(c.newton_min == c.newton_max);
     SFEM_TEST_ASSERT(c.newton[1] == c.newton[0] && c.newton[0] > 1);
     return SFEM_TEST_SUCCESS;
@@ -189,8 +189,9 @@ int test_torque_control_matches_serial() {
     const std::string base   = "sfem_parallel_collectives_torque_np" + std::to_string(world->size());
     const std::string serial = base + "_serial_" + std::to_string(world->rank()) + ".csv";
     const std::string dist   = base + "_mpi.csv";
+    const std::string tolerance = sizeof(real_t) == 4 ? "constraints.0.control.tol=1e-5" : "constraints.0.control.tol=1e-7";
     Comparison        c;
-    SFEM_TEST_ASSERT(compare(TWISTED_BAR, c, {"output.history_csv=" + serial}, {"output.history_csv=" + dist}) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(compare(TWISTED_BAR, c, {tolerance, "output.history_csv=" + serial}, {tolerance, "output.history_csv=" + dist}) == SFEM_SUCCESS);
 
     int ok = 1;
     if (world->rank() == 0) {
@@ -217,7 +218,7 @@ int test_torque_control_matches_serial() {
                c.newton_min,
                c.newton_max,
                c.newton[0]);
-        ok = ok && angle < 1e-5 && torque < 1e-5;
+        ok = ok && angle < sfem::test::tol(1e-5, 1e-4) && torque < sfem::test::tol(1e-5, 1e-4);
     }
     world->broadcast(&ok, 1, 0);
     std::remove(serial.c_str());

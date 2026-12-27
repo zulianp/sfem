@@ -110,7 +110,7 @@ namespace {
 
     // The metric of a tetrahedron is of single precision, and that of a micro element is taken in another order of
     // its corners than the plain mesh has.
-    real_t rounding(const Elements elements) { return elements == Elements::HEXAHEDRA ? 1e-11 : 1e-5; }
+    real_t rounding(const Elements elements) { return elements == Elements::HEXAHEDRA ? sfem::test::tol(1e-11, 5e-6) : 1e-5; }
 
     const char *to_string(const Elements elements) {
         return elements == Elements::HEXAHEDRA    ? "HEX8"
@@ -299,7 +299,7 @@ int test_relaxation_of_the_micro_elements() {
                              SFEM_TEST_SUCCESS);
         }
     }
-    return relaxation("GeneratedContinuedMooneyRivlinProny", 2, HistoryStorage::FULL, 1e-11);
+    return relaxation("GeneratedContinuedMooneyRivlinProny", 2, HistoryStorage::FULL, sfem::test::tol(1e-11, 5e-6));
 }
 
 // A scaled store has one scale per term and element, the largest over its micro elements here: the
@@ -308,11 +308,11 @@ int test_reduced_storages_of_the_micro_elements() {
     static const struct {
         HistoryStorage storage;
         real_t         tol;
-    } cases[] = {{HistoryStorage::FLOAT32, 1e-6},
+    } cases[] = {{HistoryStorage::FLOAT32, sfem::test::tol(1e-6, 5e-6)},
                  {HistoryStorage::FLOAT16_SCALED, 5e-3},
                  {HistoryStorage::INT16_SCALED, 1e-3},
-                 {HistoryStorage::QUANT_GRID, 1e-6},
-                 {HistoryStorage::QUANT_BLOCK, 1e-6}};
+                 {HistoryStorage::QUANT_GRID, sfem::test::tol(1e-6, 5e-6)},
+                 {HistoryStorage::QUANT_BLOCK, sfem::test::tol(1e-6, 5e-6)}};
     for (const auto &c : cases) {
         SFEM_TEST_ASSERT(relaxation("GeneratedMooneyRivlinProny", 2, c.storage, c.tol) == SFEM_TEST_SUCCESS);
     }
@@ -370,7 +370,7 @@ int test_strain_rate_history_of_the_micro_elements() {
             if (es == EXECUTION_SPACE_HOST) {
                 host = out[0];
             } else {
-                SFEM_TEST_ASSERT(compare("  against the host", out[0], host, 1e-11) == SFEM_TEST_SUCCESS);
+                SFEM_TEST_ASSERT(compare("  against the host", out[0], host, sfem::test::tol(1e-11, 5e-6)) == SFEM_TEST_SUCCESS);
             }
         }
     }

@@ -21,7 +21,7 @@ int check_apply_against_gradient_fd(const std::shared_ptr<sfem::Function> &f,
                                     const sfem::SharedBuffer<real_t>      &y,
                                     const sfem::ExecutionSpace             es) {
     const ptrdiff_t ndofs = u->size();
-    const real_t    eps   = 1e-6;
+    const real_t    eps   = sfem::by_precision<real_t>(1e-6, 1e-3);
 
     auto up = sfem::create_buffer<real_t>(ndofs, es);
     auto um = sfem::create_buffer<real_t>(ndofs, es);
@@ -54,7 +54,7 @@ int check_apply_against_gradient_fd(const std::shared_ptr<sfem::Function> &f,
     }
 
     SFEM_TEST_ASSERT(fd_max > 0);
-    SFEM_TEST_APPROXEQ(diff_max / fd_max, (real_t)0, (real_t)1e-6);
+    SFEM_TEST_APPROXEQ(diff_max / fd_max, (real_t)0, sfem::test::tol(1e-6, 1e-3));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -127,7 +127,7 @@ int test_hyperelasticity_partial_assembly(const std::string &op_name) {
     auto hy_bsr = smesh::to_host(y_bsr);
 
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
-        SFEM_TEST_APPROXEQ(hy_mf->data()[i], hy_bsr->data()[i], (real_t)1e-10);
+        SFEM_TEST_APPROXEQ(hy_mf->data()[i], hy_bsr->data()[i], (real_t)sfem::test::tol(1e-10, 3e-6));
     }
 
     return SFEM_TEST_SUCCESS;
@@ -229,7 +229,7 @@ int test_hyperelasticity_active_strain_partial_assembly(const std::string &op_na
     real_t y_max = 0;
     for (ptrdiff_t i = 0; i < ndofs; ++i) y_max = std::max(y_max, std::abs(hy_bsr->data()[i]));
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
-        SFEM_TEST_APPROXEQ(hy_mf->data()[i], hy_bsr->data()[i], (real_t)1e-6 * y_max);
+        SFEM_TEST_APPROXEQ(hy_mf->data()[i], hy_bsr->data()[i], sfem::test::tol(1e-6, 1e-4) * y_max);
     }
 
     return SFEM_TEST_SUCCESS;

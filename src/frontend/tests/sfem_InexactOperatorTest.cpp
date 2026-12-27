@@ -27,11 +27,11 @@ namespace {
     // f64 is the exact operator; the others carry their encoding's rounding: f32 about 1e-7 per
     // number, f16 about 1e-3, int8 mean-plus-deviation about 1e-2 of the deviations.
     const Case CASES[] = {
-            {"points", "f64", 1e-12},
+            {"points", "f64", sfem::test::tol(1e-12, 2e-6)},
             {"points", "f32", 1e-5},
             {"points", "f16", 5e-3},
             {"points", "i8md", 5e-2},
-            {"element_matrix", "f64", 1e-12},
+            {"element_matrix", "f64", sfem::test::tol(1e-12, 2e-6)},
             {"element_matrix", "f32", 1e-5},
             {"element_matrix", "f16", 5e-3},
             {"element_matrix", "i8pair", 5e-2},
@@ -122,18 +122,18 @@ namespace {
         // The same operator by both traversals, and with and without the fold.
         const auto packed = stored_apply(op, sfem::InexactOptions::from_strings("points", "f32", "auto", "auto"), u, h);
         const auto atomic = stored_apply(op, sfem::InexactOptions::from_strings("points", "f32", "auto", "atomic"), u, h);
-        SFEM_TEST_ASSERT(relative_difference(atomic, packed) < 1e-12);
+        SFEM_TEST_ASSERT(relative_difference(atomic, packed) < sfem::test::tol(1e-12, 3e-7));
         const auto unfolded = stored_apply(op, sfem::InexactOptions::from_strings("points", "f64", "off"), u, h);
         const auto folded   = stored_apply(op, sfem::InexactOptions::from_strings("points", "f64", "auto"), u, h);
-        SFEM_TEST_ASSERT(relative_difference(folded, unfolded) < 1e-12);
+        SFEM_TEST_ASSERT(relative_difference(folded, unfolded) < sfem::test::tol(1e-12, 4e-7));
         return SFEM_TEST_SUCCESS;
     }
 
     // The stores of the projected tangent against the projected BSR assembly: f64 to the rounding
     // of the set-up's pull-back, the others to their encoding's.
     const Case PROJECTED_CASES[] = {
-            {"points", "f64", 1e-10},
-            {"element_matrix", "f64", 1e-10},
+            {"points", "f64", sfem::test::tol(1e-10, 2e-6)},
+            {"element_matrix", "f64", sfem::test::tol(1e-10, 2e-6)},
             {"points", "f32", 1e-5},
             {"bsr", "f16", 5e-3},
     };
@@ -198,7 +198,7 @@ namespace {
         // Off again, the stores follow.
         op->set_tangent_projection(false);
         const auto back = stored_apply(op, sfem::InexactOptions::from_strings("points", "f64"), u, h);
-        SFEM_TEST_ASSERT(!back.empty() && relative_difference(back, plain) < 1e-12);
+        SFEM_TEST_ASSERT(!back.empty() && relative_difference(back, plain) < sfem::test::tol(1e-12, 2e-6));
         return SFEM_TEST_SUCCESS;
     }
 

@@ -6,6 +6,7 @@
 #include "sfem_LinearizedStep.hpp"
 #include "sfem_ObstacleTangent.hpp"
 #include "sfem_Observers.hpp"
+#include "sfem_precision.hpp"
 
 namespace sfem {
 
@@ -15,8 +16,8 @@ namespace sfem {
 
     struct NodeObstacleStepOptions {
         /// The Newton tolerances, max(atol, rtol * reference): the QP is solved to a tenth of them.
-        real_t atol{real_t(1e-8)};
-        real_t rtol{real_t(1e-9)};
+        real_t atol{by_precision<real_t>(1e-8, 1e-5)};
+        real_t rtol{by_precision<real_t>(1e-9, 1e-5)};
         /// Penetration admitted, a length.
         real_t gap_tol{0};
         int    qp_max_it{20000};
@@ -25,7 +26,7 @@ namespace sfem {
         /// tenth of the Newton tolerance. Relative to the QP's own start it would not do: a node
         /// a rounding error off its bound counts its whole reaction there, which the KKT residual
         /// does not, so that start stays of the size of the reactions however far Newton is.
-        real_t qp_rtol{real_t(1e-10)};
+        real_t qp_rtol{by_precision<real_t>(1e-10, 1e-6)};
         /// A QP stopped by qp_max_it is the step as it stands, not a failure to retry.
         bool qp_accept_capped{false};
         /// With Newton managing the tangent's projection (tangent_projection: on_failure), a QP on

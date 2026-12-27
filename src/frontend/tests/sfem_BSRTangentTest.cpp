@@ -96,7 +96,7 @@ int test_block_diagonal() {
     printf("  %d free nodes, worst relative difference %.3g, largest coupling %.3g\n",
            compared, (double)(worst / scale), (double)(coupling / scale));
     SFEM_TEST_ASSERT(compared > 0 && coupling > 1e-3 * scale);
-    SFEM_TEST_ASSERT(worst <= 1e-12 * scale);
+    SFEM_TEST_ASSERT(worst <= sfem::test::tol(1e-12, 4e-7) * scale);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -136,7 +136,7 @@ int test_operator() {
         scale = std::max(scale, std::abs(mf[i]));
         error = std::max(error, std::abs(mf[i] - y[i]));
     }
-    SFEM_TEST_ASSERT(error <= 1e-10 * scale);
+    SFEM_TEST_ASSERT(error <= sfem::test::tol(1e-10, 1e-6) * scale);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -258,7 +258,7 @@ int test_semi_structured_mesh() {
                name, fs->micro_elements() ? "micro" : "high-order", (ptrdiff_t)fs->element_node_graph()->nnz(),
                (double)(error / scale));
         // The hand-written operator's element Jacobians are single precision (jacobian_t).
-        SFEM_TEST_ASSERT(error <= (std::string(name) == "LinearElasticity" ? 1e-6 : 1e-12) * scale);
+        SFEM_TEST_ASSERT(error <= (std::string(name) == "LinearElasticity" ? 1e-6 : sfem::test::tol(1e-12, 1e-6)) * scale);
         return SFEM_TEST_SUCCESS;
     };
 
@@ -372,7 +372,7 @@ int test_semi_structured_mesh_non_affine() {
     printf("  distorted, %td dofs, against generated HEX8: generated micro %.3g, hand-written micro %.3g, "
            "hand-written HEX8 %.3g\n",
            n, (double)(e_micro / scale), (double)(e_hand_micro / scale), (double)(e_hand / scale));
-    SFEM_TEST_ASSERT(e_micro <= 1e-12 * scale);
+    SFEM_TEST_ASSERT(e_micro <= sfem::test::tol(1e-12, 4e-7) * scale);
     SFEM_TEST_ASSERT(e_hand_micro <= 1e-6 * scale);
     SFEM_TEST_ASSERT(e_hand <= 1e-6 * scale);
 

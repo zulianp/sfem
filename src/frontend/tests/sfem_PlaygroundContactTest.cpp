@@ -37,7 +37,9 @@ output:
   probes: [{type: contact}]
 )";
 
-    std::unique_ptr<sfem::Playground> assemble(const char *yaml, const std::vector<std::string> &overrides) {
+    std::unique_ptr<sfem::Playground> assemble(const char *yaml, std::vector<std::string> overrides) {
+        // The residual's rounding in float32 is up to 1e-5 of the reference.
+        if (sizeof(real_t) == 4) overrides.insert(overrides.begin(), {"solver.newton.atol=1e-6", "solver.newton.rtol=1e-5"});
         auto config = sfem::ElasticityCase::parse(yaml, "", overrides);
         if (!config) return nullptr;
         return sfem::Playground::create(sfem::Communicator::world(), *config);
@@ -74,9 +76,13 @@ int test_block_lands_on_the_hemisphere() {
 // whole) with Newton cut at two iterations, so that steps fail and are shortened.
 int test_bdf2_steps_grow_back_twofold() {
     const std::string csv = "test_bdf2_steps_grow_back_twofold.csv";
-    auto              pg  = assemble(DROP,
-                                     {"dynamics.scheme=bdf2", "time.dt=0.08", "time.t_end=0.48", "solver.newton.max_it=2",
-                                      "output.history_csv=" + csv});
+    // In float32 the residual of these long steps is rounded at 1e-4 of the first one: a tolerance above it, which
+    // two iterations reach at dt 0.08 but not at twice that.
+    const bool   single = sizeof(real_t) == 4;
+    const double dt     = single ? 0.16 : 0.08;
+    auto         pg     = assemble(DROP,
+                                   {"dynamics.scheme=bdf2", "time.dt=" + std::to_string(dt), "time.t_end=0.48", "solver.newton.max_it=2",
+                                    single ? "solver.newton.rtol=3e-4" : "solver.newton.rtol=1e-9", "output.history_csv=" + csv});
     SFEM_TEST_ASSERT(pg != nullptr);
     SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
 
@@ -84,13 +90,13 @@ int test_bdf2_steps_grow_back_twofold() {
     int    steps = 0;
     for (auto &row : sfem::test::read_history(csv)) {
         if (row["status"] < 0 || row["step"] < 1) continue;
-        if (last > 0) SFEM_TEST_ASSERT(row["dt"] <= 2 * last * (1 + 1e-12));
+        if (last > 0) SFEM_TEST_ASSERT(row["dt"] <= 2 * last * (1 + sfem::test::tol(1e-12, 1e-5)));
         shortest = std::min(shortest, row["dt"]);
         last     = row["dt"];
         steps++;
     }
     printf("  %d steps, the shortest %g, the last %g\n", steps, shortest, last);
-    SFEM_TEST_ASSERT(shortest < 0.08 * 0.75);
+    SFEM_TEST_ASSERT(shortest < dt * 0.75);
     std::remove(csv.c_str());
     return SFEM_TEST_SUCCESS;
 }
@@ -117,7 +123,7 @@ int test_device_matches_host() {
     printf("  host: contact at %g, impulse %.12g, %d Newton; device: contact at %g, impulse %.12g, %d Newton\n",
            first[0], impulse[0], newton[0], first[1], impulse[1], newton[1]);
     SFEM_TEST_ASSERT(first[0] == first[1]);
-    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= 1e-6 * std::abs(impulse[0]));
+    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-6, 1e-5) * std::abs(impulse[0]));
     return SFEM_TEST_SUCCESS;
 }
 #endif
@@ -219,7 +225,7 @@ int test_composed_tangent() {
     }
     for (size_t k = 1; k < runs.size(); ++k) {
         SFEM_TEST_ASSERT(first[k] == first[0]);
-        SFEM_TEST_ASSERT(std::abs(impulse[k] - impulse[0]) <= runs[k].tol * std::abs(impulse[0]));
+        SFEM_TEST_ASSERT(std::abs(impulse[k] - impulse[0]) <= std::max(real_t(runs[k].tol), sfem::test::tol(0, 2e-3)) * std::abs(impulse[0]));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -233,10 +239,11 @@ int test_memory_probe() {
         const char *inexact;
         int         storage_bytes;
     };
-    const Run runs[] = {{"BSR f64", "BSR", "", 8},
+    const int full   = sizeof(real_t);
+    const Run runs[] = {{"BSR", "BSR", "", full},
                         {"BSR f32", "BSR", "", 4},
-                        {"points f16", "INEXACT", "{store: points, encoding: f16}", 8},
-                        {"element_matrix i8pair", "INEXACT", "{store: element_matrix, encoding: i8pair}", 8}};
+                        {"points f16", "INEXACT", "{store: points, encoding: f16}", full},
+                        {"element_matrix i8pair", "INEXACT", "{store: element_matrix, encoding: i8pair}", full}};
     double values[4] = {0}, structure[4] = {0}, work[4] = {0}, mesh[4] = {0}, step[4] = {0};
     for (int k = 0; k < 4; ++k) {
         const std::string        csv       = "test_memory_probe.csv";
@@ -260,7 +267,8 @@ int test_memory_probe() {
         std::remove(csv.c_str());
         printf("  %-22s values %g, structure %g, work %g, mesh %g, step %g bytes\n", runs[k].name, values[k], structure[k], work[k], mesh[k], step[k]);
     }
-    SFEM_TEST_ASSERT(values[0] > values[1] && values[1] > values[2] && values[1] > values[3]);
+    SFEM_TEST_ASSERT(full == 4 ? values[0] == values[1] : values[0] > values[1]);
+    SFEM_TEST_ASSERT(values[1] > values[2] && values[1] > values[3]);
     SFEM_TEST_ASSERT(structure[0] > 0 && structure[0] == structure[1] && structure[2] == 0 && structure[3] == 0);
     SFEM_TEST_ASSERT(work[0] == 0 && work[1] == 0 && work[2] > 0 && work[3] > 0);
     for (int k = 0; k < 4; ++k) SFEM_TEST_ASSERT(mesh[k] > 0 && mesh[k] == mesh[0] && step[k] > 0);
@@ -301,7 +309,7 @@ int test_composed_tangent_fallback() {
         std::remove(csv.c_str());
     }
     printf("  assembled: %zu rows, impulse %.12g; composed: %zu rows, impulse %.12g\n", steps[0], impulse[0], steps[1], impulse[1]);
-    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= 1e-3 * std::abs(impulse[0]));
+    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-3, 1e-1) * std::abs(impulse[0]));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -326,7 +334,7 @@ int test_ssmgc_free_flight_matches_node_sdf() {
     }
     printf("  u_z at t = 0.05: node_sdf %.12g, ssmgc %.12g\n", uz[0], uz[1]);
     SFEM_TEST_ASSERT(uz[0] < -0.009);
-    SFEM_TEST_ASSERT(std::abs(uz[1] - uz[0]) <= 1e-8 * std::abs(uz[0]));
+    SFEM_TEST_ASSERT(std::abs(uz[1] - uz[0]) <= sfem::test::tol(1e-8, 1e-5) * std::abs(uz[0]));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -358,8 +366,9 @@ int test_ssmgc_device_matches_host() {
     }
     printf("  ssmgc impulse: host %.12g, device %.12g\n", impulse[0], impulse[1]);
     SFEM_TEST_ASSERT(impulse[0] > 0);
-    SFEM_TEST_ASSERT(newton[0] == newton[1]);
-    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= 1e-6 * std::abs(impulse[0]));
+    // In float32 the last iterations are at the residual's rounding, which the two do not share.
+    SFEM_TEST_ASSERT(newton[0].size() == newton[1].size() && (sizeof(real_t) == 4 || newton[0] == newton[1]));
+    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-6, 1e-5) * std::abs(impulse[0]));
     return SFEM_TEST_SUCCESS;
 }
 #endif
@@ -439,7 +448,7 @@ solver: {newton: {verbose: false}}
         for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) lowest[loose] = std::min(lowest[loose], z[i] + u[i * 3 + 2]);
     }
     printf("  lowest point %.12g at the default gap_tol, %.12g at 0.2 (plane 0.1)\n", (double)lowest[0], (double)lowest[1]);
-    SFEM_TEST_ASSERT(std::abs(lowest[0] - real_t(0.1)) < 1e-8);
+    SFEM_TEST_ASSERT(std::abs(lowest[0] - real_t(0.1)) < sfem::test::tol(1e-8, 5e-7));
     SFEM_TEST_ASSERT(lowest[1] == 0);
     return SFEM_TEST_SUCCESS;
 }
@@ -472,7 +481,7 @@ output:
         auto rows = sfem::test::read_history(csv);
         SFEM_TEST_ASSERT(rows.size() == 2);
         printf("  %s: reaction_z %.12g (load 0.5)\n", regime.c_str(), rows[1]["reaction_z"]);
-        SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < 1e-8);
+        SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < sfem::test::tol(1e-8, 3e-5));
         std::remove(csv.c_str());
     }
     // The same with the QP's tangent applied term by term, its constrained rows the identity: the
@@ -488,7 +497,7 @@ output:
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         auto rows = sfem::test::read_history(csv);
         printf("  %s: reaction_z %.12g (load 0.5)\n", format.c_str(), rows[1]["reaction_z"]);
-        SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < 1e-8);
+        SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < sfem::test::tol(1e-8, 3e-5));
         std::remove(csv.c_str());
     }
     // Under inertia, loaded at once, the block rings and the scheme's dissipation settles it: then
@@ -507,7 +516,7 @@ output:
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         auto rows = sfem::test::read_history(csv);
         printf("  %s: reaction_z %.12g after %zu steps (load 0.5)\n", scheme[0].c_str(), rows.back()["reaction_z"], rows.size() - 1);
-        SFEM_TEST_ASSERT(std::abs(rows.back()["reaction_z"] - 0.5) < 1e-6);
+        SFEM_TEST_ASSERT(std::abs(rows.back()["reaction_z"] - 0.5) < sfem::test::tol(1e-6, 3e-5));
         std::remove(csv.c_str());
     }
     return SFEM_TEST_SUCCESS;
@@ -544,7 +553,7 @@ solver: {newton: {verbose: false}}
     real_t     lowest = 1;
     for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) lowest = std::min(lowest, z[i] + u[i * 3 + 2]);
     printf("  lowest point %.12g (plane 0.1)\n", (double)lowest);
-    SFEM_TEST_ASSERT(std::abs(lowest - real_t(0.1)) < 1e-8);
+    SFEM_TEST_ASSERT(std::abs(lowest - real_t(0.1)) < sfem::test::tol(1e-8, 5e-7));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -582,7 +591,7 @@ solver: {newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search
     real_t     lowest = 1;
     for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) lowest = std::min(lowest, z[i] + u[i * 3 + 2]);
     printf("  lowest point after four damped steps %.12g (expected %.12g)\n", (double)lowest, 0.1 - 0.1 * 0.0016);
-    SFEM_TEST_ASSERT(std::abs(lowest - real_t(0.1 - 0.1 * 0.0016)) < 1e-8);
+    SFEM_TEST_ASSERT(std::abs(lowest - real_t(0.1 - 0.1 * 0.0016)) < sfem::test::tol(1e-8, 5e-7));
 
     const std::string history = "sfem_utopia_scheme_history.csv";
     auto capped = assemble(yaml, {"contact.node_sdf.qp={max_it: 2, accept_capped: true}", "output.history_csv=" + history});
@@ -691,7 +700,7 @@ output:
         auto rows = sfem::test::read_history(csv);
         printf("  TET10 %s: reaction_z %.12g (load 0.5)\n", format.c_str(), rows[1]["reaction_z"]);
         SFEM_TEST_ASSERT(rows[1]["touched"] == 1);
-        SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < 1e-8);
+        SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < sfem::test::tol(1e-8, 3e-5));
         std::remove(csv.c_str());
     }
     SFEM_TEST_ASSERT(assemble(yaml.c_str(), {"initial_conditions={displacement: {components: [a, b, c]}}"}) == nullptr);
@@ -775,7 +784,7 @@ int test_contact_force_field_is_the_reaction() {
             ++compared;
         }
         printf("  ssmgc %s: %d steps in contact, largest relative difference %g\n", fields, compared, worst);
-        SFEM_TEST_ASSERT(compared > 3 && worst < 1e-10);
+        SFEM_TEST_ASSERT(compared > 3 && worst < sfem::test::tol(1e-10, 1e-5));
         fs::remove_all(out);
         std::remove(csv.c_str());
     }

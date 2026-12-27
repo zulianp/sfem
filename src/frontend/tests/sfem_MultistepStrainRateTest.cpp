@@ -119,7 +119,7 @@ namespace {
             }
         }
         printf("  largest error %.2e\n", (double)err);
-        SFEM_TEST_ASSERT(err < 1e-12);
+        SFEM_TEST_ASSERT(err < sfem::test::tol(1e-12, 1e-5));
         return SFEM_TEST_SUCCESS;
     }
 
@@ -168,8 +168,8 @@ int check_against_kernels(const smesh::ElemType type) {
     printf("  %s: energy %.15g with viscosity, %.15g without; gradient difference %.2e of %.2e\n", type == smesh::HEX8 ? "HEX8" : "TET4",
            (double)energy[1], (double)energy[0], (double)gerr, (double)gnorm);
     SFEM_TEST_ASSERT(energy[0] > 0);
-    SFEM_TEST_ASSERT(std::abs(energy[1] - energy[0]) <= 1e-12 * energy[0]);
-    SFEM_TEST_ASSERT(gnorm > 0 && gerr <= 1e-12 * gnorm);
+    SFEM_TEST_ASSERT(std::abs(energy[1] - energy[0]) <= sfem::test::tol(1e-12, 1e-6) * energy[0]);
+    SFEM_TEST_ASSERT(gnorm > 0 && gerr <= sfem::test::tol(1e-12, 1e-5) * gnorm);
     return SFEM_TEST_SUCCESS;
 }
 

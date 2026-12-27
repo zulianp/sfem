@@ -7,6 +7,7 @@
 
 #include "sfem_base.hpp"
 #include "sfem_context.hpp"
+#include "sfem_precision.hpp"
 
 #include "smesh_test.hpp"
 
@@ -37,6 +38,10 @@
 
 namespace sfem {
     namespace test {
+        /// The tolerance of a check where real_t is float64, and where it is float32. The second is what the check
+        /// reaches there with a margin, not the first scaled: about five times the error measured.
+        constexpr real_t tol(const double float64, const double float32) { return by_precision<real_t>(float64, float32); }
+
         /// One thread for the length of a scope.  The standard layout scatters element
         /// contributions with atomics, so two threaded evaluations of the same gradient
         /// may differ in the last bit; a test that compares evaluations bitwise to show

@@ -336,7 +336,7 @@ namespace sfem {
 
         const real_t dist = sqrt(al_dot3(r, r));
         real_t       n[3], t1[3], t2[3];
-        for (int d = 0; d < 3; ++d) n[d] = r[d] / fmax(dist, real_t(1e-300));
+        for (int d = 0; d < 3; ++d) n[d] = r[d] / fmax(dist, AL_TINY);
         al_tangent_basis(n, t1, t2);
         for (int d = 0; d < 3; ++d) {
             lin.frame[d][i]     = n[d];
@@ -452,7 +452,7 @@ namespace sfem {
         const real_t z1    = lt[0][i] - mu * s1, z2 = lt[1][i] - mu * s2;
         const real_t nz    = sqrt(z1 * z1 + z2 * z2);
         const bool   stick = nz <= R;
-        const real_t zh[2] = {z1 / fmax(nz, real_t(1e-300)), z2 / fmax(nz, real_t(1e-300))};
+        const real_t zh[2] = {z1 / fmax(nz, AL_TINY), z2 / fmax(nz, AL_TINY)};
 
         const real_t gn  = -gam[i] * pn;
         const real_t gs1 = -(stick ? z1 : R * zh[0]) * gam[i];
@@ -467,7 +467,7 @@ namespace sfem {
         if (!M3) return;
 
         const real_t hn  = mu * gam[i] * (all_pairs || pn > 0 ? 1 : 0);
-        const real_t fac = stick ? 1 : R / fmax(nz, real_t(1e-300));
+        const real_t fac = stick ? 1 : R / fmax(nz, AL_TINY);
 
         real_t Hs[2][2];
         for (int a = 0; a < 2; ++a)
@@ -509,8 +509,8 @@ namespace sfem {
 
         real_t n1 = z1, n2 = z2;
         if (!(nz <= R)) {
-            n1 = R / fmax(nz, real_t(1e-300)) * z1;
-            n2 = R / fmax(nz, real_t(1e-300)) * z2;
+            n1 = R / fmax(nz, AL_TINY) * z1;
+            n2 = R / fmax(nz, AL_TINY) * z2;
         }
         if (!active) n1 = n2 = 0;
 

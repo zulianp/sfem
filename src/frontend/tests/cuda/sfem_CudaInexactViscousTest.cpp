@@ -108,7 +108,7 @@ int test_prony_stored_tangent() {
         for (const char *store : {"points", "element_matrix"}) {
             const real_t error = stored_against_exact(*pg, store, "f64");
             printf("device Prony t = %s, %s f64: stored vs exact %.3e\n", t_end, store, (double)error);
-            SFEM_TEST_ASSERT(error >= 0 && error < 1e-12);
+            SFEM_TEST_ASSERT(error >= 0 && error < sfem::test::tol(1e-12, 2e-6));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -122,7 +122,7 @@ int test_kelvin_voigt_stored_tangent() {
     for (const char *store : {"points", "element_matrix"}) {
         const real_t error = stored_against_exact(*pg, store, "f64");
         printf("device Kelvin-Voigt %s f64: stored vs exact %.3e\n", store, (double)error);
-        SFEM_TEST_ASSERT(error >= 0 && error < 1e-12);
+        SFEM_TEST_ASSERT(error >= 0 && error < sfem::test::tol(1e-12, 2e-6));
     }
     return SFEM_TEST_SUCCESS;
 }

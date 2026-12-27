@@ -125,7 +125,7 @@ int test_reads_version_3() {
     auto c = Checkpoint::open(Communicator::self(), smesh::Path(out));
     SFEM_TEST_ASSERT(c != nullptr);
     std::map<std::string, double> numbers;
-    SFEM_TEST_ASSERT(c->get_numbers("bdf2", numbers) == SFEM_SUCCESS && numbers["dt_n"] == dt_n && numbers["started"] == 1);
+    SFEM_TEST_ASSERT(c->get_numbers("bdf2", numbers) == SFEM_SUCCESS && real_t(numbers["dt_n"]) == real_t(dt_n) && numbers["started"] == 1);
     const char *const          names[4]  = {"bdf2.u_n", "bdf2.u_nm1", "bdf2.v_n", "bdf2.v_nm1"};
     const std::vector<real_t> *saved[4]  = {&u_n, &u_nm1, &v_n, &v_nm1};
     std::vector<real_t>        section(n);

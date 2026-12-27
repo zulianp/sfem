@@ -6,6 +6,7 @@
 #include "sfem_NonlinearSolver.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
+#include "sfem_precision.hpp"
 
 #include <memory>
 
@@ -55,7 +56,7 @@ namespace sfem {
         enum class Linear { AUTO, CHOLMOD, CG };
         Linear    linear{Linear::AUTO};
         ptrdiff_t cg_min_dofs{10000};  ///< AUTO: CG from this many dofs on, CHOLMOD below
-        real_t    rtol{1e-6};          ///< CG: relative residual tolerance
+        real_t    rtol{by_precision<real_t>(1e-6, 1e-4)};  ///< CG: relative residual tolerance
         real_t    atol{1e-10};         ///< CG: absolute residual tolerance
         int       max_it{1000};        ///< CG: iterations per solve
         /// CG: the tangent as 3 x 3 BSR in double (F64) or single precision (F32, assembled so), or the

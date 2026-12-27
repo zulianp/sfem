@@ -77,25 +77,26 @@ namespace {
         return A;
     }
 
-    // Projected Gauss-Seidel: min 1/2 x.A x - b.x, lb <= x <= ub.
+    // Projected Gauss-Seidel: min 1/2 x.A x - b.x, lb <= x <= ub, in float64 whatever real_t is.
     V reference(const V &A, const V &b, const V &lb, const V &ub) {
-        const ptrdiff_t n = b.size();
-        V               x(n);
-        for (ptrdiff_t i = 0; i < n; ++i) x[i] = std::min(std::max(real_t(0), lb[i]), ub[i]);
+        const ptrdiff_t     n = b.size();
+        std::vector<double> x(n);
+        const auto          within = [&](const double v, const ptrdiff_t i) { return std::min(std::max(v, double(lb[i])), double(ub[i])); };
+        for (ptrdiff_t i = 0; i < n; ++i) x[i] = within(0, i);
         for (int k = 0; k < 200000; ++k) {
-            real_t change = 0;
+            double change = 0;
             for (ptrdiff_t i = 0; i < n; ++i) {
-                real_t s = b[i];
+                double s = b[i];
                 for (ptrdiff_t j = 0; j < n; ++j) {
                     if (j != i) s -= A[i * n + j] * x[j];
                 }
-                const real_t xi = std::min(std::max(s / A[i * n + i], lb[i]), ub[i]);
+                const double xi = within(s / A[i * n + i], i);
                 change          = std::max(change, std::abs(xi - x[i]));
                 x[i]            = xi;
             }
             if (change < 1e-15) break;
         }
-        return x;
+        return V(x.begin(), x.end());
     }
 
     // A difference that is not finite counts.
@@ -203,7 +204,7 @@ int test_mprgp_box() {
             V    x = from_bound ? lb : V(n, 0);
             auto s = mprgp(A, n, &lb, &ub);
             SFEM_TEST_ASSERT(s->apply(b.data(), x.data()) == SFEM_SUCCESS);
-            SFEM_TEST_ASSERT(max_difference(x, ref) < 1e-6);
+            SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-6, 2e-5));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -226,8 +227,9 @@ int test_power_method_scale() {
                products);
         SFEM_TEST_ASSERT(std::abs(cheb->eig_max / (scale * exact) - 1) < 5e-3);
         if (!first) first = products;
-        // The same iterates, but for the rounding of the scaled entries.
-        SFEM_TEST_ASSERT(std::abs(products - first) <= 2);
+        // The same iterates, but for the rounding of the scaled entries: in float32 it is not far below the change
+        // between two iterates at which the method stops.
+        SFEM_TEST_ASSERT(std::abs(products - first) <= (sizeof(real_t) == 4 ? first / 10 : 2));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -440,12 +442,12 @@ int test_cg_indefinite_preconditioner() {
     const int opposite  = solve([](ptrdiff_t) { return true; }, x);
     printf("  Jacobi %d iterations, its negative %d\n", reference, opposite);
     SFEM_TEST_ASSERT(reference > 0 && std::abs(opposite - reference) <= 3);
-    SFEM_TEST_ASSERT(max_difference(x, definite) < 1e-6);
+    SFEM_TEST_ASSERT(max_difference(x, definite) < sfem::test::tol(1e-6, 2e-5));
     for (const int every : {2, 5, 20}) {
         const int steps = solve([every](const ptrdiff_t i) { return i % every == 1; }, x);
         printf("  one entry of %d negative: %d iterations\n", every, steps);
         SFEM_TEST_ASSERT(steps > 0 && steps < 200);
-        SFEM_TEST_ASSERT(max_difference(x, definite) < 1e-6);
+        SFEM_TEST_ASSERT(max_difference(x, definite) < sfem::test::tol(1e-6, 2e-5));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -535,15 +537,15 @@ int test_shifted_penalty_reused() {
         auto sp = std::make_shared<sfem::ShiftedPenalty<real_t>>();
         sp->set_op(op);
         sp->default_init();
-        sp->set_atol(1e-10);
+        sp->set_atol(sfem::by_precision<real_t>(1e-10, 1e-5));
         sp->set_max_it(60);
         sp->set_max_inner_it(30);
         sp->set_penalty_param(10);
         sp->check_each = 1 << 30;
         auto cg        = sfem::create_cg<real_t>(op, H);
         cg->verbose    = false;
-        cg->set_atol(1e-14);
-        cg->set_rtol(1e-12);
+        cg->set_atol(sfem::by_precision<real_t>(1e-14, 1e-8));
+        cg->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-6));
         cg->set_max_it(2000);
         sp->set_linear_solver(cg);
         sp->set_upper_bound(buffer(ub));
@@ -565,7 +567,7 @@ int test_shifted_penalty_reused() {
             V b_load = b;
             for (auto &v : b_load) v *= load;
             SFEM_TEST_ASSERT(sp->apply(b_load.data(), x.data()) == SFEM_SUCCESS);
-            SFEM_TEST_ASSERT(max_difference(x, reference(A, b_load, V(n, -inf), ub)) < 1e-6);
+            SFEM_TEST_ASSERT(max_difference(x, reference(A, b_load, V(n, -inf), ub)) < sfem::test::tol(1e-6, 2e-5));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -587,7 +589,7 @@ int test_operator_replaced() {
     for (auto &v : b100) v *= 100;
     std::fill(x.begin(), x.end(), 0);
     SFEM_TEST_ASSERT(qp->apply(b100.data(), x.data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(max_difference(x, ref) < 1e-6);
+    SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-6, 2e-5));
 
     auto bcgs     = sfem::create_bcgs<real_t>(dense(laplacian(n), n), H);
     bcgs->verbose = false;
@@ -596,7 +598,8 @@ int test_operator_replaced() {
     V b2(2 * n, 1), x2(2 * n, 0), r2(2 * n, 0);
     SFEM_TEST_ASSERT(bcgs->apply(b2.data(), x2.data()) == SFEM_SUCCESS);
     dense(laplacian(2 * n), 2 * n)->apply(x2.data(), r2.data());
-    SFEM_TEST_ASSERT(max_difference(r2, b2) < 1e-6);
+    // x reaches 1800: its rounding alone is a residual of 5e-4 in float32.
+    SFEM_TEST_ASSERT(max_difference(r2, b2) < sfem::test::tol(1e-6, 5e-3));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -670,17 +673,18 @@ int test_multigrid_outcome() {
         std::fill(x.begin(), x.end(), 0);
         return mg->apply(b.data(), x.data());
     };
-    V x(n);
-    SFEM_TEST_ASSERT(solve(3, 0.5, 1e-10, 50, x) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(residual(x) < 1e-10);
+    V            x(n);
+    const real_t atol = sfem::by_precision<real_t>(1e-10, 1e-4);  // x reaches 20
+    SFEM_TEST_ASSERT(solve(3, 0.5, atol, 50, x) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(residual(x) < atol);
     // A coarse operator too stiff, then too soft (the cycle diverges).
-    SFEM_TEST_ASSERT(solve(3, 50, 1e-10, 5, x) != SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(solve(3, 0.05, 1e-10, 5, x) != SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(solve(3, 50, atol, 5, x) != SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(solve(3, 0.05, atol, 5, x) != SFEM_SUCCESS);
     // No tolerance: the cycles asked for.
     SFEM_TEST_ASSERT(solve(3, 0.5, 0, 2, x) == SFEM_SUCCESS);
     // One level is its solver.
-    SFEM_TEST_ASSERT(solve(1, 1, 1e-10, 10, x) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(residual(x) < 1e-9);
+    SFEM_TEST_ASSERT(solve(1, 1, atol, 10, x) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(residual(x) < sfem::test::tol(1e-9, 4e-4));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -693,7 +697,7 @@ int test_shifted_penalty_multigrid_bounds() {
             const V      b(n, sign * 0.01), bound(n, sign * 5);
             auto         mg = multigrid<sfem::ShiftedPenaltyMultigrid<real_t>>(n, levels);
             mg->set_max_it(100);
-            mg->set_atol(1e-9);
+            mg->set_atol(sfem::by_precision<real_t>(1e-9, 1e-4));
             mg->set_project_coarse_space_correction(true);
             if (lower) {
                 mg->set_lower_bound(buffer(bound));
@@ -704,8 +708,33 @@ int test_shifted_penalty_multigrid_bounds() {
             SFEM_TEST_ASSERT(mg->apply(b.data(), x.data()) == SFEM_SUCCESS);
             const V ref = lower ? reference(laplacian(n), b, bound, V(n, inf)) : reference(laplacian(n), b, V(n, -inf), bound);
             printf("  %d levels, %s bound: error %.1e\n", levels, lower ? "lower" : "upper", (double)max_difference(x, ref));
-            SFEM_TEST_ASSERT(max_difference(x, ref) < 1e-5);
+            SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-5, 2e-3));
         }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A residual asked for below its rounding: the cycles end where they no longer move x, and that is the solution as far
+// as it can be computed; cut short before it, the solve still fails.
+int test_shifted_penalty_multigrid_stops_at_the_resolution() {
+    const ptrdiff_t n = 127;
+    const V         b(n, 0.01), bound(n, 5);
+    const V         ref = reference(laplacian(n), b, V(n, -inf), bound);
+    for (const int max_it : {100, 2}) {
+        auto mg = multigrid<sfem::ShiftedPenaltyMultigrid<real_t>>(n, 3);
+        mg->set_max_it(max_it);
+        mg->set_atol(sfem::by_precision<real_t>(1e-9, 1e-4));
+        mg->set_rtol(0);
+        mg->set_residual_atol(std::numeric_limits<real_t>::min());
+        mg->set_project_coarse_space_correction(true);
+        mg->set_upper_bound(buffer(bound));
+        V         x(n, 0);
+        const int status = mg->apply(b.data(), x.data());
+        printf("  at most %d iterations: %s after %d, error %.1e\n", max_it, status == SFEM_SUCCESS ? "converged" : "failed", mg->iterations(), (double)max_difference(x, ref));
+        SFEM_TEST_ASSERT((status == SFEM_SUCCESS) == (max_it == 100));
+        if (status != SFEM_SUCCESS) continue;
+        SFEM_TEST_ASSERT(mg->iterations() < 90);
+        SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-5, 2e-3));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -726,6 +755,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_block_jacobi_shift_replaced);
     SFEM_RUN_TEST(test_multigrid_outcome);
     SFEM_RUN_TEST(test_shifted_penalty_multigrid_bounds);
+    SFEM_RUN_TEST(test_shifted_penalty_multigrid_stops_at_the_resolution);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

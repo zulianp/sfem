@@ -176,7 +176,7 @@ int test_operator() {
                          d_diagonal = distance(device.diagonal, macro.diagonal);
             const real_t d_energy   = std::abs(device.energy / macro.energy - 1);
             printf("; device %.1e, %.1e, %.1e", d_product, d_diagonal, d_energy);
-            SFEM_TEST_ASSERT(d_product < 1e-6 && d_diagonal < 1e-6 && d_energy < 1e-6);
+            SFEM_TEST_ASSERT(d_product < sfem::test::tol(1e-6, 5e-6) && d_diagonal < sfem::test::tol(1e-6, 5e-6) && d_energy < sfem::test::tol(1e-6, 2e-5));
             if (level <= 8) {
                 auto assembled = assembled_product(fs, gpu, x, EXECUTION_SPACE_DEVICE);
                 SFEM_TEST_ASSERT(assembled != nullptr);
@@ -209,8 +209,8 @@ int test_levels() {
                 Results derefined, made;
                 SFEM_TEST_ASSERT(evaluate(op->derefine(fs), x, es, derefined) == SFEM_SUCCESS);
                 SFEM_TEST_ASSERT(evaluate(laplacian(fs, "Laplacian", "k", es), x, es, made) == SFEM_SUCCESS);
-                SFEM_TEST_ASSERT(distance(derefined.product, made.product) < 1e-12);
-                SFEM_TEST_ASSERT(distance(derefined.diagonal, made.diagonal) < 1e-12);
+                SFEM_TEST_ASSERT(distance(derefined.product, made.product) < sfem::test::tol(1e-12, 3e-7));
+                SFEM_TEST_ASSERT(distance(derefined.diagonal, made.diagonal) < sfem::test::tol(1e-12, 3e-7));
                 auto assembled = assembled_product(fs, op->derefine(fs), x, es);
                 SFEM_TEST_ASSERT(assembled && distance(assembled, made.product) < 1e-5);
             }

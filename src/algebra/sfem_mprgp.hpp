@@ -20,6 +20,7 @@
 #include "sfem_mprgp_control.hpp"
 #include "sfem_log.hpp"
 #include "sfem_MPRGPKernels_openmp.hpp"
+#include "sfem_precision.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
 #include "smesh_device_communicator.hpp"
@@ -37,7 +38,7 @@ namespace sfem {
         ~MPRGP() override { release_workspace(); }
 
         Expansion expansion_type_{Expansion::ORIGINAL};
-        T rtol{1e-10};
+        T rtol{by_precision<T>(1e-10, 1e-7)};
         T atol{1e-16};
         T gamma{1};  // gamma > 0
         T eps{1e-14};

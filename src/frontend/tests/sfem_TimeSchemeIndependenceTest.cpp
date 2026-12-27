@@ -152,7 +152,7 @@ namespace {
         // contribution and the scheme's in the opposite order.
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
             SFEM_TEST_ASSERT(std::fabs(held->data()[i] - pushed->data()[i]) <=
-                             1e-12 * std::fabs(pushed->data()[i]) + 1e-15);
+                             sfem::test::tol(1e-12, 1e-6) * std::fabs(pushed->data()[i]) + sfem::test::tol(1e-15, 5e-8));
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -193,7 +193,7 @@ namespace {
 
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
             SFEM_TEST_ASSERT(std::fabs(second_held->data()[i] - second_pushed->data()[i]) <=
-                             1e-12 * std::fabs(second_pushed->data()[i]) + 1e-15);
+                             sfem::test::tol(1e-12, 1e-6) * std::fabs(second_pushed->data()[i]) + sfem::test::tol(1e-15, 5e-8));
         }
 
         // And the two schemes really do give different answers, or the test
@@ -238,7 +238,7 @@ namespace {
             expected += residual->data()[i] * residual->data()[i];
         }
         expected *= real_t(0.5);
-        SFEM_TEST_ASSERT(std::fabs(merit - expected) <= 1e-10 * std::fabs(expected) + 1e-14);
+        SFEM_TEST_ASSERT(std::fabs(merit - expected) <= sfem::test::tol(1e-10, 1e-6) * std::fabs(expected) + sfem::test::tol(1e-14, 5e-8));
 
         // The shift and the history belong to the step, not to the iterate, so
         // a line search must not move them: `value_steps` re-assembles the
@@ -289,7 +289,7 @@ namespace {
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
             const real_t expected = without->data()[i] + inertia->data()[i];
             SFEM_TEST_ASSERT(std::fabs(residual->data()[i] - expected) <=
-                             1e-10 * std::fabs(expected) + 1e-14);
+                             sfem::test::tol(1e-10, 1e-6) * std::fabs(expected) + sfem::test::tol(1e-14, 5e-8));
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -340,9 +340,9 @@ namespace {
             const real_t v = shift * x->data()[i] + history->data()[i];
 
             SFEM_TEST_ASSERT(scheme->state()->data()[i] == x->data()[i]);
-            SFEM_TEST_ASSERT(std::fabs(scheme->velocity()->data()[i] - v) <= 1e-10 * std::fabs(v) + 1e-14);
+            SFEM_TEST_ASSERT(std::fabs(scheme->velocity()->data()[i] - v) <= sfem::test::tol(1e-10, 1e-6) * std::fabs(v) + sfem::test::tol(1e-14, 1e-8));
             SFEM_TEST_ASSERT(std::fabs(scheme->acceleration()->data()[i] - a) <=
-                             1e-10 * std::fabs(a) + 1e-14);
+                             sfem::test::tol(1e-10, 8e-6) * std::fabs(a) + sfem::test::tol(1e-14, 1e-6));
         }
 
         // And the history it publishes really is the bracket of Newmark's
@@ -353,7 +353,7 @@ namespace {
             const real_t expected =
                     v_before->data()[i] + dt * (1 - gamma) * a_before->data()[i] - shift * u_hat;
             SFEM_TEST_ASSERT(std::fabs(history->data()[i] - expected) <=
-                             1e-10 * std::fabs(expected) + 1e-14);
+                             sfem::test::tol(1e-10, 1e-6) * std::fabs(expected) + sfem::test::tol(1e-14, 5e-8));
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -383,7 +383,7 @@ namespace {
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
             const real_t expected = -scheme->state()->data()[i] / dt;
             SFEM_TEST_ASSERT(std::fabs(scheme->history()[i] - expected) <=
-                             1e-12 * std::fabs(expected) + 1e-15);
+                             sfem::test::tol(1e-12, 1e-6) * std::fabs(expected) + sfem::test::tol(1e-15, 1e-8));
         }
         // No separable term, so nothing is added to the material's residual.
         SFEM_TEST_ASSERT(scheme->inertia_op() == nullptr);
@@ -451,7 +451,7 @@ int test_bdf2_matches_the_hand_written_algebra() {
     SFEM_TEST_ASSERT(std::abs(scheme->weight("alpha_a") - 1 / (dt * dt)) <= 1e-12);
     SFEM_TEST_ASSERT(scheme->weight("order") == real_t(1));
     for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
-        SFEM_TEST_ASSERT(std::abs(scheme->history()[i] - (-u0->data()[i] / dt)) <= 1e-12);
+        SFEM_TEST_ASSERT(std::abs(scheme->history()[i] - (-u0->data()[i] / dt)) <= sfem::test::tol(1e-12, 1e-8));
     }
 
     auto x1 = sfem::create_host_buffer<real_t>(fixture.ndofs);
@@ -463,8 +463,8 @@ int test_bdf2_matches_the_hand_written_algebra() {
     for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
         const real_t v_be = (x1->data()[i] - u0->data()[i]) / dt;
         const real_t u_hat = u0->data()[i] + dt * v0->data()[i];
-        SFEM_TEST_ASSERT(std::abs(v1->data()[i] - v_be) <= 1e-12);
-        SFEM_TEST_ASSERT(std::abs(a1->data()[i] - (x1->data()[i] - u_hat) / (dt * dt)) <= 1e-12);
+        SFEM_TEST_ASSERT(std::abs(v1->data()[i] - v_be) <= sfem::test::tol(1e-12, 2e-8));
+        SFEM_TEST_ASSERT(std::abs(a1->data()[i] - (x1->data()[i] - u_hat) / (dt * dt)) <= sfem::test::tol(1e-12, 3e-7));
     }
 
     scheme->advance(x1->data());
@@ -472,7 +472,7 @@ int test_bdf2_matches_the_hand_written_algebra() {
     // Step two, and every step after it, is BDF2 proper.
     scheme->begin_step(2 * dt, dt);
     SFEM_TEST_ASSERT(std::abs(scheme->shift() - real_t(1.5) / dt) <= 1e-12);
-    SFEM_TEST_ASSERT(std::abs(scheme->weight("alpha_a") - real_t(2.25) / (dt * dt)) <= 1e-12);
+    SFEM_TEST_ASSERT(std::abs(scheme->weight("alpha_a") - real_t(2.25) / (dt * dt)) <= sfem::test::tol(1e-12, 4e-4));
     SFEM_TEST_ASSERT(scheme->weight("order") == real_t(2));
 
     auto x2 = sfem::create_host_buffer<real_t>(fixture.ndofs);
@@ -490,9 +490,9 @@ int test_bdf2_matches_the_hand_written_algebra() {
         const real_t v_bdf2 = (3 * x2->data()[i] - 4 * u_n + u_nm1) / (2 * dt);
         const real_t a_bdf2 = real_t(2.25) / (dt * dt) * (x2->data()[i] - u_hat);
 
-        SFEM_TEST_ASSERT(std::abs(scheme->history()[i] - (-2 * u_n + real_t(0.5) * u_nm1) / dt) <= 1e-12);
-        SFEM_TEST_ASSERT(std::abs(v2->data()[i] - v_bdf2) <= 1e-12);
-        SFEM_TEST_ASSERT(std::abs(a2->data()[i] - a_bdf2) <= 1e-12);
+        SFEM_TEST_ASSERT(std::abs(scheme->history()[i] - (-2 * u_n + real_t(0.5) * u_nm1) / dt) <= sfem::test::tol(1e-12, 2e-8));
+        SFEM_TEST_ASSERT(std::abs(v2->data()[i] - v_bdf2) <= sfem::test::tol(1e-12, 2e-8));
+        SFEM_TEST_ASSERT(std::abs(a2->data()[i] - a_bdf2) <= sfem::test::tol(1e-12, 3e-6));
     }
 
     return SFEM_TEST_SUCCESS;
@@ -542,15 +542,15 @@ int test_bdf2_takes_steps_of_varying_length() {
         const real_t v_n = v1->data()[i], v_nm1 = v0->data()[i];
         const real_t v   = c0 * x2->data()[i] + c1 * u_n + c2 * u_nm1;
         const real_t a   = c0 * v + c1 * v_n + c2 * v_nm1;
-        SFEM_TEST_ASSERT(std::abs(v2->data()[i] - v) <= 1e-10 * (1 + std::abs(v)));
-        SFEM_TEST_ASSERT(std::abs(a2->data()[i] - a) <= 1e-10 * (1 + std::abs(a)));
+        SFEM_TEST_ASSERT(std::abs(v2->data()[i] - v) <= sfem::test::tol(1e-10, 3e-8) * (1 + std::abs(v)));
+        SFEM_TEST_ASSERT(std::abs(a2->data()[i] - a) <= sfem::test::tol(1e-10, 2e-6) * (1 + std::abs(a)));
     }
 
     // Newton starts the step at the last velocity: u_n + dt v_n, the step's length dt.
     auto start = sfem::create_host_buffer<real_t>(n);
     scheme->start(start->data());
     for (ptrdiff_t i = 0; i < n; ++i) {
-        SFEM_TEST_ASSERT(std::abs(start->data()[i] - (x1->data()[i] + h * v1->data()[i])) <= 1e-14 * (1 + std::abs(start->data()[i])));
+        SFEM_TEST_ASSERT(std::abs(start->data()[i] - (x1->data()[i] + h * v1->data()[i])) <= sfem::test::tol(1e-14, 2e-9) * (1 + std::abs(start->data()[i])));
     }
 
     // u' = -u to t = 1 in steps alternating between 2/3 and 4/3 of H = 1 / (2 n_pairs).
@@ -696,7 +696,7 @@ int test_the_diagnostic_matches_the_scheme() {
         const real_t shift = scheme->shift();
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
             const real_t want = shift * x->data()[i] + scheme->history()[i];
-            SFEM_TEST_ASSERT(std::abs(v->data()[i] - want) <= 1e-14 * (1 + std::abs(want)));
+            SFEM_TEST_ASSERT(std::abs(v->data()[i] - want) <= sfem::test::tol(1e-14, 2e-8) * (1 + std::abs(want)));
         }
 
         // A scheme with no second derivative must say so rather than invent one.
@@ -722,7 +722,7 @@ int test_the_diagnostic_matches_the_scheme() {
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) scale = std::max(scale, std::abs(from_gradient->data()[i]));
         SFEM_TEST_ASSERT(scale > 0);
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
-            SFEM_TEST_ASSERT(std::abs(from_gradient->data()[i] - from_apply->data()[i]) <= 1e-12 * scale);
+            SFEM_TEST_ASSERT(std::abs(from_gradient->data()[i] - from_apply->data()[i]) <= sfem::test::tol(1e-12, 4e-7) * scale);
         }
     }
 
@@ -788,7 +788,7 @@ int test_the_schemes_potential_differentiates_to_its_residual() {
 
         // The potential is quadratic, so a central difference is exact up to
         // round-off and no step-size study is needed.
-        const real_t eps = real_t(1e-4);
+        const real_t eps = sfem::by_precision<real_t>(1e-4, 0.5);
         auto         xp  = sfem::create_host_buffer<real_t>(fixture.ndofs);
         auto         xm  = sfem::create_host_buffer<real_t>(fixture.ndofs);
         for (ptrdiff_t i = 0; i < fixture.ndofs; ++i) {
@@ -802,7 +802,7 @@ int test_the_schemes_potential_differentiates_to_its_residual() {
 
         const real_t fd = (vp - vm) / (2 * eps);
         SFEM_TEST_ASSERT(std::abs(slope) > 0);
-        SFEM_TEST_ASSERT(std::abs(fd - slope) <= real_t(1e-8) * std::abs(slope));
+        SFEM_TEST_ASSERT(std::abs(fd - slope) <= sfem::test::tol(1e-8, 5e-6) * std::abs(slope));
 
         // And the line search's entry point has to agree with the scalar one:
         // `value_steps` is what an energy system evaluates at each trial step.
@@ -810,7 +810,7 @@ int test_the_schemes_potential_differentiates_to_its_residual() {
         SFEM_TEST_ASSERT(inertia->value(xp->data(), &direct) == SFEM_SUCCESS);
         const real_t step = eps;
         SFEM_TEST_ASSERT(inertia->value_steps(x->data(), d->data(), 1, &step, &stepped) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(std::abs(direct - stepped) <= real_t(1e-12) * (1 + std::abs(direct)));
+        SFEM_TEST_ASSERT(std::abs(direct - stepped) <= sfem::test::tol(1e-12, 5e-9) * (1 + std::abs(direct)));
     }
 
     return SFEM_TEST_SUCCESS;
@@ -884,7 +884,7 @@ int test_an_energy_material_carries_the_schemes_potential() {
                      real_t(1e-12) * (1 + std::abs(held_value)));
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
         const real_t want = bare_grad->data()[i] + term_grad->data()[i];
-        SFEM_TEST_ASSERT(std::abs(held_grad->data()[i] - want) <= real_t(1e-12) * (1 + std::abs(want)));
+        SFEM_TEST_ASSERT(std::abs(held_grad->data()[i] - want) <= sfem::test::tol(1e-12, 2e-7) * (1 + std::abs(want)));
     }
 
     // `value` is `value_steps` at one step of length zero, and a line search
@@ -897,13 +897,13 @@ int test_an_energy_material_carries_the_schemes_potential() {
     for (ptrdiff_t i = 0; i < ndofs; ++i) xs->data()[i] = x->data()[i] + step * d->data()[i];
     real_t direct = 0;
     SFEM_TEST_ASSERT(op->value(xs->data(), &direct) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(std::abs(direct - stepped) <= real_t(1e-10) * (1 + std::abs(direct)));
+    SFEM_TEST_ASSERT(std::abs(direct - stepped) <= sfem::test::tol(1e-10, 1e-7) * (1 + std::abs(direct)));
 
     // And the merit is still the potential of the residual the Newton step uses.
     real_t slope = 0;
     for (ptrdiff_t i = 0; i < ndofs; ++i) slope += held_grad->data()[i] * d->data()[i];
 
-    const real_t eps = real_t(1e-6);
+    const real_t eps = sfem::by_precision<real_t>(1e-6, 1e-2);
     real_t       vp = 0, vm = 0;
     auto         xp = sfem::create_host_buffer<real_t>(ndofs);
     auto         xm = sfem::create_host_buffer<real_t>(ndofs);
@@ -914,7 +914,7 @@ int test_an_energy_material_carries_the_schemes_potential() {
     SFEM_TEST_ASSERT(op->value(xp->data(), &vp) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(op->value(xm->data(), &vm) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(std::abs(slope) > 0);
-    SFEM_TEST_ASSERT(std::abs((vp - vm) / (2 * eps) - slope) <= real_t(1e-5) * std::abs(slope));
+    SFEM_TEST_ASSERT(std::abs((vp - vm) / (2 * eps) - slope) <= sfem::test::tol(1e-5, 5e-4) * std::abs(slope));
 
     steppable->set_time_scheme(nullptr);
     return SFEM_TEST_SUCCESS;
@@ -999,8 +999,8 @@ int test_holding_the_scheme_equals_adding_its_operator() {
     }
     SFEM_TEST_ASSERT(scale > 0);
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
-        SFEM_TEST_ASSERT(std::abs(held_grad->data()[i] - pushed_grad->data()[i]) <= real_t(1e-12) * scale);
-        SFEM_TEST_ASSERT(std::abs(held_apply->data()[i] - pushed_apply->data()[i]) <= real_t(1e-10) * (1 + std::abs(pushed_apply->data()[i])));
+        SFEM_TEST_ASSERT(std::abs(held_grad->data()[i] - pushed_grad->data()[i]) <= sfem::test::tol(1e-12, 4e-7) * scale);
+        SFEM_TEST_ASSERT(std::abs(held_apply->data()[i] - pushed_apply->data()[i]) <= sfem::test::tol(1e-10, 7e-8) * (1 + std::abs(pushed_apply->data()[i])));
     }
 
     // The assembled tangent too.  The material forwards every matrix format to
@@ -1028,7 +1028,7 @@ int test_holding_the_scheme_equals_adding_its_operator() {
         }
         SFEM_TEST_ASSERT(bsr_scale > 0);
         for (ptrdiff_t k = 0; k < nnz * bs * bs; ++k) {
-            SFEM_TEST_ASSERT(std::abs(held_bsr->data()[k] - pushed_bsr->data()[k]) <= real_t(1e-12) * bsr_scale);
+            SFEM_TEST_ASSERT(std::abs(held_bsr->data()[k] - pushed_bsr->data()[k]) <= sfem::test::tol(1e-12, 4e-7) * bsr_scale);
         }
 
         // The block-diagonal format goes through `linear_elasticity`, the energy
@@ -1062,7 +1062,7 @@ int test_holding_the_scheme_equals_adding_its_operator() {
         }
         SFEM_TEST_ASSERT(sym_scale > 0);
         for (ptrdiff_t k = 0; k < n_nodes * packed; ++k) {
-            SFEM_TEST_ASSERT(std::abs(held_sym->data()[k] - pushed_sym->data()[k]) <= real_t(1e-12) * sym_scale);
+            SFEM_TEST_ASSERT(std::abs(held_sym->data()[k] - pushed_sym->data()[k]) <= sfem::test::tol(1e-12, 4e-7) * sym_scale);
         }
     }
 
@@ -1131,7 +1131,7 @@ int test_a_residual_material_assembles_the_schemes_term() {
     }
     printf("  %s: max |J d| %g, worst |K d - J d| %g\n", tet4 ? "TET4" : "HEX8", (double)scale, (double)worst);
     SFEM_TEST_ASSERT(scale > 0);
-    SFEM_TEST_ASSERT(worst <= real_t(1e-10) * scale);
+    SFEM_TEST_ASSERT(worst <= sfem::test::tol(1e-10, 3e-6) * scale);
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -1240,7 +1240,7 @@ int test_contact_stabilisation_carries_the_material_acceleration() {
         if (i % 3 != 2 || x[i] + dt * v_plain[i] >= floor) {
             SFEM_TEST_ASSERT(v[i] == v_plain[i]);
         } else {
-            SFEM_TEST_ASSERT(std::abs(x[i] + dt * v[i] - floor) <= real_t(1e-14));
+            SFEM_TEST_ASSERT(std::abs(x[i] + dt * v[i] - floor) <= sfem::test::tol(1e-14, 3e-10));
             projected++;
         }
     }
@@ -1250,7 +1250,7 @@ int test_contact_stabilisation_carries_the_material_acceleration() {
     std::vector<real_t> start(n);
     stabilised->start(start.data());
     for (ptrdiff_t i = 0; i < n; ++i) {
-        SFEM_TEST_ASSERT(std::abs(start[i] - (x[i] + dt * v[i])) <= real_t(1e-15));
+        SFEM_TEST_ASSERT(std::abs(start[i] - (x[i] + dt * v[i])) <= sfem::test::tol(1e-15, 2e-9));
     }
     return SFEM_TEST_SUCCESS;
 }
