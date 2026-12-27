@@ -924,6 +924,7 @@ namespace sfem {
             std::vector<real_t> times_;
             smesh::Path         dir_;
             ExecutionSpace      es_;
+            const std::string   extension_{"." + std::string(smesh::TypeToString<real_t>::value())};
             std::vector<real_t> values_, mean_;  // [m][c][q][e], [c][e][m]; m the micro element
 
             // values_ averaged over the points of each element, or micro element, into mean_, then
@@ -950,7 +951,7 @@ namespace sfem {
                         const ptrdiff_t ne = r.n_elements(), n = (ptrdiff_t)nm * nc * nq * ne;
                         values_.resize(n);
                         copy_to_host(es_, relaxations_.history(block, group.history), n, values_.data());
-                        if (write_mean(dir / (block + "." + group.group + ".Shist.float64"), nm, nc, nq, ne) != SFEM_SUCCESS)
+                        if (write_mean(dir / (block + "." + group.group + ".Shist" + extension_), nm, nc, nq, ne) != SFEM_SUCCESS)
                             return SFEM_FAILURE;
                     }
                 }
@@ -965,7 +966,7 @@ namespace sfem {
                             const ptrdiff_t ne = r.n_elements();
                             values_.assign(values, values + (ptrdiff_t)nm * nc * nq * ne);
                             status = write_mean(
-                                    dir / (block + "." + group + ".H" + std::to_string(i) + ".float64"), nm, nc, nq, ne);
+                                    dir / (block + "." + group + ".H" + std::to_string(i) + extension_), nm, nc, nq, ne);
                         });
                 return status;
             }

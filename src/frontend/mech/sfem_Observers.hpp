@@ -133,8 +133,8 @@ namespace sfem {
     /// The Prony history at the committed steps ending at `times` (output.history_snapshots), for
     /// comparing storage formats field by field: per block and relaxation group the history the
     /// kernels read (`Shist`) and each stored term (`H<i>`), averaged over each element's points,
-    /// decoded on the host, as `<dir>/<k>/<block>.<group>.{Shist,H<i>}.float64`, laid out
-    /// [component][element]; k indexes `times`. One rank.
+    /// decoded on the host, as `<dir>/<k>/<block>.<group>.{Shist,H<i>}.float64` (.float32 where
+    /// real_t is), laid out [component][element]; k indexes `times`. One rank.
     std::shared_ptr<StepObserver> create_history_snapshots(RelaxationGroups          &relaxations,
                                                            const std::vector<real_t> &times,
                                                            const smesh::Path         &dir,
