@@ -44,7 +44,9 @@ namespace sfem {
             }
             case Type::SINE: {
                 if (time > end_time_) return 0;
-                constexpr real_t two_pi = real_t(6.283185307179586476925286766559);
+                // The phase in float64: rounded to float32 a half-sine pulse ends below zero, and after many periods a
+                // large phase has few digits left for the sine.
+                constexpr double two_pi = 6.283185307179586476925286766559;
                 return value_ * std::sin(two_pi * (time - start_time_) / period_);
             }
         }
