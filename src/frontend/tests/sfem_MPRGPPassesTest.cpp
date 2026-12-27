@@ -161,6 +161,9 @@ namespace {
         }
     };
 
+    /// The sums against float64's, relative.
+    const real_t sums = sfem::test::tol(1e-11, 5e-6);
+
     int check_passes(Space &s, const bool has_lb, const bool has_ub) {
         Problem p = make(has_lb, has_ub);
         V       lb = p.lb, ub = p.ub, x = p.x, g = p.g, d = p.d, Ad = p.Ad;
@@ -173,11 +176,12 @@ namespace {
         s.impl.curvature(n, dlb, dub, dx, dg, dd, dAd, infty, sfem::MPRGPDecision::NONE, params, s.control_buffer(), s.work_buffer(), {});
         sfem::MPRGPControl<real_t> rec = s.read();
         real_t                     out[4] = {rec.dAd, rec.dd, rec.gd, rec.alpha_feas};
-        real_t dAd_r = 0, dd_r = 0, gd_r = 0, alpha_r = infty;
+        double dAd_r = 0, dd_r = 0, gd_r = 0;
+        real_t alpha_r = infty;
         for (ptrdiff_t i = 0; i < n; ++i) {
-            dAd_r += p.d[i] * p.Ad[i];
-            dd_r += p.d[i] * p.d[i];
-            gd_r += p.g[i] * p.d[i];
+            dAd_r += double(p.d[i]) * p.Ad[i];
+            dd_r += double(p.d[i]) * p.d[i];
+            gd_r += double(p.g[i]) * p.d[i];
             if (has_lb && p.d[i] > 0) alpha_r = std::min(alpha_r, (p.x[i] - p.lb[i]) / p.d[i]);
             if (has_ub && p.d[i] < 0) alpha_r = std::min(alpha_r, (p.x[i] - p.ub[i]) / p.d[i]);
         }
@@ -187,8 +191,9 @@ namespace {
                (double)relative(out[1], dd_r),
                (double)relative(out[2], gd_r),
                (double)relative(out[3], alpha_r));
-        SFEM_TEST_ASSERT(relative(out[0], dAd_r) < 1e-11 && relative(out[1], dd_r) < 1e-11 && relative(out[2], gd_r) < 1e-11);
-        SFEM_TEST_ASSERT(out[3] == alpha_r);
+        SFEM_TEST_ASSERT(relative(out[0], dAd_r) < sums && relative(out[1], dd_r) < sums && relative(out[2], gd_r) < sums);
+        // A quotient: the device's float32 division is not rounded to the last bit.
+        SFEM_TEST_ASSERT(sizeof(real_t) == 4 && alpha_r < infty ? relative(out[3], alpha_r) < real_t(5e-7) : out[3] == alpha_r);
 
         // The decisions in the pass, from its own sums, against the same decisions taken here.
         for (const auto decision : {sfem::MPRGPDecision::CG, sfem::MPRGPDecision::PROPORTIONING}) {
@@ -267,7 +272,7 @@ namespace {
             s.get(dx, xs);
             s.get(dg, gs);
             s.get(dgf, gfs);
-            real_t Adgf = 0, gf2 = 0, gc2 = 0, gp2 = 0;
+            double Adgf = 0, gf2 = 0, gc2 = 0, gp2 = 0;
             for (ptrdiff_t i = 0; i < n; ++i) {
                 if (along) {
                     x1[i] = x1[i] - alpha * p.d[i];
@@ -276,11 +281,11 @@ namespace {
                 const real_t f = free_gradient(p, i, x1[i], g1[i]);
                 const real_t c = chopped_gradient(p, i, x1[i], g1[i]);
                 gf[i]          = f;
-                if (along) Adgf += p.Ad[i] * f;
-                gf2 += f * f;
-                gc2 += c * c;
+                if (along) Adgf += double(p.Ad[i]) * f;
+                gf2 += double(f) * f;
+                gc2 += double(c) * c;
                 const real_t pi = along ? w[i] * (f + c) : f + c;
-                gp2 += pi * pi;
+                gp2 += double(pi) * pi;
             }
             printf("  %s, step%s: x %.3g g %.3g gf %.3g, sums %.3g %.3g %.3g %.3g\n",
                    name,
@@ -293,8 +298,8 @@ namespace {
                    (double)relative(out[2], gc2),
                    (double)relative(out[3], gp2));
             SFEM_TEST_ASSERT(worst(xs, x1) < 1e-14 && worst(gs, g1) < 1e-14 && worst(gfs, gf) < 1e-14);
-            SFEM_TEST_ASSERT(along ? relative(out[0], Adgf) < 1e-11 : out[0] == 0);
-            SFEM_TEST_ASSERT(relative(out[1], gf2) < 1e-11 && relative(out[2], gc2) < 1e-11 && relative(out[3], gp2) < 1e-11);
+            SFEM_TEST_ASSERT(along ? relative(out[0], Adgf) < sums : out[0] == 0);
+            SFEM_TEST_ASSERT(relative(out[1], gf2) < sums && relative(out[2], gc2) < sums && relative(out[3], gp2) < sums);
             SFEM_TEST_ASSERT(gc2 > 0 && (along || gp2 > gf2));
             // With cg, the next direction's beta from the final sums.
             SFEM_TEST_ASSERT(!along || relative(rec.beta, rec.Adgf / c.dAd) < 1e-15);
@@ -336,7 +341,7 @@ namespace {
                 real_t err = 0;
                 for (ptrdiff_t i = 0; i < n; ++i) err = std::max(err, std::abs(ps[i] - (gfs[i] - rec.beta * p.d[i])));
                 printf("  %s, direction: %.3g (beta %.3g)\n", name, (double)err, (double)rec.beta);
-                SFEM_TEST_ASSERT(err < 1e-14 * (1 + std::abs(rec.beta)));
+                SFEM_TEST_ASSERT(err < sfem::test::tol(1e-14, 5e-7) * (1 + std::abs(rec.beta)));
 
                 c       = s.read();
                 c.move  = real_t(sfem::MPRGPMove::EXPAND);
@@ -449,7 +454,7 @@ int test_solution_meets_kkt() {
     qp->set_lower_bound(lower);
     qp->set_max_eig(4);
     qp->set_max_it(20 * m);
-    qp->set_rtol(1e-12);
+    qp->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-6));
     qp->set_atol(1e-16);
     V x(m, 0);
     SFEM_TEST_ASSERT(qp->apply(b.data(), x.data()) == SFEM_SUCCESS);
@@ -480,7 +485,7 @@ int test_solution_meets_kkt() {
            (long)on_ub,
            qp->iterations());
     SFEM_TEST_ASSERT(on_lb > 0 && on_ub > 0);
-    SFEM_TEST_ASSERT(std::sqrt(kkt) < 1e-10 * std::sqrt(scale));
+    SFEM_TEST_ASSERT(std::sqrt(kkt) < sfem::test::tol(1e-10, 7e-5) * std::sqrt(scale));
     return SFEM_TEST_SUCCESS;
 }
 

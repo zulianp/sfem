@@ -374,7 +374,8 @@ int main(int argc, char *argv[]) {
     // Default material parameters
     double C10 = 1.0;
     double C01 = 0.0;
-    double K = 1e6;  // Large K for near-incompressibility
+    // Large K for near-incompressibility; in float32 the rounding of J, 1e-7, times 1e6 would be a tenth of the stress
+    double K = sizeof(real_t) == 4 ? 1e4 : 1e6;
     
     // Read from environment
     const char* env_c10 = getenv("SFEM_MOONEY_RIVLIN_C10");

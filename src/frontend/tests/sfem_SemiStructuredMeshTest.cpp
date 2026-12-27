@@ -244,9 +244,9 @@ int test_spectral_laplacian() {
         }
 
         printf("SpectralElementLaplacian L=%d: energy %.15g, sum %g, |team - plain| %g of %g\n", L, energy, sum, diff, scale);
-        SFEM_TEST_ASSERT(std::abs(energy - 2) < 1e-8);
-        SFEM_TEST_ASSERT(std::abs(sum) < 1e-10);
-        SFEM_TEST_ASSERT(diff <= 1e-12 * scale);
+        SFEM_TEST_ASSERT(std::abs(energy - 2) < sfem::test::tol(1e-8, 4e-6));
+        SFEM_TEST_ASSERT(std::abs(sum) < sfem::test::tol(1e-10, 9e-7));
+        SFEM_TEST_ASSERT(diff <= sfem::test::tol(1e-12, 1e-6) * scale);
     }
 
     return SFEM_TEST_SUCCESS;

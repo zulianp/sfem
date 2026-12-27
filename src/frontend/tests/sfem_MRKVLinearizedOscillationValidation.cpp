@@ -63,12 +63,12 @@ namespace {
         }
     }
 
-    real_t exact_underdamped_q(const real_t q0,
-                               const real_t v0,
-                               const real_t omega0,
-                               const real_t delta,
-                               const real_t t) {
-        const real_t omega_d = std::sqrt(omega0 * omega0 - delta * delta);
+    double exact_underdamped_q(const double q0,
+                               const double v0,
+                               const double omega0,
+                               const double delta,
+                               const double t) {
+        const double omega_d = std::sqrt(omega0 * omega0 - delta * delta);
         return std::exp(-delta * t) *
                (q0 * std::cos(omega_d * t) + ((v0 + delta * q0) / omega_d) * std::sin(omega_d * t));
     }
@@ -158,49 +158,50 @@ namespace {
         SFEM_TEST_ASSERT(rel_k < real_t(5e-2));
         SFEM_TEST_ASSERT(rel_c < real_t(5e-2));
 
-        const real_t omega0 = std::sqrt(modal_stiffness / modal_mass);
-        const real_t delta  = modal_damping / (2 * modal_mass);
+        // The scalar oscillator is the test's own, not SFEM's: in float64, or its 2000 steps measure their rounding.
+        const double omega0 = std::sqrt(modal_stiffness / modal_mass);
+        const double delta  = modal_damping / (2 * modal_mass);
         SFEM_TEST_ASSERT(delta < omega0);
 
-        const real_t beta  = 0.25;
-        const real_t gamma = 0.5;
-        const real_t T     = 2 * pi / omega0;
-        const real_t dt    = T / 2000;
+        const double beta  = 0.25;
+        const double gamma = 0.5;
+        const double T     = 2 * pi / omega0;
+        const double dt    = T / 2000;
         const int    steps = 2000;
 
-        const real_t alpha_a = 1 / (beta * dt * dt);
-        const real_t alpha_v = gamma / (beta * dt);
+        const double alpha_a = 1 / (beta * dt * dt);
+        const double alpha_v = gamma / (beta * dt);
 
-        real_t q = 1;
-        real_t v = 0;
-        real_t a = -(modal_damping * v + modal_stiffness * q) / modal_mass;
+        double q = 1;
+        double v = 0;
+        double a = -(modal_damping * v + modal_stiffness * q) / modal_mass;
 
-        real_t max_error = 0;
+        double max_error = 0;
         for (int step = 1; step <= steps; ++step) {
-            const real_t q_hat = q + dt * v + dt * dt * (real_t(0.5) - beta) * a;
-            const real_t z     = v + dt * (1 - gamma) * a - alpha_v * q_hat;
-            const real_t q_new =
+            const double q_hat = q + dt * v + dt * dt * (0.5 - beta) * a;
+            const double z     = v + dt * (1 - gamma) * a - alpha_v * q_hat;
+            const double q_new =
                     (modal_mass * alpha_a * q_hat - modal_damping * z) /
                     (modal_stiffness + modal_damping * alpha_v + modal_mass * alpha_a);
-            const real_t v_new = alpha_v * q_new + z;
-            const real_t a_new = alpha_a * (q_new - q_hat);
+            const double v_new = alpha_v * q_new + z;
+            const double a_new = alpha_a * (q_new - q_hat);
 
             q = q_new;
             v = v_new;
             a = a_new;
 
-            const real_t t       = step * dt;
-            const real_t q_exact = exact_underdamped_q(real_t(1), real_t(0), omega0, delta, t);
+            const double t       = step * dt;
+            const double q_exact = exact_underdamped_q(1, 0, omega0, delta, t);
             max_error            = std::max(max_error, std::abs(q - q_exact));
         }
 
         std::printf("linearized oscillator %s: omega0=%.8e delta=%.8e max_q_error=%.8e\n",
                     sfem::type_to_string(element_type),
-                    (double)omega0,
-                    (double)delta,
-                    (double)max_error);
+                    omega0,
+                    delta,
+                    max_error);
 
-        SFEM_TEST_ASSERT(max_error < real_t(2e-5));
+        SFEM_TEST_ASSERT(max_error < 2e-5);
         return SFEM_TEST_SUCCESS;
     }
 

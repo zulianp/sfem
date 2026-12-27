@@ -76,7 +76,8 @@ namespace {
             max_ref = std::max(max_ref, ref);
         }
 
-        const real_t tol = atol + rtol * max_ref;
+        // The callers' tolerances are float64's.
+        const real_t tol = atol + std::max(rtol, sfem::test::tol(0, 5e-6)) * max_ref;
         if (!(max_abs <= tol)) {
             std::fprintf(stderr,
                          "%s values mismatch at %td: max_abs=%g tol=%g ref=%g actual=%g expected=%g\n",
@@ -112,7 +113,8 @@ namespace {
             max_ref = std::max(max_ref, ref);
         }
 
-        const real_t tol = atol + rtol * max_ref;
+        // The callers' tolerances are float64's.
+        const real_t tol = atol + std::max(rtol, sfem::test::tol(0, 5e-6)) * max_ref;
         if (!(max_abs <= tol)) {
             std::fprintf(stderr,
                          "%s hessian action mismatch at %td: max_abs=%g tol=%g ref=%g actual=%g expected=%g\n",

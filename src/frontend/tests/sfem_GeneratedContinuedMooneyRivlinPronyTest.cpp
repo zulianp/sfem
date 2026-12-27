@@ -267,10 +267,10 @@ int equals_original(const smesh::ElemType element) {
            (double)apply_error,
            (double)bsr_error);
     // J^(-m) is evaluated as pow(J, -m) rather than 1 / pow(J, m): the same law in another order.
-    SFEM_TEST_ASSERT(value_error < 1e-12);
-    SFEM_TEST_ASSERT(gradient_error < 1e-12);
-    SFEM_TEST_ASSERT(apply_error < 1e-12);
-    SFEM_TEST_ASSERT(bsr_error < 1e-12);
+    SFEM_TEST_ASSERT(value_error < sfem::test::tol(1e-12, 5e-7));
+    SFEM_TEST_ASSERT(gradient_error < sfem::test::tol(1e-12, 7e-7));
+    SFEM_TEST_ASSERT(apply_error < sfem::test::tol(1e-12, 8e-7));
+    SFEM_TEST_ASSERT(bsr_error < sfem::test::tol(1e-12, 9e-7));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -351,9 +351,9 @@ int test_consistent_through_inversion() {
     const real_t bsr_error = relative_difference(ndofs, from_bsr->data(), e.apply->data());
 
     printf("  value %.3e, apply %.3e, bsr %.3e\n", (double)best_value, (double)best_apply, (double)bsr_error);
-    SFEM_TEST_ASSERT(best_value < 1e-7);
-    SFEM_TEST_ASSERT(best_apply < 1e-6);
-    SFEM_TEST_ASSERT(bsr_error < 1e-12);
+    SFEM_TEST_ASSERT(best_value < sfem::test::tol(1e-7, 5e-4));
+    SFEM_TEST_ASSERT(best_apply < sfem::test::tol(1e-6, 2e-3));
+    SFEM_TEST_ASSERT(bsr_error < sfem::test::tol(1e-12, 3e-6));
     return SFEM_TEST_SUCCESS;
 }
 

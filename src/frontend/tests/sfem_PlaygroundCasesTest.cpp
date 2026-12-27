@@ -82,7 +82,7 @@ log: {level: quiet}
                        (int)volume_preserving,
                        blocks,
                        (double)error);
-                SFEM_TEST_ASSERT(error < 1e-6);
+                SFEM_TEST_ASSERT(error < sfem::test::tol(1e-6, 1e-5));
             }
         }
 
@@ -114,7 +114,7 @@ log: {level: quiet}
                type.c_str(),
                (double)difference,
                (double)size);
-        SFEM_TEST_ASSERT(displacement.size() == 125 && size > 1e-2 && difference < 1e-7);
+        SFEM_TEST_ASSERT(displacement.size() == 125 && size > 1e-2 && difference < sfem::test::tol(1e-7, 5e-6));
 
         // The same ball from a file, one value of the stretch per element of the two blocks; refused on a reordered mesh.
         auto space = sfem::FunctionSpace::create(
@@ -153,7 +153,7 @@ log: {level: quiet}
             for (int d = 0; d < 3; ++d) off = std::max(off, std::abs(u[3 * i + d] - displacement.at(at)[d]));
         }
         printf("  %s, the ball from a file: off by %.2e\n", type.c_str(), (double)off);
-        SFEM_TEST_ASSERT(off < 1e-7);
+        SFEM_TEST_ASSERT(off < sfem::test::tol(1e-7, 2e-6));
 
         auto reordered = from_file;
         reordered.push_back("mesh.reorder=hilbert3");
@@ -214,7 +214,7 @@ solver: {newton: {verbose: false, rtol: 1e-12}}
     for (ptrdiff_t i = 0; i < n; ++i) {
         for (int d = 0; d < 3; ++d) {
             const real_t exact = A[d][0] * xyz[0][i] + A[d][1] * xyz[1][i] + A[d][2] * xyz[2][i];
-            SFEM_TEST_ASSERT(std::abs(u[i * 3 + d] - exact) < 1e-10);
+            SFEM_TEST_ASSERT(std::abs(u[i * 3 + d] - exact) < sfem::test::tol(1e-10, 3e-8));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -383,8 +383,8 @@ solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
             }
             printf("  %s, %s densities: u_z in [%.6e, %.6e]\n", scheme.c_str(), same ? "the same" : "different", (double)lo, (double)hi);
             // Newmark from rest: g t^2 / 2 but for the unknown initial acceleration, so only the rigidity.
-            if (same) SFEM_TEST_ASSERT(hi - lo <= 1e-6 * std::abs(lo) && lo < 0);
-            if (same && scheme == "bdf2") SFEM_TEST_ASSERT(std::abs(lo - fall) <= 1e-6 * std::abs(fall));
+            if (same) SFEM_TEST_ASSERT(hi - lo <= sfem::test::tol(1e-6, 5e-5) * std::abs(lo) && lo < 0);
+            if (same && scheme == "bdf2") SFEM_TEST_ASSERT(std::abs(lo - fall) <= sfem::test::tol(1e-6, 2e-5) * std::abs(fall));
             if (!same) SFEM_TEST_ASSERT(hi - lo > 1e-2 * std::abs(lo));
         }
     }
@@ -594,7 +594,7 @@ output:
     SFEM_TEST_ASSERT(rows[0].size() == 4 && rows[1].size() == 4);
     for (int k = 1; k <= 3; ++k) {
         printf("  t = %g: uy host %.12g, device %.12g\n", rows[0][k]["t"], rows[0][k]["uy"], rows[1][k]["uy"]);
-        SFEM_TEST_ASSERT(std::abs(rows[1][k]["uy"] - rows[0][k]["uy"]) <= 1e-10 * std::abs(rows[0][k]["uy"]));
+        SFEM_TEST_ASSERT(std::abs(rows[1][k]["uy"] - rows[0][k]["uy"]) <= sfem::test::tol(1e-10, 6e-6) * std::abs(rows[0][k]["uy"]));
     }
     SFEM_TEST_ASSERT(rows[0][3]["uy"] > rows[0][1]["uy"] && rows[0][1]["uy"] > 0);
     std::filesystem::remove_all(dir);
@@ -1028,9 +1028,9 @@ int test_prony_torsion_release() {
     for (int k = 1; k <= 8; ++k) printf("  t = %g: angle %g, released %g, torque %g\n", rows[k]["t"], rows[k]["angle"], rows[k]["released"], rows[k]["torque"]);
     SFEM_TEST_ASSERT(rows[2]["torque"] > rows[1]["torque"] && rows[1]["torque"] > 0);
     SFEM_TEST_ASSERT(rows[3]["torque"] < rows[2]["torque"] && rows[4]["torque"] < rows[3]["torque"]);
-    SFEM_TEST_ASSERT(rows[4]["angle"] == 0.4 && rows[4]["released"] == 0);
+    SFEM_TEST_ASSERT(real_t(rows[4]["angle"]) == real_t(0.4) && rows[4]["released"] == 0);
     SFEM_TEST_ASSERT(rows[5]["released"] == 1 && rows[5]["angle"] == 0);
-    for (int k = 5; k <= 8; ++k) SFEM_TEST_ASSERT(std::abs(rows[k]["torque"]) < 1e-6 * rows[2]["torque"]);
+    for (int k = 5; k <= 8; ++k) SFEM_TEST_ASSERT(std::abs(rows[k]["torque"]) < sfem::test::tol(1e-6, 1e-4) * rows[2]["torque"]);
     std::remove(csv.c_str());
     return SFEM_TEST_SUCCESS;
 }
@@ -1054,7 +1054,7 @@ int test_prony_probe() {
     SFEM_TEST_ASSERT(rows[2]["iso_H0"] > rows[1]["iso_H0"] && rows[1]["iso_H0"] > 0);
     // Under the held twist the relaxed stress hardly changes (the interior creeps a little), so
     // each step decays the history by exp(-dt / tau) = exp(-0.5).
-    for (int k = 3; k <= 8; ++k) SFEM_TEST_ASSERT(std::abs(rows[k]["iso_H0"] / rows[k - 1]["iso_H0"] - std::exp(-0.5)) < 1e-4);
+    for (int k = 3; k <= 8; ++k) SFEM_TEST_ASSERT(std::abs(rows[k]["iso_H0"] / rows[k - 1]["iso_H0"] - std::exp(-0.5)) < sfem::test::tol(1e-4, 2e-4));
     SFEM_TEST_ASSERT(rows[1]["iso_gamma"] > 0.5 && rows[1]["iso_gamma"] < 1);
     std::remove(csv.c_str());
     return SFEM_TEST_SUCCESS;
@@ -1074,22 +1074,23 @@ int test_history_snapshots() {
     SFEM_TEST_ASSERT(pg != nullptr);
     SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
     auto read = [&](const int k, const std::string &suffix) {
-        std::vector<double> v;
+        std::vector<real_t> v;
         for (auto &entry : std::filesystem::directory_iterator(dir + "/history/" + std::to_string(k))) {
             const std::string name = entry.path().filename().string();
             if (name.size() < suffix.size() || name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) continue;
             std::ifstream f(entry.path(), std::ios::binary);
-            v.resize(std::filesystem::file_size(entry.path()) / sizeof(double));
-            f.read(reinterpret_cast<char *>(v.data()), v.size() * sizeof(double));
+            v.resize(std::filesystem::file_size(entry.path()) / sizeof(real_t));
+            f.read(reinterpret_cast<char *>(v.data()), v.size() * sizeof(real_t));
         }
         return v;
     };
-    auto norm = [](const std::vector<double> &v) {
+    auto norm = [](const std::vector<real_t> &v) {
         double s = 0;
         for (const double x : v) s += x * x;
         return std::sqrt(s);
     };
-    const auto H1 = read(0, ".H0.float64"), H2 = read(1, ".H0.float64"), S1 = read(0, ".Shist.float64");
+    const std::string type(smesh::TypeToString<real_t>::value());
+    const auto        H1 = read(0, ".H0." + type), H2 = read(1, ".H0." + type), S1 = read(0, ".Shist." + type);
     // 6 x 2 x 2 hexahedra, 6 components (or 9) per element.
     printf("  %zu values, |H0(1)| %g, |H0(2)| / |H0(1)| %g (exp(-1) %g)\n", H1.size(), norm(H1), norm(H2) / norm(H1), std::exp(-1.0));
     SFEM_TEST_ASSERT(!H1.empty() && H1.size() == H2.size() && S1.size() == H1.size() && H1.size() % 24 == 0);
@@ -1107,7 +1108,7 @@ int test_torque_control() {
     auto              pg  = assemble(PRONY_TORSION,
                                      {"output.history_csv=" + csv,
                                       "constraints=[{type: rotation, sideset: right, axis: x, center: [0, 0.5, 0.5], "
-                                      "control: {torque: 2e-3, tol: 1e-8}, "
+                                      "control: {torque: 2e-3, tol: " + std::string(sizeof(real_t) == 4 ? "1e-5" : "1e-8") + "}, "
                                       "profile: {type: linear_ramp, start_time: 0, end_time: 1, start_value: 0, end_value: 1}}]"});
     SFEM_TEST_ASSERT(pg != nullptr);
     SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
@@ -1117,7 +1118,7 @@ int test_torque_control() {
     for (int k = 1; k <= 8; ++k) {
         const double target = T * std::min(1.0, rows[k]["t"]);
         printf("  t = %g: angle %g, torque %g (target %g), %g Newton\n", rows[k]["t"], rows[k]["angle"], rows[k]["torque"], target, rows[k]["newton"]);
-        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - target) <= 1e-8 * T);
+        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - target) <= sfem::test::tol(1e-8, 1e-5) * T);
     }
     // Creep: the angle grows at constant torque.
     for (int k = 3; k <= 8; ++k) SFEM_TEST_ASSERT(rows[k]["angle"] > rows[k - 1]["angle"]);
@@ -1150,7 +1151,7 @@ int test_prony_starts_relaxed() {
 
     std::string components;
     for (int d = 0; d < 3; ++d) {
-        components += (d ? ", " : "") + dir + "/relax/out/disp." + std::to_string(d) + ".000000002.float64";
+        components += (d ? ", " : "") + dir + "/relax/out/disp." + std::to_string(d) + ".000000002." + std::string(smesh::TypeToString<real_t>::value());
     }
     auto restart = assemble(PRONY_TORSION,
                             {"output.history_csv=" + csv[1],
@@ -1163,7 +1164,7 @@ int test_prony_starts_relaxed() {
     SFEM_TEST_ASSERT(rows.size() == 6);
     for (int k = 1; k <= 5; ++k) {
         printf("  t = %g: torque %g, relaxed %g\n", rows[k]["t"], rows[k]["torque"], T);
-        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - T) <= 1e-6 * T);
+        SFEM_TEST_ASSERT(std::abs(rows[k]["torque"] - T) <= sfem::test::tol(1e-6, 7e-6) * T);
     }
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
@@ -1342,10 +1343,11 @@ int test_checkpoint_before_run() {
     SFEM_TEST_ASSERT(std::memcmp(straight->solution()->data(), last->solution()->data(), n * sizeof(real_t)) == 0);
     straight.reset();
     last.reset();
-    for (const char *file : {"/history.csv", "/fields/out/time.txt", "/fields/quantities.yaml",
-                             "/fields/out/disp.0.000000000.float64", "/fields/out/disp.0.000000012.float64"}) {
+    const std::string type(smesh::TypeToString<real_t>::value());
+    for (const std::string file : {std::string("/history.csv"), std::string("/fields/out/time.txt"), std::string("/fields/quantities.yaml"),
+                                   "/fields/out/disp.0.000000000." + type, "/fields/out/disp.0.000000012." + type}) {
         const auto a = file_bytes(dir + "/straight" + file), b = file_bytes(dir + "/chain" + file);
-        printf("  %s: %zu bytes, %s\n", file, a.size(), a == b ? "the same" : "different");
+        printf("  %s: %zu bytes, %s\n", file.c_str(), a.size(), a == b ? "the same" : "different");
         SFEM_TEST_ASSERT(!a.empty() && a == b);
     }
     SFEM_TEST_ASSERT(std::filesystem::exists(dir + "/chain/fields/mesh"));
@@ -1477,11 +1479,11 @@ solver: {newton: {verbose: false, rtol: 1e-11}}
     }
     printf("  cholmod against cg: max |du| %.3e of max |u| %.3e, newton %g %g\n", diff, scale, newton[1][0], newton[1][1]);
     SFEM_TEST_ASSERT(newton[0] == newton[1]);
-    SFEM_TEST_ASSERT(diff <= 1e-9 * scale);
+    SFEM_TEST_ASSERT(diff <= sfem::test::tol(1e-9, 5e-7) * scale);
 
     // BSR stored in real_t on the host only.
     SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, format: MF}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, storage_bytes: 4}"}) == nullptr);
+    if (sizeof(real_t) == 8) SFEM_TEST_ASSERT(assemble(yaml, {"solver.linear={type: cholmod, storage_bytes: 4}"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
 #endif
@@ -1525,7 +1527,7 @@ solver: {newton: {verbose: false, rtol: 1e-12}, linear: {rtol: 1e-10}}
     }
     printf("  Newton iterations: from the last state %g, from the blend %g; max |du| %.3e of %.3e\n", newton[0], newton[1], (double)diff, (double)scale);
     SFEM_TEST_ASSERT(newton[1] < newton[0]);
-    SFEM_TEST_ASSERT(diff <= 1e-8 * scale);
+    SFEM_TEST_ASSERT(diff <= sfem::test::tol(1e-8, 3e-5) * scale);
 
     SFEM_TEST_ASSERT(assemble(yaml, {"time.predictor=extrapolate"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(yaml,
@@ -1576,7 +1578,7 @@ int test_torque_control_fixed_iterations() {
         if (row["step"] == 0) continue;
         const double target = 5e-2 * row["t"];
         printf("  t = %g: torque %g (target %g), %g Newton\n", row["t"], row["torque"], target, row["newton"]);
-        SFEM_TEST_ASSERT(std::abs(row["torque"] - target) <= 1e-6 * 5e-2);
+        SFEM_TEST_ASSERT(std::abs(row["torque"] - target) <= sfem::test::tol(1e-6, 3e-5) * 5e-2);
     }
     std::remove(csv.c_str());
     return SFEM_TEST_SUCCESS;

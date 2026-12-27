@@ -249,8 +249,8 @@ namespace {
         // on a distorted mesh as on a straight one, so none of it is the history.  A modelling
         // difference -- another recursion, another rule, a missing term -- shows up orders
         // above it.
-        SFEM_TEST_ASSERT(gradient_error < 1e-10);
-        SFEM_TEST_ASSERT(tangent_error < 1e-10);
+        SFEM_TEST_ASSERT(gradient_error < sfem::test::tol(1e-10, 2e-6));
+        SFEM_TEST_ASSERT(tangent_error < sfem::test::tol(1e-10, 2e-6));
         return SFEM_TEST_SUCCESS;
     }
 
@@ -341,10 +341,10 @@ namespace {
                (double)value_error,
                (double)apply_error,
                (double)bsr_error);
-        // Central differences bottom out at round-off near 1e-10 here.
-        SFEM_TEST_ASSERT(value_error < 1e-7);
-        SFEM_TEST_ASSERT(apply_error < 1e-7);
-        SFEM_TEST_ASSERT(bsr_error < 1e-12);
+        // Central differences bottom out at round-off near 1e-10 here, near 1e-4 in float32.
+        SFEM_TEST_ASSERT(value_error < sfem::test::tol(1e-7, 5e-4));
+        SFEM_TEST_ASSERT(apply_error < sfem::test::tol(1e-7, 2e-4));
+        SFEM_TEST_ASSERT(bsr_error < sfem::test::tol(1e-12, 2e-6));
         return SFEM_TEST_SUCCESS;
     }
 
@@ -504,7 +504,7 @@ int homogeneous_relaxation(const smesh::ElemType      element,
            (double)worst,
            (double)scale);
     SFEM_TEST_ASSERT(scale > 0);
-    const real_t tolerance = stress == sfem::HistoryStorage::FLOAT32 ? real_t(1e-6) : real_t(1e-11);
+    const real_t tolerance = stress == sfem::HistoryStorage::FLOAT32 ? real_t(1e-6) : sfem::test::tol(1e-11, 1e-6);
     SFEM_TEST_ASSERT(worst <= tolerance * scale);
     return SFEM_TEST_SUCCESS;
 }
@@ -620,7 +620,7 @@ int test_relaxation_composes_with_every_time_scheme() {
         SFEM_TEST_ASSERT(std::abs(held_value - (bare_value + term_value)) <= real_t(1e-12) * (1 + std::abs(held_value)));
         for (ptrdiff_t i = 0; i < s.ndofs; ++i) {
             const real_t want = bare_grad->data()[i] + term_grad->data()[i];
-            SFEM_TEST_ASSERT(std::abs(held_grad->data()[i] - want) <= real_t(1e-12) * (1 + std::abs(want)));
+            SFEM_TEST_ASSERT(std::abs(held_grad->data()[i] - want) <= sfem::test::tol(1e-12, 4e-7) * (1 + std::abs(want)));
         }
 
         auto d = sfem::create_host_buffer<real_t>(s.ndofs);
@@ -633,7 +633,7 @@ int test_relaxation_composes_with_every_time_scheme() {
                 [&](const real_t *x, real_t *out) { op->apply(x, d->data(), out); },
                 s.ndofs);
         printf("  %s: gradient vs apply %.3e\n", name, (double)apply_error);
-        SFEM_TEST_ASSERT(apply_error < 1e-7);
+        SFEM_TEST_ASSERT(apply_error < sfem::test::tol(1e-7, 2e-4));
         op->set_time_scheme(nullptr);
     }
     return SFEM_TEST_SUCCESS;

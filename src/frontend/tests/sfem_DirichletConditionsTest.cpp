@@ -203,10 +203,10 @@ int test_value_and_steps() {
                    (double)along[0],
                    (double)along[1],
                    (double)along[2]);
-            SFEM_TEST_ASSERT(std::abs(value - along[0]) < 1e-12);
+            SFEM_TEST_ASSERT(std::abs(value - along[0]) < sfem::test::tol(1e-12, 2e-6));
             for (int s = 0; s < 3; ++s) {
                 const real_t d = real_t(0.1) + steps[s] - g;
-                SFEM_TEST_ASSERT(std::abs(along[s] - n_nodes * d * d / 2) < 1e-12);
+                SFEM_TEST_ASSERT(std::abs(along[s] - n_nodes * d * d / 2) < sfem::test::tol(1e-12, 3e-6));
             }
         }
     }

@@ -175,8 +175,8 @@ static int test_sstet4_linear_elasticity_stencil() {
                level,
                global_arg,
                (double)global_largest_diff);
-        SFEM_TEST_ASSERT(local_largest_diff < 1e-7);
-        SFEM_TEST_ASSERT(global_largest_diff < 1e-7);
+        SFEM_TEST_ASSERT(local_largest_diff < sfem::test::tol(1e-7, 5e-6));
+        SFEM_TEST_ASSERT(global_largest_diff < sfem::test::tol(1e-7, 5e-6));
         printf("SSTET4 linear elasticity stencil variants level=%d total_unique_stencils=%ld\n",
                level,
                total_unique_stencils);

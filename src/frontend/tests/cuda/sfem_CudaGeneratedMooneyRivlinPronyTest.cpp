@@ -196,11 +196,11 @@ namespace {
 }  // namespace
 
 // Full storage: the two sides differ only in the order of floating-point operations.
-int test_device_matches_host_full_storage() { return host_vs_device(HistoryStorage::FULL, real_t(1e-10)); }
+int test_device_matches_host_full_storage() { return host_vs_device(HistoryStorage::FULL, sfem::test::tol(1e-10, 2e-6)); }
 
 // The simplices: TET4's one-point kernels and TET10's eleven-point ones.
-int test_device_matches_host_tet4() { return host_vs_device(HistoryStorage::FULL, real_t(1e-10), smesh::TET4); }
-int test_device_matches_host_tet10() { return host_vs_device(HistoryStorage::FULL, real_t(1e-10), smesh::TET10); }
+int test_device_matches_host_tet4() { return host_vs_device(HistoryStorage::FULL, sfem::test::tol(1e-10, 2e-6), smesh::TET4); }
+int test_device_matches_host_tet10() { return host_vs_device(HistoryStorage::FULL, sfem::test::tol(1e-10, 2e-6), smesh::TET10); }
 
 // Quantised H_i: identical codes except where a rounding tie falls differently; one code of
 // int16 is 1.5e-5 of an element's largest entry.
@@ -224,7 +224,7 @@ int test_device_matches_host_int8_md_storage() {
 
 // float32 stress slots on both sides: the same rounding of the same stress.
 int test_device_matches_host_float32_stress_slots() {
-    return host_vs_device(HistoryStorage::FULL, real_t(1e-10), smesh::HEX8, HistoryStorage::FLOAT32);
+    return host_vs_device(HistoryStorage::FULL, sfem::test::tol(1e-10, 2e-6), smesh::HEX8, HistoryStorage::FLOAT32);
 }
 
 int test_device_matches_host_float16_md_storage() {
@@ -407,7 +407,7 @@ int test_existing_hex8_material_runs_on_the_device() {
     SFEM_TEST_ASSERT(op_d->gradient(u_d->data(), g_d->data()) == SFEM_SUCCESS);
     const real_t error = relative_difference(g_h, g_d);
     printf("  modified Mooney-Rivlin HEX8 device vs host gradient: %.3e\n", (double)error);
-    SFEM_TEST_ASSERT(error < 1e-10);
+    SFEM_TEST_ASSERT(error < sfem::test::tol(1e-10, 4e-7));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -463,16 +463,16 @@ int device_squared_norms_match(const int n_qp) {
             std::vector<real_t> Sn(Sn_h->data(), Sn_h->data() + n), Sp(Sp_h->data(), Sp_h->data() + n), H(n);
             for (int i = 0; i < fast.n_terms(); i++) {
                 relaxation.decode_history(i, H.data(), Sn.data(), Sp.data());
-                real_t expected = 0;
-                for (ptrdiff_t k = 0; k < n; k++) expected += (k / (n_qp * n_elements) < n_diagonal ? 1 : 2) * H[k] * H[k];
-                if (!(expected > 0 && std::abs(sums[i] - expected) <= real_t(1e-12) * expected)) {
+                double expected = 0;
+                for (ptrdiff_t k = 0; k < n; k++) expected += (k / (n_qp * n_elements) < n_diagonal ? 1 : 2) * double(H[k]) * double(H[k]);
+                if (!(expected > 0 && std::abs(sums[i] - expected) <= sfem::test::tol(1e-12, 1e-6) * expected)) {
                     printf("  %s%s n_qp %d term %d: device %.17g, decoded %.17g\n",
                            to_string(format),
                            r ? " remainder" : "",
                            n_qp,
                            i,
                            (double)sums[i],
-                           (double)expected);
+                           expected);
                     return SFEM_TEST_FAILURE;
                 }
             }

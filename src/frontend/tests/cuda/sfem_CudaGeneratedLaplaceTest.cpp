@@ -34,7 +34,7 @@ namespace {
         }
         printf("%-6s %-14s %-9s largest %.3e, apart %.3e\n", element, affine ? "affine" : "isoparametric", what, (double)most, (double)apart);
         SFEM_TEST_ASSERT(std::isfinite(most) && most > 0);
-        SFEM_TEST_ASSERT(apart <= 1e-12 * most);
+        SFEM_TEST_ASSERT(apart <= sfem::test::tol(1e-12, 3e-6) * most);
         return SFEM_TEST_SUCCESS;
     }
 

@@ -140,7 +140,7 @@ int test_utopia_scheme_matches_serial() {
                its[1],
                its[0]);
     }
-    SFEM_TEST_ASSERT(relative < 1e-8);
+    SFEM_TEST_ASSERT(relative < sfem::test::tol(1e-8, 5e-6));
     SFEM_TEST_ASSERT(its[0] == its[1]);
     return SFEM_TEST_SUCCESS;
 }
@@ -156,7 +156,7 @@ int test_release_matches_serial() {
                its[1],
                its[0]);
     }
-    SFEM_TEST_ASSERT(relative < 1e-8);
+    SFEM_TEST_ASSERT(relative < sfem::test::tol(1e-8, 5e-6));
     SFEM_TEST_ASSERT(its[0] == its[1]);
     return SFEM_TEST_SUCCESS;
 }
@@ -188,7 +188,7 @@ int test_capped_qp_projects_matches_serial() {
                projected[1],
                projected[0]);
     }
-    SFEM_TEST_ASSERT(relative < 1e-8);
+    SFEM_TEST_ASSERT(relative < sfem::test::tol(1e-8, 5e-6));
     SFEM_TEST_ASSERT(its[0] == its[1]);
     SFEM_TEST_ASSERT(projected[0] > 0);
     SFEM_TEST_ASSERT(projected[0] == projected[1]);
@@ -203,7 +203,7 @@ int test_inexact_matches_serial() {
     const struct {
         const char *store;
         real_t      tolerance;
-    } stores[] = {{"{store: points, encoding: f64}", real_t(1e-8)}, {"{store: bsr, encoding: f16}", real_t(1e-5)}};
+    } stores[] = {{"{store: points, encoding: f64}", sfem::test::tol(1e-8, 1e-6)}, {"{store: bsr, encoding: f16}", real_t(1e-5)}};
     for (const auto &st : stores) {
         real_t relative = 1;
         int    its[2]   = {0, 0};
@@ -242,7 +242,7 @@ namespace {
                        its[1],
                        its[0]);
             }
-            SFEM_TEST_ASSERT(relative < 1e-8);
+            SFEM_TEST_ASSERT(relative < sfem::test::tol(1e-8, 5e-6));
             SFEM_TEST_ASSERT(its[0] == its[1]);
         }
         return SFEM_TEST_SUCCESS;
@@ -275,9 +275,9 @@ namespace {
         std::vector<double> comp[3];
         for (int d = 0; d < 3; ++d) {
             char file[64];
-            snprintf(file, sizeof(file), "%s.%d.%09d.float64", name, d, step);
-            std::ifstream is(out + "/out/" + file, std::ios::binary);
-            double        v;
+            snprintf(file, sizeof(file), "%s.%d.%09d.", name, d, step);
+            std::ifstream is(out + "/out/" + file + std::string(smesh::TypeToString<real_t>::value()), std::ios::binary);
+            real_t        v;
             while (is.read(reinterpret_cast<char *>(&v), sizeof(v))) comp[d].push_back(v);
         }
         if (ids.empty()) {
@@ -351,7 +351,9 @@ int test_block_read_and_output_match_serial() {
                        a.size(),
                        worst,
                        scale);
-                ok = ok && scale > 0 && worst <= 1e-8 * scale;
+                // The gap is divided by the distance's gradient, a difference of values that lose digits in float32.
+                const real_t limit = std::string(name) == "gap" ? sfem::test::tol(1e-8, 3e-5) : sfem::test::tol(1e-8, 5e-6);
+                ok                 = ok && scale > 0 && worst <= limit * scale;
             }
         }
         world->broadcast(&ok, 1, 0);
@@ -516,8 +518,8 @@ namespace {
                     }
                 }
                 printf("    the probe at the far corner: %.3g of %.3g over %zu rows\n", probe, probe_scale, ha.size());
-                ok = ok && !a.empty() && a.size() == b.size() && start_scale > 0 && moved > 0.1 * scale && worst_start == 0 && worst <= 1e-8 * scale &&
-                     its[0] == its[1] && probe_scale > 0 && probe <= 1e-8 * probe_scale;
+                ok = ok && !a.empty() && a.size() == b.size() && start_scale > 0 && moved > 0.1 * scale && worst_start == 0 && worst <= sfem::test::tol(1e-8, 5e-6) * scale &&
+                     std::abs(its[0] - its[1]) <= (sizeof(real_t) == 4 ? 1 : 0) && probe_scale > 0 && probe <= sfem::test::tol(1e-8, 3e-5) * probe_scale;
             }
             world->broadcast(&ok, 1, 0);
             SFEM_TEST_ASSERT(ok);

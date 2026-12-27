@@ -117,7 +117,8 @@ int test_contact_objective_gradient_hessian_finite_differences() {
         SFEM_TEST_ASSERT(macaulay[i] > 1e-2);
     }
 
-    const real_t eps = 1e-6;
+    // Every gap stays positive: the objective is quadratic, and a central difference exact with any step.
+    const real_t eps = sfem::by_precision<real_t>(1e-6, 0.05);
     real_t       xp[ndofs];
     real_t       xm[ndofs];
     for (ptrdiff_t i = 0; i < ndofs; ++i) {
@@ -134,7 +135,7 @@ int test_contact_objective_gradient_hessian_finite_differences() {
     }
 
     const real_t fd_grad_dot_p = (fp - fm) / (2 * eps);
-    SFEM_TEST_ASSERT(std::fabs(fd_grad_dot_p - grad_dot_p) < 1e-7);
+    SFEM_TEST_ASSERT(std::fabs(fd_grad_dot_p - grad_dot_p) < sfem::test::tol(1e-7, 2e-4));
 
     real_t macaulay_p[nnodes];
     real_t macaulay_m[nnodes];
@@ -149,7 +150,7 @@ int test_contact_objective_gradient_hessian_finite_differences() {
         max_hessian_error  = std::max(max_hessian_error, std::fabs(fd_hp - hp[i]));
     }
 
-    SFEM_TEST_ASSERT(max_hessian_error < 1e-7);
+    SFEM_TEST_ASSERT(max_hessian_error < sfem::test::tol(1e-7, 2e-4));
 
     return SFEM_TEST_SUCCESS;
 }

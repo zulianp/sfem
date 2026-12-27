@@ -327,8 +327,8 @@ int test_steps_on_the_grid_are_dt() {
     int full = 0;
     for (size_t i = 0; i < steps->t.size(); ++i) {
         if (i == 999 || i == 1000) {
-            // The cut step, then the rest of its interval (a difference of times).
-            SFEM_TEST_ASSERT(std::fabs(steps->dt[i] - options.dt / 2) < real_t(1e-9) * options.dt);
+            // The cut step, then the rest of its interval (a difference of times: in float32 they are 1.5e-3 dt apart).
+            SFEM_TEST_ASSERT(std::fabs(steps->dt[i] - options.dt / 2) < sfem::test::tol(1e-9, 2e-3) * options.dt);
             continue;
         }
         SFEM_TEST_ASSERT(steps->dt[i] == options.dt);

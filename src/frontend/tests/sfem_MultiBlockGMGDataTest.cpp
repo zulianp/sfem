@@ -406,7 +406,7 @@ int compute_ssgmg_residual(const std::shared_ptr<sfem::Function> &f, SSGMGResidu
     SFEM_TEST_ASSERT(mg != nullptr);
     mg->verbose = false;
     mg->set_max_it(smesh::Env::read("SFEM_MG_MAX_IT", 40));
-    mg->set_atol(smesh::Env::read("SFEM_MG_ATOL", real_t(1e-10)));
+    mg->set_atol(smesh::Env::read("SFEM_MG_ATOL", sfem::by_precision<real_t>(1e-10, 1e-5)));
     SFEM_TEST_ASSERT(mg->apply(rhs->data(), x->data()) == SFEM_SUCCESS);
 
     auto A  = sfem::create_linear_operator(sfem::op_type::MATRIX_FREE, f, nullptr, f->execution_space());

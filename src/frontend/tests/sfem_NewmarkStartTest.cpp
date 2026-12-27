@@ -20,7 +20,8 @@
 #include "sfem_test.hpp"
 
 namespace {
-    const char *const BODY = R"(
+    // The tolerances what each precision reaches
+    const std::string BODY = std::string(R"(
 mesh:
   box: {n: [3, 3, 3]}
   sidesets:
@@ -29,9 +30,10 @@ mesh:
 material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
 regime: dynamic
 dynamics: {density: 2}
-solver: {newton: {verbose: false, atol: 1e-12, rtol: 1e-12, line_search: {enabled: false}}, linear: {rtol: 1e-10}}
 log: {level: quiet}
-)";
+)") + (sizeof(real_t) == 4
+               ? "solver: {newton: {verbose: false, atol: 1e-6, rtol: 1e-6}, linear: {rtol: 1e-6}}\n"
+               : "solver: {newton: {verbose: false, atol: 1e-12, rtol: 1e-12, line_search: {enabled: false}}, linear: {rtol: 1e-10}}\n");
 
     const std::string CLAMP =
             "dirichlet_conditions=[{type: sideset, format: name, name: x0, component: [0, 1, 2], value: [0, 0, 0]}]";
@@ -100,7 +102,7 @@ int test_free_fall_is_exact() {
                               std::abs(s.v[i + 2] + real_t(0.3))});
         }
         printf("  free fall, %s mass: error %.2g\n", mass, (double)error);
-        SFEM_TEST_ASSERT(error < 1e-10);
+        SFEM_TEST_ASSERT(error < sfem::test::tol(1e-10, 2e-6));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -128,7 +130,8 @@ int test_prescribed_motion() {
                                   {"material={type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}",
                                    CLAMP,
                                    "constraints=[{type: rotation, sideset: x1, axis: x, center: [0, 0.5, 0.5], angle: 0.4, "
-                                   "profile: {type: linear_ramp, start_time: 0, end_time: 2}}]"}) == SFEM_TEST_SUCCESS);
+                                   "profile: {type: linear_ramp, start_time: 0, end_time: 2}}]"},
+                                  sizeof(real_t) == 4 ? 8 : 16) == SFEM_TEST_SUCCESS);  // the errors above the rounding
     return SFEM_TEST_SUCCESS;
 }
 
@@ -149,7 +152,7 @@ int test_prescribed_velocity() {
     real_t       error  = 0;
     int          n_seen = 0;
     for (size_t i = 0; i < s.u.size(); i += 3) {
-        if (s.u[i] != 0 || std::abs(s.u[i + 1] - u) > 1e-14) continue;  // not a prescribed node
+        if (s.u[i] != 0 || std::abs(s.u[i + 1] - u) > sfem::test::tol(1e-14, 3e-8)) continue;  // not a prescribed node
         error = std::max(error, std::abs(s.v[i + 1] - rate));
         n_seen++;
     }
@@ -239,7 +242,7 @@ int test_strained_at_the_start() {
                                     GRAVITY},
                                    32);
     std::filesystem::remove_all(dir);
-    SFEM_TEST_ASSERT(scale > 0 && difference < 1e-10 * scale);
+    SFEM_TEST_ASSERT(scale > 0 && difference < sfem::test::tol(1e-10, 1e-5) * scale);
     SFEM_TEST_ASSERT(neohookean == SFEM_TEST_SUCCESS);
     SFEM_TEST_ASSERT(prony == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;

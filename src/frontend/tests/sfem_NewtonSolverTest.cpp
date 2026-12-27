@@ -68,17 +68,38 @@ int test_linear_one_iteration() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A tolerance below the rounding of the residual: the full steps leave the energy as it is, which the line search
+// accepts, and the residual no longer falls. That is the solution as far as it can be computed, not a failure.
+int test_stops_at_the_resolution() {
+    auto                      p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    sfem::LinearSolverOptions linear;
+    linear.rtol = real_t(1e-3);
+    sfem::NewtonOptions options;
+    options.atol = 0;
+    options.rtol = 0;
+    sfem::NewtonSolver newton(p.f, sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear), options);
+    const auto         report = newton.solve(sfem::StepContext(), p.x->data());
+    printf("  %s after %d iterations, |r| / |r_0| = %.1e\n",
+           sfem::to_string(report.status),
+           report.iterations,
+           double(report.final_measure / report.reference));
+    SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED_AT_RESOLUTION);
+    SFEM_TEST_ASSERT(report.iterations <= 25);
+    SFEM_TEST_ASSERT(report.final_measure < sfem::test::tol(1e-13, 1e-5) * report.reference);
+    return SFEM_TEST_SUCCESS;
+}
+
 // With exact inner solves, Newton's residual contracts quadratically near the solution. Judged on
 // the residual merit: at rtol 1e-12 the decrease of the energy falls below the energy's rounding.
 int test_neohookean_quadratic() {
     auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
 
     sfem::LinearSolverOptions linear;
-    linear.rtol = 1e-12;
+    linear.rtol = sfem::by_precision<real_t>(1e-12, 1e-6);
     auto step   = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
 
     sfem::NewtonOptions options;
-    options.rtol  = 1e-12;
+    options.rtol  = sfem::by_precision<real_t>(1e-12, 1e-5);
     options.merit = "residual";
     sfem::NewtonSolver newton(p.f, step, options);
     std::vector<real_t> r;
@@ -96,7 +117,7 @@ int test_neohookean_quadratic() {
     int quadratic_steps = 0;
     for (size_t k = 1; k + 1 < r.size(); ++k) {
         const real_t e = r[k] / r[0], next = r[k + 1] / r[0];
-        if (e < 1e-2 && next > 1e-13) {
+        if (e < sfem::by_precision<real_t>(1e-2, 3e-2) && next > sfem::by_precision<real_t>(1e-13, 1e-6)) {
             SFEM_TEST_ASSERT(next <= 10 * e * e);
             quadratic_steps++;
         }
@@ -123,7 +144,7 @@ int test_block_jacobi() {
             auto       p     = sfem::test::make_cube_problem(c.material, 4, real_t(0.2));
 
             sfem::LinearSolverOptions linear;
-            linear.rtol           = 1e-12;
+            linear.rtol           = sfem::by_precision<real_t>(1e-12, 1e-6);
             // Left out for the blocks: they are the default for 3 dofs per node.
             if (!block) linear.preconditioner = preconditioner;
             // The reference is the tangent every material assembles.
@@ -133,7 +154,7 @@ int test_block_jacobi() {
             SFEM_TEST_ASSERT(step->options().preconditioner == preconditioner);
 
             sfem::NewtonOptions options;
-            options.rtol  = 1e-10;
+            options.rtol  = sfem::by_precision<real_t>(1e-10, 1e-5);
             options.merit = "residual";
             auto report   = sfem::NewtonSolver(p.f, step, options).solve(sfem::StepContext(), p.x->data());
             printf("  %s %s %s: %d iterations, %d linear\n",
@@ -144,7 +165,7 @@ int test_block_jacobi() {
                 reference.assign(p.x->data(), p.x->data() + n);
                 continue;
             }
-            for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(p.x->data()[i] - reference[i]) < 1e-9);
+            for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(p.x->data()[i] - reference[i]) < sfem::test::tol(1e-9, 5e-6));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -356,6 +377,52 @@ namespace {
     private:
         size_t value_{0};
         size_t trial_{0};
+    };
+
+    // The energy with an error below its resolution that only the longer steps have, as rounding can.
+    class RoundedMerit final : public sfem::Merit {
+    public:
+        explicit RoundedMerit(const std::shared_ptr<sfem::Function> &f) : energy_(sfem::create_energy_merit(f)) {}
+
+        const char *name() const override { return "rounded"; }
+
+        int evaluate(const real_t *const x, const real_t *const h, const int nsteps, const real_t *const steps, real_t *const out) override {
+            const int ret = energy_->evaluate(x, h, nsteps, steps, out);
+            for (int i = 0; i < nsteps; ++i) out[i] += steps[i] > real_t(0.02) ? 32 * std::numeric_limits<real_t>::epsilon() : 0;
+            return ret;
+        }
+
+        real_t at(const real_t *const x, const real_t *const r) override { return energy_->at(x, r); }
+
+        real_t slope(const real_t *const x, const real_t *const r, const real_t *const h, const real_t m0) override {
+            return energy_->slope(x, r, h, m0);
+        }
+
+        bool residual_is_gradient() const override { return true; }
+        bool batched() const override { return true; }
+
+    private:
+        std::shared_ptr<sfem::Merit> energy_;
+    };
+
+    // Newton's own step, judged by that energy.
+    class RoundedStep final : public sfem::LinearizedStep {
+    public:
+        RoundedStep(const std::shared_ptr<sfem::Function> &f, const sfem::LinearSolverOptions &linear)
+            : step_(sfem::UnconstrainedStep::create(f, sfem::EXECUTION_SPACE_HOST, linear)), merit_(std::make_shared<RoundedMerit>(f)) {}
+
+        const char       *name() const override { return "rounded"; }
+        sfem::StepMeasure measure(const real_t *const x, const real_t *const r) override { return step_->measure(x, r); }
+        int               linearize(const real_t *const x, const real_t *const r) override { return step_->linearize(x, r); }
+        int               solve(const real_t *const x, const real_t *const r, real_t *const dx) override { return step_->solve(x, r, dx); }
+        void              set_carries_increment(const bool on) override { step_->set_carries_increment(on); }
+        int               iterations() const override { return step_->iterations(); }
+
+        std::shared_ptr<sfem::Merit> merit() override { return merit_; }
+
+    private:
+        std::shared_ptr<sfem::UnconstrainedStep> step_;
+        std::shared_ptr<RoundedMerit>            merit_;
     };
 
     sfem::NonlinearReport run(sfem::test::CubeProblem &p, const std::shared_ptr<ScriptedStep> &step, sfem::NewtonOptions options) {
@@ -708,6 +775,59 @@ int test_discarded_step_keeps_window() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A correction no larger than the rounding of x is Newton's last word, whether the merit falls by it or not: the
+// residual of an x with rounded digits stays about where it is (an inertia term with a short step has one far above
+// the tolerance), and a slow fall is chance. The same steps with a correction x can hold run on, or fail.
+int test_correction_below_the_rounding() {
+    using Status = sfem::NonlinearReport::Status;
+    for (const bool decreases : {true, false}) {
+        for (const bool rounding : {true, false}) {
+            auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+            auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
+            auto merit      = std::make_shared<ScriptedMerit>();
+            merit->values   = {10};
+            merit->trials   = {real_t(decreases ? 5 : 11)};
+            step->own_merit = merit;
+            step->measures  = {1, real_t(0.9), real_t(0.8), real_t(0.7)};
+            step->direction = rounding ? -std::numeric_limits<real_t>::epsilon() : real_t(-1e-3);
+            sfem::NewtonOptions options;
+            options.max_it    = 3;
+            auto report = run(p, step, options);
+            printf("  the merit %s, correction %s: %s after %d iterations\n", decreases ? "falls" : "rises", rounding ? "rounded off" : "resolved",
+                   sfem::to_string(report.status), report.iterations);
+            SFEM_TEST_ASSERT(report.status == (rounding ? Status::CONVERGED_AT_RESOLUTION : decreases ? Status::MAX_IT : Status::LINE_SEARCH_FAILED));
+            SFEM_TEST_ASSERT(report.iterations == (decreases && !rounding ? 3 : 1));
+            // The full steps of a solve without a line search
+            options.line_search.enabled = false;
+            report                      = run(p, step, options);
+            SFEM_TEST_ASSERT(report.status == (rounding ? Status::CONVERGED_AT_RESOLUTION : Status::MAX_IT));
+            SFEM_TEST_ASSERT(report.iterations == (rounding ? 1 : 3));
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// Below the energy's resolution its rounding would have the line search take steps of 1/64, up to max_it: the slope at
+// the end of the full step says that it descends, and Newton goes on to the residual's own rounding.
+int test_full_steps_below_the_resolution() {
+    auto                      p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    sfem::LinearSolverOptions linear;
+    linear.rtol = real_t(1e-3);
+    sfem::NewtonOptions options;
+    options.atol = 0;
+    options.rtol = 0;
+    sfem::NewtonSolver newton(p.f, std::make_shared<RoundedStep>(p.f, linear), options);
+    const auto         report = newton.solve(sfem::StepContext(), p.x->data());
+    printf("  %s after %d iterations, |r| / |r_0| = %.1e\n",
+           sfem::to_string(report.status),
+           report.iterations,
+           double(report.final_measure / report.reference));
+    SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED_AT_RESOLUTION);
+    SFEM_TEST_ASSERT(report.iterations <= 15);
+    SFEM_TEST_ASSERT(report.final_measure < sfem::test::tol(1e-13, 1e-6) * report.reference);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The iteration repeated after no decrease (tangent_projection: on_failure) does not push its
 // iterate's merit into the nonmonotone window again, as test_discarded_step_keeps_window for a
 // discarded step. A scripted merit, a window of two, the steps 1 and 1/4:
@@ -794,7 +914,7 @@ int test_stop_after_full_step() {
         auto p    = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.8));
         auto step = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST);
         sfem::NewtonOptions options;
-        options.rtol                 = 1e-12;
+        options.rtol                 = sfem::by_precision<real_t>(1e-12, 1e-5);
         options.stop_after_full_step = stop;
         sfem::NewtonSolver newton(p.f, step, options);
         const ptrdiff_t    n = p.fs->n_dofs();
@@ -889,6 +1009,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_one_iteration);
     SFEM_RUN_TEST(test_neohookean_quadratic);
+    SFEM_RUN_TEST(test_stops_at_the_resolution);
     SFEM_RUN_TEST(test_block_jacobi);
     SFEM_RUN_TEST(test_default_preconditioner);
     SFEM_RUN_TEST(test_linear_elasticity_blocks);
@@ -900,6 +1021,8 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_below_alpha_last_fixed_iteration);
     SFEM_RUN_TEST(test_discarded_step_keeps_window);
     SFEM_RUN_TEST(test_no_decrease_keeps_window);
+    SFEM_RUN_TEST(test_correction_below_the_rounding);
+    SFEM_RUN_TEST(test_full_steps_below_the_resolution);
     SFEM_RUN_TEST(test_increment_announced);
     SFEM_RUN_TEST(test_stop_after_full_step);
     SFEM_RUN_TEST(test_bounded_step);

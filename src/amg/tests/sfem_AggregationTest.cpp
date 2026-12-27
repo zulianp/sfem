@@ -91,11 +91,11 @@ int test_pairs_follow_the_strong_axis() {
             strong += 2 * next;
         }
         // The row sums carried to the next pass are those of the aggregates: all of them add up to the same total.
-        real_t total = 0;
+        double total = 0;
         for (ptrdiff_t i = 0; i < coarse; ++i) total += ws->rowsums[i];
         free_partition_ws(ws);
 
-        const real_t expected = 2 * std::accumulate(A->values->data(), A->values->data() + A->values->size(), real_t(0)) * -1;
+        const double expected = 2 * std::accumulate(A->values->data(), A->values->data() + A->values->size(), 0.) * -1;
         printf("  strong axis %d: %td of %td nodes paired along it, %td aggregates, row sums %g of %g\n",
                axis,
                strong,
@@ -105,7 +105,7 @@ int test_pairs_follow_the_strong_axis() {
                (double)expected);
         // A greedy matching leaves some nodes of a line without a partner.
         SFEM_TEST_ASSERT(strong > 0.6 * n);
-        SFEM_TEST_ASSERT(std::abs(total - expected) < 1e-8 * expected);
+        SFEM_TEST_ASSERT(std::abs(total - expected) < sfem::test::tol(1e-8, 2e-4) * expected);
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -169,7 +169,7 @@ int test_symmetric_coo_product() {
     expected[17] = x[17];
 
     SFEM_TEST_ASSERT(A->apply(x.data(), y.data()) == SFEM_SUCCESS);
-    for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(y[i] - expected[i]) < 1e-12 * (1 + std::abs(expected[i])));
+    for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(y[i] - expected[i]) < sfem::test::tol(1e-12, 4e-6) * (1 + std::abs(expected[i])));
     return SFEM_TEST_SUCCESS;
 }
 

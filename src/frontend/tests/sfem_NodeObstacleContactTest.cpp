@@ -72,11 +72,11 @@ int test_gap_and_frames() {
         SFEM_TEST_ASSERT(std::abs(w[i * 3] + v[i * 3 + 2]) < gap_tol(1));
         const real_t lv = v[i * 3] * v[i * 3] + v[i * 3 + 1] * v[i * 3 + 1] + v[i * 3 + 2] * v[i * 3 + 2];
         const real_t lw = w[i * 3] * w[i * 3] + w[i * 3 + 1] * w[i * 3 + 1] + w[i * 3 + 2] * w[i * 3 + 2];
-        SFEM_TEST_ASSERT(std::abs(lv - lw) < 1e-12);
+        SFEM_TEST_ASSERT(std::abs(lv - lw) < sfem::test::tol(1e-12, 2e-6));
     }
     f.contact->from_frame(nullptr, w.data(), w.data());
     for (ptrdiff_t i = 0; i < f.ndofs; ++i) {
-        SFEM_TEST_ASSERT(std::abs(w[i] - v[i]) < 1e-12);
+        SFEM_TEST_ASSERT(std::abs(w[i] - v[i]) < sfem::test::tol(1e-12, 3e-7));
     }
 
     std::vector<real_t> to_surface(f.ndofs);
@@ -233,11 +233,11 @@ int test_reaction() {
     int pushing = 0;
     for (ptrdiff_t i = 0; i < f.nnodes; ++i) {
         const real_t mu = std::max(real_t(0), r[i * 3 + 2]);
-        SFEM_TEST_ASSERT(std::abs(reaction[i * 3]) < 1e-6 * mu + 1e-15);
-        SFEM_TEST_ASSERT(std::abs(reaction[i * 3 + 1]) < 1e-6 * mu + 1e-15);
+        SFEM_TEST_ASSERT(std::abs(reaction[i * 3]) < sfem::test::tol(1e-6, 5e-6) * mu + 1e-15);
+        SFEM_TEST_ASSERT(std::abs(reaction[i * 3 + 1]) < sfem::test::tol(1e-6, 5e-6) * mu + 1e-15);
         SFEM_TEST_ASSERT(std::abs(reaction[i * 3 + 2] - mu) < 1e-6 * (1 + mu));
         for (int d = 0; d < 3; ++d) {
-            SFEM_TEST_ASSERT(std::abs(r[i * 3 + d] - projected[i * 3 + d] - reaction[i * 3 + d]) < 1e-12);
+            SFEM_TEST_ASSERT(std::abs(r[i * 3 + d] - projected[i * 3 + d] - reaction[i * 3 + d]) < sfem::test::tol(1e-12, 2e-7));
         }
         pushing += mu > 0;
     }
@@ -276,13 +276,13 @@ int test_psd3_removes_the_negative_eigenvalues() {
     real_t err = 0;
     for (int i = 0; i < 9; ++i) err = std::max(err, std::abs(A[i] - expected[i]));
     printf("  psd3 %.3g\n", (double)err);
-    SFEM_TEST_ASSERT(err < 1e-12);
+    SFEM_TEST_ASSERT(err < sfem::test::tol(1e-12, 2e-6));
     // A positive semidefinite block is left as it is.
     build(kept, A);
     node_obstacle_psd3(A);
     err = 0;
     for (int i = 0; i < 9; ++i) err = std::max(err, std::abs(A[i] - expected[i]));
-    SFEM_TEST_ASSERT(err < 1e-12);
+    SFEM_TEST_ASSERT(err < sfem::test::tol(1e-12, 5e-6));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -367,16 +367,16 @@ int test_device_matches_host() {
     device.update(dx->data());
     const real_t g = worst(std::vector<real_t>(host.gap()->data(), host.gap()->data() + nnodes), host_copy(device.gap()->data(), nnodes));
     printf("  gap %.3g\n", (double)g);
-    SFEM_TEST_ASSERT(g < 1e-12);
+    SFEM_TEST_ASSERT(g < sfem::test::tol(1e-12, 9e-6));
 
     std::vector<real_t> w = v;
     auto                dw = to_device(v);
     host.to_frame(k.data(), w.data(), w.data());
     device.to_frame(dk->data(), dw->data(), dw->data());
-    SFEM_TEST_ASSERT(worst(w, host_copy(dw->data(), ndofs)) < 1e-12);
+    SFEM_TEST_ASSERT(worst(w, host_copy(dw->data(), ndofs)) < sfem::test::tol(1e-12, 4e-6));
     host.from_frame(k.data(), w.data(), w.data());
     device.from_frame(dk->data(), dw->data(), dw->data());
-    SFEM_TEST_ASSERT(worst(w, host_copy(dw->data(), ndofs)) < 1e-12);
+    SFEM_TEST_ASSERT(worst(w, host_copy(dw->data(), ndofs)) < sfem::test::tol(1e-12, 4e-6));
 
     std::vector<real_t> projected(ndofs);
     auto                dprojected = to_device(projected);
@@ -385,14 +385,14 @@ int test_device_matches_host() {
     const real_t        kkt_d = device.kkt_residual(dr->data(), dk->data(), dprojected->data(), &pen_d);
     printf("  kkt %.12g / %.12g, penetration %.6g / %.6g\n", (double)kkt_h, (double)kkt_d, (double)pen_h, (double)pen_d);
     SFEM_TEST_ASSERT(pen_h > 0);
-    SFEM_TEST_ASSERT(std::abs(kkt_h - kkt_d) <= 1e-12 * kkt_h && std::abs(pen_h - pen_d) <= 1e-12 * pen_h);
-    SFEM_TEST_ASSERT(worst(projected, host_copy(dprojected->data(), ndofs)) < 1e-12);
+    SFEM_TEST_ASSERT(std::abs(kkt_h - kkt_d) <= sfem::test::tol(1e-12, 3e-6) * kkt_h && std::abs(pen_h - pen_d) <= sfem::test::tol(1e-12, 1e-5) * pen_h);
+    SFEM_TEST_ASSERT(worst(projected, host_copy(dprojected->data(), ndofs)) < sfem::test::tol(1e-12, 6e-6));
 
     std::vector<real_t> reaction(ndofs);
     auto                dreaction = to_device(reaction);
     host.reaction(reaction.data());
     device.reaction(dreaction->data());
-    SFEM_TEST_ASSERT(worst(reaction, host_copy(dreaction->data(), ndofs)) < 1e-12);
+    SFEM_TEST_ASSERT(worst(reaction, host_copy(dreaction->data(), ndofs)) < sfem::test::tol(1e-12, 7e-6));
 
     std::vector<real_t> ub(ndofs);
     auto                dub = to_device(ub);
@@ -405,6 +405,7 @@ int test_device_matches_host() {
     auto graph = fs->node_to_node_graph();
     auto dgraph_rowptr = smesh::to_device(graph->rowptr());
     auto dgraph_colidx = smesh::to_device(graph->colidx());
+    real_t whole = 0;  // the largest entry before a projection
     for (const int capped : {NODE_OBSTACLE_CURVATURE_FULL, NODE_OBSTACLE_CURVATURE_CAPPED, NODE_OBSTACLE_CURVATURE_PSD}) {
         std::vector<real_t> values(graph->nnz() * 9, 0);
         auto                dvalues = to_device(values);
@@ -413,10 +414,14 @@ int test_device_matches_host() {
         device.add_curvature(
                 dx->data(), dr->data(), dk->data(), capped, 1, dgraph_rowptr->data(), dgraph_colidx->data(), smesh::SMESH_DEFAULT, dvalues->data());
         const real_t c = worst(values, host_copy(dvalues->data(), values.size()));
-        printf("  curvature (mode %d) %.3g\n", capped, (double)c);
+        real_t       largest = 0;
+        for (const real_t v : values) largest = std::max(largest, std::abs(v));
+        if (capped == NODE_OBSTACLE_CURVATURE_FULL) whole = largest;
+        printf("  curvature (mode %d) %.3g, largest entry %.3g\n", capped, (double)c, (double)largest);
         // Projected, each block's zero eigenvalue (along the normal) lands on either side of zero
         // with the last bits of the eigensolve, and is clamped or kept.
-        SFEM_TEST_ASSERT(c < (capped == NODE_OBSTACLE_CURVATURE_PSD ? 1e-10 : 1e-12));
+        // Little is left of a block that the projection removes: in float32 its rounding is that of the whole.
+        SFEM_TEST_ASSERT(sizeof(real_t) == 4 ? c * largest < 2e-4 * whole : c < (capped == NODE_OBSTACLE_CURVATURE_PSD ? 1e-10 : 1e-12));
 #if !SFEM_REAL_T_IS_FLOAT32
         // Into a tangent stored in single precision: the host's double values, rounded.
         auto hsingle = sfem::create_host_buffer<float>(values.size());
@@ -439,12 +444,12 @@ int test_device_matches_host() {
     auto                dfield = to_device(field);
     host.gap_field(field.data());
     device.gap_field(dfield->data());
-    SFEM_TEST_ASSERT(worst(field, host_copy(dfield->data(), ndofs)) < 1e-12);
+    SFEM_TEST_ASSERT(worst(field, host_copy(dfield->data(), ndofs)) < sfem::test::tol(1e-12, 8e-6));
 
     std::vector<real_t> vh = v;
     host.project_velocity(x.data(), vh.data(), real_t(0.1));
     device.project_velocity(dx->data(), dv->data(), real_t(0.1));
-    SFEM_TEST_ASSERT(worst(vh, host_copy(dv->data(), ndofs)) < 1e-12);
+    SFEM_TEST_ASSERT(worst(vh, host_copy(dv->data(), ndofs)) < sfem::test::tol(1e-12, 3e-6));
 
     // The gap with a clearance, a cutoff and half of the start's penetration released.
     for (auto *c : {&host, &device}) {
@@ -459,7 +464,7 @@ int test_device_matches_host() {
     device.update(dx->data());
     const real_t go = worst(std::vector<real_t>(host.gap()->data(), host.gap()->data() + nnodes), host_copy(device.gap()->data(), nnodes));
     printf("  offset gap %.3g\n", (double)go);
-    SFEM_TEST_ASSERT(go < 1e-12);
+    SFEM_TEST_ASSERT(go < sfem::test::tol(1e-12, 2e-10));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -486,7 +491,7 @@ int test_union_device_matches_host() {
     device.gap_field(dfield->data());
     const real_t f = worst(field, host_copy(dfield->data(), ndofs));
     printf("  union gap %.3g, gap field %.3g\n", (double)g, (double)f);
-    SFEM_TEST_ASSERT(g < 1e-12 && f < 1e-12);
+    SFEM_TEST_ASSERT(g < sfem::test::tol(1e-12, 1e-5) && f < sfem::test::tol(1e-12, 1e-5));
     return SFEM_TEST_SUCCESS;
 }
 #endif

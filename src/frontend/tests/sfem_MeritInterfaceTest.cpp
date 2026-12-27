@@ -134,7 +134,7 @@ namespace {
         for (int step = 0; step < 4; ++step) {
             const real_t reference = merit_the_long_way(f, fixture.ndofs, x->data(), h->data(), kSteps[step]);
             SFEM_TEST_ASSERT(reference > 0);
-            SFEM_TEST_ASSERT(std::abs(merits[step] - reference) <= real_t(1e-10) * reference);
+            SFEM_TEST_ASSERT(std::abs(merits[step] - reference) <= sfem::test::tol(1e-10, 4e-7) * reference);
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -352,7 +352,7 @@ namespace {
             }
             real_t direct = 0;
             SFEM_TEST_ASSERT(f->energy_merit(point->data(), &direct) == SFEM_SUCCESS);
-            SFEM_TEST_ASSERT(std::abs(stepped[step] - direct) <= real_t(1e-12) * (1 + std::abs(direct)));
+            SFEM_TEST_ASSERT(std::abs(stepped[step] - direct) <= sfem::test::tol(1e-12, 4e-7) * (1 + std::abs(direct)));
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -449,7 +449,7 @@ namespace {
             SFEM_TEST_ASSERT(k == n_loads || largest > 0);
             for (ptrdiff_t i = 0; i < ndofs; ++i) {
                 SFEM_TEST_ASSERT(std::abs(a->data()[i] - ref->data()[i]) <= real_t(1e-13) * largest);
-                SFEM_TEST_ASSERT(std::abs(b->data()[i] - 3 * ref->data()[i]) <= real_t(1e-12) * largest);
+                SFEM_TEST_ASSERT(std::abs(b->data()[i] - 3 * ref->data()[i]) <= sfem::test::tol(1e-12, 5e-7) * largest);
             }
 
             const real_t scale = largest * ndofs * real_t(1e-3);
@@ -457,9 +457,9 @@ namespace {
             real_t       stepped[4] = {0, 0, 0, 0};
             SFEM_TEST_ASSERT(kept->value(x_es->data(), &value) == SFEM_SUCCESS);
             SFEM_TEST_ASSERT(kept->value_steps(x_es->data(), h_es->data(), 4, kSteps, stepped) == SFEM_SUCCESS);
-            SFEM_TEST_ASSERT(std::abs(value - gx) <= real_t(1e-12) * scale);
+            SFEM_TEST_ASSERT(std::abs(value - gx) <= sfem::test::tol(1e-12, 1e-8) * scale);
             for (int step = 0; step < 4; ++step) {
-                SFEM_TEST_ASSERT(std::abs(stepped[step] - (gx + kSteps[step] * gh)) <= real_t(1e-12) * scale);
+                SFEM_TEST_ASSERT(std::abs(stepped[step] - (gx + kSteps[step] * gh)) <= sfem::test::tol(1e-12, 1e-8) * scale);
             }
         }
         return SFEM_TEST_SUCCESS;
@@ -510,7 +510,7 @@ namespace {
             }
             real_t direct = 0;
             SFEM_TEST_ASSERT(conditions->value(point->data(), &direct) == SFEM_SUCCESS);
-            SFEM_TEST_ASSERT(std::abs(stepped[step] - direct) <= real_t(1e-12) * (1 + std::abs(direct)));
+            SFEM_TEST_ASSERT(std::abs(stepped[step] - direct) <= sfem::test::tol(1e-12, 8e-11) * (1 + std::abs(direct)));
             any_nonzero = any_nonzero || std::abs(direct) > real_t(1e-14);
         }
         // Otherwise the agreement above is agreement about zero.
@@ -555,7 +555,7 @@ namespace {
             const real_t reference =
                     merit_the_long_way(f, fixture.ndofs, x->data(), h->data(), kSteps[step]);
             SFEM_TEST_ASSERT(reference > 0);
-            SFEM_TEST_ASSERT(std::abs(merits[step] - reference) <= real_t(1e-10) * reference);
+            SFEM_TEST_ASSERT(std::abs(merits[step] - reference) <= sfem::test::tol(1e-10, 4e-7) * reference);
         }
         return SFEM_TEST_SUCCESS;
     }
@@ -577,7 +577,7 @@ namespace {
         for (int step = 0; step < 4; ++step) {
             const real_t reference = merit_the_long_way(p.f, ndofs, p.x->data(), h->data(), kSteps[step]);
             SFEM_TEST_ASSERT(reference > 0);
-            SFEM_TEST_ASSERT(std::abs(merits[step] - reference) <= real_t(1e-10) * reference);
+            SFEM_TEST_ASSERT(std::abs(merits[step] - reference) <= sfem::test::tol(1e-10, 5e-7) * reference);
         }
         return SFEM_TEST_SUCCESS;
     }

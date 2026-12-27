@@ -36,11 +36,11 @@ namespace {
     };
 
     const Case CASES[] = {
-            {"points", "f64", 1e-12, 1e-12},
+            {"points", "f64", sfem::test::tol(1e-12, 2e-6), sfem::test::tol(1e-12, 2e-6)},
             {"points", "f32", 1e-5, 1e-5},
             {"points", "f16", 5e-3, 1e-3},
             {"points", "i8md", 5e-2, 1e-2},
-            {"element_matrix", "f64", 1e-12, 1e-12},
+            {"element_matrix", "f64", sfem::test::tol(1e-12, 2e-6), sfem::test::tol(1e-12, 2e-6)},
             {"element_matrix", "f32", 1e-5, 1e-5},
             {"element_matrix", "f16", 5e-3, 1e-3},
             {"element_matrix", "i8pair", 5e-2, 1e-2},
@@ -258,7 +258,7 @@ namespace {
         SFEM_TEST_ASSERT(!plain.empty() && !unprojected.empty());
         const real_t base = relative_difference(unprojected, plain);
         printf("%-14s points f64 unprojected against the BSR apply %.3e\n", label, (double)base);
-        SFEM_TEST_ASSERT(base < 1e-12);
+        SFEM_TEST_ASSERT(base < sfem::test::tol(1e-12, 4e-6));
         host->set_tangent_projection(true);
         device->set_tangent_projection(true);
         const auto projected = bsr_apply(host, fs, u, h);
@@ -273,15 +273,18 @@ namespace {
         SFEM_TEST_ASSERT(!device_plain.empty());
         const real_t exact = relative_difference(device_plain, plain);
         printf("%-14s device BSR against the host's %.3e\n", label, (double)exact);
-        SFEM_TEST_ASSERT(exact < 1e-10);
+        SFEM_TEST_ASSERT(exact < sfem::test::tol(1e-10, 6e-6));
         device->set_tangent_projection(true);
         const auto device_projected = device_bsr_apply(device, fs, u, h);
         SFEM_TEST_ASSERT(!device_projected.empty());
         const real_t assembled = relative_difference(device_projected, projected);
         printf("%-14s device projected BSR against the host's %.3e\n", label, (double)assembled);
-        SFEM_TEST_ASSERT(assembled < 1e-10);
+        SFEM_TEST_ASSERT(assembled < sfem::test::tol(1e-10, 5e-6));
 
-        const Case cases[] = {{"points", "f64", 1e-10, 0}, {"element_matrix", "f64", 1e-10, 0}, {"bsr", "f16", 5e-3, 0}, {"bsr", "f16", 5e-3, 0, "sell"}};
+        const Case cases[] = {{"points", "f64", sfem::test::tol(1e-10, 4e-6), 0},
+                              {"element_matrix", "f64", sfem::test::tol(1e-10, 4e-6), 0},
+                              {"bsr", "f16", 5e-3, 0},
+                              {"bsr", "f16", 5e-3, 0, "sell"}};
         for (const Case &c : cases) {
             const auto options = sfem::InexactOptions::from_strings(c.store, c.encoding, "auto", "auto", c.layout);
             const auto d       = stored(device, true, options, u, h);
@@ -297,7 +300,7 @@ namespace {
         // Off again, the stores follow.
         device->set_tangent_projection(false);
         const auto back = stored(device, true, sfem::InexactOptions::from_strings("points", "f64"), u, h);
-        SFEM_TEST_ASSERT(!back.empty() && relative_difference(back, plain) < 1e-12);
+        SFEM_TEST_ASSERT(!back.empty() && relative_difference(back, plain) < sfem::test::tol(1e-12, 2e-6));
         return SFEM_TEST_SUCCESS;
     }
 

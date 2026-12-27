@@ -86,7 +86,7 @@ int test_device_diagonal_matches_host() {
             scale = std::max(scale, std::abs(y->data()[i]));
         }
         printf("  product: worst relative difference %.3g\n", (double)(worst / scale));
-        SFEM_TEST_ASSERT(worst <= 1e-14 * scale);
+        SFEM_TEST_ASSERT(worst <= sfem::test::tol(1e-14, 9e-7) * scale);
     }
 
     // The largest absolute row sum, and the diagonal shifted by a fraction of a reference.

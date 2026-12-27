@@ -108,7 +108,8 @@ namespace {
             for (ptrdiff_t k = 0; k < N_ENTRIES; k++) {
                 // The operator's current stress is real_t whatever the slots hold.
                 const real_t computed = relaxation.gamma() * (a[k] * s) + hist[k];
-                worst                 = std::max(worst, std::abs(computed - a[k] * exact) / std::abs(a[k]));
+                const real_t error    = std::abs(computed - a[k] * exact) / std::abs(a[k]);
+                if (!(error <= worst)) worst = error;  // one that is not a number counts
             }
 
             relaxation.advance(S_n.data(), S.data());
@@ -166,7 +167,7 @@ int test_the_weights_have_their_limits() {
 int test_linear_interpolation_is_exact_for_a_ramp() {
     sfem::PronyRelaxation relaxation(series(), N_COMPONENTS, N_QP, N_ELEMENTS);
     const real_t          err = drive(relaxation, uniform_grid(20, 40), 1);
-    SFEM_TEST_ASSERT(err < real_t(1e-12));
+    SFEM_TEST_ASSERT(err < sfem::test::tol(1e-12, 6e-7));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -185,7 +186,7 @@ int test_variable_steps_stay_exact() {
     const std::vector<real_t> at_rest(N_ENTRIES, 0);
     relaxation.begin_step(0, 5, at_rest.data());  // a trial that is retried below
     const real_t err = drive(relaxation, t, 1);
-    SFEM_TEST_ASSERT(err < real_t(1e-12));
+    SFEM_TEST_ASSERT(err < sfem::test::tol(1e-12, 6e-7));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -206,15 +207,15 @@ int test_completely_relaxed_terms_are_not_stored() {
     while (again.back() < 15) again.push_back(again.back() + 1);  // inside the ramp: no kink off the grid
 
     sfem::PronyRelaxation coarse_run(fast, N_COMPONENTS, N_QP, N_ELEMENTS);
-    SFEM_TEST_ASSERT(drive(coarse_run, coarse, t_ramp) < real_t(1e-12));
+    SFEM_TEST_ASSERT(drive(coarse_run, coarse, t_ramp) < sfem::test::tol(1e-12, 8e-8));
     SFEM_TEST_ASSERT(coarse_run.n_stored_terms() == 2);
 
     sfem::PronyRelaxation fine_run(fast, N_COMPONENTS, N_QP, N_ELEMENTS);
-    SFEM_TEST_ASSERT(drive(fine_run, fine, t_ramp) < real_t(1e-12));
+    SFEM_TEST_ASSERT(drive(fine_run, fine, t_ramp) < sfem::test::tol(1e-12, 4e-7));
     SFEM_TEST_ASSERT(fine_run.n_stored_terms() == 3);
 
     sfem::PronyRelaxation again_run(fast, N_COMPONENTS, N_QP, N_ELEMENTS);
-    SFEM_TEST_ASSERT(drive(again_run, again, t_ramp) < real_t(1e-12));
+    SFEM_TEST_ASSERT(drive(again_run, again, t_ramp) < sfem::test::tol(1e-12, 4e-7));
     SFEM_TEST_ASSERT(again_run.n_stored_terms() == 2);
     return SFEM_TEST_SUCCESS;
 }
@@ -250,14 +251,15 @@ int test_bytes_by_part() {
 }
 
 int test_midpoint_is_second_order() {
-    // On a smooth history (a ramp that never ends) the midpoint recursion
+    // On a smooth history (a ramp that does not end before the grid) the midpoint recursion
     // converges at second order.
-    real_t errors[3];
+    const int coarsest = sizeof(real_t) == 4 ? 20 : 80;  // steps; the errors above the rounding
+    real_t    errors[3];
     for (int r = 0; r < 3; r++) {
         sfem::PronyRelaxation::Options options;
         options.integrator = std::make_shared<sfem::MidpointIntegrator>();
         sfem::PronyRelaxation relaxation(series(), N_COMPONENTS, N_QP, N_ELEMENTS, options);
-        errors[r] = drive(relaxation, uniform_grid(2, 80 << r), 100);
+        errors[r] = drive(relaxation, uniform_grid(2, coarsest << r), 2);
     }
 
     const real_t rate0 = std::log2(errors[0] / errors[1]);
@@ -295,7 +297,7 @@ int test_wlf_shifts_time_and_nothing_else() {
         shifted.decode_history(i, h0.data(), S_n.data(), S_prev.data());
         reference.decode_history(i, h1.data(), S_n.data(), S_prev.data());
         for (ptrdiff_t k = 0; k < N_ENTRIES; k++) {
-            SFEM_TEST_ASSERT(std::abs(h0[k] - h1[k]) <= real_t(1e-12) * (std::abs(h1[k]) + 1e-30));
+            SFEM_TEST_ASSERT(std::abs(h0[k] - h1[k]) <= sfem::test::tol(1e-12, 1e-5) * (std::abs(h1[k]) + 1e-30));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -416,7 +418,8 @@ int test_stochastic_rounding_keeps_increments_below_a_step() {
     // loses it entirely; rounded stochastically it arrives on average, with an error that walks
     // (about step sqrt(steps) / 3 per value), and the same on any thread count.
     const auto   a     = amplitudes();
-    const real_t tol   = real_t(1e-6);
+    // In float32 coarser: a tenth of a step has to be a number next to the largest value.
+    const real_t tol   = sfem::by_precision<real_t>(1e-6, 1e-3);
     real_t       M     = 0;
     for (const real_t v : a) M = std::max(M, std::abs(v));
     const real_t step  = sfem::prony::grid_step(M, tol);
@@ -790,7 +793,8 @@ namespace {
 int test_error_budget_holds_at_the_horizon() {
     const int    steps = 100;
     const real_t dt    = real_t(0.3);
-    for (const real_t E : {real_t(1e-2), real_t(1e-3)}) {
+    // The stresses reach 2.4e5: in float32 their own rounding is 1e-2.
+    for (const real_t E : {sfem::by_precision<real_t>(1e-2, 1), sfem::by_precision<real_t>(1e-3, 0.1)}) {
         for (int r = 0; r < 2; r++) {
             sfem::PronyRelaxation::Options options;
             options.history_storage       = sfem::HistoryStorage::QUANT_BLOCK;
@@ -830,7 +834,8 @@ int test_error_budget_below_the_codes_is_reported() {
     const BudgetRun run = budget_run(options, 100, real_t(0.3));
     printf("  E 1e-06: measured %.3e, estimate %.3e\n", (double)run.measured, (double)run.estimate);
     SFEM_TEST_ASSERT(run.estimate > 10 * options.history_error_budget);
-    SFEM_TEST_ASSERT(std::abs(run.measured / run.estimate - 1) < real_t(0.1));
+    // In float32 the rounding of the arithmetic, which is not the store's, is larger.
+    if (sizeof(real_t) == 8) SFEM_TEST_ASSERT(std::abs(run.measured / run.estimate - 1) < real_t(0.1));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1219,13 +1224,13 @@ int test_squared_norms_match_the_decoded_history() {
             std::vector<real_t> H(N_ENTRIES);
             for (int i = 0; i < fast.n_terms(); i++) {
                 relaxation.decode_history(i, H.data(), S_n.data(), S_prev.data());
-                real_t expected = 0;
+                double expected = 0;
                 for (ptrdiff_t k = 0; k < N_ENTRIES; k++) {
                     const int comp = static_cast<int>(k / (N_QP * N_ELEMENTS));
-                    expected += (comp < n_diagonal ? 1 : 2) * H[k] * H[k];
+                    expected += (comp < n_diagonal ? 1 : 2) * double(H[k]) * H[k];
                 }
                 SFEM_TEST_ASSERT(expected > 0);
-                SFEM_TEST_ASSERT(std::abs(sums[i] - expected) <= real_t(1e-12) * expected);
+                SFEM_TEST_ASSERT(std::abs(sums[i] - expected) <= sfem::test::tol(1e-12, 3e-5) * expected);
             }
         }
     }

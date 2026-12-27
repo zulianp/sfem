@@ -278,7 +278,7 @@ namespace {
                op == "NeoHookeanOgdenActiveStrainPacked" || op == "MooneyRivlinActiveStrainPacked";
     }
 
-    real_t tangent_tolerance(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : 1e-5; }
+    real_t tangent_tolerance(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : sfem::test::tol(1e-5, 1e-3); }
 
     // How close two kernels for the same integrals come. To rounding where neither holds single-precision data, the
     // coordinates of the mesh are exact in it, and both rules are exact for the integrand or the same.
@@ -292,7 +292,7 @@ namespace {
 
     real_t tangent_agreement(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : agreement(p); }
 
-    constexpr real_t fd_step = 1e-5;
+    constexpr real_t fd_step = sfem::by_precision<real_t>(1e-5, 3e-4);
 
 #define REFUSED_UNLESS(status) \
     if ((status) != SFEM_SUCCESS) return REFUSED
@@ -346,17 +346,20 @@ namespace {
         }
         REFUSED_UNLESS(s.on_host().gradient(s.x, a));
         if (reference->gradient(s.x.data(), b.data()) != SFEM_SUCCESS) return ABSENT;
-        return judge(p, "reference_gradient", relative_error(a, b), agreement(p));
+        return judge(p, "reference_gradient", relative_error(a, b), std::max(agreement(p), sfem::test::tol(0, 6e-5)));
     }
 
     Outcome check_adds(const Problem &p) {
         Setup s;
         if (!create_setup(p, s)) return REFUSED;
-        Vec a(s.n), b(s.n, 1);
+        Vec a(s.n);
         REFUSED_UNLESS(s.on_host().apply(s.x, s.h, a));
+        // As large as the product: a larger one would take digits from it.
+        const real_t there = max_abs(a) > 0 ? max_abs(a) : 1;
+        Vec          b(s.n, there);
         REFUSED_UNLESS(s.on_host().apply(s.x, s.h, b));
-        for (auto &v : b) v -= 1;
-        return judge(p, "adds", relative_error(b, a), 1e-10);
+        for (auto &v : b) v -= there;
+        return judge(p, "adds", relative_error(b, a), sfem::test::tol(1e-10, 2e-6));
     }
 
     Outcome check_symmetry(const Problem &p) {
@@ -369,7 +372,7 @@ namespace {
         REFUSED_UNLESS(s.on_host().apply(s.x, y, b));
         real_t scale = 0;
         for (auto v : a) scale += std::abs(v);
-        return judge(p, "symmetry", scale > 0 ? std::abs(dot(y, a) - dot(s.h, b)) / scale : 1, 1e-8);
+        return judge(p, "symmetry", scale > 0 ? std::abs(dot(y, a) - dot(s.h, b)) / scale : 1, sfem::test::tol(1e-8, 3e-7));
     }
 
     Outcome check_value(const Problem &p) {
@@ -384,7 +387,7 @@ namespace {
         REFUSED_UNLESS(s.on_host().value(xm, &vm));
         real_t scale = 0;
         for (auto v : g) scale += std::abs(v);
-        return judge(p, "value", scale > 0 ? std::abs((vp - vm) / (2 * fd_step) - dot(g, s.h)) / scale : 1, 1e-5);
+        return judge(p, "value", scale > 0 ? std::abs((vp - vm) / (2 * fd_step) - dot(g, s.h)) / scale : 1, sfem::test::tol(1e-5, 5e-3));
     }
 
     Outcome check_value_steps(const Problem &p) {
@@ -401,7 +404,7 @@ namespace {
             REFUSED_UNLESS(s.on_host().value(y, &expected[k]));
             actual[k] = out[k];
         }
-        return judge(p, "steps", relative_error(actual, expected), 1e-8);
+        return judge(p, "steps", relative_error(actual, expected), sfem::test::tol(1e-8, 5e-4));
     }
 
     // The entries A(i, i + offset) inside the diagonal blocks, from products with unit vectors.
@@ -477,7 +480,7 @@ namespace {
             if (output == PACKED_VALUE) REFUSED_UNLESS(view.value(s.x, out[k].data()));
         }
         const char *const names[] = {"packed_apply", "packed_gradient", "packed_value"};
-        return judge(p, names[output], relative_error(out[1], out[0]), 1e-7);
+        return judge(p, names[output], relative_error(out[1], out[0]), sfem::test::tol(1e-7, 1e-6));
     }
 
     // The operator of a coarser level against one created there; `one_block`: an operator on the first of two blocks.

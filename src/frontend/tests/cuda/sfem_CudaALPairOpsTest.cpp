@@ -48,7 +48,7 @@ namespace {
         return d;
     }
 
-    bool close(const real_t a, const real_t b, const real_t scale) { return std::abs(a - b) <= real_t(1e-12) * std::max(scale, real_t(1)); }
+    bool close(const real_t a, const real_t b, const real_t scale) { return std::abs(a - b) <= sfem::test::tol(1e-12, 5e-6) * std::max(scale, real_t(1)); }
 
     bool all_close(const std::vector<real_t> &a, const std::vector<real_t> &b) {
         if (a.size() != b.size()) return false;
@@ -73,7 +73,7 @@ namespace {
         for (int r = 0; r < rows; ++r)
             for (ptrdiff_t i = 0; i < K; ++i) {
                 const size_t j   = (size_t)r * K + i;
-                const real_t tol = quad && kind[i] != ALPairs::EDGE_EDGE ? real_t(1e-9) : real_t(1e-12);
+                const real_t tol = quad && kind[i] != ALPairs::EDGE_EDGE ? sfem::test::tol(1e-9, 5e-5) : sfem::test::tol(1e-12, 5e-6);
                 if (!(std::abs(a[j] - b[j]) <= tol * scale)) {
                     fprintf(stderr, "  row %d pair %td (kind %d): host %.17g device %.17g\n", r, i, kind[i], (double)a[j], (double)b[j]);
                     return false;
@@ -295,7 +295,7 @@ int test_pair_loops_match_the_host() {
 
         const real_t e  = al_energy(lin, mu, friction, x.data(), xn.data(), y.data());
         const real_t de = d_al_energy(dv, mu, friction, dx->data(), dxn->data(), dy->data(), stream);
-        SFEM_TEST_ASSERT(std::abs(e - de) <= real_t(1e-12) * std::abs(e));
+        SFEM_TEST_ASSERT(std::abs(e - de) <= sfem::test::tol(1e-12, 8e-6) * std::abs(e));
 
         std::vector<real_t> F(3 * K), M3(9 * K);
         al_pair_forces(lin, mu, friction, false, x.data(), xn.data(), y.data(), F.data(), M3.data());

@@ -73,7 +73,7 @@ int test_derefined_material_holds_the_coarse_scheme() {
         SFEM_TEST_ASSERT(reference->apply(nullptr, h.data(), b.data()) == SFEM_SUCCESS);
         const real_t e = worst_relative(a, b);
         printf("  level %d, %td dofs: derefined against built there %.3g\n", level, n, (double)e);
-        SFEM_TEST_ASSERT(e < 1e-12);
+        SFEM_TEST_ASSERT(e < sfem::test::tol(1e-12, 8e-7));
 
         // The coarse scheme follows the fine one's alpha.
         scheme->begin_step(real_t(0.01), real_t(0.02));
@@ -82,7 +82,7 @@ int test_derefined_material_holds_the_coarse_scheme() {
         std::fill(b.begin(), b.end(), 0);
         SFEM_TEST_ASSERT(derefined->apply(nullptr, h.data(), a.data()) == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(reference->apply(nullptr, h.data(), b.data()) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(worst_relative(a, b) < 1e-12);
+        SFEM_TEST_ASSERT(worst_relative(a, b) < sfem::test::tol(1e-12, 7e-7));
         scheme->begin_step(0, real_t(0.01));
     }
     return SFEM_TEST_SUCCESS;

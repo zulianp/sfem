@@ -162,15 +162,15 @@ int test_linearisation_is_the_closest_points() {
     auto                lin   = ALLinearised::create(t.size(), t.sv.nodes_per_pair());
     al_linearise(*t.pairs, t.sv, t.X.data(), x.data(), delta, lin);
 
-    SFEM_TEST_ASSERT(std::abs(lin.c0->data()[0] - (0.05 - delta)) < 1e-14);
-    SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][0] - 1) < 1e-14);  // the normal is +z
+    SFEM_TEST_ASSERT(std::abs(lin.c0->data()[0] - (0.05 - delta)) < sfem::test::tol(1e-14, 5e-7));
+    SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][0] - 1) < sfem::test::tol(1e-14, 5e-7));  // the normal is +z
     // The two edges cross over (0.5, 0.4) at a distance 0.1, the normal again +z.
-    SFEM_TEST_ASSERT(std::abs(lin.c0->data()[1] - (0.1 - delta)) < 1e-14);
-    SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][1] - 1) < 1e-14);
+    SFEM_TEST_ASSERT(std::abs(lin.c0->data()[1] - (0.1 - delta)) < sfem::test::tol(1e-14, 5e-7));
+    SFEM_TEST_ASSERT(std::abs(lin.frame->data()[2][1] - 1) < sfem::test::tol(1e-14, 5e-7));
     // On the quad, the bilinear weights of the closest point (0.2, 0.25)
     if (quad) {
         const real_t expect[5] = {1, -0.8 * 0.75, -0.2 * 0.75, -0.2 * 0.25, -0.8 * 0.25};
-        for (int j = 0; j < 5; ++j) SFEM_TEST_ASSERT(std::abs(lin.w->data()[j][0] - expect[j]) < 1e-14);
+        for (int j = 0; j < 5; ++j) SFEM_TEST_ASSERT(std::abs(lin.w->data()[j][0] - expect[j]) < sfem::test::tol(1e-14, 5e-7));
         // The padding: an edge-edge pair's last 4 slots, an edge-face pair's last 2, at the first node, weight 0
         for (int j = 4; j < 8; ++j) SFEM_TEST_ASSERT(lin.w->data()[j][1] == 0 && lin.nodes->data()[j][1] == lin.nodes->data()[0][1]);
         for (int j = 6; j < 8; ++j) SFEM_TEST_ASSERT(lin.w->data()[j][2] == 0 && lin.nodes->data()[j][2] == lin.nodes->data()[0][2]);
@@ -191,25 +191,25 @@ int test_linearisation_is_the_closest_points() {
         });
         printf("  edge-face gap %.12f (sampled %.12f), face-face %.12f (sampled %.12f)\n", (double)(lin.c0->data()[2] + delta), (double)d_ef,
                (double)(lin.c0->data()[3] + delta), (double)d_ff);
-        SFEM_TEST_ASSERT(std::abs(lin.c0->data()[2] + delta - d_ef) < 1e-9);
-        SFEM_TEST_ASSERT(std::abs(lin.c0->data()[3] + delta - d_ff) < 1e-9);
+        SFEM_TEST_ASSERT(std::abs(lin.c0->data()[2] + delta - d_ef) < sfem::test::tol(1e-9, 5e-7));
+        SFEM_TEST_ASSERT(std::abs(lin.c0->data()[3] + delta - d_ff) < sfem::test::tol(1e-9, 5e-7));
         for (int i = 2; i < 4; ++i) {
             real_t r[3] = {0, 0, 0};
             for (int j = 0; j < 8; ++j)
                 for (int d = 0; d < 3; ++d) r[d] += lin.w->data()[j][i] * P[lin.nodes->data()[j][i]][d];
-            for (int d = 0; d < 3; ++d) SFEM_TEST_ASSERT(std::abs(r[d] - (lin.c0->data()[i] + delta) * lin.frame->data()[d][i]) < 1e-12);
+            for (int d = 0; d < 3; ++d) SFEM_TEST_ASSERT(std::abs(r[d] - (lin.c0->data()[i] + delta) * lin.frame->data()[d][i]) < sfem::test::tol(1e-12, 5e-7));
         }
     }
     for (int i = 0; i < t.size(); ++i) {
         real_t sum = 0;
         for (int j = 0; j < lin.nodes_per_pair; ++j) sum += lin.w->data()[j][i];
-        SFEM_TEST_ASSERT(std::abs(sum) < 1e-14);
+        SFEM_TEST_ASSERT(std::abs(sum) < sfem::test::tol(1e-14, 5e-7));
         const real_t *const *f = lin.frame->data();
         for (int a = 0; a < 3; ++a)
             for (int b = 0; b < 3; ++b) {
                 real_t d = 0;
                 for (int k = 0; k < 3; ++k) d += f[3 * a + k][i] * f[3 * b + k][i];
-                SFEM_TEST_ASSERT(std::abs(d - (a == b)) < 1e-14);
+                SFEM_TEST_ASSERT(std::abs(d - (a == b)) < sfem::test::tol(1e-14, 5e-7));
             }
     }
   }
@@ -253,7 +253,7 @@ int test_contact_terms_match_finite_differences() {
             std::vector<real_t> g(n, 0), M3(9 * K);
             al_gradient_and_kernels(lin, mu, friction, false, x.data(), xn.data(), y.data(), g.data(), M3.data());
 
-            const real_t h = 1e-6;
+            const real_t h = sfem::by_precision<real_t>(1e-6, 1e-4);
             real_t       err_g = 0, norm_g = 0;
             for (ptrdiff_t k = 0; k < n; ++k) {
                 auto yp = y, ym = y;
@@ -292,8 +292,8 @@ int test_contact_terms_match_finite_differences() {
             }
             printf("  %s, friction %g, |y - x| %g: gradient error %.2e of %.2e, Hessian error %.2e of %.2e\n", quad ? "quad" : "triangle",
                    (double)friction, (double)scale, (double)err_g, (double)norm_g, (double)err_h, (double)norm_h);
-            SFEM_TEST_ASSERT(norm_g > 0 && err_g <= 1e-7 * (1 + norm_g));
-            SFEM_TEST_ASSERT(norm_h > 0 && err_h <= 1e-6 * (1 + norm_h));
+            SFEM_TEST_ASSERT(norm_g > 0 && err_g <= sfem::test::tol(1e-7, 1e-2) * (1 + norm_g));
+            SFEM_TEST_ASSERT(norm_h > 0 && err_h <= sfem::test::tol(1e-6, 3e-4) * (1 + norm_h));
             checked++;
         }
     }
@@ -323,7 +323,7 @@ int test_multiplier_update_projects() {
     SFEM_TEST_ASSERT(active[0] == 1 && active[1] == 0);
     SFEM_TEST_ASSERT(lin.lambda->data()[0] > 0.1 && lin.lambda->data()[1] == 0);
     const real_t l = std::hypot(lin.lambda_t->data()[0][0], lin.lambda_t->data()[1][0]);
-    SFEM_TEST_ASSERT(l > 0 && l <= 0.3 * lin.lambda->data()[0] * (1 + 1e-14));
+    SFEM_TEST_ASSERT(l > 0 && l <= 0.3 * lin.lambda->data()[0] * (1 + sfem::test::tol(1e-14, 5e-7)));
     SFEM_TEST_ASSERT(lin.lambda_t->data()[0][1] == 0 && lin.lambda_t->data()[1][1] == 0);
     return SFEM_TEST_SUCCESS;
 }
@@ -364,6 +364,9 @@ int test_gathered_gradient_is_the_scatter() {
             r = r * 1103515245u + 12345u;
             return (r >> 8) & 0xffff;
         };
+        // Weights and forces with few enough digits for exact products, whether or not a sum fuses them
+        const real_t steps  = sfem::by_precision<real_t>(65536, 256);
+        const auto   number = [&]() { return std::floor(real_t(rnd()) / 65536 * steps) / steps - real_t(0.5); };
         for (ptrdiff_t i = 0; i < K; ++i) {
             for (int j = 0; j < npp; ++j) {  // distinct nodes, as the solver's pairs
                 idx_t v;
@@ -374,7 +377,7 @@ int test_gathered_gradient_is_the_scatter() {
                     for (int k = 0; k < j; ++k) taken = taken || lin.nodes->data()[k][i] == v;
                 } while (taken);
                 lin.nodes->data()[j][i] = v;
-                lin.w->data()[j][i]     = (real_t(rnd()) / 65536 - 0.5) * 3;
+                lin.w->data()[j][i]     = number() * 3;
             }
             if (npp == 8) {  // on a quad skin: face-face, vertex-face, edge-edge, edge-face
                 const int used = i % 4 == 0 ? 8 : i % 4 == 1 ? 5 : i % 4 == 2 ? 4 : 6;
@@ -385,7 +388,7 @@ int test_gathered_gradient_is_the_scatter() {
             }
         }
         std::vector<real_t> F(3 * K), g0(3 * nn), g1(3 * nn);
-        for (auto &v : F) v = real_t(rnd()) / 65536 - 0.5;
+        for (auto &v : F) v = number();
         for (ptrdiff_t k = 0; k < 3 * nn; ++k) g0[k] = g1[k] = real_t(k % 7) / 3;
 
         // The table, as the solver builds it
@@ -453,8 +456,8 @@ int test_quad_closest_point_matches_sampling() {
                             }
                         h = w / m;
                     }
-                    SFEM_TEST_ASSERT(std::sqrt(f) <= std::sqrt(fmin) + 1e-12);
-                    SFEM_TEST_ASSERT(std::sqrt(fmin) - std::sqrt(f) <= 1e-9);
+                    SFEM_TEST_ASSERT(std::sqrt(f) <= std::sqrt(fmin) + sfem::test::tol(1e-12, 5e-7));
+                    SFEM_TEST_ASSERT(std::sqrt(fmin) - std::sqrt(f) <= sfem::test::tol(1e-9, 5e-7));
                     cases++;
                 }
     }
@@ -462,7 +465,7 @@ int test_quad_closest_point_matches_sampling() {
     const real_t Ap[3] = {0, 0, 0}, Bp[3] = {2, 0, 0}, Cp[3] = {2, 1, 0}, Dp[3] = {0, 1, 0}, P[3] = {0.5, 0.25, 0.3};
     real_t       s, t;
     al_point_quad_parameters(P, Ap, Bp, Cp, Dp, &s, &t);
-    SFEM_TEST_ASSERT(std::abs(s - 0.25) < 1e-14 && std::abs(t - 0.25) < 1e-14);
+    SFEM_TEST_ASSERT(std::abs(s - 0.25) < sfem::test::tol(1e-14, 5e-7) && std::abs(t - 0.25) < sfem::test::tol(1e-14, 5e-7));
     printf("  %d points against warped quads\n", cases);
     return SFEM_TEST_SUCCESS;
 }
@@ -496,11 +499,11 @@ int test_patch_closest_points_match_sampling() {
                         al_bilinear_point(qa[0], qa[1], qa[2], qa[3], s1, t1, Q);
                         return point_quad_distance(Q, qb);
                     });
-                    if (!(d <= ds + 1e-12)) {
+                    if (!(d <= ds + sfem::test::tol(1e-12, 5e-7))) {
                         printf("  face-face: warps %g %g lift %g shift %g: %.12f at (%g, %g, %g, %g), sampled %.12f\n", (double)wa, (double)wb,
                                (double)lift, (double)shift, (double)d, (double)y[0], (double)y[1], (double)y[2], (double)y[3], (double)ds);
                     }
-                    SFEM_TEST_ASSERT(d <= ds + 1e-12);
+                    SFEM_TEST_ASSERT(d <= ds + sfem::test::tol(1e-12, 5e-7));
                     SFEM_TEST_ASSERT(ds - d <= 1e-4);
                     worst = std::max(worst, ds - d);
 
@@ -517,11 +520,11 @@ int test_patch_closest_points_match_sampling() {
                         for (int dd = 0; dd < 3; ++dd) R[dd] = P0[dd] + u * (P1[dd] - P0[dd]);
                         return point_quad_distance(R, qa);
                     });
-                    if (!(e <= es + 1e-12)) {
+                    if (!(e <= es + sfem::test::tol(1e-12, 5e-7))) {
                         printf("  edge-face: warps %g %g lift %g shift %g: %.12f at (%g, %g, %g), sampled %.12f\n", (double)wa, (double)wb,
                                (double)lift, (double)shift, (double)e, (double)a, (double)ps, (double)pt, (double)es);
                     }
-                    SFEM_TEST_ASSERT(e <= es + 1e-12);
+                    SFEM_TEST_ASSERT(e <= es + sfem::test::tol(1e-12, 5e-7));
                     SFEM_TEST_ASSERT(es - e <= 1e-4);  // the reference is one
                     worst = std::max(worst, es - e);
                     cases++;
@@ -565,6 +568,84 @@ int test_segment_crosses_quad() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The closest point of a curved quad to a point close above it, on the normal at a known (s, t): the pair's
+// direction is that normal to the rounding of the positions, not to that of the squared distance.
+int test_quad_closest_point_is_the_foot_of_the_normal() {
+    const double h = 0.1, distance = 4e-3;
+    double       worst = 0;
+    unsigned     seed  = 1;
+    const auto   rnd   = [&seed]() { return 2 * (rand_r(&seed) / (double)RAND_MAX) - 1; };
+    for (int k = 0; k < 20000; ++k) {
+        const double corner[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}}, origin[3] = {rnd() / 2, rnd() / 2, rnd() / 2};
+        real_t       q[4][3], P[3];
+        for (int i = 0; i < 4; ++i) {
+            for (int d = 0; d < 2; ++d) q[i][d] = origin[d] + h * (corner[i][d] + 0.1 * rnd());
+            q[i][2] = origin[2] + 0.3 * h * rnd();
+        }
+        const double s = 0.5 + 0.4 * rnd(), t = 0.5 + 0.4 * rnd();
+        double       S[3], Ss[3], St[3];
+        const auto   point = [&](const double a, const double b, double *const out) {
+            for (int d = 0; d < 3; ++d) out[d] = (1 - a) * (1 - b) * q[0][d] + a * (1 - b) * q[1][d] + a * b * q[2][d] + (1 - a) * b * q[3][d];
+        };
+        point(s, t, S);
+        for (int d = 0; d < 3; ++d) {
+            Ss[d] = (1 - t) * ((double)q[1][d] - q[0][d]) + t * ((double)q[2][d] - q[3][d]);
+            St[d] = (1 - s) * ((double)q[3][d] - q[0][d]) + s * ((double)q[2][d] - q[1][d]);
+        }
+        const double n[3] = {Ss[1] * St[2] - Ss[2] * St[1], Ss[2] * St[0] - Ss[0] * St[2], Ss[0] * St[1] - Ss[1] * St[0]};
+        const double l    = std::sqrt(n[0] * n[0] + n[1] * n[1] + n[2] * n[2]);
+        for (int d = 0; d < 3; ++d) P[d] = S[d] + distance * n[d] / l;
+        real_t a, b;
+        al_point_quad_parameters(P, q[0], q[1], q[2], q[3], &a, &b);
+        double at[3], off = 0;
+        point(a, b, at);
+        for (int d = 0; d < 3; ++d) off += (at[d] - S[d]) * (at[d] - S[d]);
+        worst = std::max(worst, std::sqrt(off) / distance);
+    }
+    printf("  the normal of a point %g above a quad of size %g: off by at most %.2g rad\n", distance, h, worst);
+    SFEM_TEST_ASSERT(worst < sfem::test::tol(1e-12, 2e-4));
+    return SFEM_TEST_SUCCESS;
+}
+
+// A flat sheet moved rigidly crosses nothing: its coplanar faces and edges are zero volumes that rounding
+// gives a sign.
+int test_flat_sheet_has_no_crossings() {
+    for (const bool hex : {false, true}) {
+        const auto comm = sfem::Communicator::self();
+        auto       mesh = hex ? smesh::Mesh::create_hex8_cube(comm, 1, 20, 20, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5)
+                              : smesh::Mesh::create_tet4_cube(comm, 1, 20, 20, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5);
+        auto       fs   = sfem::FunctionSpace::create(mesh, 3);
+        auto       f    = sfem::Function::create(fs);
+        auto       op   = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op != nullptr && op->initialize() == SFEM_SUCCESS);
+        f->add_operator(op);
+        ALSelfContactOptions options;
+        options.delta = 4e-3;
+        options.tol   = 1;
+        auto solver   = ALSelfContactSolver::create(f, options);
+        SFEM_TEST_ASSERT(solver != nullptr);
+
+        const geom_t *const *X = mesh->points()->data();
+        std::vector<real_t>  u(fs->n_dofs());
+        ptrdiff_t            crossings = 0, inverted = 0;
+        for (int k = 0; k < 20; ++k) {
+            const double a = 0.3 * k, b = 0.17 * k;
+            for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                const double p[3] = {X[0][i], std::cos(a) * X[1][i] - std::sin(a) * X[2][i], std::sin(a) * X[1][i] + std::cos(a) * X[2][i]};
+                const double q[3] = {std::cos(b) * p[0] - std::sin(b) * p[1], std::sin(b) * p[0] + std::cos(b) * p[1], p[2]};
+                for (int d = 0; d < 3; ++d) u[3 * i + d] = q[d] - X[d][i];
+            }
+            ptrdiff_t c = 0, inv = 0;
+            SFEM_TEST_ASSERT(solver->intersections(u.data(), &c, &inv) == SFEM_SUCCESS);
+            crossings += c;
+            inverted += inv;
+        }
+        printf("  %s: %ld crossings, %ld inverted elements in 20 rotations\n", hex ? "HEX8" : "TET4", (long)crossings, (long)inverted);
+        SFEM_TEST_ASSERT(crossings == 0 && inverted == 0);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // The HEX8 element check: a sheared hexahedron is valid (smallest det F at its corners), one with a
 // corner pushed through the opposite face is inverted.
 int test_hex8_min_det_jacobian() {
@@ -581,11 +662,11 @@ int test_hex8_min_det_jacobian() {
     }
     std::vector<real_t> u(X.size(), 0);
     ptrdiff_t           inv = -1;
-    SFEM_TEST_ASSERT(std::abs(al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv) - 1) < 1e-14 && inv == 0);
+    SFEM_TEST_ASSERT(std::abs(al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv) - 1) < sfem::test::tol(1e-14, 5e-6) && inv == 0);
 
     // Shear: x += 0.5 z everywhere, det F = 1
     for (size_t a = 0; a < X.size() / 3; ++a) u[3 * a] = 0.5 * X[3 * a + 2];
-    SFEM_TEST_ASSERT(std::abs(al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv) - 1) < 1e-14 && inv == 0);
+    SFEM_TEST_ASSERT(std::abs(al_min_det_jacobian_hex8(2, el->data(), X.data(), u.data(), &inv) - 1) < sfem::test::tol(1e-14, 5e-6) && inv == 0);
 
     // The second cube's top corner (2, 1, 1) pushed below its bottom face: that element inverts at the corner
     std::fill(u.begin(), u.end(), 0);
@@ -608,18 +689,18 @@ int test_hex8_inverted_at_gauss_points() {
     real_t x[8][3];
     for (int k = 0; k < 8; ++k)
         for (int d = 0; d < 3; ++d) x[k][d] = X[3 * k + d] + u[3 * k + d];
-    for (int at = 0; at < 9; ++at) SFEM_TEST_ASSERT(al_hex8_det_jacobian(x, at) >= real_t(1) - 1e-12);
+    for (int at = 0; at < 9; ++at) SFEM_TEST_ASSERT(al_hex8_det_jacobian(x, at) >= 1 - sfem::test::tol(1e-12, 5e-6));
 
     // Against det J of the trilinear map at (g[qx], g[qy], g[qz]), g = 1/2 -+ 1/(2 sqrt 3), computed independently
     const real_t expected[8] = {11.23575314054563, 11.235753140545635, 10 / real_t(3), 17 / real_t(3),
                                 17 / real_t(3),    10 / real_t(3),      -2.2357531405456337, -2.2357531405456337};
     real_t       gq[8];
     al_hex8_det_jacobian_gauss(x, gq);
-    for (int q = 0; q < 8; ++q) SFEM_TEST_ASSERT(std::abs(gq[q] - expected[q]) < 1e-12);
+    for (int q = 0; q < 8; ++q) SFEM_TEST_ASSERT(std::abs(gq[q] - expected[q]) < sfem::test::tol(1e-12, 5e-6));
 
     ptrdiff_t    inv = -1;
     const real_t m   = al_min_det_jacobian_hex8(1, el->data(), X.data(), u.data(), &inv);
-    SFEM_TEST_ASSERT(std::abs(m - expected[6]) < 1e-12 && inv == 1);
+    SFEM_TEST_ASSERT(std::abs(m - expected[6]) < sfem::test::tol(1e-12, 5e-6) && inv == 1);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -654,6 +735,8 @@ output:
         overrides.insert(overrides.begin(),
                          "mesh={path: " + mesh +
                                  ", sidesets: [{name: neg, plane: {axis: y, at: min}}, {name: pos, plane: {axis: y, at: max}}]}");
+        // The gradient's rounding in float32 is 1e-2, 3e-5 of the first one.
+        if (sizeof(real_t) == 4) overrides.insert(overrides.begin(), "contact.al_self.tol=5e-2");
         auto config = sfem::ElasticityCase::parse(TWIST, "", overrides);
         if (!config) return nullptr;
         return sfem::Playground::create(sfem::Communicator::world(), *config);
@@ -714,7 +797,10 @@ int test_hex8_sheet_folds_without_crossing() {
             "constraints=["
             "{type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}, "
             "{type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 3.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}]";
-    auto pg = assemble_twist(mesh, {"output.history_csv=" + csv, twist});
+    std::vector<std::string> overrides{"output.history_csv=" + csv, twist};
+    // In float32 its rounding alone makes this sheet buckle: a more viscous one, which does not.
+    if (sizeof(real_t) == 4) overrides.insert(overrides.end(), {"material.eta_s=1000", "material.eta_b=1667"});
+    auto pg = assemble_twist(mesh, overrides);
     SFEM_TEST_ASSERT(pg != nullptr);
     SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
 
@@ -801,7 +887,8 @@ output:
 )";
     auto config = sfem::ElasticityCase::parse(yaml,
                                               "",
-                                              {"mesh={path: " + mesh +
+                                              {sizeof(real_t) == 4 ? "contact.al_self.tol=5e-2" : "contact.al_self.tol=1e-3",
+                                               "mesh={path: " + mesh +
                                                        ", sidesets: [{name: bottom, plane: {axis: z, at: min}}]}",
                                                "initial_conditions={velocity: {components: [" + dir + "/v0.float64, " + dir + "/v1.float64, " + dir +
                                                        "/v2.float64]}}",
@@ -1050,6 +1137,7 @@ int test_quantized_cg_preconditions_as_double() {
     for (int k = 0; k < 2; ++k) {
         const std::string csv = dir + "/history_" + storage[k] + ".csv";
         auto pg = assemble_twist(mesh, {soft, std::string("contact.al_self.linear={type: cg, storage: ") + storage[k] + "}", "time.t_end=0.2",
+                                        "contact.al_self.tol=1e-6",  // the case's is large for this sheet's forces: in float32 the two cut other steps
                                         "output.history_csv=" + csv});
         SFEM_TEST_ASSERT(pg != nullptr);
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
@@ -1107,6 +1195,8 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_patch_closest_points_match_sampling);
     SFEM_RUN_TEST(test_typed_impacts_filter);
     SFEM_RUN_TEST(test_segment_crosses_quad);
+    SFEM_RUN_TEST(test_quad_closest_point_is_the_foot_of_the_normal);
+    SFEM_RUN_TEST(test_flat_sheet_has_no_crossings);
     SFEM_RUN_TEST(test_hex8_min_det_jacobian);
     SFEM_RUN_TEST(test_hex8_inverted_at_gauss_points);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);

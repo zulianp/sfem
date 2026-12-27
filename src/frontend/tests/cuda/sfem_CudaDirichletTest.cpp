@@ -89,8 +89,8 @@ namespace {
         SFEM_TEST_ASSERT(host->value_steps(x->data(), g->data(), 3, steps, along[0]) == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(device->value_steps(dx->data(), dg->data(), 3, steps, along[1]) == SFEM_SUCCESS);
         printf("%d conditions: energy %g, %g on the device; along a line %g, %g\n", count, at[0], at[1], along[0][2], along[1][2]);
-        SFEM_TEST_ASSERT(at[0] > 0 && std::abs(at[1] - at[0]) < 1e-12 * at[0] && std::abs(along[1][0] - at[0]) < 1e-12 * at[0]);
-        for (int s = 0; s < 3; ++s) SFEM_TEST_ASSERT(std::abs(along[1][s] - along[0][s]) < 1e-12 * along[0][s]);
+        SFEM_TEST_ASSERT(at[0] > 0 && std::abs(at[1] - at[0]) < sfem::test::tol(1e-12, 3e-6) * at[0] && std::abs(along[1][0] - at[0]) < sfem::test::tol(1e-12, 3e-6) * at[0]);
+        for (int s = 0; s < 3; ++s) SFEM_TEST_ASSERT(std::abs(along[1][s] - along[0][s]) < sfem::test::tol(1e-12, 3e-6) * along[0][s]);
         return SFEM_TEST_SUCCESS;
     }
 }  // namespace

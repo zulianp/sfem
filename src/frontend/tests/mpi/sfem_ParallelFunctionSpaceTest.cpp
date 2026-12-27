@@ -139,7 +139,7 @@ int test_synchronize_after_packing() {
         for (ptrdiff_t i = 0; i < space->n_dofs_owned(); ++i) x[i] = field(i / 3, int(i % 3));
         SFEM_TEST_ASSERT(space->synchronize(x.data()) == SFEM_SUCCESS);
         int wrong = 0;
-        for (ptrdiff_t i = 0; i < n; ++i) wrong += std::abs(x[i] - field(i / 3, int(i % 3))) > 1e-14;
+        for (ptrdiff_t i = 0; i < n; ++i) wrong += std::abs(x[i] - field(i / 3, int(i % 3))) > sfem::test::tol(1e-14, 5e-7);
         SFEM_TEST_EQ(wrong, 0);
 
 #ifdef SFEM_ENABLE_CUDA

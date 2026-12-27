@@ -162,7 +162,7 @@ namespace {
         qp->set_lower_bound(lower);
         qp->set_max_eig(4 + mass);
         qp->set_max_it(20000);
-        qp->set_rtol(1e-12);
+        qp->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-6));
         qp->set_atol(1e-14);
         SFEM_TEST_ASSERT(qp->apply(b->data(), x->data()) == SFEM_SUCCESS);
 
@@ -202,7 +202,7 @@ namespace {
                qp->iterations(),
                (unsigned long long)checksum(xs));
         SFEM_TEST_ASSERT(on_lb > 0 && on_ub > 0);
-        SFEM_TEST_ASSERT(std::sqrt(kkt) < 1e-10 * std::sqrt(scale));
+        SFEM_TEST_ASSERT(std::sqrt(kkt) < sfem::test::tol(1e-10, 2e-5) * std::sqrt(scale));
         if (sum) *sum = checksum(xs);
         if (iterations) *iterations = qp->iterations();
         if (runs) *runs = qp->device_run_count();

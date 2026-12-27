@@ -183,7 +183,7 @@ int test_em_vector_warp_apply_vs_linear_elasticity() {
     const int base_resolution = smesh::Env::read<int>("SFEM_BASE_RESOLUTION", 10);
     const int refine_level    = smesh::Env::read<int>("SFEM_ELEMENT_REFINE_LEVEL", 2);
     // Float GPU apply: ~1e-7 is appropriate (CudaContactTest); override with SFEM_TEST_TOL.
-    const real_t tol = (real_t)smesh::Env::read<double>("SFEM_TEST_TOL", 1e-7);
+    const real_t tol = (real_t)smesh::Env::read<double>("SFEM_TEST_TOL", sfem::test::tol(1e-7, 1e-5));
 
     SFEM_TEST_ASSERT(refine_level >= 2);
     auto fs = create_sshex8_space(base_resolution, refine_level);
@@ -228,7 +228,7 @@ int test_em_vector_warp_apply_vs_linear_elasticity() {
 int test_em_vector_warp_cg_vs_linear_elasticity() {
     const int    base_resolution = smesh::Env::read<int>("SFEM_BASE_RESOLUTION", 1);
     const int    refine_level    = smesh::Env::read<int>("SFEM_ELEMENT_REFINE_LEVEL", 2);
-    const real_t tol             = (real_t)smesh::Env::read<double>("SFEM_TEST_TOL", 1e-6);
+    const real_t tol             = (real_t)smesh::Env::read<double>("SFEM_TEST_TOL", sfem::test::tol(1e-6, 1e-5));
 
     SFEM_TEST_ASSERT(refine_level >= 2);
     auto                                        fs = create_sshex8_space(base_resolution, refine_level);

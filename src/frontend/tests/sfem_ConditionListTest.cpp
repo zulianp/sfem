@@ -71,7 +71,7 @@ int test_scalar_matrix_with_a_load() {
             std::fill(actual.begin(), actual.end(), 0);
             SFEM_TEST_ASSERT(op->apply(nullptr, h.data(), expected.data()) == SFEM_SUCCESS);
             SFEM_TEST_ASSERT(A->apply(h.data(), actual.data()) == SFEM_SUCCESS);
-            for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_APPROXEQ(expected[i], actual[i], 1e-12);
+            for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_APPROXEQ(expected[i], actual[i], sfem::test::tol(1e-12, 5e-7));
         }
     }
     return SFEM_TEST_SUCCESS;

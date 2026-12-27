@@ -13,7 +13,7 @@ def crs(dense, keep):
     """An operator that overwrites its output, over arrays `keep` holds."""
     rows, cols = np.nonzero(dense)
     rowptr = np.concatenate([[0], np.cumsum(np.count_nonzero(dense, axis=1))]).astype(np.int32)
-    keep.append((rowptr, cols.astype(np.int32), dense[rows, cols]))
+    keep.append((rowptr, cols.astype(np.int32), dense[rows, cols].astype(sfem.real_t)))
     return sfem.crs_spmv(*map(sfem.view, keep[-1]))
 
 
@@ -27,17 +27,17 @@ class PysfemTest(unittest.TestCase):
     def test_sums_and_products_of_operators(self):
         keep = []
         a, b = np.array([[1.0, 2.0], [0.0, 3.0]]), np.array([[10.0, 1.0], [1.0, 20.0]])
-        d = np.array([5.0, 7.0])
+        d = np.array([5.0, 7.0], dtype=sfem.real_t)
         dense = {"crs a": a, "crs b": b, "diag": np.diag(d)}  # the diagonal adds to its output
         ops = {"crs a": crs(a, keep), "crs b": crs(b, keep), "diag": sfem.diag(sfem.view(d))}
-        x = np.array([1.0, -2.0])
+        x = np.array([1.0, -2.0], dtype=sfem.real_t)
         for left in ops:
             for right in ops:
                 with self.subTest(left=left, right=right):
                     np.testing.assert_allclose(product(ops[left] + ops[right], x), (dense[left] + dense[right]) @ x)
                     np.testing.assert_allclose(product(ops[left] * ops[right], x), dense[left] @ dense[right] @ x)
         with self.assertRaises(ValueError):
-            ops["diag"] + sfem.diag(sfem.view(np.ones(3)))
+            ops["diag"] + sfem.diag(sfem.view(np.ones(3, dtype=sfem.real_t)))
 
     def test_constrains_the_nodes_of_a_slice(self):
         nodes = np.array([0, 5, 1, 6, 2, 7])
@@ -45,7 +45,7 @@ class PysfemTest(unittest.TestCase):
             space = sfem.FunctionSpace(sfem.create_hex8_cube(2, 2, 2))
             condition = sfem.DirichletConditions(space)
             condition.add_condition(idx, 0, 1.0)
-            x = np.zeros(space.n_dofs())
+            x = np.zeros(space.n_dofs(), dtype=sfem.real_t)
             condition.apply(sfem.view(x))
             np.testing.assert_array_equal(np.nonzero(x)[0], [0, 1, 2])
 
