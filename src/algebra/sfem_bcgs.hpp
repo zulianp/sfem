@@ -11,6 +11,7 @@
 #include "sfem_MatrixFreeLinearSolver.hpp"
 #include "sfem_BLAS_openmp.hpp"
 #include "sfem_SolverExec.hpp"
+#include "sfem_precision.hpp"
 
 #include <memory>
 #include <vector>
@@ -65,7 +66,7 @@ namespace sfem {
 
         // Solver parameters
         T   atol{1e-16};
-        T   rtol{1e-10};
+        T   rtol{by_precision<T>(1e-10, 1e-7)};
         int max_it{10000};
         // Growth factor at which the solve is abandoned as divergent; 0 disables the test.
         // The non-finite guards below catch a blow-up only once it has already overflowed,

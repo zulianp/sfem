@@ -19,6 +19,7 @@
 #include "sfem_aliases.hpp"
 
 #include "sfem_BLAS_openmp.hpp"
+#include "sfem_precision.hpp"
 #include "sfem_tpl_blas.hpp"
 
 // https://en.wikipedia.org/wiki/Conjugate_gradient_method
@@ -254,7 +255,7 @@ namespace sfem {
         int       iterations_{0};
         int       status_{SFEM_FAILURE};
         CycleType cycle_type_{CycleType::V};
-        T         atol_{1e-10};
+        T         atol_{by_precision<T>(1e-10, 1e-5)};
         T         rtol_{0};
         bool      initial_guess_zero_{false};
 

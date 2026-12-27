@@ -13,6 +13,7 @@
 #include "sfem_CRS.hpp"
 
 #include "sfem_BLAS_openmp.hpp"
+#include "sfem_precision.hpp"
 
 namespace sfem {
     template <typename T>
@@ -54,7 +55,7 @@ namespace sfem {
         }
 
         // Solver parameters
-        T tol{1e-10};
+        T tol{by_precision<T>(1e-10, 1e-6)};
         int max_it{10000};
         int check_each{100};
         bool verbose{false};

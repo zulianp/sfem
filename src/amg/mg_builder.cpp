@@ -11,6 +11,7 @@
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_Stationary.hpp"
 #include "sfem_cg.hpp"
+#include "sfem_precision.hpp"
 #include "smoother.hpp"
 
 std::shared_ptr<sfem::Multigrid<real_t>> builder(
@@ -157,7 +158,7 @@ std::shared_ptr<sfem::Multigrid<real_t>> builder(
     auto cg = sfem::create_cg<real_t>(prev_mat, es);
     cg->verbose = false;
     cg->set_max_it(10000);  // Keep it large just to be sure!
-    cg->set_rtol(1e-12);
+    cg->set_rtol(sfem::by_precision<real_t>(1e-12, 1e-7));
     cg->set_preconditioner_op(amg_smoother);
     amg->add_level(prev_mat, cg, p, nullptr);
 

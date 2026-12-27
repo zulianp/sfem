@@ -6,6 +6,7 @@
 #include "sfem_LoadProfile.hpp"
 #include "sfem_NonlinearSolver.hpp"
 #include "sfem_Observers.hpp"
+#include "sfem_precision.hpp"
 #include "sfem_aliases.hpp"
 
 namespace sfem {
@@ -30,7 +31,7 @@ namespace sfem {
         real_t      torque{0};
         LoadProfile profile;
         /// Relative to the target.
-        real_t      tol{real_t(1e-6)};
+        real_t      tol{by_precision<real_t>(1e-6, 1e-5)};
         int         max_it{20};
     };
 

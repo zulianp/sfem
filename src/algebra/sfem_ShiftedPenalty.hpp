@@ -15,6 +15,7 @@
 #include "sfem_ShiftedPenaltyKernels_openmp.hpp"
 #include "sfem_BLAS_openmp.hpp"
 #include "sfem_operator_factory.hpp"
+#include "sfem_precision.hpp"
 
 namespace sfem {
 
@@ -22,8 +23,8 @@ namespace sfem {
     template <typename T>
     class ShiftedPenalty final : public MatrixFreeLinearSolver<T> {
     public:
-        T         rtol{1e-8};
-        T         atol{1e-14};
+        T         rtol{by_precision<T>(1e-8, 1e-5)};
+        T         atol{by_precision<T>(1e-14, 1e-6)};
         int       max_it{10};
         int       max_inner_it{10};
         int       check_each{1};

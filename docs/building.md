@@ -52,10 +52,12 @@ llvm)/bin/clang -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++`) works w
 Number types: `SFEM_REAL_TYPE` (float64: vectors and matrices), `SFEM_SCALAR_TYPE` (as
 `SFEM_REAL_TYPE`: the arithmetic of the hand-written kernels; `SFEM_ACCUMULATOR_TYPE` follows it),
 `SFEM_GEOM_TYPE` (float32), `SFEM_IDX_TYPE` (int32), and `SFEM_COUNT_TYPE`,
-`SFEM_ELEMENT_IDX_TYPE`, `SFEM_LOCAL_IDX_TYPE` (`cmake/SFEMNumbers.cmake`). `float32` builds
-without CUDA, for both or for `SFEM_SCALAR_TYPE` alone; with CUDA, for `SFEM_REAL_TYPE` with
-`SFEM_SCALAR_TYPE=float64`. Tolerances in the settings and in the tests
-are float64's: a solver asked for 1e-10 stalls above it in float32.
+`SFEM_ELEMENT_IDX_TYPE`, `SFEM_LOCAL_IDX_TYPE` (`cmake/SFEMNumbers.cmake`). `SFEM_REAL_TYPE=float32`
+builds with and without CUDA, `SFEM_SCALAR_TYPE` following it or `float64`;
+`SFEM_SCALAR_TYPE=float32` alone without CUDA. The solvers'
+default tolerances and the tests' limits depend on `SFEM_REAL_TYPE`; a tolerance set in a case file does
+not: a residual is known to about 1e-5 of the first one in float32, and a solver asked for 1e-10 stalls
+above it.
 
 CUDA: `CMAKE_CUDA_ARCHITECTURES` (default 90), `SFEM_CUDA_MEMORY` (`host`, `managed` or
 `unified`).

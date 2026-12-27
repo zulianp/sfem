@@ -5,7 +5,7 @@
 //
 //   contact.ssmgc:
 //     gap: nodal          nodal or dual_weighted
-//     gap_tol             the penetration the step accepts (default 1e-8 of the body's size)
+//     gap_tol             the penetration the step accepts (default 1e-8 of the body's size; float32 1e-6)
 //     curvature           the obstacle's curvature in the tangent (needs gap nodal; its default)
 //     solver: {...}       SSMGC's own keys, handed over as it reads them
 
@@ -22,6 +22,7 @@
 #include "sfem_SSMGCStep.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_log.hpp"
+#include "sfem_precision.hpp"
 
 #include "smesh_sideset.hpp"
 
@@ -93,7 +94,7 @@ namespace sfem {
         // A shifted-penalty solve meets the bound to its penalty's accuracy, not exactly as
         // node_sdf's QP does.
         const real_t extent = build.box.extent();
-        options.gap_tol     = read<real_t>(keys, "gap_tol", real_t(1e-8) * extent);
+        options.gap_tol     = read<real_t>(keys, "gap_tol", by_precision<real_t>(1e-8, 1e-6) * extent);
         // The curvature term is the nodal gap's.
         options.curvature = read<bool>(keys, "curvature", nodal);
         if (options.curvature && !nodal) {

@@ -13,6 +13,7 @@
 #include "sfem_PowerMethod.hpp"
 #include "sfem_BLAS_openmp.hpp"
 #include "sfem_SolverExec.hpp"
+#include "sfem_precision.hpp"
 
 #ifdef _OPENMP
 #include <omp.h>
@@ -40,8 +41,8 @@ namespace sfem {
         SharedBuffer<T> p_, temp_;
 
         // Solver parameters
-        T   atol{1e-10};
-        T   rtol{1e-10};
+        T   atol{by_precision<T>(1e-10, 1e-7)};
+        T   rtol{by_precision<T>(1e-10, 1e-7)};
         T   eigen_solver_tol{1e-6};
         int eigen_solver_max_it{1000};
         int max_it{3};

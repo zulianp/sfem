@@ -5,6 +5,7 @@
 
 #include "sfem_ContactStabilisedNewmarkScheme.hpp"
 #include "sfem_LinearizedStep.hpp"
+#include "sfem_precision.hpp"
 
 namespace sfem {
 
@@ -15,8 +16,8 @@ namespace sfem {
 
     struct SSMGCStepOptions {
         /// The Newton tolerances, max(atol, rtol * reference).
-        real_t atol{real_t(1e-8)};
-        real_t rtol{real_t(1e-9)};
+        real_t atol{by_precision<real_t>(1e-8, 1e-5)};
+        real_t rtol{by_precision<real_t>(1e-9, 1e-5)};
         /// Penetration admitted, a length.
         real_t gap_tol{0};
         /// Adds the constraints' curvature times the reactions, mu_i C_i, to the tangent (the nodal

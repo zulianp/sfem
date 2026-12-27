@@ -16,6 +16,7 @@
 #include "sfem_aliases.hpp"
 #include "sfem_config.h"
 #include "sfem_Chebyshev3.hpp"
+#include "sfem_precision.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_Stationary.hpp"
 #include "sfem_cg.hpp"
@@ -251,7 +252,7 @@ namespace sfem {
         auto cg = sfem::create_cg<real_t>(prev_mat, es);
         cg->verbose = false;
         cg->set_max_it(40000);  // Keep it large just to be sure!
-        cg->set_rtol(1e-12);
+        cg->set_rtol(by_precision<real_t>(1e-12, 1e-7));
         cg->set_atol(1e-20);
         cg->set_preconditioner_op(amg_smoother);
         if (amg_levels == 1) {
@@ -389,7 +390,7 @@ namespace sfem {
 #endif
         auto solver_coarse = sfem::create_cg<real_t>(linear_op_coarse, es);
         solver_coarse->verbose = false;
-        solver_coarse->set_rtol(1e-10);
+        solver_coarse->set_rtol(by_precision<real_t>(1e-10, 1e-7));
         solver_coarse->set_atol(1e-14);
         // solver_coarse->verbose = true;
 
