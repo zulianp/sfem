@@ -12,11 +12,21 @@
 #include "line_p1_q2.hpp"
 #endif
 #include "sfem_base.hpp"
+#include "sfem_precision.hpp"
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace sfem {
+
+    /// Where these kernels stop telling numbers apart, by the precision of real_t: added to or put in place of a divisor
+    /// that can be zero, what is small against a sum of products, and a step of Newton's method on parameters in [0, 1].
+    static constexpr real_t AL_TINY     = by_precision<real_t>(1e-300, 1e-30);
+    static constexpr real_t AL_PARALLEL = by_precision<real_t>(1e-10, 1e-6);
+    static constexpr real_t AL_SMALL    = by_precision<real_t>(1e-12, 1e-6);
+    static constexpr real_t AL_STEP     = by_precision<real_t>(1e-14, 1e-7);
+    static constexpr real_t AL_EPS      = std::numeric_limits<real_t>::epsilon();
 
     /// x clamped to [0, 1]
     static SFEM_HOST_DEVICE SFEM_INLINE real_t al_clamp01(const real_t x) { return x < 0 ? real_t(0) : (x > 1 ? real_t(1) : x); }
@@ -72,7 +82,7 @@ namespace sfem {
         const real_t d5 = al_dot3(ab, cp), d6 = al_dot3(ac, cp);
         const real_t vc = d1 * d4 - d3 * d2, vb = d5 * d2 - d1 * d6, va = d3 * d6 - d5 * d4;
 
-        const auto safe = [](const real_t x) -> real_t { return fabs(x) < 1e-300 ? 1e-300 : x; };
+        const auto safe = [](const real_t x) -> real_t { return fabs(x) < AL_TINY ? AL_TINY : x; };
 
         const real_t den = safe(va + vb + vc);
         bc[1]            = vb / den;
@@ -137,7 +147,7 @@ namespace sfem {
         const real_t A = al_dot3(ea, ea), B = al_dot3(ea, eb), C = al_dot3(eb, eb);
         const real_t D = al_dot3(ea, r), E = al_dot3(eb, r);
         const real_t den      = A * C - B * B;
-        const bool   parallel = den <= 1e-10 * A * C;
+        const bool   parallel = den <= AL_PARALLEL * A * C;
 
         real_t ss = parallel ? 0 : al_clamp01((B * E - C * D) / den);
         real_t tt = (B * ss + E) / C;
@@ -212,6 +222,13 @@ namespace sfem {
         for (int d = 0; d < 3; ++d) S[d] = wa * A[d] + wb * B[d] + wc * C[d] + wd * D[d];
     }
 
+    /// The rounding of a squared distance f2 between points near S: a Newton step changing f2 by less is as good
+    /// as its gradient says, whichever way f2 went.
+    static SFEM_HOST_DEVICE SFEM_INLINE real_t al_distance2_noise(const real_t f2, const real_t* const SFEM_RESTRICT S) {
+        const real_t d = 4 * AL_EPS * fmax(fmax(fabs(S[0]), fabs(S[1])), fabs(S[2]));
+        return (2 * sqrt(f2) + d) * d;
+    }
+
     /// Parameters (s, t) of the point of the bilinear quad ABCD (al_bilinear_point) closest to P: projected
     /// Newton on [0, 1]^2 (Gauss-Newton where the Hessian is not positive definite, a backtracking step), at
     /// most 8 iterations from the closer of the split triangles ABC, ACD; then the closest points of the four
@@ -263,6 +280,7 @@ namespace sfem {
             if (!(hss * htt - hst * hst > 0)) hst = hgn;  // Gauss-Newton
             const real_t det = hss * htt - hst * hst;
             if (!(det > 0)) break;
+            const real_t noise = al_distance2_noise(f, S);
 
             // A variable on its bound with the gradient pushing outwards stays there
             const bool fs = (s <= 0 && gs > 0) || (s >= 1 && gs < 0);
@@ -283,15 +301,15 @@ namespace sfem {
                 sn = al_clamp01(s + lambda * ds);
                 tn = al_clamp01(t + lambda * dt);
                 fn = dist2(sn, tn);
-                if (fn <= f) break;
+                if (fn <= f + noise) break;
                 lambda /= 2;
             }
-            if (!(fn <= f)) break;
+            if (!(fn <= f + noise)) break;
             const real_t step = fmax(fabs(sn - s), fabs(tn - t));
             s                 = sn;
             t                 = tn;
             f                 = fn;
-            if (step <= real_t(1e-14)) break;
+            if (step <= AL_STEP) break;
         }
 
         // The edges t = 0, s = 1, t = 1, s = 0
@@ -392,7 +410,7 @@ namespace sfem {
 
             // Exact Hessian (the twists), else Gauss-Newton; on the free variables, regularised
             real_t       dx[4] = {0, 0, 0, 0};
-            const real_t reg   = real_t(1e-12) * trace + real_t(1e-300);
+            const real_t reg   = AL_SMALL * trace + AL_TINY;
             bool         ok    = false;
             for (int pass = 0; pass < 2 && !ok; ++pass) {
                 real_t L[4][4], y[4];
@@ -436,21 +454,22 @@ namespace sfem {
             }
             if (!ok) break;
 
-            real_t lambda = 1, xn[4], fn = f;
+            const real_t noise = al_distance2_noise(2 * f, A) / 2;
+            real_t       lambda = 1, xn[4], fn = f;
             for (int ls = 0; ls < 20; ++ls) {
                 for (int i = 0; i < 4; ++i) xn[i] = fr[i] ? al_clamp01(x[i] + lambda * dx[i]) : x[i];
                 fn = al_patch_pair_value(qa, qb, xn);
-                if (fn <= f) break;
+                if (fn <= f + noise) break;
                 lambda /= 2;
             }
-            if (!(fn <= f)) break;
+            if (!(fn <= f + noise)) break;
             real_t step = 0;
             for (int i = 0; i < 4; ++i) {
                 step = fmax(step, fabs(xn[i] - x[i]));
                 x[i] = xn[i];
             }
             f = fn;
-            if (step <= real_t(1e-14)) break;
+            if (step <= AL_STEP) break;
         }
         return f;
     }
@@ -599,7 +618,7 @@ namespace sfem {
         int          nr    = 0;
         const real_t scale = fmax(fmax(fabs(k2), fabs(k1)), fabs(k0));
         if (!(scale > 0)) return false;
-        if (fabs(k2) <= real_t(1e-12) * scale) {
+        if (fabs(k2) <= AL_SMALL * scale) {
             if (fabs(k1) > 0) roots[nr++] = -k0 / k1;
         } else {
             const real_t disc = k1 * k1 - 4 * k2 * k0;

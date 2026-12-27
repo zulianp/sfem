@@ -183,7 +183,7 @@ namespace sfem {
             const idx_t *const   ci    = tangent->colidx();
             const real_t *const  v     = (const real_t *)tangent->values();
             const real_t *const  mask  = constrained->data();
-            real_t *const        out   = cholmod->values();
+            double *const        out   = cholmod->values();
             const int            bs2   = bs * bs;
 #pragma omp parallel for
             for (ptrdiff_t i = 0; i < nb; ++i) {
@@ -193,10 +193,10 @@ namespace sfem {
                     const ptrdiff_t row  = i * bs + a;
                     const bool      cr   = mask[row] != 0;
                     // crs_graph_block_to_scalar: row bs i + a holds, block by block, its bs columns.
-                    real_t *const   dest = out + (ptrdiff_t)bs2 * begin + (ptrdiff_t)ncols * bs * a;
+                    double *const   dest = out + (ptrdiff_t)bs2 * begin + (ptrdiff_t)ncols * bs * a;
                     for (count_t k = begin; k < begin + ncols; ++k) {
                         const real_t *const block = v + (ptrdiff_t)bs2 * k + a * bs;
-                        real_t *const       d     = dest + (ptrdiff_t)(k - begin) * bs;
+                        double *const       d     = dest + (ptrdiff_t)(k - begin) * bs;
                         for (int b = 0; b < bs; ++b) {
                             const ptrdiff_t col = (ptrdiff_t)ci[k] * bs + b;
                             d[b] = (cr || mask[col] != 0) ? real_t(row == col) : block[b];
@@ -402,7 +402,6 @@ namespace sfem {
 
         if (options.type == "cholmod") {
 #ifdef SFEM_ENABLE_CHOLMOD
-            static_assert(std::is_same<real_t, double>::value, "solver.linear.type cholmod needs real_t double");
             if (es != EXECUTION_SPACE_HOST || f->space()->mesh()->comm()->size() > 1 || !impl.is_bsr() ||
                 options.storage_bytes != (int)sizeof(real_t) || options.error_probe) {
                 fprintf(stderr,

@@ -15,6 +15,7 @@ namespace sfem {
     /// - `factorise_ldlt`: simplicial LDL^T without pivoting on the same ordering, also for indefinite
     ///   matrices, false only on a zero pivot.
     /// `solve` uses the last successful factorisation.
+    /// CHOLMOD holds and factorises the matrix in float64 whatever real_t is; `solve` takes and gives real_t.
     class CholmodSolver {
     public:
         CholmodSolver();
@@ -28,7 +29,7 @@ namespace sfem {
 
         /// The matrix's values in CHOLMOD's own array, in the order of the analysed pattern: filled
         /// there by the caller (a conversion from another format), then factorised without a copy.
-        real_t* values();
+        double* values();
         bool    factorise_cholesky();
         bool    factorise_ldlt();
         int  solve(const real_t* const SFEM_RESTRICT b, real_t* const SFEM_RESTRICT x);
