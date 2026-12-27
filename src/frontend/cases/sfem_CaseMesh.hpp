@@ -19,10 +19,7 @@ namespace sfem {
         real_t hi[3]{0, 0, 0};
     };
 
-    /// The mesh's bounding box, reduced across the threads. smesh's
-    /// Mesh::compute_bounding_box updates one shared min and max from every thread of a
-    /// parallel loop; at 72 threads it returns a different box from run to run (a hemisphere
-    /// centred at x = 0.75 instead of 1, its radius 0.1875 instead of 0.25).
+    /// The bounding box of the whole mesh, the same on every rank.
     Box bounding_box(const std::shared_ptr<Mesh> &mesh);
 
     /// The `mesh` section of a case (docs/playground/case-reference.md): the mesh, its named

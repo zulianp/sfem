@@ -4,6 +4,7 @@
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_TeamOperator.hpp"
 #include "smesh_exchange.hpp"
+#include "smesh_family_interface.hpp"
 #include "smesh_prolongation.hpp"
 #include "smesh_restrict.hpp"
 #include "smesh_restriction.hpp"
@@ -27,6 +28,7 @@
 
 #include "sstet4_transfer.hpp"
 
+#include <algorithm>
 #include <cassert>
 
 namespace sfem {
@@ -106,27 +108,39 @@ namespace sfem {
         // when coarse ghosts are incomplete, and averaging then corrupts the owner value.
         // The coarse vector's ghost and aura entries are gathered first, on a distributed mesh.
 
-        // The host prolongation: `kernels`, the smesh _team kernels run by every thread of the
-        // region, once the team's leader has gathered the coarse vector.
-        std::shared_ptr<Operator<real_t>> host_prolongation(const std::shared_ptr<FunctionSpace>                     &from_space,
-                                                            const std::shared_ptr<FunctionSpace>                     &to_space,
-                                                            std::function<void(const real_t *const, real_t *const)> kernels) {
+        /// block, its elements, from, to: a smesh _team kernel, run by every thread of a region
+        using BlockProlongation = std::function<void(const size_t, const ptrdiff_t, const real_t *const, real_t *const)>;
+
+        // The host prolongation: `kernel` for each block, once the team's leader has gathered the coarse
+        // vector. The blocks assign; where families that interpolate differently meet, the mean is taken.
+        std::shared_ptr<Operator<real_t>> host_prolongation(const std::shared_ptr<FunctionSpace> &from_space,
+                                                            const std::shared_ptr<FunctionSpace> &to_space,
+                                                            BlockProlongation                     kernel) {
             auto                             from_mesh = from_space->mesh();
+            auto                             to_mesh   = to_space->mesh();
             std::shared_ptr<smesh::Exchange> ex;
             if (mesh_is_mpi(from_mesh)) {
                 ex = smesh::Exchange::create_nodal(from_mesh, smesh::Exchange::ExchangeScope::GhostsAndAura);
             }
-            const int bs = from_space->block_size();
-            return make_team_lambda_op<real_t>(to_space->n_dofs(),
-                                               from_space->n_dofs(),
-                                               mesh_is_mpi(to_space->mesh()),
-                                               [=](const Team &team, const real_t *const from, real_t *const to) {
-                                                   if (ex) {
-                                                       if (team.leader()) ex->gather(const_cast<real_t *>(from), bs);
-                                                       team.barrier();
-                                                   }
-                                                   kernels(from, to);
-                                               });
+            const int  bs        = from_space->block_size();
+            const auto interface = smesh::FamilyInterface::create(to_mesh);
+            const auto sums      = create_host_buffer<real_t>(interface ? interface->n_nodes() * bs : 0);
+            return make_team_lambda_op<real_t>(
+                    to_space->n_dofs(),
+                    from_space->n_dofs(),
+                    mesh_is_mpi(to_mesh),
+                    [=](const Team &team, const real_t *const from, real_t *const to) {
+                        if (ex) {
+                            if (team.leader()) ex->gather(const_cast<real_t *>(from), bs);
+                            team.barrier();
+                        }
+                        for (size_t b = 0; b < to_mesh->n_blocks(); ++b) {
+                            const ptrdiff_t ne = std::min(from_mesh->n_elements(b), to_mesh->n_elements(b));
+                            if (ne > 0) kernel(b, ne, from, to);
+                            if (interface) interface->team_add(b, bs, to, sums->data());
+                        }
+                        if (interface) interface->team_mean(bs, sums->data(), to);
+                    });
         }
 
         // A coarse mesh of level 1 may be of TET4 elements, whose nodes are in the same order.
@@ -425,57 +439,41 @@ namespace sfem {
                     const bool mpi_from =
                             from_mesh && from_mesh->is_distributed() && from_mesh->comm() && from_mesh->comm()->size() > 1;
                     if (mpi_from && ss_all_hex_family(*to_space->mesh())) {
-                        return host_prolongation(from_space, to_space, [=](const real_t *const from, real_t *const to) {
-                                            auto     &from_m   = *from_space->mesh();
-                                            auto     &to_ssm   = *to_space->mesh();
-                                            const int to_level = smesh::semistructured_level(to_ssm);
-                                            for (size_t b = 0; b < to_ssm.n_blocks(); ++b) {
-                                                auto            from_b  = from_m.block(b);
-                                                auto            to_b    = to_ssm.block(b);
-                                                const ptrdiff_t ne_from = from_b->n_elements();
-                                                const ptrdiff_t ne_to   = to_b->n_elements();
-                                                const ptrdiff_t ne      = ne_from < ne_to ? ne_from : ne_to;
-                                                if (ne == 0) {
-                                                    continue;
-                                                }
-                                                idx_t *from_sshex[8];
-                                                smesh::hex8_elements_as_sshex8_level1(from_b->elements()->data(), from_sshex);
-                                                smesh::sshex8_prolongate_team(ne,
-                                                                         1,
-                                                                         1,
-                                                                         from_sshex,
-                                                                         to_level,
-                                                                         1,
-                                                                         to_b->elements()->data(),
-                                                                         from_space->block_size(),
-                                                                         from,
-                                                                         to);
-                                            }
-                                        });
+                        return host_prolongation(
+                                from_space,
+                                to_space,
+                                [=](const size_t b, const ptrdiff_t ne, const real_t *const from, real_t *const to) {
+                                    idx_t *from_sshex[8];
+                                    smesh::hex8_elements_as_sshex8_level1(from_space->mesh()->elements(b)->data(), from_sshex);
+                                    smesh::sshex8_prolongate_team(ne,
+                                                                  1,
+                                                                  1,
+                                                                  from_sshex,
+                                                                  smesh::semistructured_level(*to_space->mesh()),
+                                                                  1,
+                                                                  to_space->mesh()->elements(b)->data(),
+                                                                  from_space->block_size(),
+                                                                  from,
+                                                                  to);
+                                });
                     }
 
-                    return host_prolongation(from_space, to_space, [=](const real_t *const from, real_t *const to) {
-                                        auto     &ssm   = *to_space->mesh();
-                                        const int level = smesh::semistructured_level(ssm);
-                                        for (size_t b = 0; b < ssm.n_blocks(); ++b) {
-                                            auto            to_b = ssm.block(b);
-                                            const ptrdiff_t ne   = to_b->n_elements();
-                                            if (ne == 0) {
-                                                continue;
-                                            }
-                                            const auto fam = ss_block_family(ssm, b);
-                                            if (fam == smesh::HEX8) {
-                                                smesh::sshex8_hierarchical_prolongation_team(
-                                                        level, ne, to_b->elements()->data(), from_space->block_size(), from, to);
-                                            } else if (fam == smesh::QUAD4) {
-                                                smesh::ssquad4_hierarchical_prolongation_team(
-                                                        level, ne, to_b->elements()->data(), from_space->block_size(), from, to);
-                                            } else {
-                                                smesh::sstet4_hierarchical_prolongation_team(
-                                                        level, ne, to_b->elements()->data(), from_space->block_size(), from, to);
-                                            }
-                                        }
-                                    });
+                    return host_prolongation(
+                            from_space,
+                            to_space,
+                            [=](const size_t b, const ptrdiff_t ne, const real_t *const from, real_t *const to) {
+                                const int  bs       = from_space->block_size();
+                                const int  level    = smesh::semistructured_level(*to_space->mesh());
+                                const auto elements = to_space->mesh()->elements(b)->data();
+                                const auto family   = ss_block_family(*to_space->mesh(), b);
+                                if (family == smesh::HEX8) {
+                                    smesh::sshex8_hierarchical_prolongation_team(level, ne, elements, bs, from, to);
+                                } else if (family == smesh::QUAD4) {
+                                    smesh::ssquad4_hierarchical_prolongation_team(level, ne, elements, bs, from, to);
+                                } else {
+                                    smesh::sstet4_hierarchical_prolongation_team(level, ne, elements, bs, from, to);
+                                }
+                            });
                 }
 
                 // Homogeneous HEX SS level 1 is converted to unstructured HEX8 in
@@ -489,66 +487,37 @@ namespace sfem {
                 for (size_t b = 0; b < to_space->mesh()->n_blocks() && !tets.fine_nxe; ++b) {
                     if (ss_block_family(*to_space->mesh(), b) == smesh::TET4) tets = tet_transfer(*from_space, *to_space);
                 }
-                return host_prolongation(from_space, to_space, [=](const real_t *const from, real_t *const to) {
-                                    auto     &from_ssm   = *from_space->mesh();
-                                    auto     &to_ssm     = *to_space->mesh();
-                                    const int from_level = smesh::semistructured_level(from_ssm);
-                                    const int to_level   = smesh::semistructured_level(to_ssm);
-                                    for (size_t b = 0; b < from_ssm.n_blocks(); ++b) {
-                                        auto            from_b  = from_ssm.block(b);
-                                        auto            to_b    = to_ssm.block(b);
-                                        const ptrdiff_t ne_from = from_b->n_elements();
-                                        const ptrdiff_t ne_to   = to_b->n_elements();
-                                        const ptrdiff_t ne      = ne_from < ne_to ? ne_from : ne_to;
-                                        if (ne == 0) {
-                                            continue;
-                                        }
-                                        const auto fam = ss_block_family(from_ssm, b);
-                                        if (fam == smesh::HEX8) {
-                                            smesh::sshex8_prolongate_team(ne,
-                                                                     from_level,
-                                                                     1,
-                                                                     from_b->elements()->data(),
-                                                                     to_level,
-                                                                     1,
-                                                                     to_b->elements()->data(),
-                                                                     from_space->block_size(),
-                                                                     from,
-                                                                     to);
-                                        } else if (fam == smesh::QUAD4) {
-                                            smesh::ssquad4_prolongate_team(ne,
-                                                                      from_level,
-                                                                      1,
-                                                                      from_b->elements()->data(),
-                                                                      to_level,
-                                                                      1,
-                                                                      to_b->elements()->data(),
-                                                                      from_space->block_size(),
-                                                                      from,
-                                                                      to);
-                                        } else {
-                                            sstet4_prolongate_team(tets,
-                                                                   ne,
-                                                                   from_b->elements()->data(),
-                                                                   to_b->elements()->data(),
-                                                                   from_space->block_size(),
-                                                                   from,
-                                                                   to);
-                                        }
-                                    }
-                                });
+                return host_prolongation(
+                        from_space,
+                        to_space,
+                        [=](const size_t b, const ptrdiff_t ne, const real_t *const from, real_t *const to) {
+                            const int  bs         = from_space->block_size();
+                            const int  from_level = smesh::semistructured_level(*from_space->mesh());
+                            const int  to_level   = smesh::semistructured_level(*to_space->mesh());
+                            const auto from_els   = from_space->mesh()->elements(b)->data();
+                            const auto to_els     = to_space->mesh()->elements(b)->data();
+                            const auto family     = ss_block_family(*from_space->mesh(), b);
+                            if (family == smesh::HEX8) {
+                                smesh::sshex8_prolongate_team(ne, from_level, 1, from_els, to_level, 1, to_els, bs, from, to);
+                            } else if (family == smesh::QUAD4) {
+                                smesh::ssquad4_prolongate_team(ne, from_level, 1, from_els, to_level, 1, to_els, bs, from, to);
+                            } else {
+                                sstet4_prolongate_team(tets, ne, from_els, to_els, bs, from, to);
+                            }
+                        });
             }
 
-            return host_prolongation(from_space, to_space, [=](const real_t *const from, real_t *const to) {
-                                smesh::hierarchical_prolongation_team(
-                                        from_space->element_type(),
-                                        to_space->element_type(),
-                                        to_space->mesh()->block(0)->n_elements(),
-                                        to_space->mesh()->elements(0)->data(),
-                                        from_space->block_size(),
-                                        from,
-                                        to);
-                            });
+            return host_prolongation(from_space,
+                                     to_space,
+                                     [=](const size_t b, const ptrdiff_t ne, const real_t *const from, real_t *const to) {
+                                         smesh::hierarchical_prolongation_team(from_space->element_type(),
+                                                                               to_space->element_type(),
+                                                                               ne,
+                                                                               to_space->mesh()->elements(b)->data(),
+                                                                               from_space->block_size(),
+                                                                               from,
+                                                                               to);
+                                     });
         }
     }
 

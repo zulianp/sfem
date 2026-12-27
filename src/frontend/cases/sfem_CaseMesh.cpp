@@ -21,20 +21,13 @@ namespace sfem {
     using namespace case_read;
 
     Box bounding_box(const std::shared_ptr<Mesh> &mesh) {
-        const int            dim    = mesh->spatial_dimension();
-        const geom_t *const *points = mesh->points()->data();
-        const ptrdiff_t      n      = mesh->n_nodes();
-        Box                  box;
-        for (int d = 0; d < dim; ++d) {
-            real_t lo = points[d][0], hi = points[d][0];
-#pragma omp parallel for reduction(min : lo) reduction(max : hi)
-            for (ptrdiff_t i = 0; i < n; ++i) {
-                lo = std::min(lo, (real_t)points[d][i]);
-                hi = std::max(hi, (real_t)points[d][i]);
-            }
-            // Over the ranks: every rank's box is the same, the mesh's.
-            box.lo[d] = mesh->comm()->size() > 1 ? -mesh->comm()->max(-lo) : lo;
-            box.hi[d] = mesh->comm()->size() > 1 ? mesh->comm()->max(hi) : hi;
+        const auto [lo, hi] = mesh->compute_bounding_box();
+        const bool several  = mesh->comm()->size() > 1;
+        Box        box;
+        for (int d = 0; d < mesh->spatial_dimension(); ++d) {
+            const real_t a = lo->data()[d], b = hi->data()[d];
+            box.lo[d] = several ? -mesh->comm()->max(-a) : a;
+            box.hi[d] = several ? mesh->comm()->max(b) : b;
         }
         return box;
     }
