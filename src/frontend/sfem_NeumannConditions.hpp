@@ -54,6 +54,7 @@ namespace sfem {
         static std::shared_ptr<NeumannConditions> create_from_env(const std::shared_ptr<FunctionSpace> &space);
 
         /// Collective on a distributed mesh with a follower pressure, which there needs its sidesets.
+        /// A condition whose sidesets have faces of two types becomes two in conditions().
         static std::shared_ptr<NeumannConditions> create(const std::shared_ptr<FunctionSpace> &space,
                                                          const std::vector<struct Condition>  &conditions);
 

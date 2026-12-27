@@ -350,7 +350,13 @@ namespace sfem {
             }
 
             auto node_mapping = sfem::create_host_buffer<idx_t>(0);
-            sides        = smesh::create_surface_from_sidesets(space->mesh(), sidesets).second;
+            ptrdiff_t n_sides = 0;
+            for (const auto &s : sidesets) n_sides += s->size();
+            if (n_sides > 0) {
+                std::tie(element_type, sides) = smesh::create_surface_from_sidesets(space->mesh(), sidesets);
+                element_type                  = shell_type(element_type);
+                if (!sides) SFEM_ERROR("ContactSurface: no surface of one element type from the %td faces\n", n_sides);
+            }
             if (!sides) sides = create_host_buffer<idx_t>(smesh::elem_num_nodes(element_type), 0);
             if (sides->extent(1) > 0) {
                 idx_t    *idx          = nullptr;

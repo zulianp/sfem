@@ -279,6 +279,79 @@ int test_refined_mesh() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The sides of a box of hexahedra next to tetrahedra, or of wedges, have faces of two types: the load is the
+// side's area, its first moments those of the area, with one value and with one per face, plain and refined.
+int test_faces_of_two_types() {
+    auto       self    = sfem::Communicator::self();
+    const auto mixed   = smesh::Mesh::create_hex8_tet4_cube(self, 2, 4, 2, 0, 0, 0, 1, 2, 3);
+    const auto wedges  = smesh::extrude(smesh::Mesh::create_tri3_square(self, 2, 3, 0, 0, 1, 2), 3, 2);
+    const auto surface = [](const geom_t x, const geom_t, const geom_t z) { return x < 1e-5 || z < 1e-5; };
+    for (const auto &mesh : {mixed, wedges, smesh::to_semistructured(2, mixed), smesh::to_semistructured(4, mixed)}) {
+        for (const int side : {-1, 0, 1, 2}) {
+            const auto selected = [&](const geom_t x, const geom_t y, const geom_t z) {
+                return side < 0 ? surface(x, y, z) : (side == 0 ? x : side == 1 ? y : z) < 1e-5;
+            };
+            const double area = side < 0 ? 6 + 2 : side == 0 ? 6 : side == 1 ? 3 : 2;
+            const double at_y = side < 0 ? 6 + 2 : side == 0 ? 6 : side == 1 ? 0 : 2;  // its integral of y
+            const auto   sets = sfem::Sideset::create_from_selector(mesh, selected);
+            ptrdiff_t    n    = 0;
+            for (const auto &s : sets) n += s->size();
+            for (const bool per_face : {false, true}) {
+                sfem::NeumannConditions::Condition c;
+                c.sidesets = sets;
+                c.value    = per_face ? 1 : 1.5;
+                if (per_face) {
+                    c.values = sfem::create_host_buffer<real_t>(n);
+                    std::fill_n(c.values->data(), n, real_t(1.5));
+                }
+                auto space = sfem::FunctionSpace::create(mesh, 1);
+                auto op    = sfem::NeumannConditions::create(space, {c});
+                SFEM_TEST_ASSERT(op != nullptr);
+                std::vector<real_t> x(space->n_dofs(), 0), g(space->n_dofs(), 0);
+                SFEM_TEST_ASSERT(op->gradient(x.data(), g.data()) == SFEM_SUCCESS);
+                double sum = 0, moment = 0;
+                for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
+                    sum += g[i];
+                    moment += double(g[i]) * mesh->points()->data()[1][i];
+                }
+                SFEM_TEST_APPROXEQ(sum, -1.5 * area, 1e-5);
+                SFEM_TEST_APPROXEQ(moment, -1.5 * at_y, 1e-5);
+            }
+        }
+    }
+
+    // The value of a face stays its own when the faces are taken apart by type
+    const auto sets = sfem::Sideset::create_from_selector(mixed, surface);
+    ptrdiff_t  n    = 0;
+    for (const auto &s : sets) n += s->size();
+    auto                               space = sfem::FunctionSpace::create(mixed, 1);
+    sfem::NeumannConditions::Condition all;
+    all.sidesets = sets;
+    all.value    = 1;
+    all.values   = sfem::create_host_buffer<real_t>(n);
+    std::vector<sfem::NeumannConditions::Condition> single;
+    ptrdiff_t                                       face = 0;
+    for (const auto &s : sets) {
+        for (ptrdiff_t i = 0; i < s->size(); ++i, ++face) {
+            all.values->data()[face] = face + 1;
+            auto parent              = sfem::create_host_buffer<smesh::element_idx_t>(1);
+            auto lfi                 = sfem::create_host_buffer<smesh::i16>(1);
+            parent->data()[0]        = s->parent()->data()[i];
+            lfi->data()[0]           = s->lfi()->data()[i];
+            single.push_back({.sidesets = {sfem::Sideset::create(s->comm(), parent, lfi, s->block_id())},
+                              .value    = real_t(face + 1)});
+        }
+    }
+    std::vector<real_t> x(space->n_dofs(), 0), g[2];
+    for (int k = 0; k < 2; ++k) {
+        g[k].assign(space->n_dofs(), 0);
+        auto op = k ? sfem::NeumannConditions::create(space, single) : sfem::NeumannConditions::create(space, {all});
+        SFEM_TEST_ASSERT(op && op->gradient(x.data(), g[k].data()) == SFEM_SUCCESS);
+    }
+    for (size_t i = 0; i < x.size(); ++i) SFEM_TEST_APPROXEQ(g[0][i], g[1][i], 1e-5);
+    return SFEM_TEST_SUCCESS;
+}
+
 #ifdef SFEM_ENABLE_RYAML
 int test_tri3_yaml_follower_pressure() {
     auto mesh  = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 1, 1, 1);
@@ -340,6 +413,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_quad4_follower_pressure);
     SFEM_RUN_TEST(test_shared_first_sideset);
     SFEM_RUN_TEST(test_refined_mesh);
+    SFEM_RUN_TEST(test_faces_of_two_types);
 #ifdef SFEM_ENABLE_RYAML
     SFEM_RUN_TEST(test_tri3_yaml_follower_pressure);
     SFEM_RUN_TEST(test_quad4_yaml_follower_pressure);

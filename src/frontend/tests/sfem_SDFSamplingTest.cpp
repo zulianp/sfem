@@ -8,6 +8,7 @@
 #include "sfem_API.hpp"
 #include "sfem_ContactConditions.hpp"
 #include "sfem_test.hpp"
+#include "smesh_semistructured.hpp"
 #include "smesh_grid.hpp"
 
 // The cubic B-spline sampling of an SDF grid (resampling/surface/sfem_sdf_sampling.hpp): exact where it
@@ -147,10 +148,29 @@ int test_contact_surfaces_sample_planes() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The contact side is one of the hexahedra, or of the tetrahedra, of a mesh that has both.
+int test_contact_on_one_of_two_blocks() {
+    for (const bool top : {false, true}) {
+        auto mesh = sfem::Mesh::create_hex8_tet4_cube(sfem::Communicator::self(), 4, 4, 4);
+        auto x    = mesh->points()->data();
+        for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {  // turned: z = 0, or z = 1, comes to y = 0
+            const geom_t y = x[1][i], z = x[2][i];
+            x[1][i] = top ? 1 - z : z;
+            x[2][i] = top ? y : 1 - y;
+        }
+        for (const auto &m : {mesh, smesh::to_semistructured(2, mesh, true, false)}) {
+            SFEM_TEST_ASSERT(check_tilted_plane(m, 3, top ? "z = 1" : "z = 0", sfem::ContactConditions::Gap::NODAL) ==
+                             SFEM_TEST_SUCCESS);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_contact_surfaces_sample_planes);
     SFEM_RUN_TEST(test_normals_follow_the_update);
+    SFEM_RUN_TEST(test_contact_on_one_of_two_blocks);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

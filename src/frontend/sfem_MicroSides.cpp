@@ -14,7 +14,7 @@ namespace sfem {
             const std::shared_ptr<smesh::Mesh>                 &mesh,
             const std::vector<std::shared_ptr<smesh::Sideset>> &sidesets) {
         const int                                 level  = smesh::semistructured_level(*mesh);
-        smesh::ElemType                           family = smesh::INVALID;
+        smesh::ElemType                           family = smesh::INVALID, family_without_sides = smesh::INVALID;
         std::vector<smesh::SharedBuffer<idx_t *>> parts;
 
         for (const auto &ss : sidesets) {
@@ -26,13 +26,15 @@ namespace sfem {
                 SFEM_ERROR("macro_sides: unable to find block %d of a sideset!\n", static_cast<int>(ss->block_id()));
             }
             const auto blk_family = smesh::ss_source_family(block->element_type());
+            // A selection has a set for every block, those the surface is not at included
+            if (ss->parent()->size() == 0) {
+                if (family_without_sides == smesh::INVALID) family_without_sides = blk_family;
+                continue;
+            }
             if (family == smesh::INVALID) {
                 family = blk_family;
             } else if (family != blk_family) {
                 SFEM_ERROR("macro_sides: mixed SS families in one surface are not supported\n");
-            }
-            if (ss->parent()->size() == 0) {
-                continue;
             }
             auto extracted = smesh::create_surface_from_sideset(mesh, ss);
             if (!extracted.second) {
@@ -41,6 +43,7 @@ namespace sfem {
             parts.push_back(extracted.second);
         }
 
+        if (family == smesh::INVALID) family = family_without_sides;
         if (family == smesh::INVALID) {
             if (mesh->n_blocks() == 0) {
                 SFEM_ERROR("macro_sides: mesh has no blocks\n");
