@@ -149,13 +149,7 @@ namespace {
         return h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, bs, bs, graph->rowptr(), graph->colidx(), values, real_t(1));
     }
 
-    SharedBuffer<real_t> modes_of(const Problem &p) {
-        const auto fs = p.f->space();
-        if (fs->block_size() > 1) return rigid_body_modes(p.n / fs->block_size(), fs->block_size(), fs->points()->data());
-        auto ones = create_host_buffer<real_t>(p.n);
-        for (ptrdiff_t i = 0; i < p.n; ++i) ones->data()[i] = 1;
-        return ones;
-    }
+    NearNullSpace modes_of(const Problem &p) { return near_null_space(p.f->space()->block_size(), p.f->space()->points()); }
 
 }  // namespace
 
@@ -233,7 +227,7 @@ int test_coarse_spaces() {
         SFEM_TEST_ASSERT(A != nullptr);
         AMGOptions options;
         options.max_levels = 2;
-        const auto h       = smoothed_aggregation(A, modes_of(p), n_modes, options);
+        const auto h       = smoothed_aggregation(A, modes_of(p), options);
         SFEM_TEST_ASSERT(h.levels.size() == 2 && h.coarsest_inverse);
 
         const auto     &fine = h.levels[0], &coarse = h.levels[1];
@@ -443,7 +437,6 @@ int test_device_steps() {
                           Case{"LinearElasticity", smesh::TET4, 3, 0.2},
                           Case{"LinearElasticity", smesh::TRI3, 2, 1}}) {
         const auto p       = problem(c, c.element == smesh::TRI3 ? 60 : 18, EXECUTION_SPACE_HOST, false);
-        const int  n_modes = c.components == 1 ? 1 : 3 * (c.components - 1);
         const auto host = create_host_steps(), device = create_device_steps();
         auto       modes = modes_of(p);
         AMGLevel   level;
@@ -451,7 +444,9 @@ int test_device_steps() {
         for (int l = 0; l < 2; ++l) {  // the second with the coarse blocks and wide rows
             AMGLevel d_level;
             d_level.A       = on_device(*level.A);
-            auto   d_modes  = smesh::to_device(modes);
+            auto   d_modes  = modes;
+            if (modes.points) d_modes.points = smesh::to_device(modes.points);
+            if (modes.stored) d_modes.stored = smesh::to_device(modes.stored);
             auto   d_again  = d_modes;
             double lambda   = 0, d_lambda = 0;
             level.inverse_diagonal   = host->inverse_diagonal_blocks(*level.A);
@@ -469,16 +464,16 @@ int test_device_steps() {
 
             const double damping = 1.6;
             AMGLevel     again   = d_level, next, d_next;
-            next.A               = host->coarsen(level, graph, aggregates, n_modes, modes, damping);
-            d_next.A             = device->coarsen(d_level, d_graph, d_aggregates, n_modes, d_modes, damping);
-            const auto A_again   = device->coarsen(again, d_graph, d_aggregates, n_modes, d_again, damping);
+            next.A               = host->coarsen(level, graph, aggregates, modes, damping);
+            d_next.A             = device->coarsen(d_level, d_graph, d_aggregates, d_modes, damping);
+            const auto A_again   = device->coarsen(again, d_graph, d_aggregates, d_again, damping);
             SFEM_TEST_ASSERT(next.A && d_next.A && A_again);
             SFEM_TEST_ASSERT(same_pattern(*level.prolongation, *d_level.prolongation));
             SFEM_TEST_ASSERT(same_pattern(*level.restriction, *d_level.restriction));
             SFEM_TEST_ASSERT(same_pattern(*next.A, *d_next.A));
             const double in_P = difference(level.prolongation->values, d_level.prolongation->values);
             const double in_R = difference(level.restriction->values, d_level.restriction->values);
-            const double in_A = difference(next.A->values, d_next.A->values), in_modes = difference(modes, d_modes);
+            const double in_A = difference(next.A->values, d_next.A->values), in_modes = difference(modes.stored, d_modes.stored);
             printf("  %s %s, stretch %g, level %d, %td -> %td: diagonal %.1e, lambda %.1e, modes %.1e, P %.1e, R %.1e, RAP %.1e\n",
                    c.op.c_str(),
                    type_to_string(c.element),
@@ -535,11 +530,8 @@ int test_row_too_wide_for_the_device() {
     std::copy(values->data(), values->data() + nnz, exact_values->data());
     const auto A = h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, 1, 1, rowptr, exact_colidx, exact_values, real_t(1));
 
-    auto ones = create_host_buffer<real_t>(n);
-    std::fill(ones->data(), ones->data() + n, real_t(1));
-    const auto d_ones = smesh::to_device(ones);
-    const auto d_h    = smoothed_aggregation(on_device(*A), d_ones, 1, {});
-    const auto h      = smoothed_aggregation(A, ones, 1, {});
+    const auto d_h = smoothed_aggregation(on_device(*A), NearNullSpace{}, {});
+    const auto h   = smoothed_aggregation(A, NearNullSpace{}, {});
     SFEM_TEST_ASSERT(h.levels.size() == d_h.levels.size() && h.coarsest_inverse && d_h.coarsest_inverse);
     SFEM_TEST_ASSERT(d_h.levels[0].prolongation->row_ptr->mem_space() == smesh::MEMORY_SPACE_HOST);
     for (size_t l = 0; l < h.levels.size(); ++l) {

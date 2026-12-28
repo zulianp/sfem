@@ -7,6 +7,7 @@
 #include "sfem_BSR.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
+#include "sfem_near_null_space.hpp"
 
 namespace sfem {
 
@@ -58,13 +59,10 @@ namespace sfem {
     };
 
     /// Smoothed aggregation (Vanek, Mandel, Brezina 1996), for a symmetric positive (semi)definite A, on the
-    /// device where the buffers of A and near_null are there (its small levels on the host), else on the
-    /// host.
-    /// `near_null`: n_modes vectors A maps to nearly zero, near_null[dof * n_modes + mode]; zero at the
-    /// constrained dofs, whose rows and columns the coarse levels leave out. Overwritten.
+    /// device where the buffers of A and `space` are there (its small levels on the host), else on the
+    /// host. The coarse levels leave out the dofs held in `space`.
     AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
-                                      const SharedBuffer<real_t>       &near_null,
-                                      const int                         n_modes,
+                                      const NearNullSpace              &space,
                                       const AMGOptions                 &options);
 
     /// The inverses of the diagonal blocks of A, a dof without a stiffness of its own left at zero.

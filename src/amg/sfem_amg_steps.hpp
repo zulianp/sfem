@@ -22,13 +22,12 @@ namespace sfem {
         virtual double      largest_eigenvalue(const AMGMatrix &A, const SharedBuffer<float> &inverse_diagonal) = 0;
         virtual StrongGraph strong_graph(const AMGMatrix &A, const float strength)                             = 0;
         virtual Aggregates  aggregate(const StrongGraph &graph)                                                = 0;
-        /// Fills in the level's prolongation and restriction and returns the next level's matrix; `modes`
+        /// Fills in the level's prolongation and restriction and returns the next level's matrix; `space`
         /// becomes that level's. Null, and nothing changed, where the implementation cannot.
         virtual std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
                                                    const StrongGraph    &graph,
                                                    const Aggregates     &aggregates,
-                                                   const int             n_modes,
-                                                   SharedBuffer<real_t> &modes,
+                                                   NearNullSpace        &space,
                                                    const double          damping) = 0;
     };
 

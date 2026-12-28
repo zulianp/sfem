@@ -128,53 +128,46 @@ namespace sfem {
             return ret;
         }
 
-        // The modes, in place, orthonormal on each aggregate; returns the coarse level's modes: the
-        // coefficients that give the old ones back. A mode that depends on those before it on an
-        // aggregate becomes zero there.
-        SharedBuffer<real_t> orthonormalize(const Members &members, const ptrdiff_t n_aggregates, const int bs, const int m, real_t *const modes) {
+        // T, the modes orthonormal on each aggregate, a B x M block per node (zero where it is in none); sets
+        // `space` to the coarse level's modes: the coefficients that give the old ones back.
+        template <int B, int M>
+        SharedBuffer<float> orthonormalize(const Members &members, const ptrdiff_t n, const ptrdiff_t n_aggregates, NearNullSpace &space) {
             SFEM_TRACE_SCOPE("amg::orthonormalize");
-            auto                 ret   = create_host_buffer<real_t>(n_aggregates * m * m);
-            real_t *const        R     = ret->data();
-            const count_t *const first = members.first->data();
-            const idx_t *const   node  = members.nodes->data();
+            auto                 tentative = create_fresh_buffer<float>(n * B * M);
+            auto                 coarse    = create_host_buffer<real_t>(n_aggregates * M * M);
+            const count_t *const first     = members.first->data();
+            const idx_t *const   node      = members.nodes->data();
+            const Modes          modes     = space.view();
 #pragma omp parallel for schedule(static)
             for (ptrdiff_t a = 0; a < n_aggregates; ++a) {
-                real_t *const Ra  = &R[a * m * m];
-                const auto    dot = [&](const int p, const int q) {
-                    double sum = 0;
-                    for (count_t k = first[a]; k < first[a + 1]; ++k) {
-                        const real_t *const v = &modes[ptrdiff_t(node[k]) * bs * m];
-                        for (int d = 0; d < bs; ++d) sum += double(v[d * m + p]) * v[d * m + q];
-                    }
-                    return sum;
-                };
-                const auto add = [&](const double f, const int p, const int q) {  // mode q += f mode p
-                    for (count_t k = first[a]; k < first[a + 1]; ++k) {
-                        real_t *const v = &modes[ptrdiff_t(node[k]) * bs * m];
-                        for (int d = 0; d < bs; ++d) v[d * m + q] += real_t(f * v[d * m + p]);
-                    }
-                };
-                for (int q = 0; q < m; ++q) {
-                    const double before = dot(q, q);
-                    for (int pass = 0; pass < 2; ++pass) {
-                        for (int p = 0; p < q; ++p) {
-                            const double r = dot(p, q);
-                            add(-r, p, q);
-                            Ra[p * m + q] += real_t(r);
+                double v[B * M], G[M * M] = {0}, R[M * M], U[M * M];
+                for (count_t k = first[a]; k < first[a + 1]; ++k) {
+                    modes.at<B, M>(node[k], v);
+                    for (int d = 0; d < B; ++d) {
+                        for (int p = 0; p < M; ++p) {
+                            for (int q = p; q < M; ++q) G[p * M + q] += v[d * M + p] * v[d * M + q];
                         }
                     }
-                    const double after = dot(q, q);
-                    const bool   rank  = after > double(by_precision<real_t>(1e-10, 1e-6)) * before && after > 0;
-                    const double norm  = std::sqrt(after);
-                    Ra[q * m + q]      = rank ? real_t(norm) : real_t(0);
-                    const double by    = rank ? 1 / norm : 0;
-                    for (count_t k = first[a]; k < first[a + 1]; ++k) {
-                        real_t *const v = &modes[ptrdiff_t(node[k]) * bs * m];
-                        for (int d = 0; d < bs; ++d) v[d * m + q] = real_t(by * v[d * m + q]);
+                }
+                orthonormal_factor<M>(G, DEPENDENT_MODE, R, U);
+                for (count_t k = first[a]; k < first[a + 1]; ++k) {
+                    modes.at<B, M>(node[k], v);
+                    float *const T = &tentative->data()[ptrdiff_t(node[k]) * B * M];
+                    for (int d = 0; d < B; ++d) {
+                        for (int q = 0; q < M; ++q) {
+                            double sum = 0;
+                            for (int p = 0; p <= q; ++p) sum += v[d * M + p] * U[p * M + q];
+                            T[d * M + q] = float(sum);
+                        }
                     }
                 }
+                for (int e = 0; e < M * M; ++e) coarse->data()[a * M * M + e] = real_t(R[e]);
             }
-            return ret;
+            const int m  = space.modes;
+            space        = NearNullSpace{};
+            space.modes  = m;
+            space.stored = coarse;
+            return tentative;
         }
 
         // The vectors of sfem::largest_eigenvalue.
@@ -239,10 +232,10 @@ namespace sfem {
         };
 
         // A scalar A without its weak entries, which would couple each aggregate to all around it where the
-        // strong ones follow a direction. They go to the diagonal, so that `mode` is mapped to what A maps
+        // strong ones follow a direction. They go to the diagonal, so that the mode is mapped to what A maps
         // it to. (The components of a displacement couple through blocks no diagonal block replaces: it is
         // smoothed with all of A.)
-        Smoothing filtered(const AMGMatrix &A, const StrongGraph &graph, const real_t *const mode) {
+        Smoothing filtered(const AMGMatrix &A, const StrongGraph &graph, const Modes &mode) {
             SFEM_TRACE_SCOPE("amg::filtered");
             const ptrdiff_t      n      = block_rows(A);
             const count_t *const rowptr = A.row_ptr->data();
@@ -261,7 +254,7 @@ namespace sfem {
                 const count_t end      = srow[i + 1] + count_t(i) + 1;
                 count_t       to       = srow[i] + count_t(i), s = srow[i];
                 const count_t diagonal = to++;
-                double        kept = 0, dropped = 0;
+                double        kept = 0, dropped = 0, at[1];
                 for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                     const idx_t j = colidx[k];
                     if (j == i) {
@@ -271,12 +264,14 @@ namespace sfem {
                         fv[to++] = values[k];
                         ++s;
                     } else {
-                        dropped += double(values[k]) * mode[j];
+                        mode.at<1, 1>(j, at);
+                        dropped += double(values[k]) * at[0];
                     }
                 }
                 fr[i + 1]    = end;
                 fc[diagonal] = idx_t(i);
-                fv[diagonal] = float(mode[i] != 0 ? kept + dropped / mode[i] : kept);
+                mode.at<1, 1>(i, at);
+                fv[diagonal] = float(at[0] != 0 ? kept + dropped / at[0] : kept);
             }
             Smoothing ret;
             ret.A                = matrix(n, n, 1, 1, frow, fcol, fval);
@@ -285,11 +280,11 @@ namespace sfem {
             return ret;
         }
 
-        // P = (I - damping / lambda D^-1 A) T, T the modes on the aggregates.
+        // P = (I - damping / lambda D^-1 A) T, T a block for each node, in the column of its aggregate.
         template <int B, int M>
         std::shared_ptr<AMGMatrix> smoothed_prolongation(const Smoothing    &by,
                                                          const Aggregates   &aggregates,
-                                                         const real_t *const modes,
+                                                         const float *const  T,
                                                          const double        damping) {
             SFEM_TRACE_SCOPE("amg::smoothed_prolongation");
             const ptrdiff_t      n                = block_rows(*by.A);
@@ -343,7 +338,7 @@ namespace sfem {
                     const idx_t j = colidx[k];
                     if (of[j] == SFEM_IDX_INVALID) continue;
                     const int c = int(std::lower_bound(cols, cols + nc, of[j]) - cols);
-                    add_product<B, B, M>(&values[ptrdiff_t(k) * B * B], &modes[ptrdiff_t(j) * B * M], &row[c * B * M]);
+                    add_product<B, B, M>(&values[ptrdiff_t(k) * B * B], &T[ptrdiff_t(j) * B * M], &row[c * B * M]);
                 }
                 const float *const Di = &inverse_diagonal[i * B * B];
                 for (int c = 0; c < nc; ++c) {
@@ -351,7 +346,7 @@ namespace sfem {
                     add_product<B, B, M>(Di, &row[c * B * M], smoothed);
                     const bool own = cols[c] == of[i];
                     for (int d = 0; d < B * M; ++d) {
-                        row[c * B * M + d] = (own ? float(modes[i * B * M + d]) : 0.f) - omega * smoothed[d];
+                        row[c * B * M + d] = (own ? T[i * B * M + d] : 0.f) - omega * smoothed[d];
                     }
                 }
             }
@@ -502,15 +497,14 @@ namespace sfem {
         std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
                                            const StrongGraph    &graph,
                                            const Aggregates     &aggregates,
-                                           SharedBuffer<real_t> &modes,
+                                           NearNullSpace        &space,
                                            const double          damping) {
             const ptrdiff_t n      = block_rows(*level.A);
             Smoothing       by{level.A, level.inverse_diagonal, level.lambda};
-            if constexpr (B == 1) by = filtered(*level.A, graph, modes->data());
-            const auto coarse  = orthonormalize(members(n, aggregates), aggregates.count, B, M, modes->data());
-            level.prolongation = smoothed_prolongation<B, M>(by, aggregates, modes->data(), damping);
+            if constexpr (B == 1) by = filtered(*level.A, graph, space.view());
+            const auto T       = orthonormalize<B, M>(members(n, aggregates), n, aggregates.count, space);
+            level.prolongation = smoothed_prolongation<B, M>(by, aggregates, T->data(), damping);
             level.restriction  = transposed<B, M>(*level.prolongation);
-            modes              = coarse;
             auto ret           = product<M, B, M>(*level.restriction, *product<B, B, M>(*level.A, *level.prolongation));
             fill_empty_diagonal(*ret);
             return ret;
@@ -519,24 +513,22 @@ namespace sfem {
         std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
                                            const StrongGraph    &graph,
                                            const Aggregates     &aggregates,
-                                           const int             n_modes,
-                                           SharedBuffer<real_t> &modes,
+                                           NearNullSpace        &space,
                                            const double          damping) {
-            switch (level.A->block_size() * 10 + n_modes) {
-                case 11: return coarsen<1, 1>(level, graph, aggregates, modes, damping);
-                case 22: return coarsen<2, 2>(level, graph, aggregates, modes, damping);
-                case 23: return coarsen<2, 3>(level, graph, aggregates, modes, damping);
-                case 33: return coarsen<3, 3>(level, graph, aggregates, modes, damping);
-                case 36: return coarsen<3, 6>(level, graph, aggregates, modes, damping);
-                case 66: return coarsen<6, 6>(level, graph, aggregates, modes, damping);
-                default: SFEM_ERROR("smoothed_aggregation: no kernels for blocks of %d with %d modes\n", level.A->block_size(), n_modes);
+            switch (level.A->block_size() * 10 + space.modes) {
+                case 11: return coarsen<1, 1>(level, graph, aggregates, space, damping);
+                case 23: return coarsen<2, 3>(level, graph, aggregates, space, damping);
+                case 33: return coarsen<3, 3>(level, graph, aggregates, space, damping);
+                case 36: return coarsen<3, 6>(level, graph, aggregates, space, damping);
+                case 66: return coarsen<6, 6>(level, graph, aggregates, space, damping);
+                default: SFEM_ERROR("smoothed_aggregation: no kernels for blocks of %d with %d modes\n", level.A->block_size(), space.modes);
             }
             return nullptr;
         }
 
         // The modes of the bodies nothing holds: of each connected part of A, orthonormal, where their energy is
         // that of rounding (a body held anywhere, or with a mass, has more); zero elsewhere. part: the dofs' parts.
-        void free_modes(const AMGMatrix &A, const real_t *const modes, const int m, idx_t *const part, double *const free) {
+        void free_modes(const AMGMatrix &A, const double *const modes, const int m, idx_t *const part, double *const free) {
             const ptrdiff_t      n      = block_rows(A);
             const int            bs     = A.block_size();
             const count_t *const rowptr = A.row_ptr->data();
@@ -613,10 +605,10 @@ namespace sfem {
 
         // The inverse of the last level's matrix; on a body nothing holds the pseudoinverse, which leaves out
         // the modes the matrix maps to zero: up to rounding, whose inverse would be all there is.
-        SharedBuffer<float> dense_inverse(const AMGMatrix &A, const real_t *const modes, const int m) {
+        SharedBuffer<float> dense_inverse(const AMGMatrix &A, const NearNullSpace &space) {
             SFEM_TRACE_SCOPE("amg::dense_inverse");
             const ptrdiff_t n     = A.rows();
-            const int       bs    = A.block_size();
+            const int       bs = A.block_size(), m = space.modes;
             auto            L_    = create_host_buffer<double>(n * n);
             auto            used_ = create_host_buffer<uint8_t>(n);
             auto            ret   = create_host_buffer<float>(n * n);
@@ -636,7 +628,7 @@ namespace sfem {
             auto          part_ = create_host_buffer<idx_t>(n);
             double *const free  = free_->data();
             idx_t *const  part  = part_->data();
-            free_modes(A, modes, m, part, free);
+            free_modes(A, evaluate(space, block_rows(A), bs)->data(), m, part, free);
             double shift = 0;
             for (ptrdiff_t i = 0; i < n; ++i) shift = std::max(shift, L[i * n + i]);
             const auto along_free = [=](const ptrdiff_t i, const ptrdiff_t j) {
@@ -718,10 +710,9 @@ namespace sfem {
             std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
                                                const StrongGraph    &graph,
                                                const Aggregates     &aggregates,
-                                               const int             n_modes,
-                                               SharedBuffer<real_t> &modes,
+                                               NearNullSpace        &space,
                                                const double          damping) override {
-                return sfem::coarsen(level, graph, aggregates, n_modes, modes, damping);
+                return sfem::coarsen(level, graph, aggregates, space, damping);
             }
         };
 
@@ -761,14 +752,13 @@ namespace sfem {
     }
 
     AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
-                                      const SharedBuffer<real_t>       &near_null,
-                                      const int                         n_modes,
+                                      const NearNullSpace              &near_null,
                                       const AMGOptions                 &options) {
         SFEM_TRACE_SCOPE("smoothed_aggregation");
         AMGHierarchy ret;
         AMGLevel     level;
         level.A = A;
-        auto        modes    = near_null;
+        auto        space    = near_null;
         const float strength = float(options.strength >= 0 ? options.strength : (A->block_size() == 1 ? 0.3 : 0.1));
         HostSteps   host;
         AMGSteps   *steps = &host;
@@ -779,7 +769,7 @@ namespace sfem {
 #endif
         const auto continue_on_host = [&]() {
             level.A = matrix_on_host(*level.A);
-            modes   = copy_to_host(modes);
+            space   = copy_to_host(space);
             steps   = &host;
             if (level.inverse_diagonal) level.inverse_diagonal = copy_to_host(level.inverse_diagonal);
         };
@@ -804,22 +794,22 @@ namespace sfem {
                        double(n) / double(std::max(ptrdiff_t(1), aggregates.count)));
             }
             // Nothing left to join: what remains is solved here.
-            if (aggregates.count == 0 || aggregates.count * n_modes >= level.A->rows()) break;
+            if (aggregates.count == 0 || aggregates.count * space.modes >= level.A->rows()) break;
 
             AMGLevel next;
-            next.A = steps->coarsen(level, graph, aggregates, n_modes, modes, double(options.prolongation_damping));
+            next.A = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping));
             if (!next.A) {  // rows too wide for the device
                 continue_on_host();
                 graph      = StrongGraph{copy_to_host(graph.rowptr), copy_to_host(graph.colidx), copy_to_host(graph.coupling)};
                 aggregates = Aggregates{copy_to_host(aggregates.of_node), aggregates.count};
-                next.A     = steps->coarsen(level, graph, aggregates, n_modes, modes, double(options.prolongation_damping));
+                next.A     = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping));
             }
             ret.levels.push_back(level);
             level = next;
         }
         if (level.A->rows() <= 10 * options.coarsest_dofs) {
             if (on_device(*level.A)) continue_on_host();
-            ret.coarsest_inverse = dense_inverse(*level.A, modes->data(), n_modes);
+            ret.coarsest_inverse = dense_inverse(*level.A, space);
         }
         ret.levels.push_back(level);
         if (options.verbose) {

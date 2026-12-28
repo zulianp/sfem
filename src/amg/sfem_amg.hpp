@@ -24,10 +24,6 @@ namespace sfem {
                                                   const AMGOptions                        &options = {},
                                                   const std::shared_ptr<Operator<real_t>> &A       = nullptr);
 
-    /// near_null of smoothed_aggregation for a displacement of `dim` components on nodes at `points`:
-    /// 3 modes in 2D, 6 in 3D.
-    SharedBuffer<real_t> rigid_body_modes(const ptrdiff_t n_nodes, const int dim, const geom_t *const *const points);
-
 }  // namespace sfem
 
 #endif  // SFEM_AMG_HPP

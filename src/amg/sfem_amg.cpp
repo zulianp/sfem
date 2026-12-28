@@ -181,35 +181,6 @@ namespace sfem {
 
     }  // namespace
 
-    SharedBuffer<real_t> rigid_body_modes(const ptrdiff_t n_nodes, const int dim, const geom_t *const *const points) {
-        const int     m      = dim == 2 ? 3 : 6;
-        auto          ret    = create_host_buffer<real_t>(n_nodes * dim * m);
-        real_t *const modes  = ret->data();
-        double        at[3]  = {0, 0, 0};
-        for (int d = 0; d < dim; ++d) {
-            double sum = 0;
-#pragma omp parallel for schedule(static) reduction(+ : sum)
-            for (ptrdiff_t i = 0; i < n_nodes; ++i) sum += points[d][i];
-            at[d] = sum / double(n_nodes);
-        }
-#pragma omp parallel for schedule(static)
-        for (ptrdiff_t i = 0; i < n_nodes; ++i) {
-            real_t *const v = &modes[i * dim * m];
-            real_t        p[3];
-            for (int d = 0; d < dim; ++d) {
-                p[d]         = real_t(points[d][i] - at[d]);
-                v[d * m + d] = 1;
-            }
-            // Rotations of the plane (a, b).
-            for (int r = 0; r < m - dim; ++r) {
-                const int a = r == 2 ? 2 : r, b = (a + 1) % dim;
-                v[a * m + dim + r] = -p[b];
-                v[b * m + dim + r] = p[a];
-            }
-        }
-        return ret;
-    }
-
     std::shared_ptr<Multigrid<real_t>> create_amg(const std::shared_ptr<Function>         &f,
                                                   const SharedBuffer<real_t>              &x,
                                                   const ExecutionSpace                     es,
@@ -229,26 +200,11 @@ namespace sfem {
         const auto matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
         if (!matrix) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
 
-        const auto           constrained = copy_to_host(mask);
-        const int            modes       = bs == 1 ? 1 : (bs == 2 ? 3 : 6);
-        SharedBuffer<real_t> near_null;
-        if (bs == 1) {
-            near_null = create_host_buffer<real_t>(n);
-#pragma omp parallel for schedule(static)
-            for (ptrdiff_t i = 0; i < n; ++i) near_null->data()[i] = 1;
-        } else {
-            near_null = rigid_body_modes(n / bs, bs, fs->points()->data());
-        }
-#pragma omp parallel for schedule(static)
-        for (ptrdiff_t i = 0; i < n; ++i) {
-            if (!mask_get(i, constrained->data())) continue;
-            for (int m = 0; m < modes; ++m) near_null->data()[i * modes + m] = 0;
-        }
-
+        auto space = near_null_space(bs, fs->points(), mask);
 #ifdef SFEM_ENABLE_CUDA
-        if (es == EXECUTION_SPACE_DEVICE) near_null = smesh::to_device(near_null);
+        if (es == EXECUTION_SPACE_DEVICE && space.points) space.points = fs->mesh()->device_points_SoA();
 #endif
-        const auto hierarchy = smoothed_aggregation(matrix, near_null, modes, options);
+        const auto hierarchy = smoothed_aggregation(matrix, space, options);
 
         auto ret = create_mg<real_t>(es);
         ret->set_max_it(1);
