@@ -31,7 +31,7 @@ namespace {
         ptrdiff_t                                n{0};
     };
 
-    Problem elasticity_cube(const int cells, const char *const op_name = "LinearElasticity") {
+    Problem elasticity_cube(const int cells, const char *const op_name = "LinearElasticity", const bool two_pass = false) {
         auto es   = sfem::EXECUTION_SPACE_HOST;
         auto mesh = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), cells, cells, cells, 0, 0, 0, 1, 1, 1);
         auto fs   = sfem::FunctionSpace::create(mesh, 3);
@@ -66,6 +66,7 @@ namespace {
         f->add_constraint(sfem::create_dirichlet_conditions(fs, conds, es));
 
         auto op = sfem::create_op(fs, op_name, es);
+        if (two_pass) op->set_option("PACKED_TWO_PASS", true);
         op->initialize();
         f->add_operator(op);
 
@@ -176,9 +177,9 @@ int test_team_preconditioned_cg() {
 }
 
 // A Jacobi smoother's sweeps (StationaryIteration) in one region against the same sweeps over
-// plain operators: no sums, so the same bits.
+// plain operators: no sums, so the same bits.  The packs' two passes: one adds with atomics, in any order.
 int test_team_stationary_iteration() {
-    const Problem p    = elasticity_cube(6);
+    const Problem p    = elasticity_cube(6, "LinearElasticity", true);
     auto          diag = sfem::create_host_buffer<real_t>(p.n);
     auto          zero = sfem::create_host_buffer<real_t>(p.n);
     p.f->set_inexact_options(sfem::InexactOptions::from_strings("points", "f64"));

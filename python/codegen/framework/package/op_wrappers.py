@@ -1526,7 +1526,7 @@ def _hyperelastic_op(
     generated_packed_apply = any("_packed_" in source for source in kernel_sources.values())
     packed_scratch_include = '#include "packed_thread_scratch.hpp"\n#include "smesh_env.hpp"' if generated_packed_apply else ""
     packed_scratch_prealloc = (
-        """        impl_->use_packed_two_pass = smesh::Env::read("SFEM_PACKED_TWO_PASS", false);
+        """    impl_->use_packed_two_pass = smesh::Env::read("SFEM_PACKED_TWO_PASS", impl_->use_packed_two_pass);
     if (impl_->space->has_packed_mesh()) {
       auto packed = impl_->space->packed_mesh();
       const ptrdiff_t max_nodes_per_pack = packed->max_nodes_per_pack();
