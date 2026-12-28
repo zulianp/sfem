@@ -22,6 +22,7 @@
 #include "sfem_amg.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
+#include "sfem_corner_transfer.hpp"
 #include "sfem_mask.hpp"
 #include "sfem_test.hpp"
 #include "smesh_env.hpp"
@@ -66,13 +67,35 @@ namespace {
         int             length{1};  // of a box, along x, its elements as in a cube
     };
 
+    std::shared_ptr<FunctionSpace> space_of(const Case &c, const int n) {
+        const bool high_order = c.element == smesh::PROTEUS_HEX27;
+        const bool promoted   = c.element == smesh::TRI6 || c.element == smesh::QUAD9 || c.element == smesh::HEX27;
+        const auto element    = high_order ? smesh::HEX8 : promoted ? smesh::elem_lower_order(c.element) : c.element;
+        const auto world      = Communicator::world();
+
+        std::shared_ptr<Mesh> mesh;
+        switch (element) {
+            case smesh::TRI3:
+                mesh = Mesh::create_tri3_square(world, n, n, 0, 0, 1, c.stretch);
+                break;
+            case smesh::QUAD4:
+                mesh = Mesh::create_quad4_square(world, n, n, 0, 0, 1, c.stretch);
+                break;
+            default:
+                mesh = Mesh::create_cube(world, element, n * c.length, n, n, 0, 0, 0, c.length, 1, c.stretch);
+                break;
+        }
+        if (promoted) mesh = smesh::promote_to(c.element, mesh);
+        if (high_order) mesh = smesh::to_semistructured(2, mesh, true, false);
+        auto fs = FunctionSpace::create(mesh, c.components);
+        if (high_order) fs->set_semi_structured_basis(FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
+        return fs;
+    }
+
     Problem problem(const Case &c, const int n, const ExecutionSpace es, const bool held = true) {
-        const bool plane = c.element == smesh::TRI3 || c.element == smesh::QUAD4;
-        auto       mesh  = plane ? (c.element == smesh::TRI3 ? Mesh::create_tri3_square(Communicator::world(), n, n, 0, 0, 1, c.stretch)
-                                                          : Mesh::create_quad4_square(Communicator::world(), n, n, 0, 0, 1, c.stretch))
-                                 : Mesh::create_cube(Communicator::world(), c.element, n * c.length, n, n, 0, 0, 0, c.length, 1, c.stretch);
-        auto left = Sideset::create_from_selector(mesh, [](const geom_t x, const geom_t, const geom_t) { return x < 1e-5; });
-        auto fs   = FunctionSpace::create(mesh, c.components);
+        auto fs = space_of(c, n);
+        auto left =
+                Sideset::create_from_selector(fs->mesh(), [](const geom_t x, const geom_t, const geom_t) { return x < 1e-5; });
         std::vector<DirichletConditions::Condition> conditions;
         for (int d = 0; d < c.components; ++d) conditions.push_back({.sidesets = left, .value = 0, .component = d});
 
@@ -150,6 +173,41 @@ namespace {
     }
 
     NearNullSpace modes_of(const Problem &p) { return near_null_space(p.f->space()->block_size(), p.f->space()->points()); }
+
+#ifdef SFEM_ENABLE_CUDA
+    std::shared_ptr<AMGMatrix> on_device(const AMGMatrix &A) {
+        return d_amg_matrix(A.row_ptr->size() - 1,
+                            A.block_cols_,
+                            A.row_block_size(),
+                            A.col_block_size(),
+                            smesh::to_device(A.row_ptr),
+                            smesh::to_device(A.col_idx),
+                            smesh::to_device(A.values));
+    }
+
+    template <typename T>
+    bool same(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
+        const auto a = smesh::to_host(x), b = smesh::to_host(y);
+        return a->size() == b->size() && std::equal(a->data(), a->data() + a->size(), b->data());
+    }
+
+    /// The largest difference over the largest entry; infinite for different sizes.
+    template <typename T>
+    double difference(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
+        const auto a = smesh::to_host(x), b = smesh::to_host(y);
+        if (a->size() != b->size()) return INFINITY;
+        double largest = 0, most = 0;
+        for (size_t i = 0; i < a->size(); ++i) {
+            largest = std::max(largest, double(std::abs(a->data()[i])));
+            most    = std::max(most, std::abs(double(a->data()[i]) - b->data()[i]));
+        }
+        return most / largest;
+    }
+
+    bool same_pattern(const AMGMatrix &A, const AMGMatrix &B) {
+        return A.block_cols_ == B.block_cols_ && same(A.row_ptr, B.row_ptr) && same(A.col_idx, B.col_idx);
+    }
+#endif
 
 }  // namespace
 
@@ -263,6 +321,150 @@ int test_coarse_spaces() {
     return SFEM_TEST_SUCCESS;
 }
 
+// From elements of order two to their corners a linear field comes back exactly.
+int test_corners_of_a_linear_field() {
+    const auto es = execution_space();
+    for (const auto element : {smesh::TET10, smesh::HEX27, smesh::PROTEUS_HEX27, smesh::TRI6, smesh::QUAD9}) {
+        for (const int bs : {1, 3}) {
+            const auto      fs     = space_of({"", element, bs, 1}, 3);
+            const ptrdiff_t n      = fs->mesh()->n_nodes();
+            const auto      lower  = element == smesh::PROTEUS_HEX27 ? smesh::HEX8 : smesh::elem_lower_order(element);
+            const auto      points = fs->points()->data();
+            const bool      plane  = fs->mesh()->spatial_dimension() == 2;
+            if (plane && bs == 3) continue;
+            auto       space = near_null_space(bs, fs->points());
+            const auto t     = create_corner_transfer(*fs, create_host_buffer<mask_t>(mask_count(n * bs)), space);
+            SFEM_TEST_ASSERT(t && t->n_nodes() == n && t->n_corners() == space_of({"", lower, bs, 1}, 3)->mesh()->n_nodes());
+
+            const auto linear = [&](const ptrdiff_t i, const int d) {
+                return real_t(1 + d) + real_t(0.7) * points[0][i] - real_t(1.3) * points[1][i] +
+                       (plane ? 0 : real_t(0.4 + d) * points[2][i]);
+            };
+            auto      x = create_host_buffer<real_t>(t->n_corners() * bs);
+            ptrdiff_t k = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                if (t->corners_begin->data()[i + 1] - t->corners_begin->data()[i] != 1) continue;
+                for (int d = 0; d < bs; ++d) {
+                    x->data()[k * bs + d] = linear(i, d);
+                    if (space.points) SFEM_TEST_ASSERT(space.points->data()[d][k] == points[d][i]);
+                }
+                ++k;
+            }
+            SFEM_TEST_ASSERT(k == t->n_corners());
+            const auto y = create_buffer<real_t>(n * bs, es);
+            prolongation_op(to_space(t, es))->apply(to_space(x, es)->data(), y->data());
+            const auto h_y  = to_host(y);
+            double     most = 0;
+            for (ptrdiff_t i = 0; i < n * bs; ++i)
+                most = std::max(most, std::abs(double(h_y->data()[i] - linear(i / bs, int(i % bs)))));
+            printf("  %s, %td nodes, %td corners, %d components: off by %.1e\n", type_to_string(element), n, k, bs, most);
+            SFEM_TEST_ASSERT(most < 1e-6);  // the coordinates are in single precision
+        }
+    }
+    // Linear elements have nothing to step from.
+    auto none = near_null_space(1, nullptr);
+    SFEM_TEST_ASSERT(
+            !create_corner_transfer(*space_of({"", smesh::HEX8, 1, 1}, 3), create_host_buffer<mask_t>(mask_count(64)), none));
+    return SFEM_TEST_SUCCESS;
+}
+
+// The restriction to the corners is the transpose, the coarse matrix P^T A P on the free dofs and the
+// identity on the held ones. On the device what the host has.
+int test_corner_transfer() {
+    const auto es = execution_space();
+    for (const auto &c : {Case{"LinearElasticity", smesh::TET10, 3, 1},
+                          Case{"Laplace", smesh::TET10, 1, 0.3},
+                          Case{"LinearElasticity", smesh::HEX27, 3, 1},
+                          Case{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 0.5},
+                          Case{"Laplace", smesh::TRI6, 1, 1},
+                          Case{"LinearElasticity", smesh::TRI6, 2, 1}}) {
+        const auto      p      = problem(c, 5, EXECUTION_SPACE_HOST);
+        const auto      fs     = p.f->space();
+        const int       bs     = c.components;
+        auto            mask   = create_host_buffer<mask_t>(mask_count(p.n));
+        const auto      host_A = assembled(p);
+        const ptrdiff_t n      = p.n / bs;
+        SFEM_TEST_ASSERT(host_A != nullptr);
+
+        // The side x = 0 held.
+        p.f->constraints_mask(mask->data());
+        float *const a = host_A->values->data();
+        for (ptrdiff_t i = 0; i < n; ++i) {
+            for (count_t k = host_A->row_ptr->data()[i]; k < host_A->row_ptr->data()[i + 1]; ++k) {
+                const ptrdiff_t j = host_A->col_idx->data()[k];
+                for (int e = 0; e < bs * bs; ++e) {
+                    const ptrdiff_t row = i * bs + e / bs, col = j * bs + e % bs;
+                    if (mask_get(row, mask->data()) || mask_get(col, mask->data())) a[ptrdiff_t(k) * bs * bs + e] = row == col;
+                }
+            }
+        }
+        auto            space       = near_null_space(bs, fs->points(), mask);
+        const auto      host_t      = create_corner_transfer(*fs, mask, space);
+        const ptrdiff_t nc          = host_t->n_corners() * bs;
+        const auto      host_coarse = galerkin(*host_t, *host_A);
+        const auto      t           = to_space(host_t, es);
+        auto            A           = host_A;
+        auto            coarse      = host_coarse;
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) {
+            A      = on_device(*host_A);
+            coarse = galerkin(*t, *A);
+            SFEM_TEST_ASSERT(coarse && same_pattern(*coarse, *host_coarse));
+            SFEM_TEST_ASSERT(difference(host_coarse->values, coarse->values) < 1e-6);
+        }
+#endif
+        auto h_x = create_host_buffer<real_t>(nc), h_z = create_host_buffer<real_t>(p.n);
+        for (ptrdiff_t i = 0; i < nc; ++i) h_x->data()[i] = std::sin(real_t(1.7) * i);
+        for (ptrdiff_t i = 0; i < p.n; ++i) h_z->data()[i] = std::cos(real_t(0.9) * i);
+        const auto x = to_space(h_x, es), z = to_space(h_z, es);
+        const auto P = prolongation_op(t), R = restriction_op(t);
+        const auto of   = [&](const ptrdiff_t size) { return create_buffer<real_t>(size, es); };
+        auto       blas = sfem::blas<real_t>(es);
+        auto       Px = of(p.n), Rz = of(nc), APx = of(p.n), RAPx = of(nc), Ax = of(nc);
+
+        // The held corners are not in the range of the transfers.
+        for (ptrdiff_t i = 0; i < nc; ++i) {
+            if (mask_get(i, host_t->held_corners->data())) h_x->data()[i] = 0;
+        }
+        const auto free = to_space(h_x, es);
+        P->apply(free->data(), Px->data());
+        R->apply(z->data(), Rz->data());
+        const double zPx = blas->dot(p.n, z->data(), Px->data()), xRz = blas->dot(nc, free->data(), Rz->data());
+        SFEM_TEST_ASSERT(std::abs(zPx - xRz) <
+                         sfem::test::tol(1e-12, 1e-5) * blas->norm2(p.n, z->data()) * blas->norm2(p.n, Px->data()));
+        A->apply(Px->data(), APx->data());
+        R->apply(APx->data(), RAPx->data());
+        coarse->apply(free->data(), Ax->data());
+        const double in_coarse = relative_difference(Ax, RAPx, es);
+
+        const auto h_Px = to_host(Px), h_Rz = to_host(Rz);
+        for (ptrdiff_t i = 0; i < p.n; ++i) SFEM_TEST_ASSERT(!mask_get(i, mask->data()) || h_Px->data()[i] == 0);
+        ptrdiff_t held = 0;
+        for (ptrdiff_t i = 0; i < nc; ++i) {
+            if (!mask_get(i, host_t->held_corners->data())) continue;
+            ++held;
+            SFEM_TEST_ASSERT(h_Rz->data()[i] == 0);
+            const ptrdiff_t row = i / bs;
+            for (count_t k = host_coarse->row_ptr->data()[row]; k < host_coarse->row_ptr->data()[row + 1]; ++k) {
+                for (int e = 0; e < bs; ++e) {
+                    const float entry = host_coarse->values->data()[(ptrdiff_t(k) * bs + i % bs) * bs + e];
+                    SFEM_TEST_ASSERT(entry == (ptrdiff_t(host_coarse->col_idx->data()[k]) * bs + e == i ? 1.f : 0.f));
+                }
+            }
+        }
+        printf("  %s %s: %td -> %td dofs, %td held, coarse matrix %.1e\n",
+               c.op.c_str(),
+               type_to_string(c.element),
+               p.n,
+               nc,
+               held,
+               in_coarse);
+        SFEM_TEST_ASSERT(held > 0);
+        SFEM_TEST_ASSERT(in_coarse < sfem::test::tol(1e-6, 1e-5));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // CG needs a symmetric positive definite preconditioner that maps the constrained dofs to themselves.
 int test_symmetric_and_positive() {
     const auto es   = execution_space();
@@ -304,15 +506,19 @@ int test_iterations_do_not_grow() {
     };
     for (const auto &[c, small, large, iterations] : {Bound{{"Laplace", smesh::HEX8, 1, 1}, 12, 32, 12},
                                                       Bound{{"Laplace", smesh::TET4, 1, 1}, 12, 32, 16},
-                                                      Bound{{"Laplace", smesh::TET10, 1, 1}, 6, 14, 24},
+                                                      Bound{{"Laplace", smesh::TET10, 1, 1}, 6, 14, 16},
                                                       Bound{{"Laplace", smesh::HEX8, 1, 0.1}, 12, 32, 60},
                                                       Bound{{"LinearElasticity", smesh::HEX8, 3, 1}, 8, 20, 16},
                                                       Bound{{"LinearElasticity", smesh::TET4, 3, 1}, 8, 20, 16},
-                                                      Bound{{"LinearElasticity", smesh::TET10, 3, 1}, 4, 9, 30},
+                                                      Bound{{"LinearElasticity", smesh::TET10, 3, 1}, 4, 9, 20},
+                                                      Bound{{"LinearElasticity", smesh::HEX27, 3, 1}, 4, 9, 16},
+                                                      Bound{{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 1}, 4, 9, 16},
+                                                      Bound{{"LinearElasticity", smesh::TRI6, 2, 1}, 20, 80, 20},
                                                       Bound{{"Laplace", smesh::TRI3, 1, 1}, 40, 160, 16},
                                                       Bound{{"LinearElasticity", smesh::TRI3, 2, 1}, 40, 160, 24},
                                                       Bound{{"NeoHookeanOgden", smesh::HEX8, 3, 1}, 8, 20, 16}}) {
-        if (es == EXECUTION_SPACE_DEVICE && c.element == smesh::TRI3) continue;  // no device kernels in the plane
+        if (es == EXECUTION_SPACE_DEVICE && (c.element == smesh::TRI3 || c.element == smesh::TRI6))
+            continue;  // no device kernels in the plane
         int its[2];
         for (int k = 0; k < 2; ++k) {
             const auto           p = problem(c, k ? large : small, es);
@@ -389,43 +595,6 @@ int test_matrix_free_finest_level() {
 }
 
 #ifdef SFEM_ENABLE_CUDA
-namespace {
-
-    std::shared_ptr<AMGMatrix> on_device(const AMGMatrix &A) {
-        return d_amg_matrix(A.row_ptr->size() - 1,
-                            A.block_cols_,
-                            A.row_block_size(),
-                            A.col_block_size(),
-                            smesh::to_device(A.row_ptr),
-                            smesh::to_device(A.col_idx),
-                            smesh::to_device(A.values));
-    }
-
-    template <typename T>
-    bool same(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
-        const auto a = smesh::to_host(x), b = smesh::to_host(y);
-        return a->size() == b->size() && std::equal(a->data(), a->data() + a->size(), b->data());
-    }
-
-    /// The largest difference over the largest entry; infinite for different sizes.
-    template <typename T>
-    double difference(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
-        const auto a = smesh::to_host(x), b = smesh::to_host(y);
-        if (a->size() != b->size()) return INFINITY;
-        double largest = 0, most = 0;
-        for (size_t i = 0; i < a->size(); ++i) {
-            largest = std::max(largest, double(std::abs(a->data()[i])));
-            most    = std::max(most, std::abs(double(a->data()[i]) - b->data()[i]));
-        }
-        return most / largest;
-    }
-
-    bool same_pattern(const AMGMatrix &A, const AMGMatrix &B) {
-        return A.block_cols_ == B.block_cols_ && same(A.row_ptr, B.row_ptr) && same(A.col_idx, B.col_idx);
-    }
-
-}  // namespace
-
 // Each step of the set-up on the device gives what it gives on the host: the same aggregates and patterns,
 // values up to rounding, those the same in every run.
 int test_device_steps() {
@@ -549,6 +718,8 @@ int main(int argc, char *argv[]) {
 #endif
     SFEM_RUN_TEST(test_aggregates);
     SFEM_RUN_TEST(test_coarse_spaces);
+    SFEM_RUN_TEST(test_corners_of_a_linear_field);
+    SFEM_RUN_TEST(test_corner_transfer);
     SFEM_RUN_TEST(test_symmetric_and_positive);
     SFEM_RUN_TEST(test_iterations_do_not_grow);
     SFEM_RUN_TEST(test_unheld_bodies);

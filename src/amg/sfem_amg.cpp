@@ -9,6 +9,7 @@
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
 
@@ -197,14 +198,17 @@ namespace sfem {
         const ptrdiff_t n    = fs->n_dofs();
         auto            mask = create_buffer<mask_t>(mask_count(n), es);
         f->constraints_mask(mask->data());
-        const auto matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
+        auto matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
         if (!matrix) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
 
-        auto space = near_null_space(bs, fs->points(), mask);
+        auto space   = near_null_space(bs, fs->points(), copy_to_host(mask));
+        auto corners = to_space(create_corner_transfer(*fs, space.held, space), es);
 #ifdef SFEM_ENABLE_CUDA
-        if (es == EXECUTION_SPACE_DEVICE && space.points) space.points = fs->mesh()->device_points_SoA();
+        if (es == EXECUTION_SPACE_DEVICE) {
+            if (space.points) space.points = corners ? smesh::to_device(space.points) : fs->mesh()->device_points_SoA();
+            space.held = corners ? corners->held_corners : mask;
+        }
 #endif
-        const auto hierarchy = smoothed_aggregation(matrix, space, options);
 
         auto ret = create_mg<real_t>(es);
         ret->set_max_it(1);
@@ -212,13 +216,27 @@ namespace sfem {
         ret->set_initial_guess_zero(true);
         ret->verbose = false;
 
-        const int                         last = int(hierarchy.levels.size()) - 1;
         std::shared_ptr<Operator<real_t>> prolongation;
+        const auto operator_of = [&](const AMGLevel &level) { return ret->n_levels() == 0 && A ? A : product_op(level.A, es); };
+        if (corners) {
+            const auto level = smoothed_level(matrix);
+            const auto op    = operator_of(level);
+            matrix           = galerkin(*corners, *matrix);
+            if (!matrix) SFEM_ERROR("create_amg: a corner has too many neighbours for the device\n");
+            ret->add_level(op, smoother(op, level, options, es), nullptr, restriction_op(corners));
+            prolongation = prolongation_op(corners);
+            if (options.verbose) {
+                printf("amg: %td dofs, lambda %g, to the %td of the corners\n", n, double(level.lambda), matrix->rows());
+            }
+        }
+
+        const auto hierarchy = smoothed_aggregation(matrix, space, options);
+        const int  last      = int(hierarchy.levels.size()) - 1;
         for (int l = 0; l <= last; ++l) {
             const auto &level = hierarchy.levels[l];
-            auto        op    = l == 0 && A ? A : product_op(level.A, es);
+            const auto  op    = operator_of(level);
             const bool  dense = l == last && hierarchy.coarsest_inverse;
-            auto        s     = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
+            const auto  s = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
             ret->add_level(op, s, prolongation, l < last ? product_op(level.restriction, es) : nullptr);
             prolongation = l < last ? product_op(level.prolongation, es) : nullptr;
         }

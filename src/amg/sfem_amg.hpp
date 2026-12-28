@@ -13,11 +13,12 @@ namespace sfem {
     /// One cycle of algebraic multigrid, a preconditioner for CG on the Hessian of `f` at `x` (null for a
     /// linear problem): smoothed aggregation, the near-null space the constant for a scalar problem and
     /// the rigid body modes for a displacement. For a symmetric positive (semi)definite Hessian, on one
-    /// process.
+    /// process. From elements of order two the first step is to the linear elements on their corners,
+    /// aggregates come after it (sfem_corner_transfer.hpp).
     ///
     /// The finest level applies the matrix assembled to coarsen from, or `A` where given: a matrix-free
-    /// operator, with which that matrix is not kept. All matrices are in blocks, in single precision;
-    /// the hierarchy is built on the host for both spaces.
+    /// operator, with which that matrix is not kept. All matrices are in blocks, in single precision. The
+    /// set-up runs in `es`, on the device but for its small levels.
     std::shared_ptr<Multigrid<real_t>> create_amg(const std::shared_ptr<Function>         &f,
                                                   const SharedBuffer<real_t>              &x,
                                                   const ExecutionSpace                     es,

@@ -745,6 +745,19 @@ namespace sfem {
         return ret;
     }
 
+    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A) {
+#ifdef SFEM_ENABLE_CUDA
+        const auto steps = on_device(*A) ? create_device_steps() : create_host_steps();
+#else
+        const auto steps = create_host_steps();
+#endif
+        AMGLevel ret;
+        ret.A                = A;
+        ret.inverse_diagonal = steps->inverse_diagonal_blocks(*A);
+        ret.lambda           = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*A, ret.inverse_diagonal));
+        return ret;
+    }
+
     double AMGHierarchy::operator_complexity() const {
         double sum = 0;
         for (const auto &level : levels) sum += double(level.A->values->size());
