@@ -119,6 +119,9 @@ namespace sfem {
         /// fits. node_to_node_graph, except on a HIGH_ORDER semi-structured space, where the element
         /// is the macro element and node_to_node_graph couples only the nodes of a micro element.
         std::shared_ptr<CRSGraph> element_node_graph();
+        /// The same in `es`. On the device it is built there, without the host's, and kept only as long as
+        /// someone holds it.
+        std::shared_ptr<CRSGraph> element_node_graph(const ExecutionSpace es);
 
         /// The mesh's coordinates and connectivity (MESH; their device copies too in a device run,
         /// es) and the graphs built so far (GRAPH).

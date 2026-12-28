@@ -10,6 +10,7 @@
 #include "sfem_SELLTangent.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_TimeScheme.hpp"
+#include "sfem_amg.hpp"
 #include "sfem_bcgs.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
@@ -158,6 +159,11 @@ namespace sfem {
         std::shared_ptr<Multigrid<real_t>>                multigrid;
         SharedBuffer<mask_t>                              multigrid_mask;  // host: the constrained dofs it was built for
         real_t                                            multigrid_shift{0}, multigrid_alpha{0};  // the time scheme's
+        bool                                              amg{false};         // the preconditioner asked for is amg
+        bool                                              indefinite{false};  // its last solve met negative curvature
+        int                                               amg_setups{0};
+        int                                               amg_first{0};   // the iterations of the first solve with its levels
+        int                                               amg_excess{0};  // those of the solves since, over the first's
         SharedBuffer<real_t>                              rhs;
         std::shared_ptr<ErrorProbe>                       probe;  // solver.linear.error_probe
         SharedBuffer<real_t>                              probe_w, probe_e;
@@ -299,9 +305,16 @@ namespace sfem {
             } else if (name == "multigrid") {
                 if (check_multigrid() != SFEM_SUCCESS) return SFEM_FAILURE;
                 constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
+            } else if (name == "amg") {
+                const int bs = f->space()->block_size();
+                if (f->space()->mesh()->comm()->size() > 1 || (bs > 1 && bs != f->space()->mesh()->spatial_dimension())) {
+                    fprintf(stderr, "UnconstrainedStep: preconditioner amg needs one rank and a scalar or a displacement\n");
+                    return SFEM_FAILURE;
+                }
+                constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
             } else if (name != "none") {
                 fprintf(stderr,
-                        "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi, multigrid or none)\n",
+                        "UnconstrainedStep: unknown preconditioner \"%s\" (auto, jacobi, block_jacobi, multigrid, amg or none)\n",
                         name.c_str());
                 return SFEM_FAILURE;
             }
@@ -322,7 +335,8 @@ namespace sfem {
             f->constraints_mask(constrained_mask->data());
         }
 
-        int update_multigrid() {
+        /// Whether there are levels for the constrained dofs as they now stand, which multigrid_mask holds after it.
+        bool multigrid_stands() {
             update_constrained_mask();
             auto now = constrained_mask;
 #ifdef SFEM_ENABLE_CUDA
@@ -330,9 +344,33 @@ namespace sfem {
 #endif
             // Every rank builds or none: the set-up communicates.
             const bool same = multigrid && std::equal(now->data(), now->data() + now->size(), multigrid_mask->data());
-            if (reductions->all(same)) return SFEM_SUCCESS;
+            if (reductions->all(same)) return true;
             if (!multigrid_mask) multigrid_mask = create_host_buffer<mask_t>(now->size());
             std::copy(now->data(), now->data() + now->size(), multigrid_mask->data());
+            return false;
+        }
+
+        /// The levels are those of the linearisation they were built at. They are built anew once the solves have taken
+        /// about as many iterations more than the first one as a set-up costs: 12 to 34 of them measured on Grace and
+        /// a GH200.
+        int update_amg() {
+            constexpr int SETUP_COST = 20;
+            if (multigrid_stands() && amg_excess <= SETUP_COST) return SFEM_SUCCESS;
+            if (!f->tangent_is_symmetric()) {
+                fprintf(stderr, "UnconstrainedStep: preconditioner amg needs a symmetric tangent\n");
+                return SFEM_FAILURE;
+            }
+            // The old levels go before there are new ones.
+            multigrid = nullptr;
+            if (solver) solver->set_preconditioner_op(nullptr);
+            multigrid = create_amg(f, state, es);
+            amg_first = amg_excess = 0;
+            ++amg_setups;
+            return SFEM_SUCCESS;
+        }
+
+        int update_multigrid() {
+            if (multigrid_stands()) return SFEM_SUCCESS;
 
             SSGMGOptions levels = options.multigrid;
             levels.verbose      = false;
@@ -370,6 +408,11 @@ namespace sfem {
             // The operator's rows: distributed, the owned ones (the solver's sums span the ranks).
             solver->set_n_dofs(applied->rows());
             solver->set_max_it(options.max_it);
+            give_preconditioner();
+            return SFEM_SUCCESS;
+        }
+
+        void give_preconditioner() {
             if (jacobi) {
                 solver->set_preconditioner_op(jacobi);
             } else if (block_jacobi) {
@@ -377,7 +420,14 @@ namespace sfem {
             } else if (multigrid) {
                 solver->set_preconditioner_op(multigrid);
             }
-            return SFEM_SUCCESS;
+        }
+
+        /// On an indefinite tangent a cycle weights the modes of negative curvature most, and CG ends within its first
+        /// iterations: they do not pay for the levels. The default preconditioner takes over until a solve meets no
+        /// negative curvature, unless its diagonal may be missing. Bars bent far, nearly incompressible, in less than
+        /// half the time it takes with amg throughout; the default alone does not get through most of them.
+        std::string amg_or_default() const {
+            return indefinite && (is_bsr() || std::string(default_preconditioner()) == "block_jacobi") ? default_preconditioner() : "amg";
         }
     };
 
@@ -435,6 +485,7 @@ namespace sfem {
         }
 
         impl.automatic = options.preconditioner == "auto";
+        impl.amg       = options.preconditioner == "amg";
         if (impl.set_preconditioner(impl.automatic ? impl.default_preconditioner() : options.preconditioner) != SFEM_SUCCESS) {
             return nullptr;
         }
@@ -491,6 +542,10 @@ namespace sfem {
         // An operator may have joined the function, or been initialised, after the step was created.
         if (impl.automatic && !impl.solver && impl.options.preconditioner != impl.default_preconditioner()) {
             if (impl.set_preconditioner(impl.default_preconditioner()) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
+
+        if (impl.amg && impl.options.preconditioner != impl.amg_or_default()) {
+            if (impl.set_preconditioner(impl.amg_or_default()) != SFEM_SUCCESS) return SFEM_FAILURE;
         }
 
         if (impl.cycles_alone()) return impl.update_multigrid();
@@ -584,6 +639,8 @@ namespace sfem {
             impl.jacobi->set_diag(impl.diag);
         } else if (impl.options.preconditioner == "multigrid") {
             if (impl.update_multigrid() != SFEM_SUCCESS) return SFEM_FAILURE;
+        } else if (impl.options.preconditioner == "amg") {
+            if (impl.update_amg() != SFEM_SUCCESS) return SFEM_FAILURE;
         } else if (impl.constrained_mask) {
             if (impl.tangent) {
                 if (impl.tangent->block_diagonal_sym(impl.diag->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -619,6 +676,7 @@ namespace sfem {
 
         if (!impl.solver) return impl.create_solver(applied);
         impl.solver->set_op(applied);
+        if (impl.amg) impl.give_preconditioner();
         return SFEM_SUCCESS;
     }
 
@@ -662,10 +720,28 @@ namespace sfem {
         if (impl.probe) impl.report_probe(dx);
         auto cg          = std::dynamic_pointer_cast<ConjugateGradient<real_t>>(impl.solver);
         impl.negative_curvature = cg && cg->negative_curvature();
+        if (impl.amg) {
+            if (!impl.amg_first) impl.amg_first = impl.iterations;
+            impl.amg_excess += std::max(0, impl.iterations - impl.amg_first);
+            impl.indefinite = impl.negative_curvature;
+            // The next cycle has levels of its own.
+            if (impl.indefinite || status != SFEM_SUCCESS) impl.multigrid = nullptr;
+        }
         return status;
     }
 
+    int UnconstrainedStep::write_state(Checkpoint &) const {
+        // A restarted run builds its levels at its first linearisation, and so does the one that goes on.
+        if (impl_->amg) {
+            impl_->multigrid  = nullptr;
+            impl_->indefinite = false;
+        }
+        return SFEM_SUCCESS;
+    }
+
     int UnconstrainedStep::iterations() const { return impl_->iterations; }
+
+    int UnconstrainedStep::amg_setups() const { return impl_->amg_setups; }
 
     bool UnconstrainedStep::met_negative_curvature() const { return impl_->negative_curvature; }
 

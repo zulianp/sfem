@@ -3,13 +3,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
+#include <unistd.h>
+
 #include "sfem_API.hpp"
+#include "sfem_Checkpoint.hpp"
 #include "sfem_NewtonSolver.hpp"
 #include "sfem_UnconstrainedStep.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_elasticity_test_problem.hpp"
 #include "sfem_test.hpp"
 
@@ -168,6 +174,161 @@ int test_block_jacobi() {
             for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT(std::abs(p.x->data()[i] - reference[i]) < sfem::test::tol(1e-9, 5e-6));
         }
     }
+    return SFEM_TEST_SUCCESS;
+}
+
+// Algebraic multigrid reaches the solution block Jacobi reaches, in a fraction of the iterations and with the levels
+// of the first linearisation.
+int test_amg() {
+    std::vector<sfem::ExecutionSpace> spaces = {sfem::EXECUTION_SPACE_HOST};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
+#endif
+    for (const auto es : spaces) {
+        for (const char *format : {sfem::op_type::BSR, sfem::op_type::MATRIX_FREE}) {
+            sfem::SharedBuffer<real_t> reference;
+            ptrdiff_t                  linear_iterations = 0;
+            for (const char *preconditioner : {"block_jacobi", "amg"}) {
+                auto                      p = sfem::test::make_cube_problem("NeoHookeanOgden", 12, real_t(0.3), es);
+                sfem::LinearSolverOptions linear;
+                linear.format         = format;
+                linear.preconditioner = preconditioner;
+                linear.rtol           = sfem::by_precision<real_t>(1e-8, 1e-5);
+                auto step             = sfem::UnconstrainedStep::create(p.f, es, linear);
+                SFEM_TEST_ASSERT(step != nullptr);
+                sfem::NewtonOptions options;
+                options.rtol      = sfem::by_precision<real_t>(1e-10, 1e-5);
+                options.merit     = "residual";
+                sfem::NewtonSolver newton(p.f, step, options);
+                // From rest: Newton carries the increment of the boundary.
+                sfem::blas<real_t>(es)->zeros(p.fs->n_dofs(), p.x->data());
+                const auto report = newton.solve(sfem::StepContext(), p.x->data());
+                printf("  %s %s %s: %s after %d iterations, %d linear, levels built %d times\n",
+                       es == sfem::EXECUTION_SPACE_DEVICE ? "device" : "host",
+                       format,
+                       preconditioner,
+                       sfem::to_string(report.status),
+                       report.iterations,
+                       (int)report.linear_iterations,
+                       step->amg_setups());
+                SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED);
+                const auto x = es == sfem::EXECUTION_SPACE_DEVICE ? smesh::to_host(p.x) : p.x;
+                if (!reference) {
+                    SFEM_TEST_ASSERT(step->amg_setups() == 0);
+                    reference         = x;
+                    linear_iterations = report.linear_iterations;
+                    continue;
+                }
+                SFEM_TEST_ASSERT(report.iterations >= 3);
+                SFEM_TEST_ASSERT(step->amg_setups() == 1);
+                SFEM_TEST_ASSERT(3 * report.linear_iterations < linear_iterations);
+                for (ptrdiff_t i = 0; i < p.fs->n_dofs(); ++i) {
+                    SFEM_TEST_ASSERT(std::abs(x->data()[i] - reference->data()[i]) < sfem::test::tol(1e-8, 1e-5));
+                }
+            }
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// After a solve that met negative curvature the default preconditioner takes over, until a solve meets none.
+int test_amg_on_indefinite_tangent() {
+    auto                      p = sfem::test::make_cube_problem("NeoHookeanOgden", 12, real_t(0));
+    const ptrdiff_t           n = p.fs->n_dofs();
+    sfem::LinearSolverOptions linear;
+    linear.preconditioner = "amg";
+    linear.rtol           = sfem::by_precision<real_t>(1e-6, 1e-4);
+    linear.max_it         = 1000;
+    auto step             = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
+    SFEM_TEST_ASSERT(step != nullptr);
+
+    auto rest = sfem::create_host_buffer<real_t>(n), pressed = sfem::create_host_buffer<real_t>(n);
+    auto r = sfem::create_host_buffer<real_t>(n), dx = sfem::create_host_buffer<real_t>(n);
+    // To a third of its length: free to buckle.
+    for (ptrdiff_t i = 0; i < n / 3; ++i) pressed->data()[i * 3] = real_t(-2. / 3) * p.fs->points()->data()[0][i];
+    for (ptrdiff_t i = 0; i < n; ++i) r->data()[i] = 1 + std::sin(real_t(0.01) * i) / 2;
+    p.f->apply_zero_constraints(r->data());
+
+    struct {
+        const real_t *x;
+        bool          negative_curvature;
+        int           setups;
+    } const solves[] = {{rest->data(), false, 1},
+                        {pressed->data(), true, 1},   // the levels of the state at rest
+                        {pressed->data(), true, 1},   // the default preconditioner
+                        {rest->data(), false, 1},     // still
+                        {rest->data(), false, 2},
+                        {rest->data(), false, 2}};
+    for (const auto &solve : solves) {
+        std::fill(dx->data(), dx->data() + n, real_t(0));
+        SFEM_TEST_ASSERT(step->linearize(solve.x, r->data()) == SFEM_SUCCESS);
+        const int status = step->solve(solve.x, r->data(), dx->data());
+        printf("  %s: %d iterations, negative curvature %d, levels built %d times\n",
+               solve.x == rest->data() ? "at rest" : "pressed",
+               step->iterations(),
+               step->met_negative_curvature(),
+               step->amg_setups());
+        SFEM_TEST_ASSERT(solve.negative_curvature || status == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(step->met_negative_curvature() == solve.negative_curvature);
+        SFEM_TEST_ASSERT(step->amg_setups() == solve.setups);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The levels are built anew where they no longer serve: for other constrained dofs, for a tangent they are far from
+// once that has cost as much as a set-up, and after a checkpoint, as a restarted run does.
+int test_amg_levels_built_anew() {
+    auto                      p = sfem::test::make_cube_problem("LinearElasticity", 12, real_t(0.1));
+    const ptrdiff_t           n = p.fs->n_dofs();
+    sfem::LinearSolverOptions linear;
+    linear.preconditioner = "amg";
+    linear.rtol           = sfem::by_precision<real_t>(1e-8, 1e-5);
+    auto step             = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
+    SFEM_TEST_ASSERT(step != nullptr);
+
+    auto       r = sfem::create_host_buffer<real_t>(n), dx = sfem::create_host_buffer<real_t>(n);
+    const auto iterations = [&]() {
+        std::fill(r->data(), r->data() + n, real_t(0));
+        p.f->gradient(p.x->data(), r->data());
+        std::fill(dx->data(), dx->data() + n, real_t(0));
+        if (step->linearize(p.x->data(), r->data()) != SFEM_SUCCESS) return -1;
+        if (step->solve(p.x->data(), r->data(), dx->data()) != SFEM_SUCCESS) return -1;
+        return step->iterations();
+    };
+
+    const int first = iterations();
+    SFEM_TEST_ASSERT(first > 0 && first < 30);
+    SFEM_TEST_ASSERT(iterations() == first);
+    SFEM_TEST_ASSERT(step->amg_setups() == 1);
+
+    // Nearly incompressible of a sudden: the old levels are poor ones for it.
+    for (const auto &block : p.mesh->blocks()) p.op->set_value_in_block(block->name(), "lmbda", 200);
+    int old_levels = 0, solves = 0;
+    while (step->amg_setups() == 1 && ++solves < 20) {
+        old_levels = std::max(old_levels, iterations());
+        SFEM_TEST_ASSERT(old_levels > first);
+    }
+    const int new_levels = step->iterations();
+    printf("  %d iterations, %d with the levels of another material, %d with its own after %d solves\n",
+           first, old_levels, new_levels, solves - 1);
+    SFEM_TEST_ASSERT(step->amg_setups() == 2);
+    SFEM_TEST_ASSERT(new_levels < old_levels);
+
+    auto top = sfem::Sideset::create_from_selector(
+            p.mesh, [](const geom_t, const geom_t, const geom_t z) -> bool { return std::abs(z - 1) < 1e-8; });
+    p.f->add_constraint(sfem::DirichletConditions::create(p.fs, {{.sidesets = {top}, .value = 0, .component = 2}}));
+    SFEM_TEST_ASSERT(iterations() > 0);
+    SFEM_TEST_ASSERT(step->amg_setups() == 3);
+    SFEM_TEST_ASSERT(iterations() > 0);
+    SFEM_TEST_ASSERT(step->amg_setups() == 3);
+
+    const auto              folder = std::filesystem::temp_directory_path() / ("sfem_amg_levels_" + std::to_string(getpid()));
+    sfem::CheckpointOptions options;
+    options.path = smesh::Path(folder.string());
+    SFEM_TEST_ASSERT(step->write_state(*sfem::Checkpoint::create(sfem::Communicator::world(), options, 1, 0)) == SFEM_SUCCESS);
+    std::filesystem::remove_all(folder);
+    SFEM_TEST_ASSERT(iterations() > 0);
+    SFEM_TEST_ASSERT(step->amg_setups() == 4);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1010,6 +1171,9 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_neohookean_quadratic);
     SFEM_RUN_TEST(test_stops_at_the_resolution);
     SFEM_RUN_TEST(test_block_jacobi);
+    SFEM_RUN_TEST(test_amg);
+    SFEM_RUN_TEST(test_amg_on_indefinite_tangent);
+    SFEM_RUN_TEST(test_amg_levels_built_anew);
     SFEM_RUN_TEST(test_default_preconditioner);
     SFEM_RUN_TEST(test_linear_elasticity_blocks);
     SFEM_RUN_TEST(test_default_preconditioner_of_a_late_operator);

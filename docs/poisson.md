@@ -66,6 +66,9 @@ A semi-structured mesh (`mesh.semistructured_level`) is not a refined one: its e
 `mesh.box` or `mesh.path`, HEX8 or TET4, each with a lattice of nodes, and the operator works on them as
 a whole. The number of dofs is that of the lattices. `mesh.basis` is `micro`; it runs on several ranks.
 
+On any mesh, `solver.linear.preconditioner: amg` preconditions CG with one cycle of algebraic multigrid, on one
+rank.
+
 Geometric multigrid over the levels of the lattice solves the problem by itself, or preconditions CG
 with one cycle:
 

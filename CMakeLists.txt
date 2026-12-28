@@ -261,11 +261,12 @@ endif()
 # `_inexact_store.cu`) keep IEEE single precision under the build's -use_fast_math: flush-to-zero
 # puts a denormal test on every double-to-float conversion of an increment difference (18 per
 # element in the TET4 element-matrix apply, 18% slower), and the set-up then rounds as the host's.
+# So do the sources of the AMG set-up (amg/cuda), whose aggregates are the host's.
 # HIP's defaults are IEEE already (below).
 if(SFEM_ENABLE_CUDA AND NOT SFEM_ENABLE_HIP)
-    set(SFEM_INEXACT_DEVICE_SOURCES ${SFEM_KERNEL_SOURCES})
-    list(FILTER SFEM_INEXACT_DEVICE_SOURCES INCLUDE REGEX "(_inexact_store|/frontend/ops/inexact/cuda/[^/]*)\\.cu$")
-    set_source_files_properties(${SFEM_INEXACT_DEVICE_SOURCES} PROPERTIES
+    set(SFEM_IEEE_DEVICE_SOURCES ${SFEM_KERNEL_SOURCES})
+    list(FILTER SFEM_IEEE_DEVICE_SOURCES INCLUDE REGEX "(_inexact_store|/frontend/ops/inexact/cuda/[^/]*|/amg/cuda/[^/]*)\\.cu$")
+    set_source_files_properties(${SFEM_IEEE_DEVICE_SOURCES} PROPERTIES
         COMPILE_OPTIONS "--ftz=false;--prec-div=true;--prec-sqrt=true")
 endif()
 

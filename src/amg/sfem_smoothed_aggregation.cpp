@@ -7,17 +7,22 @@
 #include <omp.h>
 
 #include "sfem_aggregation.hpp"
+#include "sfem_amg_steps.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_fresh_buffer.hpp"
+#include "sfem_independent_set.hpp"
+#include "sfem_invert_semidefinite.hpp"
 #include "sfem_precision.hpp"
+
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_amg_steps_cuda.hpp"
+#endif
 
 namespace sfem {
 
     namespace {
 
         constexpr int MAX_BLOCK = 6;
-
-        // The eigenvalue estimates are from below: what the smoother and the prolongation take is above.
-        constexpr double SAFETY = 1.05;
 
         // The mean energy that single precision leaves the unit modes of a body nothing holds, over the largest
         // row sum of the coarsest matrix, is below: up to 2e-5 for beams of 1:100. That of a body held at one
@@ -39,36 +44,6 @@ namespace sfem {
             }
         }
 
-        // The inverse of a symmetric positive semidefinite n x n matrix (Gauss-Jordan on the diagonal
-        // pivots), zero in the rows and columns whose pivot vanishes.
-        template <typename T>
-        void invert_semidefinite(const int n, double *const a, T *const inverse) {
-            double scale[MAX_BLOCK];
-            bool   used[MAX_BLOCK];
-            for (int k = 0; k < n; ++k) scale[k] = a[k * n + k];
-            for (int k = 0; k < n; ++k) {
-                const double pivot = a[k * n + k];
-                used[k]            = pivot > 1e-6 * scale[k] && pivot > 0;
-                if (!used[k]) continue;
-                const double by = 1 / pivot;
-                for (int j = 0; j < n; ++j) a[k * n + j] *= by;
-                a[k * n + k] = by;
-                for (int i = 0; i < n; ++i) {
-                    if (i == k) continue;
-                    const double f = a[i * n + k];
-                    for (int j = 0; j < n; ++j) {
-                        if (j != k) a[i * n + j] -= f * a[k * n + j];
-                    }
-                    a[i * n + k] = -f * by;
-                }
-            }
-            for (int i = 0; i < n; ++i) {
-                for (int j = 0; j < n; ++j) {
-                    inverse[i * n + j] = used[i] && used[j] ? T(0.5 * (a[i * n + j] + a[j * n + i])) : T(0);
-                }
-            }
-        }
-
         std::shared_ptr<AMGMatrix> matrix(const ptrdiff_t              rows,
                                           const ptrdiff_t              cols,
                                           const int                    row_block,
@@ -78,8 +53,6 @@ namespace sfem {
                                           const SharedBuffer<float>   &values) {
             return h_bsr_spmv<count_t, idx_t, float, real_t>(rows, cols, row_block, col_block, rowptr, colidx, values, real_t(1));
         }
-
-        ptrdiff_t block_rows(const AMGMatrix &A) { return ptrdiff_t(A.row_ptr->size()) - 1; }
 
         // For rows of unequal cost: a level of a few hundred rows must still occupy every thread.
         ptrdiff_t rows_at_a_time(const ptrdiff_t n) { return std::max(ptrdiff_t(1), std::min(ptrdiff_t(256), n / (16 * omp_get_max_threads()))); }
@@ -156,122 +129,97 @@ namespace sfem {
             return ret;
         }
 
-        // The modes, in place, orthonormal on each aggregate; returns the coarse level's modes: the
-        // coefficients that give the old ones back. A mode that depends on those before it on an
-        // aggregate becomes zero there.
-        SharedBuffer<real_t> orthonormalize(const Members &members, const ptrdiff_t n_aggregates, const int bs, const int m, real_t *const modes) {
+        // T, the modes orthonormal on each aggregate, a B x M block per node (zero where it is in none); sets
+        // `space` to the coarse level's modes: the coefficients that give the old ones back.
+        template <int B, int M>
+        SharedBuffer<float> orthonormalize(const Members &members, const ptrdiff_t n, const ptrdiff_t n_aggregates, NearNullSpace &space) {
             SFEM_TRACE_SCOPE("amg::orthonormalize");
-            auto                 ret   = create_host_buffer<real_t>(n_aggregates * m * m);
-            real_t *const        R     = ret->data();
-            const count_t *const first = members.first->data();
-            const idx_t *const   node  = members.nodes->data();
+            auto                 tentative = create_fresh_buffer<float>(n * B * M);
+            auto                 coarse    = create_host_buffer<real_t>(n_aggregates * M * M);
+            const count_t *const first     = members.first->data();
+            const idx_t *const   node      = members.nodes->data();
+            const Modes          modes     = space.view();
 #pragma omp parallel for schedule(static)
             for (ptrdiff_t a = 0; a < n_aggregates; ++a) {
-                real_t *const Ra  = &R[a * m * m];
-                const auto    dot = [&](const int p, const int q) {
-                    double sum = 0;
-                    for (count_t k = first[a]; k < first[a + 1]; ++k) {
-                        const real_t *const v = &modes[ptrdiff_t(node[k]) * bs * m];
-                        for (int d = 0; d < bs; ++d) sum += double(v[d * m + p]) * v[d * m + q];
-                    }
-                    return sum;
-                };
-                const auto add = [&](const double f, const int p, const int q) {  // mode q += f mode p
-                    for (count_t k = first[a]; k < first[a + 1]; ++k) {
-                        real_t *const v = &modes[ptrdiff_t(node[k]) * bs * m];
-                        for (int d = 0; d < bs; ++d) v[d * m + q] += real_t(f * v[d * m + p]);
-                    }
-                };
-                for (int q = 0; q < m; ++q) {
-                    const double before = dot(q, q);
-                    for (int pass = 0; pass < 2; ++pass) {
-                        for (int p = 0; p < q; ++p) {
-                            const double r = dot(p, q);
-                            add(-r, p, q);
-                            Ra[p * m + q] += real_t(r);
+                double v[B * M], G[M * M] = {0}, R[M * M], U[M * M];
+                for (count_t k = first[a]; k < first[a + 1]; ++k) {
+                    modes.at<B, M>(node[k], v);
+                    for (int d = 0; d < B; ++d) {
+                        for (int p = 0; p < M; ++p) {
+                            for (int q = p; q < M; ++q) G[p * M + q] += v[d * M + p] * v[d * M + q];
                         }
                     }
-                    const double after = dot(q, q);
-                    const bool   rank  = after > double(by_precision<real_t>(1e-10, 1e-6)) * before && after > 0;
-                    const double norm  = std::sqrt(after);
-                    Ra[q * m + q]      = rank ? real_t(norm) : real_t(0);
-                    const double by    = rank ? 1 / norm : 0;
-                    for (count_t k = first[a]; k < first[a + 1]; ++k) {
-                        real_t *const v = &modes[ptrdiff_t(node[k]) * bs * m];
-                        for (int d = 0; d < bs; ++d) v[d * m + q] = real_t(by * v[d * m + q]);
+                }
+                orthonormal_factor<M>(G, DEPENDENT_MODE, R, U);
+                for (count_t k = first[a]; k < first[a + 1]; ++k) {
+                    modes.at<B, M>(node[k], v);
+                    float *const T = &tentative->data()[ptrdiff_t(node[k]) * B * M];
+                    for (int d = 0; d < B; ++d) {
+                        for (int q = 0; q < M; ++q) {
+                            double sum = 0;
+                            for (int p = 0; p <= q; ++p) sum += v[d * M + p] * U[p * M + q];
+                            T[d * M + q] = float(sum);
+                        }
                     }
                 }
+                for (int e = 0; e < M * M; ++e) coarse->data()[a * M * M + e] = real_t(R[e]);
             }
-            return ret;
+            const int m  = space.modes;
+            space        = NearNullSpace{};
+            space.modes  = m;
+            space.stored = coarse;
+            return tentative;
         }
 
-        // The largest eigenvalue of D^-1 A, from the Lanczos coefficients of CG with D on a random right
-        // hand side: from below, by a few percent at the most after STEPS steps.
-        double largest_eigenvalue(const AMGMatrix &A, const float *const inverse_diagonal) {
-            SFEM_TRACE_SCOPE("amg::largest_eigenvalue");
-            constexpr int   STEPS = 12;
-            const ptrdiff_t n = block_rows(A), dofs = A.rows();
-            const int       bs = A.block_size();
-            auto            work = create_fresh_buffer<real_t>(4 * dofs);
-            real_t *const   r = work->data(), *const z = r + dofs, *const p = z + dofs, *const Ap = p + dofs;
-            const auto      precondition = [&]() {
-                double rz = 0;
-#pragma omp parallel for schedule(static) reduction(+ : rz)
-                for (ptrdiff_t i = 0; i < n; ++i) {
+        // The vectors of sfem::largest_eigenvalue.
+        struct LanczosVectors {
+            const AMGMatrix     &A;
+            const float *const   inverse_diagonal;
+            const ptrdiff_t      dofs = A.rows();
+            const int            bs   = A.block_size();
+            // Its sums are the same in every run and for any number of threads, and so is the prolongation.
+            const std::shared_ptr<BLAS<real_t>> blas = sfem::blas<real_t>(EXECUTION_SPACE_HOST);
+            SharedBuffer<real_t> work = create_fresh_buffer<real_t>(4 * dofs);
+            real_t *const        r = work->data(), *const z = r + dofs, *const p = z + dofs, *const Ap = p + dofs;
+
+            double precondition() {
+#pragma omp parallel for schedule(static)
+                for (ptrdiff_t i = 0; i < dofs / bs; ++i) {
                     for (int d = 0; d < bs; ++d) {
                         real_t sum = 0;
                         for (int e = 0; e < bs; ++e) sum += inverse_diagonal[i * bs * bs + d * bs + e] * r[i * bs + e];
                         z[i * bs + d] = sum;
-                        rz += double(sum) * r[i * bs + d];
                     }
                 }
-                return rz;
-            };
-#pragma omp parallel for schedule(static)
-            for (ptrdiff_t i = 0; i < dofs; ++i) {
-                uint64_t x = uint64_t(i) * 0x9E3779B97F4A7C15ull;
-                x          = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
-                r[i]       = real_t(double(x >> 11) / double(1ull << 53) - 0.5);
+                return blas->dot(dofs, r, z);
             }
-            double diagonal[STEPS], off[STEPS + 1] = {0};
-            double rz = precondition(), alpha_old = 1, beta = 0;
-            int    steps = 0;
-            for (; steps < STEPS && rz > 0; ++steps) {
+
+            double start() {
+#pragma omp parallel for schedule(static)
+                for (ptrdiff_t i = 0; i < dofs; ++i) r[i] = random_entry(uint64_t(i));
+                return precondition();
+            }
+
+            double direction(const double beta) {
 #pragma omp parallel for schedule(static)
                 for (ptrdiff_t i = 0; i < dofs; ++i) {
                     p[i]  = z[i] + real_t(beta) * p[i];
                     Ap[i] = 0;
                 }
                 A.apply_(p, Ap);
-                double pAp = 0;
-#pragma omp parallel for schedule(static) reduction(+ : pAp)
-                for (ptrdiff_t i = 0; i < dofs; ++i) pAp += double(p[i]) * Ap[i];
-                if (!(pAp > 0)) break;
-                const double alpha = rz / pAp;
-                diagonal[steps]    = 1 / alpha + beta / alpha_old;
+                return blas->dot(dofs, p, Ap);
+            }
+
+            double residual(const double alpha) {
 #pragma omp parallel for schedule(static)
                 for (ptrdiff_t i = 0; i < dofs; ++i) r[i] -= real_t(alpha) * Ap[i];
-                const double next = precondition();
-                beta              = next / rz;
-                off[steps + 1]    = std::sqrt(std::max(0., beta)) / alpha;
-                alpha_old         = alpha;
-                rz                = next;
+                return precondition();
             }
-            // Bisection with Sturm's count on the tridiagonal matrix.
-            double hi = 0;
-            for (int k = 0; k < steps; ++k) hi = std::max(hi, diagonal[k] + off[k] + (k + 1 < steps ? off[k + 1] : 0));
-            double lo = 0;
-            for (int it = 0; it < 40; ++it) {
-                const double mid   = 0.5 * (lo + hi);
-                bool         below = true;  // every eigenvalue below mid
-                double       d     = 1;
-                for (int k = 0; k < steps && below; ++k) {
-                    d     = diagonal[k] - mid - (k ? off[k] * off[k] / d : 0);
-                    below = d < 0;
-                }
-                (below ? hi : lo) = mid;
-            }
-            return hi;
+        };
+
+        double largest_eigenvalue_of(const AMGMatrix &A, const float *const inverse_diagonal) {
+            SFEM_TRACE_SCOPE("amg::largest_eigenvalue");
+            return largest_eigenvalue(LanczosVectors{A, inverse_diagonal});
         }
 
         // What the prolongation is smoothed with.
@@ -282,10 +230,10 @@ namespace sfem {
         };
 
         // A scalar A without its weak entries, which would couple each aggregate to all around it where the
-        // strong ones follow a direction. They go to the diagonal, so that `mode` is mapped to what A maps
+        // strong ones follow a direction. They go to the diagonal, so that the mode is mapped to what A maps
         // it to. (The components of a displacement couple through blocks no diagonal block replaces: it is
         // smoothed with all of A.)
-        Smoothing filtered(const AMGMatrix &A, const StrongGraph &graph, const real_t *const mode) {
+        Smoothing filtered(const AMGMatrix &A, const StrongGraph &graph, const Modes &mode) {
             SFEM_TRACE_SCOPE("amg::filtered");
             const ptrdiff_t      n      = block_rows(A);
             const count_t *const rowptr = A.row_ptr->data();
@@ -304,7 +252,7 @@ namespace sfem {
                 const count_t end      = srow[i + 1] + count_t(i) + 1;
                 count_t       to       = srow[i] + count_t(i), s = srow[i];
                 const count_t diagonal = to++;
-                double        kept = 0, dropped = 0;
+                double        kept = 0, dropped = 0, at[1];
                 for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                     const idx_t j = colidx[k];
                     if (j == i) {
@@ -314,25 +262,27 @@ namespace sfem {
                         fv[to++] = values[k];
                         ++s;
                     } else {
-                        dropped += double(values[k]) * mode[j];
+                        mode.at<1, 1>(j, at);
+                        dropped += double(values[k]) * at[0];
                     }
                 }
                 fr[i + 1]    = end;
                 fc[diagonal] = idx_t(i);
-                fv[diagonal] = float(mode[i] != 0 ? kept + dropped / mode[i] : kept);
+                mode.at<1, 1>(i, at);
+                fv[diagonal] = float(at[0] != 0 ? kept + dropped / at[0] : kept);
             }
             Smoothing ret;
             ret.A                = matrix(n, n, 1, 1, frow, fcol, fval);
             ret.inverse_diagonal = inverse_diagonal_blocks(*ret.A);
-            ret.lambda           = real_t(SAFETY * largest_eigenvalue(*ret.A, ret.inverse_diagonal->data()));
+            ret.lambda           = real_t(AMG_LAMBDA_SAFETY * largest_eigenvalue_of(*ret.A, ret.inverse_diagonal->data()));
             return ret;
         }
 
-        // P = (I - damping / lambda D^-1 A) T, T the modes on the aggregates.
+        // P = (I - damping / lambda D^-1 A) T, T a block for each node, in the column of its aggregate.
         template <int B, int M>
         std::shared_ptr<AMGMatrix> smoothed_prolongation(const Smoothing    &by,
                                                          const Aggregates   &aggregates,
-                                                         const real_t *const modes,
+                                                         const float *const  T,
                                                          const double        damping) {
             SFEM_TRACE_SCOPE("amg::smoothed_prolongation");
             const ptrdiff_t      n                = block_rows(*by.A);
@@ -386,7 +336,7 @@ namespace sfem {
                     const idx_t j = colidx[k];
                     if (of[j] == SFEM_IDX_INVALID) continue;
                     const int c = int(std::lower_bound(cols, cols + nc, of[j]) - cols);
-                    add_product<B, B, M>(&values[ptrdiff_t(k) * B * B], &modes[ptrdiff_t(j) * B * M], &row[c * B * M]);
+                    add_product<B, B, M>(&values[ptrdiff_t(k) * B * B], &T[ptrdiff_t(j) * B * M], &row[c * B * M]);
                 }
                 const float *const Di = &inverse_diagonal[i * B * B];
                 for (int c = 0; c < nc; ++c) {
@@ -394,30 +344,23 @@ namespace sfem {
                     add_product<B, B, M>(Di, &row[c * B * M], smoothed);
                     const bool own = cols[c] == of[i];
                     for (int d = 0; d < B * M; ++d) {
-                        row[c * B * M + d] = (own ? float(modes[i * B * M + d]) : 0.f) - omega * smoothed[d];
+                        row[c * B * M + d] = (own ? T[i * B * M + d] : 0.f) - omega * smoothed[d];
                     }
                 }
             }
             return matrix(n, aggregates.count, B, M, prow, pcol, pval);
         }
 
-        // The transpose, its columns ascending.
-        template <int B, int M>
-        std::shared_ptr<AMGMatrix> transposed(const AMGMatrix &P) {
+        AMGTranspose transposed(const AMGMatrix &P) {
             SFEM_TRACE_SCOPE("amg::transposed");
             const ptrdiff_t      n = block_rows(P), nc = P.block_cols_;
             const count_t *const pr = P.row_ptr->data();
             const idx_t *const   pc = P.col_idx->data();
-            const float *const   pv = P.values->data();
             const ptrdiff_t      chunk = rows_at_a_time(nc);
-            auto                 rrow = create_host_buffer<count_t>(nc + 1);
+            AMGTranspose         ret{create_host_buffer<count_t>(nc + 1), create_fresh_buffer<idx_t>(pr[n]), create_fresh_buffer<count_t>(pr[n])};
             auto                 next = create_host_buffer<count_t>(nc);
-            auto                 rcol = create_fresh_buffer<idx_t>(pr[n]);
-            auto                 from = create_fresh_buffer<count_t>(pr[n]);
-            auto                 rval = create_fresh_buffer<float>(ptrdiff_t(pr[n]) * B * M);
-            count_t *const       rr = rrow->data(), *const at = next->data(), *const source = from->data();
-            idx_t *const         rc = rcol->data();
-            float *const         rv = rval->data();
+            count_t *const       rr = ret.row_ptr->data(), *const at = next->data(), *const entry = ret.entry->data();
+            idx_t *const         row = ret.row->data();
 #pragma omp parallel for schedule(static)
             for (count_t k = 0; k < pr[n]; ++k) {
 #pragma omp atomic update
@@ -430,96 +373,168 @@ namespace sfem {
                     count_t to;
 #pragma omp atomic capture
                     to = at[pc[k]]++;
-                    source[rr[pc[k]] + to] = k;  // ascending k is ascending i
+                    entry[rr[pc[k]] + to] = k;  // ascending k is ascending i
                 }
             }
 #pragma omp parallel for schedule(dynamic, chunk)
             for (ptrdiff_t c = 0; c < nc; ++c) {
-                std::sort(&source[rr[c]], &source[rr[c]] + (rr[c + 1] - rr[c]));
-                for (count_t l = rr[c]; l < rr[c + 1]; ++l) {
-                    const count_t k = source[l];
-                    rc[l]           = idx_t(std::upper_bound(pr, pr + n + 1, k) - pr - 1);
-                    for (int b = 0; b < B; ++b) {
-                        for (int m = 0; m < M; ++m) rv[ptrdiff_t(l) * B * M + m * B + b] = pv[ptrdiff_t(k) * B * M + b * M + m];
-                    }
-                }
+                std::sort(&entry[rr[c]], &entry[rr[c]] + (rr[c + 1] - rr[c]));
+                for (count_t l = rr[c]; l < rr[c + 1]; ++l) row[l] = idx_t(std::upper_bound(pr, pr + n + 1, entry[l]) - pr - 1);
             }
-            return matrix(nc, n, M, B, rrow, rcol, rval);
+            return ret;
         }
 
-        // C = A B, blocks N x K and K x M; the columns of a row ascending. The sums are taken in double.
-        template <int N, int K, int M>
-        std::shared_ptr<AMGMatrix> product(const AMGMatrix &A, const AMGMatrix &B) {
-            const ptrdiff_t      n = block_rows(A), nc = B.block_cols_;
-            const count_t *const ar = A.row_ptr->data(), *const br = B.row_ptr->data();
-            const idx_t *const   ac = A.col_idx->data(), *const bc = B.col_idx->data();
-            const float *const   av = A.values->data(), *const bv = B.values->data();
-            const ptrdiff_t      chunk = rows_at_a_time(n);
-            auto                 crow = create_host_buffer<count_t>(n + 1);
-            count_t *const       cr   = crow->data();
+        struct Pattern {
+            SharedBuffer<count_t> rowptr;
+            SharedBuffer<idx_t>   colidx;
+            count_t               widest{0};
+        };
 
-            {
-                SFEM_TRACE_SCOPE("amg::product_pattern");
-#pragma omp parallel
-                {
-                    auto           last_ = create_host_buffer<count_t>(nc);  // the last row with a column, + 1
-                    count_t *const last  = last_->data();
-#pragma omp for schedule(dynamic, chunk)
-                    for (ptrdiff_t i = 0; i < n; ++i) {
-                        count_t count = 0;
-                        for (count_t k = ar[i]; k < ar[i + 1]; ++k) {
-                            for (count_t l = br[ac[k]]; l < br[ac[k] + 1]; ++l) {
-                                count += last[bc[l]] != i + 1;
-                                last[bc[l]] = i + 1;
-                            }
-                        }
-                        cr[i + 1] = count;
-                    }
-                }
-                accumulate(n, cr);
-            }
-            auto         ccol = create_fresh_buffer<idx_t>(cr[n]);
-            auto         cval = create_fresh_buffer<float>(ptrdiff_t(cr[n]) * N * M);
-            idx_t *const cc   = ccol->data();
-            float *const cv   = cval->data();
-            count_t      widest = 0;
-#pragma omp parallel for schedule(static) reduction(max : widest)
-            for (ptrdiff_t i = 0; i < n; ++i) widest = std::max(widest, cr[i + 1] - cr[i]);
-
-            SFEM_TRACE_SCOPE("amg::product_values");
+        // The rows of A B, A of n rows, B of nc columns; the columns of a row ascending.
+        Pattern product_pattern(const ptrdiff_t      n,
+                                const count_t *const ar,
+                                const idx_t *const   ac,
+                                const count_t *const br,
+                                const idx_t *const   bc,
+                                const ptrdiff_t      nc) {
+            SFEM_TRACE_SCOPE("amg::product_pattern");
+            const ptrdiff_t chunk = rows_at_a_time(n);
+            Pattern         ret;
+            ret.rowptr        = create_host_buffer<count_t>(n + 1);
+            count_t *const cr = ret.rowptr->data();
+            idx_t         *cc = nullptr;
 #pragma omp parallel
             {
-                auto           place_ = create_host_buffer<count_t>(nc);  // of a column in the row, + 1
-                auto           sums_  = create_host_buffer<double>(ptrdiff_t(widest) * N * M);
-                count_t *const place  = place_->data();
-                double *const  sums   = sums_->data();
+                auto           last_ = create_host_buffer<count_t>(nc);  // the last row with a column, + 1 or negative
+                count_t *const last  = last_->data();
 #pragma omp for schedule(dynamic, chunk)
                 for (ptrdiff_t i = 0; i < n; ++i) {
-                    const count_t count = cr[i + 1] - cr[i];
-                    idx_t *const  cols  = &cc[cr[i]];
-                    count_t       c     = 0;
+                    const count_t mark  = count_t(i + 1);
+                    count_t       count = 0;
                     for (count_t k = ar[i]; k < ar[i + 1]; ++k) {
                         for (count_t l = br[ac[k]]; l < br[ac[k] + 1]; ++l) {
-                            if (place[bc[l]]) continue;
-                            place[bc[l]] = 1;
-                            cols[c++]    = bc[l];
+                            count += last[bc[l]] != mark;
+                            last[bc[l]] = mark;
                         }
                     }
-                    std::sort(cols, cols + count);
-                    for (count_t k = 0; k < count; ++k) place[cols[k]] = k + 1;
-                    std::fill(sums, sums + ptrdiff_t(count) * N * M, 0.);
+                    cr[i + 1] = count;
+                }
+#pragma omp single
+                {
+                    for (ptrdiff_t i = 0; i < n; ++i) ret.widest = std::max(ret.widest, cr[i + 1]);
+                    accumulate(n, cr);
+                    ret.colidx = create_fresh_buffer<idx_t>(cr[n]);
+                    cc         = ret.colidx->data();
+                }
+#pragma omp for schedule(dynamic, chunk)
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    const count_t mark = -count_t(i + 1);
+                    idx_t        *to   = &cc[cr[i]];
                     for (count_t k = ar[i]; k < ar[i + 1]; ++k) {
-                        const float *const a = &av[ptrdiff_t(k) * N * K];
                         for (count_t l = br[ac[k]]; l < br[ac[k] + 1]; ++l) {
-                            add_product<N, K, M>(a, &bv[ptrdiff_t(l) * K * M], &sums[ptrdiff_t(place[bc[l]] - 1) * N * M]);
+                            if (last[bc[l]] == mark) continue;
+                            last[bc[l]] = mark;
+                            *to++       = bc[l];
                         }
                     }
-                    float *const out = &cv[ptrdiff_t(cr[i]) * N * M];
-                    for (ptrdiff_t e = 0; e < ptrdiff_t(count) * N * M; ++e) out[e] = float(sums[e]);
-                    for (count_t k = 0; k < count; ++k) place[cols[k]] = 0;
+                    std::sort(&cc[cr[i]], to);
                 }
             }
-            return matrix(n, nc, N, M, crow, ccol, cval);
+            return ret;
+        }
+
+        // P^T A P for blocks of N x N and N x M, the sums taken in double. The values of A P exist for a window of
+        // coarse rows at a time.
+        template <int N, int M>
+        std::shared_ptr<AMGMatrix> galerkin_product(const AMGMatrix &A, const AMGMatrix &P, const AMGTranspose &R, const size_t window) {
+            const ptrdiff_t      n = block_rows(A), nc = P.block_cols_;
+            const count_t *const ar = A.row_ptr->data(), *const pr = P.row_ptr->data(), *const rr = R.row_ptr->data();
+            const idx_t *const   ac = A.col_idx->data(), *const pc = P.col_idx->data(), *const rc = R.row->data();
+            const count_t *const entry = R.entry->data();
+            const float *const   av = A.values->data(), *const pv = P.values->data();
+            const Pattern        AP = product_pattern(n, ar, ac, pr, pc, nc);
+            const count_t *const br = AP.rowptr->data();
+            const idx_t *const   bc = AP.colidx->data();
+            const Pattern        C  = product_pattern(nc, rr, rc, br, bc, nc);
+            const count_t *const cr = C.rowptr->data();
+            const idx_t *const   cc = C.colidx->data();
+            auto                 cval = create_fresh_buffer<float>(ptrdiff_t(cr[nc]) * M * M);
+            float *const         cv   = cval->data();
+
+            SFEM_TRACE_SCOPE("amg::product_values");
+            const ptrdiff_t     windows = product_windows(size_t(br[n]) * N * M * sizeof(float), window, nc);
+            auto                first_  = create_host_buffer<count_t>(n + 1);  // the block of A P that a row begins with
+            count_t *const      first   = first_->data();
+            SharedBuffer<float> bval;
+#pragma omp parallel
+            {
+                auto           place_ = create_host_buffer<count_t>(nc);  // of a column in the row
+                auto           sums_  = create_host_buffer<double>(ptrdiff_t(std::max(AP.widest, C.widest)) * M * M);
+                count_t *const place  = place_->data();
+                double *const  sums   = sums_->data();
+                for (ptrdiff_t w = 0; w < windows; ++w) {
+                    const ptrdiff_t begin = nc * w / windows, end = nc * (w + 1) / windows;
+                    // The rows of A P that the window's need: the others are empty.
+#pragma omp for schedule(static)
+                    for (ptrdiff_t i = 0; i < n; ++i) first[i + 1] = windows > 1 ? 0 : br[i + 1] - br[i];
+                    if (windows > 1) {
+#pragma omp for schedule(static)
+                        for (count_t k = rr[begin]; k < rr[end]; ++k) {
+#pragma omp atomic write
+                            first[rc[k] + 1] = br[rc[k] + 1] - br[rc[k]];
+                        }
+                    }
+#pragma omp single
+                    {
+                        accumulate(n, first);
+                        const size_t size = size_t(first[n]) * N * M;
+                        if (!bval || bval->size() < size) {
+                            bval = nullptr;
+                            bval = create_fresh_buffer<float>(ptrdiff_t(windows > 1 ? size + size / 16 : size));
+                        }
+                    }
+                    float *const bv = bval->data();
+#pragma omp for schedule(dynamic, rows_at_a_time(n))
+                    for (ptrdiff_t i = 0; i < n; ++i) {
+                        const count_t count = first[i + 1] - first[i];
+                        if (count == 0) continue;
+                        const idx_t *const cols = &bc[br[i]];
+                        for (count_t k = 0; k < count; ++k) place[cols[k]] = k;
+                        std::fill(sums, sums + ptrdiff_t(count) * N * M, 0.);
+                        for (count_t k = ar[i]; k < ar[i + 1]; ++k) {
+                            const float *const a = &av[ptrdiff_t(k) * N * N];
+                            for (count_t l = pr[ac[k]]; l < pr[ac[k] + 1]; ++l) {
+                                add_product<N, N, M>(a, &pv[ptrdiff_t(l) * N * M], &sums[ptrdiff_t(place[pc[l]]) * N * M]);
+                            }
+                        }
+                        float *const out = &bv[ptrdiff_t(first[i]) * N * M];
+                        for (ptrdiff_t e = 0; e < ptrdiff_t(count) * N * M; ++e) out[e] = float(sums[e]);
+                    }
+#pragma omp for schedule(dynamic, rows_at_a_time(nc))
+                    for (ptrdiff_t c = begin; c < end; ++c) {
+                        const count_t      count = cr[c + 1] - cr[c];
+                        const idx_t *const cols  = &cc[cr[c]];
+                        for (count_t k = 0; k < count; ++k) place[cols[k]] = k;
+                        std::fill(sums, sums + ptrdiff_t(count) * M * M, 0.);
+                        for (count_t k = rr[c]; k < rr[c + 1]; ++k) {
+                            const idx_t        i = rc[k];
+                            const float *const p = &pv[ptrdiff_t(entry[k]) * N * M];
+                            float              r[M * N];
+                            for (int m = 0; m < M; ++m) {
+                                for (int b = 0; b < N; ++b) r[m * N + b] = p[b * M + m];
+                            }
+                            const idx_t *const b_cols = &bc[br[i]];
+                            const float *const b      = &bv[ptrdiff_t(first[i]) * N * M];
+                            for (count_t l = 0; l < br[i + 1] - br[i]; ++l) {
+                                add_product<M, N, M>(r, &b[ptrdiff_t(l) * N * M], &sums[ptrdiff_t(place[b_cols[l]]) * M * M]);
+                            }
+                        }
+                        float *const out = &cv[ptrdiff_t(cr[c]) * M * M];
+                        for (ptrdiff_t e = 0; e < ptrdiff_t(count) * M * M; ++e) out[e] = float(sums[e]);
+                    }
+                }
+            }
+            return matrix(nc, nc, M, M, C.rowptr, C.colidx, cval);
         }
 
         // A dof no mode of its aggregate reaches: 1 on the diagonal.
@@ -545,16 +560,16 @@ namespace sfem {
         std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
                                            const StrongGraph    &graph,
                                            const Aggregates     &aggregates,
-                                           SharedBuffer<real_t> &modes,
-                                           const AMGOptions     &options) {
+                                           NearNullSpace        &space,
+                                           const double          damping,
+                                           const size_t          window) {
             const ptrdiff_t n      = block_rows(*level.A);
             Smoothing       by{level.A, level.inverse_diagonal, level.lambda};
-            if constexpr (B == 1) by = filtered(*level.A, graph, modes->data());
-            const auto coarse  = orthonormalize(members(n, aggregates), aggregates.count, B, M, modes->data());
-            level.prolongation = smoothed_prolongation<B, M>(by, aggregates, modes->data(), double(options.prolongation_damping));
-            level.restriction  = transposed<B, M>(*level.prolongation);
-            modes              = coarse;
-            auto ret           = product<M, B, M>(*level.restriction, *product<B, B, M>(*level.A, *level.prolongation));
+            if constexpr (B == 1) by = filtered(*level.A, graph, space.view());
+            const auto T       = orthonormalize<B, M>(members(n, aggregates), n, aggregates.count, space);
+            level.prolongation = smoothed_prolongation<B, M>(by, aggregates, T->data(), damping);
+            level.restriction  = transposed(*level.prolongation);
+            auto ret           = galerkin_product<B, M>(*level.A, *level.prolongation, level.restriction, window);
             fill_empty_diagonal(*ret);
             return ret;
         }
@@ -562,24 +577,23 @@ namespace sfem {
         std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
                                            const StrongGraph    &graph,
                                            const Aggregates     &aggregates,
-                                           const int             n_modes,
-                                           SharedBuffer<real_t> &modes,
-                                           const AMGOptions     &options) {
-            switch (level.A->block_size() * 10 + n_modes) {
-                case 11: return coarsen<1, 1>(level, graph, aggregates, modes, options);
-                case 22: return coarsen<2, 2>(level, graph, aggregates, modes, options);
-                case 23: return coarsen<2, 3>(level, graph, aggregates, modes, options);
-                case 33: return coarsen<3, 3>(level, graph, aggregates, modes, options);
-                case 36: return coarsen<3, 6>(level, graph, aggregates, modes, options);
-                case 66: return coarsen<6, 6>(level, graph, aggregates, modes, options);
-                default: SFEM_ERROR("smoothed_aggregation: no kernels for blocks of %d with %d modes\n", level.A->block_size(), n_modes);
+                                           NearNullSpace        &space,
+                                           const double          damping,
+                                           const size_t          window) {
+            switch (level.A->block_size() * 10 + space.modes) {
+                case 11: return coarsen<1, 1>(level, graph, aggregates, space, damping, window);
+                case 23: return coarsen<2, 3>(level, graph, aggregates, space, damping, window);
+                case 33: return coarsen<3, 3>(level, graph, aggregates, space, damping, window);
+                case 36: return coarsen<3, 6>(level, graph, aggregates, space, damping, window);
+                case 66: return coarsen<6, 6>(level, graph, aggregates, space, damping, window);
+                default: SFEM_ERROR("smoothed_aggregation: no kernels for blocks of %d with %d modes\n", level.A->block_size(), space.modes);
             }
             return nullptr;
         }
 
         // The modes of the bodies nothing holds: of each connected part of A, orthonormal, where their energy is
         // that of rounding (a body held anywhere, or with a mass, has more); zero elsewhere. part: the dofs' parts.
-        void free_modes(const AMGMatrix &A, const real_t *const modes, const int m, idx_t *const part, double *const free) {
+        void free_modes(const AMGMatrix &A, const double *const modes, const int m, idx_t *const part, double *const free) {
             const ptrdiff_t      n      = block_rows(A);
             const int            bs     = A.block_size();
             const count_t *const rowptr = A.row_ptr->data();
@@ -656,10 +670,10 @@ namespace sfem {
 
         // The inverse of the last level's matrix; on a body nothing holds the pseudoinverse, which leaves out
         // the modes the matrix maps to zero: up to rounding, whose inverse would be all there is.
-        SharedBuffer<float> dense_inverse(const AMGMatrix &A, const real_t *const modes, const int m) {
+        SharedBuffer<float> dense_inverse(const AMGMatrix &A, const NearNullSpace &space) {
             SFEM_TRACE_SCOPE("amg::dense_inverse");
             const ptrdiff_t n     = A.rows();
-            const int       bs    = A.block_size();
+            const int       bs = A.block_size(), m = space.modes;
             auto            L_    = create_host_buffer<double>(n * n);
             auto            used_ = create_host_buffer<uint8_t>(n);
             auto            ret   = create_host_buffer<float>(n * n);
@@ -679,7 +693,7 @@ namespace sfem {
             auto          part_ = create_host_buffer<idx_t>(n);
             double *const free  = free_->data();
             idx_t *const  part  = part_->data();
-            free_modes(A, modes, m, part, free);
+            free_modes(A, evaluate(space, block_rows(A), bs)->data(), m, part, free);
             double shift = 0;
             for (ptrdiff_t i = 0; i < n; ++i) shift = std::max(shift, L[i * n + i]);
             const auto along_free = [=](const ptrdiff_t i, const ptrdiff_t j) {
@@ -742,7 +756,40 @@ namespace sfem {
             return ret;
         }
 
+        class HostSteps final : public AMGSteps {
+        public:
+            SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) override { return sfem::inverse_diagonal_blocks(A); }
+
+            double largest_eigenvalue(const AMGMatrix &A, const SharedBuffer<float> &inverse_diagonal) override {
+                return largest_eigenvalue_of(A, inverse_diagonal->data());
+            }
+
+            StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {
+                return sfem::strong_graph(block_rows(A), A.row_ptr->data(), A.col_idx->data(), couplings(A)->data(), strength);
+            }
+
+            Aggregates aggregate(const StrongGraph &graph) override {
+                return sfem::aggregate(ptrdiff_t(graph.rowptr->size()) - 1, graph);
+            }
+
+            std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
+                                               const StrongGraph    &graph,
+                                               const Aggregates     &aggregates,
+                                               NearNullSpace        &space,
+                                               const double          damping) override {
+                return sfem::coarsen(level, graph, aggregates, space, damping, product_window);
+            }
+        };
+
+        bool on_device(const AMGMatrix &A) { return A.row_ptr->mem_space() == smesh::MEMORY_SPACE_DEVICE; }
+
+        std::shared_ptr<AMGMatrix> matrix_on_host(const AMGMatrix &A) {
+            return matrix(block_rows(A), A.block_cols_, A.row_block_size(), A.col_block_size(), copy_to_host(A.row_ptr), copy_to_host(A.col_idx), copy_to_host(A.values));
+        }
+
     }  // namespace
+
+    std::unique_ptr<AMGSteps> create_host_steps() { return std::make_unique<HostSteps>(); }
 
     SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) {
         SFEM_TRACE_SCOPE("amg::inverse_diagonal_blocks");
@@ -763,6 +810,19 @@ namespace sfem {
         return ret;
     }
 
+    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A) {
+#ifdef SFEM_ENABLE_CUDA
+        const auto steps = on_device(*A) ? create_device_steps() : create_host_steps();
+#else
+        const auto steps = create_host_steps();
+#endif
+        AMGLevel ret;
+        ret.A                = A;
+        ret.inverse_diagonal = steps->inverse_diagonal_blocks(*A);
+        ret.lambda           = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*A, ret.inverse_diagonal));
+        return ret;
+    }
+
     double AMGHierarchy::operator_complexity() const {
         double sum = 0;
         for (const auto &level : levels) sum += double(level.A->values->size());
@@ -770,47 +830,65 @@ namespace sfem {
     }
 
     AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
-                                      const SharedBuffer<real_t>       &near_null,
-                                      const int                         n_modes,
+                                      const NearNullSpace              &near_null,
                                       const AMGOptions                 &options) {
         SFEM_TRACE_SCOPE("smoothed_aggregation");
         AMGHierarchy ret;
         AMGLevel     level;
         level.A = A;
-        auto        modes    = near_null;
+        auto        space    = near_null;
         const float strength = float(options.strength >= 0 ? options.strength : (A->block_size() == 1 ? 0.3 : 0.1));
+        HostSteps   host;
+        AMGSteps   *steps = &host;
+#ifdef SFEM_ENABLE_CUDA
+        // The device's work memory lives as long as its steps.
+        std::unique_ptr<AMGSteps> device = on_device(*A) ? create_device_steps() : nullptr;
+        if (device) steps = device.get();
+#endif
+        const auto continue_on_host = [&]() {
+            level.A = matrix_on_host(*level.A);
+            space   = copy_to_host(space);
+            steps   = &host;
+            if (level.inverse_diagonal) level.inverse_diagonal = copy_to_host(level.inverse_diagonal);
+        };
         while (true) {
-            level.inverse_diagonal = inverse_diagonal_blocks(*level.A);
-            const ptrdiff_t n      = block_rows(*level.A);
+            const ptrdiff_t n = block_rows(*level.A);
+            if (on_device(*level.A) && n <= options.device_rows) continue_on_host();
+            level.inverse_diagonal = steps->inverse_diagonal_blocks(*level.A);
             if (level.A->rows() <= options.coarsest_dofs) break;
-            level.lambda = real_t(SAFETY * largest_eigenvalue(*level.A, level.inverse_diagonal->data()));
+            level.lambda = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*level.A, level.inverse_diagonal));
             if (int(ret.levels.size()) + 1 >= options.max_levels) break;
 
-            auto       graph = strong_graph(n,
-                                      level.A->row_ptr->data(),
-                                      level.A->col_idx->data(),
-                                      couplings(*level.A)->data(),
-                                      strength);
-            const auto aggregates = aggregate(n, graph);
+            auto graph      = steps->strong_graph(*level.A, strength);
+            auto aggregates = steps->aggregate(graph);
             if (options.verbose) {
-                const auto nnz = [n](const auto &rowptr) { return double(rowptr[n]) / double(n); };
+                const auto per_row = [n](const auto &colidx) { return double(colidx->size()) / double(n); };
                 printf("amg level %zu: %td dofs, %.1f blocks per row, %.1f of them strong, lambda %g, %.1f nodes per aggregate\n",
                        ret.levels.size(),
                        level.A->rows(),
-                       nnz(level.A->row_ptr->data()),
-                       nnz(graph.rowptr->data()),
+                       per_row(level.A->col_idx),
+                       per_row(graph.colidx),
                        double(level.lambda),
                        double(n) / double(std::max(ptrdiff_t(1), aggregates.count)));
             }
             // Nothing left to join: what remains is solved here.
-            if (aggregates.count == 0 || aggregates.count * n_modes >= level.A->rows()) break;
+            if (aggregates.count == 0 || aggregates.count * space.modes >= level.A->rows()) break;
 
             AMGLevel next;
-            next.A = coarsen(level, graph, aggregates, n_modes, modes, options);
+            next.A = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping));
+            if (!next.A) {  // rows too wide for the device
+                continue_on_host();
+                graph      = StrongGraph{copy_to_host(graph.rowptr), copy_to_host(graph.colidx), copy_to_host(graph.coupling)};
+                aggregates = Aggregates{copy_to_host(aggregates.of_node), aggregates.count};
+                next.A     = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping));
+            }
             ret.levels.push_back(level);
             level = next;
         }
-        if (level.A->rows() <= 10 * options.coarsest_dofs) ret.coarsest_inverse = dense_inverse(*level.A, modes->data(), n_modes);
+        if (level.A->rows() <= 10 * options.coarsest_dofs) {
+            if (on_device(*level.A)) continue_on_host();
+            ret.coarsest_inverse = dense_inverse(*level.A, space);
+        }
         ret.levels.push_back(level);
         if (options.verbose) {
             printf("amg level %zu: %td dofs, %s; %.2f times the entries of the first\n",

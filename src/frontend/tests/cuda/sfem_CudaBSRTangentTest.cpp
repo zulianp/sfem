@@ -6,6 +6,7 @@
 
 #include "sfem_BSRTangent.hpp"
 #include "sfem_BSR_cuda.hpp"
+#include "sfem_node_graph_cuda.hpp"
 #include "../sfem_elasticity_test_problem.hpp"
 #include "sfem_test.hpp"
 
@@ -107,9 +108,78 @@ int test_device_diagonal_matches_host() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The node graph built on the device against the host's: the same rows, the same columns in the same order.
+static int graphs_agree(const std::shared_ptr<FunctionSpace> &fs, const char *const name) {
+    const auto device = fs->element_node_graph(EXECUTION_SPACE_DEVICE);
+    SFEM_TEST_ASSERT(device && device->rowptr()->mem_space() == smesh::MEMORY_SPACE_DEVICE);
+    SFEM_TEST_ASSERT(fs->element_node_graph(EXECUTION_SPACE_DEVICE) == device);
+    const auto host   = fs->element_node_graph();
+    const auto rowptr = smesh::to_host(device->rowptr());
+    const auto colidx = smesh::to_host(device->colidx());
+    printf("  %s: %td nodes, %td entries\n", name, host->n_nodes(), host->nnz());
+    SFEM_TEST_ASSERT(device->n_nodes() == host->n_nodes() && device->nnz() == host->nnz());
+    SFEM_TEST_ASSERT(std::equal(rowptr->data(), rowptr->data() + rowptr->size(), host->rowptr()->data()));
+    SFEM_TEST_ASSERT(std::equal(colidx->data(), colidx->data() + colidx->size(), host->colidx()->data()));
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_device_node_graph() {
+    auto       comm = sfem::Communicator::world();
+    const auto on   = [&](const std::shared_ptr<smesh::Mesh> &mesh, const char *const name) {
+        return graphs_agree(FunctionSpace::create(mesh, 1), name);
+    };
+    const auto tets = smesh::Mesh::create_tet4_cube(comm, 7, 6, 5);
+    SFEM_TEST_ASSERT(on(smesh::Mesh::create_hex8_cube(comm, 9, 8, 7), "HEX8") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(on(tets, "TET4") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(on(smesh::promote_to(smesh::TET10, tets), "TET10") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(on(smesh::Mesh::create_square(comm, smesh::TRI3, 13, 11), "TRI3") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(on(smesh::Mesh::create_hex8_checkerboard_cube(comm, 4, 4, 4), "two blocks") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(on(smesh::Mesh::create_hex8_tet4_cube(comm, 6, 5, 4), "HEX8 and TET4") == SFEM_TEST_SUCCESS);
+
+    // Renumbered by the packing: the graph of the numbering before is not returned again.
+    {
+        auto       fs     = FunctionSpace::create(smesh::Mesh::create_hex8_cube(comm, 8, 8, 8), 3);
+        const auto before = fs->element_node_graph(EXECUTION_SPACE_DEVICE);
+        SFEM_TEST_ASSERT(fs->initialize_packed_mesh() == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(fs->element_node_graph(EXECUTION_SPACE_DEVICE) != before);
+        SFEM_TEST_ASSERT(graphs_agree(fs, "packed") == SFEM_TEST_SUCCESS);
+    }
+
+    // Semi-structured: of the micro elements (the host's), then of whole elements of high order.
+    {
+        auto mesh = smesh::to_semistructured(3, smesh::Mesh::create_hex8_cube(comm, 4, 4, 4));
+        SFEM_TEST_ASSERT(on(mesh, "micro elements") == SFEM_TEST_SUCCESS);
+        auto fs = FunctionSpace::create(mesh, 1);
+        fs->set_semi_structured_basis(FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
+        SFEM_TEST_ASSERT(graphs_agree(fs, "high order") == SFEM_TEST_SUCCESS);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A node with more neighbours than fit in shared memory: no graph, not a wrong one.
+int test_device_node_graph_too_wide() {
+    const ptrdiff_t n        = 100000;
+    auto            elements = create_host_buffer<idx_t>(2, n);
+    for (ptrdiff_t e = 0; e < n; ++e) {
+        elements->data()[0][e] = 0;
+        elements->data()[1][e] = idx_t(e + 1);
+    }
+    const auto on_device = smesh::to_device(elements);
+    SFEM_TEST_ASSERT(!d_node_graph(n + 1, {{2, n, on_device->data()}}, default_device_stream()));
+    // Fewer, which do fit.
+    const ptrdiff_t few   = 4000;
+    const auto      graph = d_node_graph(few + 1, {{2, few, on_device->data()}}, default_device_stream());
+    SFEM_TEST_ASSERT(graph && graph->nnz() == 3 * few + 1);
+    const auto colidx = smesh::to_host(graph->colidx());
+    for (ptrdiff_t i = 0; i <= few; ++i) SFEM_TEST_ASSERT(colidx->data()[i] == i);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_device_diagonal_matches_host);
+    SFEM_RUN_TEST(test_device_node_graph);
+    SFEM_RUN_TEST(test_device_node_graph_too_wide);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

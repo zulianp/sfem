@@ -25,7 +25,7 @@ namespace sfem {
         /// "INEXACT" applies the stored tangent `Function::inexact_update` builds, and the other
         /// assembled formats go through `create_linear_operator` at each linearisation.
         std::string format{op_type::BSR};
-        /// "auto", "jacobi", "block_jacobi", "multigrid" or "none". Auto follows the problem: block Jacobi for 3
+        /// "auto", "jacobi", "block_jacobi", "multigrid", "amg" or "none". Auto follows the problem: block Jacobi for 3
         /// dofs per node, Jacobi otherwise, and where a format other than BSR has an operator without
         /// blocks (`Function::hessian_block_diag_sym_supported`). Jacobi reads the BSR diagonal, or
         /// `Function::hessian_diag` for the other formats. Block Jacobi inverts the 3 x 3 diagonal
@@ -33,7 +33,10 @@ namespace sfem {
         /// `Function::hessian_block_diag_sym` for the other formats (the materials that generate
         /// it). It needs 3 dofs per node. Multigrid is one cycle over the levels of a semi-structured
         /// mesh (create_ssgmg, matrix-free), for a linear problem: it is built at the first
-        /// linearisation, and again where the constrained dofs have changed.
+        /// linearisation, and again where the constrained dofs have changed. "amg" is one cycle of algebraic
+        /// multigrid (create_amg), for a symmetric tangent on one rank: its levels serve the following
+        /// linearisations, until those need markedly more iterations. After a solve that met negative curvature
+        /// auto's choice preconditions, until one meets none.
         std::string preconditioner{"auto"};
         /// The levels of type or preconditioner multigrid (`solver.linear.multigrid`): the smoother, its
         /// steps, the cycle and the coarsest operator's format. The tolerances are those below.
@@ -73,8 +76,8 @@ namespace sfem {
 
         const char *name() const override { return "unconstrained"; }
         /// It carries nothing from one step to the next: its tangent and preconditioner are built
-        /// at each linearisation.
-        int         write_state(Checkpoint &) const override { return SFEM_SUCCESS; }
+        /// at each linearisation, the levels of preconditioner `amg` at the first after a checkpoint.
+        int         write_state(Checkpoint &) const override;
         int         read_state(const Checkpoint &) override { return SFEM_SUCCESS; }
         int         begin_step(const StepContext &context) override;
         StepMeasure measure(const real_t *const x, const real_t *const r) override;
@@ -82,6 +85,8 @@ namespace sfem {
         int         solve(const real_t *const x, const real_t *const r, real_t *const dx) override;
         int         iterations() const override;
         bool        met_negative_curvature() const override;
+        /// How many times the levels of preconditioner `amg` were built: they serve several linearisations.
+        int amg_setups() const;
 
         /// On the assembled (BSR) tangent only.
         bool tangent_projection_supported() const override;

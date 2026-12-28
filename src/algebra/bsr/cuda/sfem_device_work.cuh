@@ -1,0 +1,116 @@
+#ifndef SFEM_DEVICE_WORK_CUH
+#define SFEM_DEVICE_WORK_CUH
+
+// CUB's own NVTX ranges are NVTX 3, which cannot share a translation unit with the older NVTX
+// SFEM's trace scopes include: they are turned off for CUB alone.
+#define NVTX_DISABLE
+#include <cub/device/device_radix_sort.cuh>
+#include <cub/device/device_scan.cuh>
+#include <cub/device/device_select.cuh>
+#undef NVTX_DISABLE
+
+#include <algorithm>
+#include <cstdint>
+#include <memory>
+
+#include "sfem_aliases.hpp"
+#include "sfem_cuda_base.hpp"
+
+namespace sfem {
+
+    /// Work memory of a computation on the device, ordered on its stream: from a pool of its own, which
+    /// allocates in microseconds and gives everything back to the device once the last buffer is gone.
+    class DeviceWork : public std::enable_shared_from_this<DeviceWork> {
+    public:
+        static std::shared_ptr<DeviceWork> create(void *const stream) {
+            return std::shared_ptr<DeviceWork>(new DeviceWork((cudaStream_t)stream));
+        }
+
+        DeviceWork(const DeviceWork &)            = delete;
+        DeviceWork &operator=(const DeviceWork &) = delete;
+
+        ~DeviceWork() {
+#if !defined(__HIP_PLATFORM_SPIRV__)
+            cudaStreamSynchronize(stream_);
+            cudaMemPoolDestroy(pool_);
+#endif
+        }
+
+        cudaStream_t stream() const { return stream_; }
+
+        /// n entries, of any value.
+        template <typename T>
+        SharedBuffer<T> buffer(const ptrdiff_t n) {
+            void        *p     = nullptr;
+            const size_t bytes = std::max(ptrdiff_t(1), n) * sizeof(T);
+#if defined(__HIP_PLATFORM_SPIRV__)
+            SFEM_CUDA_CHECK(cudaMallocAsync(&p, bytes, stream_));  // chipStar has no pools
+#else
+            SFEM_CUDA_CHECK(cudaMallocFromPoolAsync(&p, bytes, pool_, stream_));
+#endif
+            const auto self = shared_from_this();
+            return smesh::Buffer<T>::own(
+                    size_t(n),
+                    static_cast<T *>(p),
+                    [self](void *const q) { SFEM_CUDA_CHECK(cudaFreeAsync(q, self->stream_)); },
+                    smesh::MEMORY_SPACE_DEVICE);
+        }
+
+        /// *p on the device, after the work issued so far.
+        template <typename T>
+        T read(const T *const p) {
+            T ret;
+            SFEM_CUDA_CHECK(cudaMemcpyAsync(&ret, p, sizeof(T), cudaMemcpyDeviceToHost, stream_));
+            SFEM_CUDA_CHECK(cudaStreamSynchronize(stream_));
+            return ret;
+        }
+
+        /// Runs a CUB algorithm: call(temporary storage, its bytes), first without storage for the bytes.
+        template <class Call>
+        void run(Call &&call) {
+            size_t bytes = 0;
+            SFEM_CUDA_CHECK(call(nullptr, bytes));
+            const auto storage = buffer<uint8_t>(ptrdiff_t(bytes));
+            SFEM_CUDA_CHECK(call(storage->data(), bytes));
+        }
+
+    private:
+        explicit DeviceWork(const cudaStream_t stream) : stream_(stream) {
+#if !defined(__HIP_PLATFORM_SPIRV__)
+            int device = 0;
+            SFEM_CUDA_CHECK(cudaGetDevice(&device));
+            cudaMemPoolProps props = {};
+            props.allocType        = cudaMemAllocationTypePinned;
+            props.location.type    = cudaMemLocationTypeDevice;
+            props.location.id      = device;
+            SFEM_CUDA_CHECK(cudaMemPoolCreate(&pool_, &props));
+            uint64_t keep = UINT64_MAX;
+            SFEM_CUDA_CHECK(cudaMemPoolSetAttribute(pool_, cudaMemPoolAttrReleaseThreshold, &keep));
+#endif
+        }
+
+        cudaStream_t  stream_{nullptr};
+        cudaMemPool_t pool_{};
+    };
+
+    /// Threads per block of the kernels with one thread per item, and their blocks for n items.
+    constexpr int ITEM_THREADS = 256;
+    inline int    item_blocks(const ptrdiff_t n) { return int((n + ITEM_THREADS - 1) / ITEM_THREADS); }
+
+/// The item of the calling thread; returns from the kernel where there is none.
+#define SFEM_THREAD_ITEM(i, n)                                            \
+    const ptrdiff_t i = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; \
+    if (i >= (n)) return
+
+/// Launches a kernel with one thread per item, for n > 0 items.
+#define SFEM_LAUNCH_ITEMS(kernel, n, stream, ...)                               \
+    do {                                                                        \
+        if ((n) > 0) {                                                          \
+            kernel<<<item_blocks(n), ITEM_THREADS, 0, (stream)>>>(__VA_ARGS__); \
+            SFEM_CHECK_LAUNCH(stream);                                          \
+        }                                                                       \
+    } while (0)
+
+}  // namespace sfem
+
+#endif  // SFEM_DEVICE_WORK_CUH

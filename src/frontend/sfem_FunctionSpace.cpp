@@ -12,6 +12,10 @@
 #include "smesh_multiblock_graph.hpp"
 #include "smesh_packed_mesh.hpp"
 
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_node_graph_cuda.hpp"
+#endif
+
 namespace sfem {
 
     class FunctionSpace::Impl {
@@ -29,6 +33,7 @@ namespace sfem {
         std::shared_ptr<CRSGraph>              node_to_node_graph;
         std::shared_ptr<CRSGraph>              dof_to_dof_graph;
         std::shared_ptr<CRSGraph>              element_node_graph;
+        std::weak_ptr<CRSGraph>                device_element_node_graph;
         SemiStructuredBasis                    basis{SemiStructuredBasis::MICRO};
         std::shared_ptr<FunctionSpace::PackedMesh> packed_mesh;
         //: old node id -> new node id, for the renumbering `packed_mesh` applied
@@ -197,6 +202,7 @@ namespace sfem {
     void FunctionSpace::set_semi_structured_basis(const SemiStructuredBasis basis) {
         impl_->basis              = basis;
         impl_->element_node_graph = nullptr;
+        impl_->device_element_node_graph.reset();
     }
 
     FunctionSpace::SemiStructuredBasis FunctionSpace::semi_structured_basis() const { return impl_->basis; }
@@ -221,6 +227,36 @@ namespace sfem {
         }
         impl_->element_node_graph = Impl::create_graph(types, n_elements, elements, mesh.n_nodes());
         return impl_->element_node_graph;
+    }
+
+    std::shared_ptr<CRSGraph> FunctionSpace::element_node_graph(const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) {
+            if (auto graph = impl_->device_element_node_graph.lock()) return graph;
+            std::shared_ptr<CRSGraph> graph;
+            auto                     &mesh  = *impl_->mesh;
+            const bool                macro = Impl::mesh_all_semistructured(mesh) && impl_->basis != SemiStructuredBasis::MICRO;
+            if (!(macro ? impl_->element_node_graph : impl_->node_to_node_graph)) {
+                // Not where the graph couples the nodes of micro elements, or of elements that are not the mesh's.
+                bool                      whole = true;
+                std::vector<ElementGroup> groups;
+                for (size_t b = 0; b < mesh.n_blocks(); ++b) {
+                    const auto type = mesh.element_type(static_cast<smesh::block_idx_t>(b));
+                    whole           = whole && (macro || (!smesh::is_semistructured_type(type) && impl_->element_types[b] == type));
+                    if (whole) {
+                        groups.push_back({smesh::elem_num_nodes(type),
+                                          mesh.n_elements(static_cast<smesh::block_idx_t>(b)),
+                                          mesh.block(b)->device_elements_SoA()->data()});
+                    }
+                }
+                if (whole) graph = d_node_graph(mesh.n_nodes(), groups, default_device_stream());
+            }
+            if (!graph) graph = smesh::to_device(element_node_graph());
+            impl_->device_element_node_graph = graph;
+            return graph;
+        }
+#endif
+        return element_node_graph();
     }
 
     void FunctionSpace::account(MemoryLedger &ledger, const ExecutionSpace es) const {
@@ -368,6 +404,7 @@ namespace sfem {
         impl_->node_to_node_graph.reset();
         impl_->dof_to_dof_graph.reset();
         impl_->element_node_graph.reset();
+        impl_->device_element_node_graph.reset();
         return SFEM_SUCCESS;
     }
 

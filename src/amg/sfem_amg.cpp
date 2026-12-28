@@ -1,6 +1,7 @@
 #include "sfem_amg.hpp"
 
 #include <cstdio>
+#include <type_traits>
 
 #include "sfem_API.hpp"
 #include "sfem_BSRTangent.hpp"
@@ -8,12 +9,12 @@
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_amg_codes.hpp"
+#include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
-#include "sfem_BSR_cuda.hpp"
-#include "smesh_device_arrays.hpp"
 #include "sfem_amg_cuda.hpp"
 #endif
 
@@ -21,52 +22,22 @@ namespace sfem {
 
     namespace {
 
+        // The matrix itself where its arrays are in `es`.
+        std::shared_ptr<AMGMatrix> to_space(const std::shared_ptr<AMGMatrix> &A, const ExecutionSpace es) {
 #ifdef SFEM_ENABLE_CUDA
-        std::shared_ptr<Operator<real_t>> device_product_op(const ptrdiff_t              block_rows,
-                                                            const ptrdiff_t              block_cols,
-                                                            const int                    rb,
-                                                            const int                    cb,
-                                                            const SharedBuffer<count_t> &h_rowptr,
-                                                            const SharedBuffer<idx_t>   &h_colidx,
-                                                            const SharedBuffer<float>   &h_values) {
-            const auto   rowptr = smesh::to_device(h_rowptr);
-            const auto   colidx = smesh::to_device(h_colidx);
-            const auto   values = smesh::to_device(h_values);
-            const double mean   = double(h_rowptr->data()[block_rows]) / double(block_rows);
-            // Threads per block row: about two blocks for each.
-            int group = 1;
-            while (group < 32 && 2 * group < mean) group *= 2;
-            void *const stream = default_device_stream();
-            return make_op<real_t>(
-                    block_rows * rb,
-                    block_cols * cb,
-                    [=](const real_t *const x, real_t *const y) {
-                        if (d_bsr_spmv_rectangular<count_t, idx_t, float, real_t>(block_rows,
-                                                                                  rb,
-                                                                                  cb,
-                                                                                  rowptr->data(),
-                                                                                  colidx->data(),
-                                                                                  values->data(),
-                                                                                  real_t(1),
-                                                                                  x,
-                                                                                  y,
-                                                                                  group,
-                                                                                  stream) != SFEM_SUCCESS) {
-                            SFEM_ERROR("create_amg: no device product for blocks of %d x %d\n", rb, cb);
-                        }
-                    },
-                    EXECUTION_SPACE_DEVICE);
-        }
+            if (es == EXECUTION_SPACE_DEVICE && A->values->mem_space() != smesh::MEMORY_SPACE_DEVICE) {
+                const int rb = A->row_block_size(), cb = A->col_block_size();
+                return d_amg_matrix(
+                        A->rows() / rb, A->cols() / cb, rb, cb, smesh::to_device(A->row_ptr), smesh::to_device(A->col_idx), smesh::to_device(A->values));
+            }
 #endif
+            return A;
+        }
 
         // y += A x
         std::shared_ptr<Operator<real_t>> product_op(const std::shared_ptr<AMGMatrix> &A, const ExecutionSpace es) {
+            if (es == EXECUTION_SPACE_DEVICE) return to_space(A, es);
             const int rb = A->row_block_size(), cb = A->col_block_size();
-#ifdef SFEM_ENABLE_CUDA
-            if (es == EXECUTION_SPACE_DEVICE) {
-                return device_product_op(A->rows() / rb, A->cols() / cb, rb, cb, A->row_ptr, A->col_idx, A->values);
-            }
-#endif
             return make_team_lambda_op<real_t>(
                     A->rows(), A->cols(), false, [A, rb, cb](const Team &team, const real_t *const x, real_t *const y) {
                         const count_t *const rowptr = A->row_ptr->data();
@@ -82,6 +53,30 @@ namespace sfem {
                                       x,
                                       y);
                     });
+        }
+
+        AMGTranspose to_space(const AMGTranspose &R, const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return {smesh::to_device(R.row_ptr), smesh::to_device(R.row), smesh::to_device(R.entry)};
+#endif
+            return R;
+        }
+
+        // y += P^T x, R the transpose of P, in blocks of 1 x 1.
+        std::shared_ptr<Operator<real_t>> transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R, const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return d_transposed_op(P, R);
+#endif
+            return make_team_lambda_op<real_t>(P->cols(), P->rows(), false, [P, R](const Team &team, const real_t *const x, real_t *const y) {
+                const count_t *const rowptr = R.row_ptr->data(), *const entry = R.entry->data();
+                const idx_t *const   row    = R.row->data();
+                const float *const   values = P->values->data();
+                for (ptrdiff_t c = team.begin; c < team.end; ++c) {
+                    real_t sum = 0;
+                    for (count_t k = rowptr[c]; k < rowptr[c + 1]; ++k) sum += real_t(values[entry[k]]) * x[row[k]];
+                    y[c] += sum;
+                }
+            });
         }
 
         template <int B>
@@ -143,7 +138,7 @@ namespace sfem {
                     rowptr->data()[i + 1] = count_t((i + 1) * n);
                     for (ptrdiff_t j = 0; j < n; ++j) colidx->data()[i * n + j] = idx_t(j);
                 }
-                return device_product_op(n, n, 1, 1, rowptr, colidx, M);
+                return d_amg_matrix(n, n, 1, 1, smesh::to_device(rowptr), smesh::to_device(colidx), smesh::to_device(M));
             }
 #endif
             return make_team_lambda_op<real_t>(n, n, false, [n, M](const Team &team, const real_t *const x, real_t *const y) {
@@ -173,25 +168,7 @@ namespace sfem {
             return ret;
         }
 
-        template <typename T>
-        SharedBuffer<T> on_host(const SharedBuffer<T> &buffer) {
-#ifdef SFEM_ENABLE_CUDA
-            if (buffer->mem_space() == smesh::MEMORY_SPACE_DEVICE) {
-                const ptrdiff_t n   = buffer->size();
-                auto            ret = create_fresh_buffer<T>(n);
-                T *const        to  = ret->data();
-                // The pages, by all threads: the copy would fault them in one after the other.
-#pragma omp parallel for schedule(static)
-                for (ptrdiff_t i = 0; i < n; ++i) to[i] = 0;
-                smesh::device::device_to_host(n, buffer->data(), to);
-                return ret;
-            }
-#endif
-            return buffer;
-        }
-
-        // The Hessian on the host, assembled in `es`; the rows and columns of the constrained dofs are those
-        // of the identity.
+        // The Hessian in `es`; the rows and columns of the constrained dofs are those of the identity.
         std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<Function> &f,
                                             const real_t *const              x,
                                             const mask_t *const              constrained,
@@ -200,23 +177,30 @@ namespace sfem {
             const auto      fs      = f->space();
             const int       bs      = fs->block_size();
             const ptrdiff_t n       = fs->n_dofs() / bs;
-            const auto      graph   = fs->element_node_graph();
-            const ptrdiff_t nnz     = graph->nnz();
             const auto      tangent = BSRTangent::create(f, es, sizeof(float));
             if (!tangent || tangent->assemble(x) != SFEM_SUCCESS) return nullptr;
+            const auto graph  = tangent->graph();
+            const auto rowptr = graph->rowptr();
+            const auto colidx = graph->colidx();
             // The tangent lives as long as the buffer that shows its values.
-            const auto values =
-                    on_host(smesh::Buffer<float>::own(nnz * bs * bs,
-                                                      static_cast<float *>(tangent->values()),
-                                                      [tangent](void *) {},
-                                                      es == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST));
-            const auto   rowptr = graph->rowptr()->data();
-            const auto   colidx = graph->colidx()->data();
-            float *const v      = values->data();
+            const auto values = smesh::Buffer<float>::own(graph->nnz() * bs * bs,
+                                                          static_cast<float *>(tangent->values()),
+                                                          [tangent](void *) {},
+                                                          es == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST);
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                const auto ret = d_amg_matrix(n, n, bs, bs, rowptr, colidx, values);
+                d_constrain(*ret, constrained, default_device_stream());
+                return ret;
+            }
+#endif
+            const count_t *const row = rowptr->data();
+            const idx_t *const   col = colidx->data();
+            float *const         v   = values->data();
 #pragma omp parallel for schedule(static)
             for (ptrdiff_t i = 0; i < n; ++i) {
-                for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
-                    const ptrdiff_t j = colidx[k];
+                for (count_t k = row[i]; k < row[i + 1]; ++k) {
+                    const ptrdiff_t j = col[k];
                     for (int d = 0; d < bs; ++d) {
                         for (int e = 0; e < bs; ++e) {
                             if (!mask_get(j * bs + e, constrained) && !mask_get(i * bs + d, constrained)) continue;
@@ -225,39 +209,10 @@ namespace sfem {
                     }
                 }
             }
-            return h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, bs, bs, graph->rowptr(), graph->colidx(), values, real_t(1));
+            return h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, bs, bs, rowptr, colidx, values, real_t(1));
         }
 
     }  // namespace
-
-    SharedBuffer<real_t> rigid_body_modes(const ptrdiff_t n_nodes, const int dim, const geom_t *const *const points) {
-        const int     m      = dim == 2 ? 3 : 6;
-        auto          ret    = create_host_buffer<real_t>(n_nodes * dim * m);
-        real_t *const modes  = ret->data();
-        double        at[3]  = {0, 0, 0};
-        for (int d = 0; d < dim; ++d) {
-            double sum = 0;
-#pragma omp parallel for schedule(static) reduction(+ : sum)
-            for (ptrdiff_t i = 0; i < n_nodes; ++i) sum += points[d][i];
-            at[d] = sum / double(n_nodes);
-        }
-#pragma omp parallel for schedule(static)
-        for (ptrdiff_t i = 0; i < n_nodes; ++i) {
-            real_t *const v = &modes[i * dim * m];
-            real_t        p[3];
-            for (int d = 0; d < dim; ++d) {
-                p[d]         = real_t(points[d][i] - at[d]);
-                v[d * m + d] = 1;
-            }
-            // Rotations of the plane (a, b).
-            for (int r = 0; r < m - dim; ++r) {
-                const int a = r == 2 ? 2 : r, b = (a + 1) % dim;
-                v[a * m + dim + r] = -p[b];
-                v[b * m + dim + r] = p[a];
-            }
-        }
-        return ret;
-    }
 
     std::shared_ptr<Multigrid<real_t>> create_amg(const std::shared_ptr<Function>         &f,
                                                   const SharedBuffer<real_t>              &x,
@@ -275,26 +230,17 @@ namespace sfem {
         const ptrdiff_t n    = fs->n_dofs();
         auto            mask = create_buffer<mask_t>(mask_count(n), es);
         f->constraints_mask(mask->data());
-        mask        = on_host(mask);
         auto matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
         if (!matrix) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
 
-        const int            modes = bs == 1 ? 1 : (bs == 2 ? 3 : 6);
-        SharedBuffer<real_t> near_null;
-        if (bs == 1) {
-            near_null = create_host_buffer<real_t>(n);
-#pragma omp parallel for schedule(static)
-            for (ptrdiff_t i = 0; i < n; ++i) near_null->data()[i] = 1;
-        } else {
-            near_null = rigid_body_modes(n / bs, bs, fs->points()->data());
+        auto space   = near_null_space(bs, fs->points(), copy_to_host(mask));
+        auto corners = to_space(create_corner_transfer(*fs, space.held, space), es);
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) {
+            if (space.points) space.points = corners ? smesh::to_device(space.points) : fs->mesh()->device_points_SoA();
+            space.held = corners ? corners->held_corners : mask;
         }
-#pragma omp parallel for schedule(static)
-        for (ptrdiff_t i = 0; i < n; ++i) {
-            if (!mask_get(i, mask->data())) continue;
-            for (int m = 0; m < modes; ++m) near_null->data()[i * modes + m] = 0;
-        }
-
-        const auto hierarchy = smoothed_aggregation(matrix, near_null, modes, options);
+#endif
 
         auto ret = create_mg<real_t>(es);
         ret->set_max_it(1);
@@ -302,15 +248,48 @@ namespace sfem {
         ret->set_initial_guess_zero(true);
         ret->verbose = false;
 
-        const int                         last = int(hierarchy.levels.size()) - 1;
         std::shared_ptr<Operator<real_t>> prolongation;
+        // Blocks in 16 bits; the single entries of a scalar problem stay as they are.
+        const auto operator_of = [&](const AMGLevel &level) {
+            if (ret->n_levels() == 0 && A) return A;
+            const auto matrix = to_space(level.A, es);
+            return matrix->block_size() > 1 ? product_op(encode(*matrix, true)) : product_op(matrix, es);
+        };
+        if (corners) {
+            const auto level = smoothed_level(matrix);
+            const auto op    = operator_of(level);
+            matrix           = galerkin(*corners, *matrix);
+            if (!matrix) SFEM_ERROR("create_amg: a corner has too many neighbours for the device\n");
+            ret->add_level(op, smoother(op, level, options, es), nullptr, restriction_op(corners));
+            prolongation = prolongation_op(corners);
+            if (options.verbose) {
+                printf("amg: %td dofs, lambda %g, to the %td of the corners\n", n, double(level.lambda), matrix->rows());
+            }
+        }
+
+        auto       hierarchy = smoothed_aggregation(matrix, space, options);
+        const int  last      = int(hierarchy.levels.size()) - 1;
+        matrix               = nullptr;
         for (int l = 0; l <= last; ++l) {
-            const auto &level = hierarchy.levels[l];
-            auto        op    = l == 0 && A ? A : product_op(level.A, es);
+            auto       &level = hierarchy.levels[l];
+            const auto  op    = operator_of(level);
             const bool  dense = l == last && hierarchy.coarsest_inverse;
-            auto        s     = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
-            ret->add_level(op, s, prolongation, l < last ? product_op(level.restriction, es) : nullptr);
-            prolongation = l < last ? product_op(level.prolongation, es) : nullptr;
+            const auto  s = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
+            if (l == last) {
+                ret->add_level(op, s, prolongation, nullptr);
+                break;
+            }
+            const auto P = to_space(level.prolongation, es);
+            const auto R = to_space(level.restriction, es);
+            if (bs > 1) {
+                const auto codes = encode(*P, false);
+                ret->add_level(op, s, prolongation, transposed_op(codes, R));
+                prolongation = product_op(codes);
+            } else {
+                ret->add_level(op, s, prolongation, transposed_op(P, R, es));
+                prolongation = product_op(P, es);
+            }
+            level = {};  // before the next level's codes
         }
         return ret;
     }

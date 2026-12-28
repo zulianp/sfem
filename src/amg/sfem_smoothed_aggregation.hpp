@@ -7,6 +7,7 @@
 #include "sfem_BSR.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
+#include "sfem_near_null_space.hpp"
 
 namespace sfem {
 
@@ -29,18 +30,29 @@ namespace sfem {
         /// No level is added below one with this many degrees of freedom, whose inverse is stored.
         ptrdiff_t coarsest_dofs{400};
         int       max_levels{12};
+        /// Set up on the device, a level with this many nodes or fewer continues on the host, which is faster
+        /// for the small ones.
+        ptrdiff_t device_rows{2000};
         /// Prints the levels.
         bool verbose{false};
     };
 
+    /// The transpose of a prolongation P, whose blocks stay where they are: row c has the blocks entry[k] of P,
+    /// in its rows row[k], ascending, for k = row_ptr[c] ... row_ptr[c + 1] - 1.
+    struct AMGTranspose {
+        SharedBuffer<count_t> row_ptr;
+        SharedBuffer<idx_t>   row;
+        SharedBuffer<count_t> entry;
+    };
+
     /// One level: A x = b with A in blocks, the inverses of its diagonal blocks, the largest eigenvalue of
-    /// D^-1 A; the prolongation from the next level and its transpose (null on the last).
+    /// D^-1 A; the prolongation from the next level (null on the last) and its transpose.
     struct AMGLevel {
         std::shared_ptr<AMGMatrix> A;
         SharedBuffer<float>        inverse_diagonal;
         real_t                     lambda{0};
         std::shared_ptr<AMGMatrix> prolongation;
-        std::shared_ptr<AMGMatrix> restriction;
+        AMGTranspose               restriction;
     };
 
     struct AMGHierarchy {
@@ -54,14 +66,15 @@ namespace sfem {
         double operator_complexity() const;
     };
 
-    /// Smoothed aggregation (Vanek, Mandel, Brezina 1996), on the host, for a symmetric positive
-    /// (semi)definite A.
-    /// `near_null`: n_modes vectors A maps to nearly zero, near_null[dof * n_modes + mode]; zero at the
-    /// constrained dofs, whose rows and columns the coarse levels leave out.
+    /// Smoothed aggregation (Vanek, Mandel, Brezina 1996), for a symmetric positive (semi)definite A, on the
+    /// device where the buffers of A and `space` are there (its small levels on the host), else on the
+    /// host. The coarse levels leave out the dofs held in `space`.
     AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
-                                      const SharedBuffer<real_t>       &near_null,
-                                      const int                         n_modes,
+                                      const NearNullSpace              &space,
                                       const AMGOptions                 &options);
+
+    /// The level of A with what its smoother needs, without transfers.
+    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A);
 
     /// The inverses of the diagonal blocks of A, a dof without a stiffness of its own left at zero.
     SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A);

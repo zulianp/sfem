@@ -10,6 +10,10 @@
 #include <sys/mman.h>
 #endif
 
+#ifdef SFEM_ENABLE_CUDA
+#include "smesh_device_arrays.hpp"
+#endif
+
 namespace sfem {
 
     /// create_host_buffer (zeros, no page touched yet) for an array the threads fill once, side by side.
@@ -29,6 +33,24 @@ namespace sfem {
         }
 #endif
         return create_host_buffer<T>(n);
+    }
+
+    /// The buffer itself where it is on the host, else a copy there.
+    template <typename T>
+    SharedBuffer<T> copy_to_host(const SharedBuffer<T> &buffer) {
+#ifdef SFEM_ENABLE_CUDA
+        if (buffer->mem_space() == smesh::MEMORY_SPACE_DEVICE) {
+            const ptrdiff_t n   = buffer->size();
+            auto            ret = create_fresh_buffer<T>(n);
+            T *const        to  = ret->data();
+            // The pages, by all threads: the copy would fault them in one after the other.
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t i = 0; i < n; ++i) to[i] = 0;
+            smesh::device::device_to_host(n, buffer->data(), to);
+            return ret;
+        }
+#endif
+        return buffer;
     }
 
 }  // namespace sfem
