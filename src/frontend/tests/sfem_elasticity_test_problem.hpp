@@ -21,14 +21,17 @@ namespace sfem {
         };
 
         /// `op_name` a generated elasticity operator whose parameters are mu and lmbda.
-        inline CubeProblem make_cube_problem(const std::string &op_name, const int n, const real_t stretch) {
+        inline CubeProblem make_cube_problem(const std::string   &op_name,
+                                             const int            n,
+                                             const real_t         stretch,
+                                             const ExecutionSpace es = EXECUTION_SPACE_HOST) {
             CubeProblem p;
             auto        comm = Communicator::world();
             p.mesh           = Mesh::create_hex8_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1);
             p.fs             = FunctionSpace::create(p.mesh, 3);
             p.f              = Function::create(p.fs);
 
-            p.op = create_op(p.fs, op_name.c_str(), EXECUTION_SPACE_HOST);
+            p.op = create_op(p.fs, op_name.c_str(), es);
             p.op->initialize();
             for (const auto &block : p.mesh->blocks()) {
                 p.op->set_value_in_block(block->name(), "mu", 1);
@@ -47,9 +50,9 @@ namespace sfem {
                                                                       {.sidesets = {left}, .value = 0, .component = 1},
                                                                       {.sidesets = {left}, .value = 0, .component = 2},
                                                                       {.sidesets = {right}, .value = stretch, .component = 0}};
-            p.f->add_constraint(DirichletConditions::create(p.fs, conditions));
+            p.f->add_constraint(DirichletConditions::create(p.fs, conditions, es));
 
-            p.x = create_host_buffer<real_t>(p.fs->n_dofs());
+            p.x = create_buffer<real_t>(p.fs->n_dofs(), es);
             p.f->apply_constraints(p.x->data());
             return p;
         }
