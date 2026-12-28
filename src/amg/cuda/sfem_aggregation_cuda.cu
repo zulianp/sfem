@@ -32,8 +32,10 @@ namespace sfem {
             const float   *values;
             const float   *scale;
             int            bs;
+            ptrdiff_t      n;
 
             __device__ float operator()(const ptrdiff_t i, const count_t k) const {
+                if (colidx[k] >= n) return 0;  // another rank's node is in no aggregate here
                 const float *const block = &values[ptrdiff_t(k) * bs * bs];
                 float              trace = 0;
                 for (int d = 0; d < bs; ++d) trace += block[d * bs + d];
@@ -312,7 +314,7 @@ namespace sfem {
         const auto         scale   = work->buffer<float>(n);
         const auto         largest = work->buffer<float>(n);
         const auto         counts  = work->buffer<count_t>(n);
-        const Couplings    c{A.row_ptr->data(), A.col_idx->data(), A.values->data(), scale->data(), bs};
+        const Couplings    c{A.row_ptr->data(), A.col_idx->data(), A.values->data(), scale->data(), bs, n};
         SFEM_LAUNCH_ITEMS(trace_scale_kernel, n, s, n, bs, c.rowptr, c.colidx, c.values, scale->data());
         SFEM_LAUNCH_ITEMS(largest_coupling_kernel, n, s, n, c, largest->data());
         SFEM_LAUNCH_ITEMS(

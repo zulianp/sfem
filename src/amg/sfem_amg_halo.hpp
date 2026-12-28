@@ -2,6 +2,7 @@
 #define SFEM_AMG_HALO_HPP
 
 #include <memory>
+#include <vector>
 
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
@@ -31,6 +32,9 @@ namespace sfem {
         /// The place of each in `larger`.
         SharedBuffer<idx_t> places_in(const AMGNodes &larger) const;
     };
+
+    /// The first of the coarse nodes of each rank, `here` on this one, numbered from rank to rank: r = 0 ... size.
+    SharedBuffer<ptrdiff_t> coarse_offsets(const Communicator &comm, const ptrdiff_t here);
 
     /// What a level distributed over the ranks reads of the others. Its nodes on this rank are the owned ones, then
     /// ghosts: copies of nodes that others own. The columns of its matrix are numbered so, its rows are the owned
@@ -71,6 +75,21 @@ namespace sfem {
         /// The same for the columns, places in `nodes`: they become places in the returned set, which has the ghosts'
         /// columns too.
         AMGNodes gather_columns(const count_t *const rowptr, idx_t *const colidx, const AMGNodes &nodes) const;
+
+        /// By rank r: the ghosts it owns, the first ghost 0, from receives[from[r]] on, and the nodes owned here that are
+        /// ghosts there, from sends[to[r]] on, in the same order.
+        struct Lists {
+            std::vector<ptrdiff_t> from, to;
+            SharedBuffer<idx_t>    receives, sends;
+        };
+        const Lists &lists() const;
+
+        /// One message to and from each rank there is something for: the bytes `send` + to[r] ... to[r + 1] go to rank r,
+        /// `receive` + from[r] ... come from it.
+        void exchange(const char *const             send,
+                      const std::vector<ptrdiff_t> &to,
+                      char *const                   receive,
+                      const std::vector<ptrdiff_t> &from) const;
 
     private:
         AMGHalo();

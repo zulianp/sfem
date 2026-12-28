@@ -36,7 +36,7 @@ namespace sfem {
         /// for the small ones.
         ptrdiff_t device_rows{2000};
         /// Distributed, a level with this many degrees of freedom or fewer on all ranks together is gathered: each
-        /// rank continues with all of it.
+        /// rank continues with all of it. At least coarsest_dofs.
         ptrdiff_t gathered_dofs{20000};
         /// Prints the levels.
         bool verbose{false};

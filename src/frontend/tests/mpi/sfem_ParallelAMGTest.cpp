@@ -11,6 +11,7 @@
 
 #include "../sfem_elasticity_test_problem.hpp"
 #include "sfem_API.hpp"
+#include "sfem_BSRTangent.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_NewtonSolver.hpp"
@@ -18,8 +19,10 @@
 #include "sfem_UnconstrainedStep.hpp"
 #include "sfem_amg.hpp"
 #include "sfem_amg_halo.hpp"
+#include "sfem_amg_steps.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
+#include "sfem_fresh_buffer.hpp"
 #include "sfem_near_null_space.hpp"
 #include "sfem_smoothed_aggregation.hpp"
 #include "sfem_test.hpp"
@@ -28,6 +31,7 @@
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_amg_cuda.hpp"
+#include "sfem_amg_steps_cuda.hpp"
 #include "smesh_device_buffer.hpp"
 #endif
 
@@ -157,6 +161,7 @@ namespace {
         AMGOptions options;
         options.verbose       = says;
         options.gathered_dofs = 2000;  // small problems: two distributed levels or more
+        options.device_rows   = 100;   // and set up on the device
         const auto p          = problem(c, world);
         const auto M          = create_amg(p.f, p.state, p.es, options);
 
@@ -269,6 +274,217 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
+#ifdef SFEM_ENABLE_CUDA
+    std::shared_ptr<AMGMatrix> on_device(const AMGMatrix &A) {
+        return d_amg_matrix(A.row_ptr->size() - 1,
+                            A.block_cols_,
+                            A.row_block_size(),
+                            A.col_block_size(),
+                            smesh::to_device(A.row_ptr),
+                            smesh::to_device(A.col_idx),
+                            smesh::to_device(A.values));
+    }
+
+    // The largest difference of two matrices over the largest entry, their columns numbered by each one's halo; infinite
+    // where a row has other columns.
+    double difference(const AMGMatrix &A, const AMGHalo &of_A, const AMGMatrix &B, const AMGHalo &of_B) {
+        const auto a_row = copy_to_host(A.row_ptr), b_row = copy_to_host(B.row_ptr);
+        const auto a_col = copy_to_host(A.col_idx), b_col = copy_to_host(B.col_idx);
+        const auto a = copy_to_host(A.values), b = copy_to_host(B.values);
+        const int  entries = A.row_block_size() * A.col_block_size();
+        if (a_row->size() != b_row->size() || a_col->size() != b_col->size() || a->size() != b->size()) return INFINITY;
+        const auto row_of =
+                [](const SharedBuffer<count_t> &row, const SharedBuffer<idx_t> &col, const AMGHalo &halo, const size_t i) {
+                    const idx_t                            first = idx_t(halo.offsets()[halo.comm()->rank()]);
+                    std::vector<std::pair<idx_t, count_t>> ret;
+                    for (count_t k = row->data()[i]; k < row->data()[i + 1]; ++k) {
+                        const idx_t c = col->data()[k];
+                        ret.push_back({c < halo.owned() ? first + c : halo.ghosts()[c - halo.owned()], k});
+                    }
+                    std::sort(ret.begin(), ret.end());
+                    return ret;
+                };
+        double largest = 0, most = 0;
+        for (size_t i = 0; i + 1 < a_row->size(); ++i) {
+            const auto in_a = row_of(a_row, a_col, of_A, i), in_b = row_of(b_row, b_col, of_B, i);
+            if (in_a.size() != in_b.size()) return INFINITY;
+            for (size_t k = 0; k < in_a.size(); ++k) {
+                if (in_a[k].first != in_b[k].first) return INFINITY;
+                for (int e = 0; e < entries; ++e) {
+                    const double u = a->data()[ptrdiff_t(in_a[k].second) * entries + e];
+                    const double v = b->data()[ptrdiff_t(in_b[k].second) * entries + e];
+                    largest        = std::max(largest, std::abs(u));
+                    most           = std::max(most, std::abs(u - v));
+                }
+            }
+        }
+        return largest > 0 ? most / largest : most;
+    }
+#endif
+
+    // The device's steps give the host's levels: the same aggregates, the same rows and columns, those of the ghosts
+    // too, and the same values up to rounding.
+    int test_device_steps() {
+#ifdef SFEM_ENABLE_CUDA
+        const auto world = Communicator::world();
+        if (execution_space() != EXECUTION_SPACE_DEVICE || world->size() == 1) return SFEM_TEST_SKIPPED;
+        for (const auto &c : {Case{"LinearElasticity", smesh::HEX8, 3, 12}, Case{"LinearElasticity", smesh::TET4, 3, 12}}) {
+            const auto fs = FunctionSpace::create(box(c, world), 3);
+            const auto f  = Function::create(fs);
+            auto       op = create_op(fs, c.op, EXECUTION_SPACE_HOST);
+            SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
+            f->add_operator(op);
+            const auto tangent = BSRTangent::create(f, EXECUTION_SPACE_HOST, sizeof(float));
+            SFEM_TEST_ASSERT(tangent && tangent->assemble(nullptr) == SFEM_SUCCESS);
+            auto            halo   = AMGHalo::create(*fs);
+            const ptrdiff_t n      = halo->owned();
+            auto            rowptr = create_host_buffer<count_t>(n + 1);
+            std::copy(tangent->rowptr(), tangent->rowptr() + n + 1, rowptr->data());
+            auto colidx = create_host_buffer<idx_t>(rowptr->data()[n]);
+            auto values = create_host_buffer<float>(ptrdiff_t(rowptr->data()[n]) * 9);
+            std::copy_n(tangent->graph()->colidx()->data(), colidx->size(), colidx->data());
+            std::copy_n(static_cast<const float *>(tangent->values()), values->size(), values->data());
+
+            const auto host = create_host_steps(), device = create_device_steps();
+            auto       modes = near_null_space(3, fs->points(), nullptr, halo.get());
+            AMGLevel   level;
+            level.A    = h_bsr_spmv<count_t, idx_t, float, real_t>(n, halo->local(), 3, 3, rowptr, colidx, values, real_t(1));
+            level.halo = halo;
+            for (int l = 0; l < 2; ++l) {
+                AMGLevel d_level;
+                d_level.A    = on_device(*level.A);
+                d_level.halo = level.halo;
+                auto d_modes = modes;
+                if (modes.points) d_modes.points = smesh::to_device(modes.points);
+                if (modes.stored) d_modes.stored = smesh::to_device(modes.stored);
+                level.inverse_diagonal   = host->inverse_diagonal_blocks(*level.A);
+                d_level.inverse_diagonal = device->inverse_diagonal_blocks(*d_level.A);
+                const double lambda      = host->largest_eigenvalue(*level.A, level.inverse_diagonal, level.halo.get());
+                const double d_lambda    = device->largest_eigenvalue(*d_level.A, d_level.inverse_diagonal, level.halo.get());
+                level.lambda = d_level.lambda = real_t(AMG_LAMBDA_SAFETY * lambda);
+
+                const auto graph = host->strong_graph(*level.A, 0.1f), d_graph = device->strong_graph(*d_level.A, 0.1f);
+                const auto aggregates = host->aggregate(graph), d_aggregates = device->aggregate(d_graph);
+                const auto of = aggregates.of_node, d_of = copy_to_host(d_aggregates.of_node);
+                SFEM_TEST_ASSERT(graph.colidx->size() == d_graph.colidx->size() && aggregates.count == d_aggregates.count);
+                SFEM_TEST_ASSERT(std::equal(of->data(), of->data() + of->size(), d_of->data()));
+
+                AMGLevel next, d_next;
+                next.A   = host->coarsen(level, graph, aggregates, modes, 1.6, &next.halo);
+                d_next.A = device->coarsen(d_level, d_graph, d_aggregates, d_modes, 1.6, &d_next.halo);
+                SFEM_TEST_ASSERT(next.A && d_next.A && d_next.halo && next.halo->owned() == d_next.halo->owned());
+                const double in_P   = difference(*level.prolongation, *next.halo, *d_level.prolongation, *d_next.halo);
+                const double in_A   = difference(*next.A, *next.halo, *d_next.A, *d_next.halo);
+                const double all[3] = {world->max(in_P), world->max(in_A), world->max(std::abs(d_lambda - lambda) / lambda)};
+                const auto   dofs   = world->sum(next.A->rows());
+                if (world->rank() == 0) {
+                    printf("%s level %d, to %td dofs: lambda %.1e, P %.1e, RAP %.1e\n",
+                           type_to_string(c.element),
+                           l,
+                           dofs,
+                           all[2],
+                           all[0],
+                           all[1]);
+                }
+                SFEM_TEST_ASSERT(all[2] < test::tol(1e-6, 1e-4));
+                SFEM_TEST_ASSERT(all[0] < test::tol(1e-6, 1e-4) && all[1] < test::tol(1e-6, 1e-4));
+                level = next;
+            }
+        }
+        return SFEM_TEST_SUCCESS;
+#else
+        return SFEM_TEST_SKIPPED;
+#endif
+    }
+
+#ifdef SFEM_ENABLE_CUDA
+    // A chain over the ranks, and with `wide` on the first of them a node with all of its nodes, by small positive
+    // entries, which are no connections. Blocks of bs x bs, multiples of the identity.
+    AMGLevel chain(const std::shared_ptr<Communicator> &comm, const ptrdiff_t n, const int bs, const bool wide) {
+        const int       rank = comm->rank(), previous = rank > 0, next = rank + 1 < comm->size();
+        const ptrdiff_t start = wide && rank == 0 ? 1 : 0;
+        auto            owner = create_host_buffer<int>(previous + next);
+        auto            there = create_host_buffer<idx_t>(previous + next);
+        if (previous) owner->data()[0] = rank - 1, there->data()[0] = idx_t(n - 1);
+        if (next) owner->data()[previous] = rank + 1, there->data()[previous] = 0;
+        std::vector<count_t> row{0};
+        std::vector<idx_t>   col;
+        std::vector<float>   value;
+        const auto           add = [&](const ptrdiff_t j, const float v) {
+            col.push_back(idx_t(j));
+            for (int e = 0; e < bs * bs; ++e) value.push_back(e % (bs + 1) == 0 ? v : 0);
+        };
+        for (ptrdiff_t i = 0; i < n; ++i) {
+            if (i < start) {
+                add(0, 100);
+                for (ptrdiff_t j = 1; j < n; ++j) add(j, 1e-4f);
+            } else {
+                if (start) add(0, 1e-4f);
+                if (i > start) add(i - 1, -1);
+                add(i, 2.001f);
+                if (i + 1 < n) add(i + 1, -1);
+                if (i == start && previous) add(n, -1);
+                if (i + 1 == n && next) add(n + previous, -1);
+            }
+            row.push_back(count_t(col.size()));
+        }
+        auto rowptr = create_host_buffer<count_t>(row.size());
+        auto colidx = create_host_buffer<idx_t>(col.size());
+        auto values = create_host_buffer<float>(value.size());
+        std::copy(row.begin(), row.end(), rowptr->data());
+        std::copy(col.begin(), col.end(), colidx->data());
+        std::copy(value.begin(), value.end(), values->data());
+        AMGLevel ret;
+        ret.halo = AMGHalo::create(comm, n, owner, there);
+        ret.A    = h_bsr_spmv<count_t, idx_t, float, real_t>(n, ret.halo->local(), bs, bs, rowptr, colidx, values, real_t(1));
+        return ret;
+    }
+#endif
+
+    // Where the device of one rank cannot, a row of P too wide for its shared memory, none does: they go on on the
+    // host, together. A scalar does so on every rank.
+    int test_going_on_on_the_host() {
+#ifdef SFEM_ENABLE_CUDA
+        const auto world = Communicator::world();
+        if (execution_space() != EXECUTION_SPACE_DEVICE || world->size() == 1) return SFEM_TEST_SKIPPED;
+        {
+            const ptrdiff_t n      = 20001;
+            auto            level  = chain(world, n, 3, true);
+            auto            points = create_host_buffer<geom_t>(3, n);  // a helix
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                const double at      = double(i + n * world->rank());
+                points->data()[0][i] = geom_t(1e-3 * at);
+                points->data()[1][i] = geom_t(std::cos(at));
+                points->data()[2][i] = geom_t(std::sin(at));
+            }
+            auto space                     = near_null_space(3, points, nullptr, level.halo.get());
+            space.points                   = smesh::to_device(points);
+            level.A                        = on_device(*level.A);
+            const auto steps               = create_device_steps();
+            level.inverse_diagonal         = steps->inverse_diagonal_blocks(*level.A);
+            level.lambda                   = 2;
+            const auto               graph = steps->strong_graph(*level.A, 0.1f);
+            std::shared_ptr<AMGHalo> coarse;
+            SFEM_TEST_ASSERT(!steps->coarsen(level, graph, steps->aggregate(graph), space, 1.6, &coarse));
+            SFEM_TEST_ASSERT(!coarse && !level.prolongation && space.points && !space.stored);
+        }
+        const auto level = chain(world, 5000, 1, false);
+        AMGOptions options;
+        options.gathered_dofs = 100;
+        options.device_rows   = 100;
+        const auto h          = smoothed_aggregation(level.A, NearNullSpace{}, options, level.halo);
+        const auto d_h        = smoothed_aggregation(on_device(*level.A), NearNullSpace{}, options, level.halo);
+        SFEM_TEST_ASSERT(h.levels.size() > 2 && h.levels.size() == d_h.levels.size() && h.gathered && d_h.gathered);
+        for (size_t l = 1; l < h.levels.size(); ++l) {
+            const auto &a = h.levels[l], &b = d_h.levels[l];
+            SFEM_TEST_ASSERT(world->max(difference(*a.A, *a.halo, *b.A, *b.halo)) < test::tol(1e-5, 1e-3));
+        }
+        return SFEM_TEST_SUCCESS;
+#else
+        return SFEM_TEST_SKIPPED;
+#endif
+    }
+
     int test_scalar() {
         if (execution_space() == EXECUTION_SPACE_DEVICE)
             return SFEM_TEST_SKIPPED;  // a scalar has no operator there over the ranks
@@ -351,6 +567,8 @@ int main(int argc, char *argv[]) {
 #endif
     SFEM_RUN_TEST(test_centre);
     SFEM_RUN_TEST(test_eigenvalue);
+    SFEM_RUN_TEST(test_device_steps);
+    SFEM_RUN_TEST(test_going_on_on_the_host);
     SFEM_RUN_TEST(test_scalar);
     SFEM_RUN_TEST(test_elasticity);
     SFEM_RUN_TEST(test_order_two);

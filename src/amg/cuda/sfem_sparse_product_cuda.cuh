@@ -3,6 +3,7 @@
 
 #include <memory>
 
+#include "sfem_amg_halo_cuda.cuh"
 #include "sfem_smoothed_aggregation.hpp"
 #include "sfem_sparse_pattern_cuda.cuh"
 
@@ -16,14 +17,21 @@ namespace sfem {
                                          const AMGMatrix                   &B,
                                          const Keep                         keep);
 
-    AMGTranspose d_transposed(const std::shared_ptr<DeviceWork> &work, const AMGMatrix &P);
+    /// The rows of P^T for the `count` columns of P from `first` on.
+    AMGTranspose d_transposed(const std::shared_ptr<DeviceWork> &work,
+                              const AMGMatrix                   &P,
+                              const ptrdiff_t                    first,
+                              const ptrdiff_t                    count);
 
-    /// P^T A P, null as above, by windows (AMGSteps::product_window).
+    /// P^T A P, null as above, by windows (AMGSteps::product_window). With `ghosts` A has the rows of the owned nodes, P
+    /// all, R those of the coarse nodes owned here: the ghosts' rows of A P come from their owners, all at once, and the
+    /// result, in the work memory but for its row pointer, has the columns P has. Null then on every rank.
     std::shared_ptr<AMGMatrix> d_galerkin_product(const std::shared_ptr<DeviceWork> &work,
                                                   const AMGMatrix                   &A,
                                                   const AMGMatrix                   &P,
                                                   const AMGTranspose                &R,
-                                                  const size_t                       window);
+                                                  const size_t                       window,
+                                                  DeviceGhostRows *const             ghosts = nullptr);
 
 }  // namespace sfem
 

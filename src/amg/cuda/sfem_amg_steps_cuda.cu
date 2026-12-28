@@ -2,7 +2,7 @@
 
 #include "sfem_aggregation_cuda.hpp"
 #include "sfem_amg_cuda.hpp"
-#include "sfem_amg_halo.hpp"
+#include "sfem_amg_halo_cuda.cuh"
 #include "sfem_blas_factory.hpp"
 #include "sfem_device_work.cuh"
 #include "sfem_independent_set.hpp"
@@ -123,12 +123,14 @@ namespace sfem {
             }
         };
 
-        // The host's `orthonormalize`, an aggregate per thread. T: a block in the row of each node that is in one.
+        // The host's `orthonormalize`, an aggregate per thread. T: a block in the row of each node that is in one, the
+        // aggregates its columns, from first_column on.
         template <int B, int M>
         __global__ void orthonormalize_kernel(const ptrdiff_t      n_aggregates,
                                               const count_t *const first,
                                               const idx_t *const   node,
                                               const Modes          modes,
+                                              const idx_t          first_column,
                                               const count_t *const rowptr,
                                               idx_t *const         colidx,
                                               float *const         T,
@@ -146,7 +148,7 @@ namespace sfem {
             orthonormal_factor<M>(G, DEPENDENT_MODE, R, U);
             for (count_t k = first[a]; k < first[a + 1]; ++k) {
                 const ptrdiff_t to = rowptr[node[k]];
-                colidx[to]         = idx_t(a);
+                colidx[to]         = first_column + idx_t(a);
                 modes.at<B, M>(node[k], v);
                 for (int d = 0; d < B; ++d) {
                     for (int q = 0; q < M; ++q) {
@@ -220,6 +222,7 @@ namespace sfem {
         template <int B, int M>
         __global__ void smooth_kernel(const ptrdiff_t      n,
                                       const idx_t *const   of,
+                                      const idx_t          first_column,
                                       const count_t *const t_rowptr,
                                       const float *const   T,
                                       const float *const   inverse_diagonal,
@@ -228,10 +231,11 @@ namespace sfem {
                                       const idx_t *const   colidx,
                                       float *const         values) {
             SFEM_THREAD_ITEM(i, n);
-            const float *const Di = &inverse_diagonal[i * B * B];
+            const float *const Di     = &inverse_diagonal[i * B * B];
+            const idx_t        column = of[i] == SFEM_IDX_INVALID ? SFEM_IDX_INVALID : first_column + of[i];
             for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                 float *const P   = &values[ptrdiff_t(k) * B * M];
-                const bool   own = colidx[k] == of[i];
+                const bool   own = colidx[k] == column;
                 float        AT[B * M];
 #pragma unroll
                 for (int e = 0; e < B * M; ++e) AT[e] = P[e];
@@ -280,23 +284,25 @@ namespace sfem {
 
             Aggregates aggregate(const StrongGraph &graph) override { return d_aggregate(work_, graph); }
 
-            std::shared_ptr<AMGMatrix> coarsen(AMGLevel          &level,
-                                               const StrongGraph &graph,
-                                               const Aggregates  &aggregates,
-                                               NearNullSpace     &space,
-                                               const double       damping,
-                                               std::shared_ptr<AMGHalo> *const = nullptr) override {
+            std::shared_ptr<AMGMatrix> coarsen(AMGLevel                       &level,
+                                               const StrongGraph              &graph,
+                                               const Aggregates               &aggregates,
+                                               NearNullSpace                  &space,
+                                               const double                    damping,
+                                               std::shared_ptr<AMGHalo> *const coarse_halo = nullptr) override {
                 switch (level.A->block_size() * 10 + space.modes) {
                     case 11:
-                        return coarsen<1, 1>(level, graph, aggregates, space, damping);
+                        // A scalar has no operator on the device over the ranks.
+                        if (level.halo) return nullptr;
+                        return coarsen<1, 1>(level, graph, aggregates, space, damping, coarse_halo);
                     case 23:
-                        return coarsen<2, 3>(level, graph, aggregates, space, damping);
+                        return coarsen<2, 3>(level, graph, aggregates, space, damping, coarse_halo);
                     case 33:
-                        return coarsen<3, 3>(level, graph, aggregates, space, damping);
+                        return coarsen<3, 3>(level, graph, aggregates, space, damping, coarse_halo);
                     case 36:
-                        return coarsen<3, 6>(level, graph, aggregates, space, damping);
+                        return coarsen<3, 6>(level, graph, aggregates, space, damping, coarse_halo);
                     case 66:
-                        return coarsen<6, 6>(level, graph, aggregates, space, damping);
+                        return coarsen<6, 6>(level, graph, aggregates, space, damping, coarse_halo);
                     default:
                         SFEM_ERROR("smoothed_aggregation: no kernels for blocks of %d with %d modes\n",
                                    level.A->block_size(),
@@ -351,18 +357,29 @@ namespace sfem {
             }
 
             template <int B, int M>
-            std::shared_ptr<AMGMatrix> coarsen(AMGLevel          &level,
-                                               const StrongGraph &graph,
-                                               const Aggregates  &aggregates,
-                                               NearNullSpace     &space,
-                                               const double       damping) {
+            std::shared_ptr<AMGMatrix> coarsen(AMGLevel                       &level,
+                                               const StrongGraph              &graph,
+                                               const Aggregates               &aggregates,
+                                               NearNullSpace                  &space,
+                                               const double                    damping,
+                                               std::shared_ptr<AMGHalo> *const coarse_halo) {
                 const cudaStream_t s = work_->stream();
                 const ptrdiff_t    n = block_rows(*level.A), nc = aggregates.count;
                 const idx_t *const of = aggregates.of_node->data();
+                // Over the ranks the coarse nodes are numbered from rank to rank, until all is done.
+                ptrdiff_t                        first_column = 0, columns = nc;
+                SharedBuffer<ptrdiff_t>          offsets;
+                std::unique_ptr<DeviceGhostRows> ghosts;
+                if (level.halo) {
+                    offsets      = coarse_offsets(*level.halo->comm(), nc);
+                    first_column = offsets->data()[level.halo->comm()->rank()];
+                    columns      = offsets->data()[level.halo->comm()->size()];
+                    ghosts       = std::make_unique<DeviceGhostRows>(work_, level.halo, messages_);
+                }
                 Smoothing          by{level.A, level.inverse_diagonal, level.lambda};
                 if constexpr (B == 1) by = filtered(*level.A, graph, space.view());
 
-                const auto          rowptr = work_->buffer<count_t>(n + 1);
+                auto                rowptr = work_->buffer<count_t>(n + 1);
                 const auto          coarse = smesh::create_device_buffer<real_t>(nc * M * M);
                 SharedBuffer<idx_t> colidx;
                 SharedBuffer<float> T;
@@ -385,23 +402,34 @@ namespace sfem {
                                       first->data(),
                                       member->data(),
                                       space.view(),
+                                      idx_t(first_column),
                                       rowptr->data(),
                                       colidx->data(),
                                       T->data(),
                                       coarse->data());
+                    if (ghosts) {
+                        rowptr = ghosts->with_ghosts(rowptr, Keep::WORK);
+                        colidx = ghosts->with_ghosts(colidx, 1, Keep::WORK);
+                        T      = ghosts->with_ghosts(T, B * M, Keep::WORK);
+                    }
                 }
 
                 std::shared_ptr<AMGMatrix> P;
                 {
                     SFEM_TRACE_SCOPE("amg::d_smoothed_prolongation");
-                    P = d_product(work_, *by.A, *d_amg_matrix(n, nc, B, M, rowptr, colidx, T), Keep::RESULT);
-                    if (!P) return nullptr;
+                    const ptrdiff_t rows = ghosts ? ghosts->local() : n;
+                    P                    = d_product(work_,
+                                                     *by.A,
+                                                     *d_amg_matrix(rows, columns, B, M, rowptr, colidx, T),
+                                                     ghosts ? Keep::WORK : Keep::RESULT);
+                    if (ghosts ? !ghosts->all_ranks(P != nullptr) : !P) return nullptr;
                     constexpr auto smooth = smooth_kernel<B, M>;
                     SFEM_LAUNCH_ITEMS(smooth,
                                       n,
                                       s,
                                       n,
                                       of,
+                                      idx_t(first_column),
                                       rowptr->data(),
                                       T->data(),
                                       by.inverse_diagonal->data(),
@@ -409,10 +437,17 @@ namespace sfem {
                                       P->row_ptr->data(),
                                       P->col_idx->data(),
                                       P->values->data());
+                    if (ghosts) {
+                        const auto p_rowptr = ghosts->with_ghosts(P->row_ptr, Keep::RESULT);
+                        const auto p_colidx = ghosts->with_ghosts(P->col_idx, 1, Keep::RESULT);
+                        const auto p_values = ghosts->with_ghosts(P->values, B * M, Keep::RESULT);
+                        P                   = d_amg_matrix(rows, columns, B, M, p_rowptr, p_colidx, p_values);
+                    }
                 }
-                const auto R   = d_transposed(work_, *P);
-                const auto ret = d_galerkin_product(work_, *level.A, *P, R, product_window);
+                const auto R   = d_transposed(work_, *P, first_column, nc);
+                auto       ret = d_galerkin_product(work_, *level.A, *P, R, product_window, ghosts.get());
                 if (!ret) return nullptr;
+                if (ghosts) *coarse_halo = d_number_columns(work_, level.halo->comm(), offsets->data(), *P, ret);
                 SFEM_LAUNCH_ITEMS(fill_empty_diagonal_kernel,
                                   nc,
                                   s,
@@ -431,6 +466,7 @@ namespace sfem {
             }
 
             std::shared_ptr<DeviceWork> work_ = DeviceWork::create(default_device_stream());
+            DeviceMessages              messages_;
         };
 
     }  // namespace

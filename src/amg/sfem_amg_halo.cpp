@@ -26,15 +26,20 @@ namespace sfem {
         ptrdiff_t                        owned{0};
         SharedBuffer<ptrdiff_t>          offsets;
         SharedBuffer<idx_t>              ghosts;
-        // By rank: the ghosts it owns, and the nodes owned here that are ghosts there, in the same order.
-        std::vector<ptrdiff_t> from, to;
-        SharedBuffer<idx_t>    receives, sends;
+        Lists                            lists;
 
         template <typename T, class Sent>
         void gather_rows(const count_t *const rowptr, T *const data, const int entries, const Sent &sent) const;
 
         std::shared_ptr<smesh::Exchange> create_exchange(const ExecutionSpace es) const;
     };
+
+    SharedBuffer<ptrdiff_t> coarse_offsets(const Communicator &comm, const ptrdiff_t here) {
+        auto ret = create_host_buffer<ptrdiff_t>(comm.size() + 1);
+        comm.allgather(&here, ret->data() + 1, 1);
+        for (int r = 0; r < comm.size(); ++r) ret->data()[r + 1] += ret->data()[r];
+        return ret;
+    }
 
     AMGHalo::AMGHalo() : impl_(std::make_unique<Impl>()) {}
     AMGHalo::~AMGHalo() = default;
@@ -44,7 +49,8 @@ namespace sfem {
     ptrdiff_t                            AMGHalo::local() const { return impl_->owned + ptrdiff_t(impl_->ghosts->size()); }
     const ptrdiff_t                     *AMGHalo::offsets() const { return impl_->offsets->data(); }
     const idx_t                         *AMGHalo::ghosts() const { return impl_->ghosts->data(); }
-    int AMGHalo::owner(const ptrdiff_t g) const { return impl_->owners->data()[impl_->owned + g]; }
+    int                   AMGHalo::owner(const ptrdiff_t g) const { return impl_->owners->data()[impl_->owned + g]; }
+    const AMGHalo::Lists &AMGHalo::lists() const { return impl_->lists; }
 
 #ifdef SMESH_ENABLE_MPI
 
@@ -96,41 +102,39 @@ namespace sfem {
         const ptrdiff_t          n     = owner->size();
         impl.comm                      = comm;
         impl.owned                     = owned;
-        impl.offsets                   = create_host_buffer<ptrdiff_t>(ranks + 1);
-        comm->allgather(&owned, impl.offsets->data() + 1, 1);
-        for (int r = 0; r < ranks; ++r) impl.offsets->data()[r + 1] += impl.offsets->data()[r];
+        impl.offsets                   = coarse_offsets(*comm, owned);
         if (impl.offsets->data()[ranks] > ptrdiff_t(INT_MAX)) {
             SFEM_ERROR("AMGHalo: %td nodes, more than their numbers hold\n", impl.offsets->data()[ranks]);
         }
 
-        impl.from.assign(ranks + 1, 0);
-        impl.to.assign(ranks + 1, 0);
-        for (ptrdiff_t k = 0; k < n; ++k) ++impl.from[owner->data()[k] + 1];
-        std::vector<ptrdiff_t> asked(impl.from.begin() + 1, impl.from.end()), given(ranks);
+        impl.lists.from.assign(ranks + 1, 0);
+        impl.lists.to.assign(ranks + 1, 0);
+        for (ptrdiff_t k = 0; k < n; ++k) ++impl.lists.from[owner->data()[k] + 1];
+        std::vector<ptrdiff_t> asked(impl.lists.from.begin() + 1, impl.lists.from.end()), given(ranks);
         check(MPI_Alltoall(asked.data(), 1, MPI_AINT, given.data(), 1, MPI_AINT, comm->get()));
         for (int r = 0; r < ranks; ++r) {
-            impl.from[r + 1] += impl.from[r];
-            impl.to[r + 1] = impl.to[r] + given[r];
+            impl.lists.from[r + 1] += impl.lists.from[r];
+            impl.lists.to[r + 1] = impl.lists.to[r] + given[r];
         }
-        impl.receives = create_host_buffer<idx_t>(n);
-        impl.sends    = create_host_buffer<idx_t>(impl.to[ranks]);
+        impl.lists.receives = create_host_buffer<idx_t>(n);
+        impl.lists.sends    = create_host_buffer<idx_t>(impl.lists.to[ranks]);
         impl.ghosts   = create_host_buffer<idx_t>(n);
         auto numbers  = create_host_buffer<idx_t>(n);
-        auto next     = impl.from;
+        auto next           = impl.lists.from;
         bool ordered  = true;
         for (ptrdiff_t k = 0; k < n; ++k) {
             const int       r         = owner->data()[k];
             const ptrdiff_t at        = next[r]++;
-            impl.receives->data()[at] = idx_t(k);
+            impl.lists.receives->data()[at] = idx_t(k);
             numbers->data()[at]       = number->data()[k];
             impl.ghosts->data()[k]    = idx_t(impl.offsets->data()[r] + number->data()[k]);
             ordered                   = ordered && at == k;
         }
         messages(comm->get(),
-                 times(impl.from, sizeof(idx_t)),
+                 times(impl.lists.from, sizeof(idx_t)),
                  reinterpret_cast<const char *>(numbers->data()),
-                 times(impl.to, sizeof(idx_t)),
-                 reinterpret_cast<char *>(impl.sends->data()));
+                 times(impl.lists.to, sizeof(idx_t)),
+                 reinterpret_cast<char *>(impl.lists.sends->data()));
 
         impl.ordered = comm->max(int(!ordered)) == 0;
         impl.owners  = create_host_buffer<int>(owned + n);
@@ -192,7 +196,8 @@ namespace sfem {
     // `sent` maps an entry of `data` to what its receiver gets.
     template <typename T, class Sent>
     void AMGHalo::Impl::gather_rows(const count_t *const rowptr, T *const data, const int entries, const Sent &sent) const {
-        const int       ranks = comm->size();
+        const int       ranks    = comm->size();
+        const auto     &receives = lists.receives, &sends = lists.sends;
         const ptrdiff_t n_out = sends->size(), n_in = receives->size();
         // Where the rows of a list, one after the other, begin.
         const auto places = [&](const SharedBuffer<idx_t> &list, const ptrdiff_t first) {
@@ -224,9 +229,9 @@ namespace sfem {
         }
 #pragma omp master
         messages(comm->get(),
-                 bytes(to, out),
+                 bytes(lists.to, out),
                  reinterpret_cast<const char *>(send->data()),
-                 bytes(from, in),
+                 bytes(lists.from, in),
                  reinterpret_cast<char *>(ordered ? &data[ptrdiff_t(rowptr[owned]) * entries] : receive->data()));
 #pragma omp barrier
         if (ordered) return;
@@ -242,6 +247,13 @@ namespace sfem {
     template <typename T>
     void AMGHalo::gather_rows(const count_t *const rowptr, T *const data, const int entries) const {
         impl_->gather_rows(rowptr, data, entries, [](const T value) { return value; });
+    }
+
+    void AMGHalo::exchange(const char *const             send,
+                           const std::vector<ptrdiff_t> &to,
+                           char *const                   receive,
+                           const std::vector<ptrdiff_t> &from) const {
+        messages(impl_->comm->get(), to, send, from, receive);
     }
 
     AMGNodes AMGHalo::gather_columns(const count_t *const rowptr, idx_t *const colidx, const AMGNodes &nodes) const {
@@ -274,6 +286,8 @@ namespace sfem {
     template <typename T>
     void     AMGHalo::gather_rows(const count_t *const, T *const, const int) const {}
     AMGNodes AMGHalo::gather_columns(const count_t *const, idx_t *const, const AMGNodes &nodes) const { return nodes; }
+    void AMGHalo::exchange(const char *const, const std::vector<ptrdiff_t> &, char *const, const std::vector<ptrdiff_t> &) const {
+    }
 
 #endif
 

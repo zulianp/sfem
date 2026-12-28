@@ -632,9 +632,7 @@ namespace sfem {
             for (size_t k = 0; k < P.col_idx->size(); ++k) pc[k] = number(pc[k]);
 
             const int ranks   = halo.comm()->size();
-            auto      offsets = create_host_buffer<ptrdiff_t>(ranks + 1);
-            halo.comm()->allgather(&nc, offsets->data() + 1, 1);
-            for (int r = 0; r < ranks; ++r) offsets->data()[r + 1] += offsets->data()[r];
+            const auto offsets = coarse_offsets(*halo.comm(), nc);
             auto owner = create_host_buffer<int>(ghosts);
             auto there = create_host_buffer<idx_t>(ghosts);
             for (ptrdiff_t g = 0; g < ghosts; ++g) {
@@ -667,11 +665,7 @@ namespace sfem {
 
         // The aggregates of the ghosts too, as places in `nodes`.
         Aggregates with_ghosts(const AMGHalo &halo, const Aggregates &aggregates, AMGNodes &nodes) {
-            const int ranks  = halo.comm()->size();
-            auto      counts = create_host_buffer<ptrdiff_t>(ranks);
-            halo.comm()->allgather(&aggregates.count, counts->data(), 1);
-            ptrdiff_t first = 0;
-            for (int r = 0; r < halo.comm()->rank(); ++r) first += counts->data()[r];
+            const ptrdiff_t    first = coarse_offsets(*halo.comm(), aggregates.count)->data()[halo.comm()->rank()];
             auto               of  = create_host_buffer<idx_t>(halo.local());
             const idx_t *const own = aggregates.of_node->data();
 #pragma omp parallel for schedule(static)
@@ -1089,12 +1083,13 @@ namespace sfem {
             steps   = &host;
             if (level.inverse_diagonal) level.inverse_diagonal = copy_to_host(level.inverse_diagonal);
         };
-        // Distributed, the set-up is the host's: it exchanges rows of different lengths.
-        if (halo && on_device(*level.A)) continue_on_host();
         while (true) {
             const ptrdiff_t n = block_rows(*level.A), dofs = total(level.A->rows());
-            if (on_device(*level.A) && n <= options.device_rows) continue_on_host();
-            if (halo && dofs <= options.gathered_dofs) {
+            const bool      gathers = halo && dofs <= std::max(options.gathered_dofs, options.coarsest_dofs);
+            // The ranks take the same steps in the same place, or their messages would not meet.
+            const ptrdiff_t most = halo ? halo->comm()->max(n) : n;
+            if (on_device(*level.A) && (gathers || most <= options.device_rows)) continue_on_host();
+            if (gathers) {
                 if (says) printf("amg level %zu: %td dofs, on every rank from here on\n", ret.levels.size(), dofs);
                 auto each    = options;
                 each.verbose = says;
