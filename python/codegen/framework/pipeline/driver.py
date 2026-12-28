@@ -3080,11 +3080,8 @@ def _smesh_source_include_dirs(repo_root):
     smesh_src = os.path.join(repo_root, "external", "smesh", "src")
     if not os.path.isdir(smesh_src):
         return []
-    include_dirs = [smesh_src]
-    include_dirs.extend(
-        path for path in sorted(glob.glob(os.path.join(smesh_src, "*"))) if os.path.isdir(path)
-    )
-    return include_dirs
+    headers = glob.glob(os.path.join(smesh_src, "**", "*.hpp"), recursive=True)
+    return [smesh_src, *sorted({os.path.dirname(header) for header in headers} - {smesh_src})]
 
 
 def _validate_name(name):

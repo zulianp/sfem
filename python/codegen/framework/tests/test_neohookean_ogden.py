@@ -50,7 +50,7 @@ from codegen.framework.emitters.energy_codegen import _sfem_soa_diagnostics_head
 from codegen.framework.fem import sfem_fem_policy, sfem_tensor_hex_shape_index
 from codegen.framework.plans.generation import local_kernel_plan_for
 from codegen.framework.plans.scheduling import build_expression_graph
-from codegen.framework.tests.configured_headers import GCC_VECTOR_MATH_FLAGS
+from codegen.framework.tests.configured_headers import GCC_VECTOR_MATH_FLAGS, standalone_include_dirs
 
 #: The constants a neo-Hookean kernel takes; without them its signature has none.
 _MATERIAL_PARAMETERS = sp.symbols("mu lmbda")
@@ -450,7 +450,9 @@ def generated_neohookean_weak_form_files(element_type, prefix, vector_size=16, l
     )
 
 
-def compile_generated_shared_library(compiler, tmpdir, generated_files, operator_filename, library_name):
+def compile_generated_shared_library(
+    compiler, tmpdir, generated_files, operator_filename, library_name, include_dirs=()
+):
     for generated in generated_files:
         _ensure_parent(os.path.join(tmpdir, generated.path))
         with open(os.path.join(tmpdir, generated.path), "w", encoding="utf-8") as output:
@@ -465,6 +467,7 @@ def compile_generated_shared_library(compiler, tmpdir, generated_files, operator
         "-dynamiclib" if sys.platform == "darwin" else "-shared",
         os.path.join(tmpdir, operator_filename),
         *_include_flags(tmpdir, generated_files),
+        *("-I%s" % include_dir for include_dir in include_dirs),
         "-o",
         library_path,
     ]
@@ -1340,6 +1343,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                             prefix,
                             "dylib" if sys.platform == "darwin" else "so",
                         ),
+                        include_dirs=standalone_include_dirs(self),
                     )
                     for geometry_name, coords in (
                         ("reference", reference_element_coords(element_type)),

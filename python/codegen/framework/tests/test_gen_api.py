@@ -4919,7 +4919,10 @@ int main() {
                     "-Werror",
                     "-c",
                     operator,
-                    *("-I%s" % include_dir for include_dir in result.include_dirs),
+                    *(
+                        "-I%s" % include_dir
+                        for include_dir in (*result.include_dirs, *configured_include_dirs(self))
+                    ),
                     "-o",
                     os.path.join(out_dir, "linear_elasticity_tet4.o"),
                 ],
