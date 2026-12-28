@@ -14,6 +14,7 @@
 #include "sfem_Function.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_aggregation.hpp"
+#include "sfem_amg_codes.hpp"
 #include "sfem_amg_steps.hpp"
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_amg_cuda.hpp"
@@ -340,6 +341,93 @@ int test_coarse_spaces() {
         for (ptrdiff_t i = 0; i < p.n; ++i) PAP += double(Px->data()[i]) * APx->data()[i];
         SFEM_TEST_ASSERT(std::abs(yx - PAP) <= sfem::test::tol(1e-6, 1e-4) * std::abs(PAP));
         SFEM_TEST_ASSERT(relative_difference(z, y, EXECUTION_SPACE_HOST) < sfem::test::tol(1e-5, 1e-4));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The 16-bit blocks of the levels' matrices and prolongations: how far they are from the floats, closer on
+// the diagonal, and the products against those of the decoded blocks. The device's codes are the host's.
+int test_codes() {
+    const auto es = execution_space();
+    for (const auto &c : {Case{"LinearElasticity", smesh::TET4, 3, 0.2}, Case{"LinearElasticity", smesh::TRI3, 2, 1}}) {
+        const auto p = problem(c, c.components == 2 ? 60 : 12, EXECUTION_SPACE_HOST, false);
+        const auto h = smoothed_aggregation(assembled(p), modes_of(p), {});
+        SFEM_TEST_ASSERT(h.levels.size() > 2);
+        // Blocks without a value, too small for a code, and large.
+        float *const odd = h.levels[0].A->values->data();
+        const int    bb  = c.components * c.components;
+        for (int e = 0; e < bb; ++e) {
+            odd[bb + e] = 0;
+            odd[2 * bb + e] *= 1e-38f;
+            odd[3 * bb + e] *= 1e30f;
+        }
+        for (size_t l = 0; l < h.levels.size(); ++l) {
+            for (const bool square : {true, false}) {
+                const auto &level = h.levels[l];
+                const auto  A     = square ? level.A : level.prolongation;
+                if (!A) continue;
+                const int       rb = A->row_block_size(), cb = A->col_block_size(), entries = rb * cb, words = amg_code_words(entries);
+                const ptrdiff_t n      = block_rows(*A);
+                const auto      codes  = encode(*A, square);
+                const auto      decode = [&](const SharedBuffer<int> &from, const ptrdiff_t k, const int e) {
+                    const auto *const block = reinterpret_cast<const int16_t *>(&from->data()[k * words]);
+                    return block[entries] ? std::ldexp(double(block[e]), block[entries] - 127) : 0.;
+                };
+
+                // The products of the decoded blocks, and how large their terms are.
+                std::vector<double> Ax(n * rb, 0), Atx(A->cols(), 0), size(n * rb, 0), t_size(A->cols(), 0);
+                const auto          x = create_host_buffer<real_t>(A->cols()), z = create_host_buffer<real_t>(A->rows());
+                for (ptrdiff_t i = 0; i < A->cols(); ++i) x->data()[i] = std::sin(real_t(1.7) * i);
+                for (ptrdiff_t i = 0; i < A->rows(); ++i) z->data()[i] = std::cos(real_t(0.9) * i);
+                double most = 0, diagonal = 0;
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    for (count_t k = A->row_ptr->data()[i]; k < A->row_ptr->data()[i + 1]; ++k) {
+                        const float *const a     = &A->values->data()[ptrdiff_t(k) * entries];
+                        const ptrdiff_t    j     = A->col_idx->data()[k];
+                        const bool         exact = square && i == j;
+                        double             largest = 0;
+                        for (int e = 0; e < entries; ++e) largest = std::max(largest, std::abs(double(a[e])));
+                        for (int e = 0; e < entries; ++e) {
+                            const double value = decode(codes.codes, k, e) + (exact ? decode(codes.rest, i, e) : 0.);
+                            const double off   = std::abs(value - a[e]);
+                            if (exact) diagonal = std::max(diagonal, off / largest);
+                            if (largest > 1e-30) most = std::max(most, off / largest);
+                            SFEM_TEST_ASSERT(largest > 1e-30 || off <= largest);
+                            const double by_row = value * x->data()[j * cb + e % cb], by_col = value * z->data()[i * rb + e / cb];
+                            Ax[i * rb + e / cb] += by_row;
+                            size[i * rb + e / cb] += std::abs(by_row);
+                            Atx[j * cb + e % cb] += by_col;
+                            t_size[j * cb + e % cb] += std::abs(by_col);
+                        }
+                    }
+                }
+
+                auto codes_there = codes;
+                auto R           = level.restriction;
+#ifdef SFEM_ENABLE_CUDA
+                if (es == EXECUTION_SPACE_DEVICE) {
+                    codes_there = encode(*on_device(*A), square);
+                    SFEM_TEST_ASSERT(same(codes_there.codes, codes.codes) && (!square || same(codes_there.rest, codes.rest)));
+                    if (!square) R = {smesh::to_device(R.row_ptr), smesh::to_device(R.row), smesh::to_device(R.entry)};
+                }
+#endif
+                const auto worst = [&](const std::shared_ptr<Operator<real_t>> &op, const SharedBuffer<real_t> &in, const std::vector<double> &right, const std::vector<double> &terms) {
+                    const auto y = create_buffer<real_t>(op->rows(), es);
+                    op->apply(to_space(in, es)->data(), y->data());
+                    const auto got = on_host(y);
+                    double     ret = 0;
+                    for (size_t i = 0; i < right.size(); ++i) {
+                        ret = std::max(ret, terms[i] > 0 ? std::abs(got->data()[i] - right[i]) / terms[i] : std::abs(double(got->data()[i])));
+                    }
+                    return ret;
+                };
+                const double product    = worst(product_op(codes_there), x, Ax, size);
+                const double transposed = square ? 0 : worst(transposed_op(codes_there, R), z, Atx, t_size);
+                printf("  level %zu, %d x %d: off by %.1e, the diagonal by %.1e, products by %.1e, %.1e\n", l, rb, cb, most, diagonal, product, transposed);
+                SFEM_TEST_ASSERT(most <= std::ldexp(1., -15) && diagonal <= std::ldexp(1., -30));
+                SFEM_TEST_ASSERT(product <= sfem::test::tol(1e-14, 3e-6) && transposed <= sfem::test::tol(1e-14, 3e-6));
+            }
+        }
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -771,6 +859,7 @@ int main(int argc, char *argv[]) {
 #endif
     SFEM_RUN_TEST(test_aggregates);
     SFEM_RUN_TEST(test_coarse_spaces);
+    SFEM_RUN_TEST(test_codes);
     SFEM_RUN_TEST(test_corners_of_a_linear_field);
     SFEM_RUN_TEST(test_corner_transfer);
     SFEM_RUN_TEST(test_windows_of_the_product);

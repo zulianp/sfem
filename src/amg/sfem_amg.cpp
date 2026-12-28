@@ -9,6 +9,7 @@
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_amg_codes.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
@@ -54,41 +55,26 @@ namespace sfem {
                     });
         }
 
-        // y += P^T x for the coarse nodes [begin, end), blocks of B x M.
-        template <int B, int M>
-        void add_transposed(const ptrdiff_t begin, const ptrdiff_t end, const AMGMatrix &P, const AMGTranspose &R, const real_t *const x, real_t *const y) {
-            const count_t *const rowptr = R.row_ptr->data(), *const entry = R.entry->data();
-            const idx_t *const   row    = R.row->data();
-            const float *const   values = P.values->data();
-            for (ptrdiff_t c = begin; c < end; ++c) {
-                real_t sum[M] = {0};
-                for (count_t k = rowptr[c]; k < rowptr[c + 1]; ++k) {
-                    const float *const  p  = &values[ptrdiff_t(entry[k]) * B * M];
-                    const real_t *const xi = &x[ptrdiff_t(row[k]) * B];
-#pragma GCC unroll 6
-                    for (int b = 0; b < B; ++b) {
-#pragma omp simd
-                        for (int m = 0; m < M; ++m) sum[m] += real_t(p[b * M + m]) * xi[b];
-                    }
-                }
-                for (int m = 0; m < M; ++m) y[c * M + m] += sum[m];
-            }
+        AMGTranspose to_space(const AMGTranspose &R, const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return {smesh::to_device(R.row_ptr), smesh::to_device(R.row), smesh::to_device(R.entry)};
+#endif
+            return R;
         }
 
-        // y += P^T x, R the transpose of P.
+        // y += P^T x, R the transpose of P, in blocks of 1 x 1.
         std::shared_ptr<Operator<real_t>> transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R, const ExecutionSpace es) {
-            const int rb = P->row_block_size(), cb = P->col_block_size();
 #ifdef SFEM_ENABLE_CUDA
-            if (es == EXECUTION_SPACE_DEVICE) return d_transposed_op(P, {smesh::to_device(R.row_ptr), smesh::to_device(R.row), smesh::to_device(R.entry)});
+            if (es == EXECUTION_SPACE_DEVICE) return d_transposed_op(P, R);
 #endif
-            return make_team_lambda_op<real_t>(P->cols(), P->rows(), false, [P, R, rb, cb](const Team &team, const real_t *const x, real_t *const y) {
-                const ptrdiff_t begin = team.begin / cb, end = team.end / cb;
-                switch (rb * 10 + cb) {
-                    case 11: return add_transposed<1, 1>(begin, end, *P, R, x, y);
-                    case 23: return add_transposed<2, 3>(begin, end, *P, R, x, y);
-                    case 33: return add_transposed<3, 3>(begin, end, *P, R, x, y);
-                    case 36: return add_transposed<3, 6>(begin, end, *P, R, x, y);
-                    default: return add_transposed<6, 6>(begin, end, *P, R, x, y);
+            return make_team_lambda_op<real_t>(P->cols(), P->rows(), false, [P, R](const Team &team, const real_t *const x, real_t *const y) {
+                const count_t *const rowptr = R.row_ptr->data(), *const entry = R.entry->data();
+                const idx_t *const   row    = R.row->data();
+                const float *const   values = P->values->data();
+                for (ptrdiff_t c = team.begin; c < team.end; ++c) {
+                    real_t sum = 0;
+                    for (count_t k = rowptr[c]; k < rowptr[c + 1]; ++k) sum += real_t(values[entry[k]]) * x[row[k]];
+                    y[c] += sum;
                 }
             });
         }
@@ -263,7 +249,12 @@ namespace sfem {
         ret->verbose = false;
 
         std::shared_ptr<Operator<real_t>> prolongation;
-        const auto operator_of = [&](const AMGLevel &level) { return ret->n_levels() == 0 && A ? A : product_op(level.A, es); };
+        // Blocks in 16 bits; the single entries of a scalar problem stay as they are.
+        const auto operator_of = [&](const AMGLevel &level) {
+            if (ret->n_levels() == 0 && A) return A;
+            const auto matrix = to_space(level.A, es);
+            return matrix->block_size() > 1 ? product_op(encode(*matrix, true)) : product_op(matrix, es);
+        };
         if (corners) {
             const auto level = smoothed_level(matrix);
             const auto op    = operator_of(level);
@@ -276,16 +267,29 @@ namespace sfem {
             }
         }
 
-        const auto hierarchy = smoothed_aggregation(matrix, space, options);
+        auto       hierarchy = smoothed_aggregation(matrix, space, options);
         const int  last      = int(hierarchy.levels.size()) - 1;
+        matrix               = nullptr;
         for (int l = 0; l <= last; ++l) {
-            const auto &level = hierarchy.levels[l];
+            auto       &level = hierarchy.levels[l];
             const auto  op    = operator_of(level);
             const bool  dense = l == last && hierarchy.coarsest_inverse;
             const auto  s = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
-            const auto  P = l < last ? to_space(level.prolongation, es) : nullptr;
-            ret->add_level(op, s, prolongation, P ? transposed_op(P, level.restriction, es) : nullptr);
-            prolongation = P ? product_op(P, es) : nullptr;
+            if (l == last) {
+                ret->add_level(op, s, prolongation, nullptr);
+                break;
+            }
+            const auto P = to_space(level.prolongation, es);
+            const auto R = to_space(level.restriction, es);
+            if (bs > 1) {
+                const auto codes = encode(*P, false);
+                ret->add_level(op, s, prolongation, transposed_op(codes, R));
+                prolongation = product_op(codes);
+            } else {
+                ret->add_level(op, s, prolongation, transposed_op(P, R, es));
+                prolongation = product_op(P, es);
+            }
+            level = {};  // before the next level's codes
         }
         return ret;
     }

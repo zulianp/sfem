@@ -17,8 +17,9 @@ namespace sfem {
     /// aggregates come after it (sfem_corner_transfer.hpp).
     ///
     /// The finest level applies the matrix assembled to coarsen from, or `A` where given: a matrix-free
-    /// operator, with which that matrix is not kept. All matrices are in blocks, in single precision. The
-    /// set-up runs in `es`, on the device but for its small levels.
+    /// operator, with which that matrix is not kept. The set-up is in single precision, the solve reads
+    /// blocks of 16-bit integers (sfem_amg_codes.hpp), or the floats of a scalar problem. The set-up runs in
+    /// `es`, on the device but for its small levels.
     std::shared_ptr<Multigrid<real_t>> create_amg(const std::shared_ptr<Function>         &f,
                                                   const SharedBuffer<real_t>              &x,
                                                   const ExecutionSpace                     es,
