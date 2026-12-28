@@ -51,11 +51,11 @@ namespace sfem {
 
         // y += A x for one block, or A^T x. Without `omp simd reduction` over a row: gcc 12 and 13 with SVE return
         // wrong sums for short rows at -O3. The NEON of a double x is 1.2 to 1.4 times as fast as the loops on Grace.
-        template <int B, int M, bool TRANSPOSED>
-        inline void add_block(const int16_t *const a, const real_t *const x, real_t *const y) {
-            const real_t factor = factor_of(a[B * M]);
+        template <int B, int M, bool TRANSPOSED, typename T>
+        inline void add_block(const int16_t *const a, const T *const x, T *const y) {
+            const T factor = factor_of(a[B * M]);
 #ifdef __ARM_NEON
-            if constexpr (std::is_same<real_t, double>::value && (M == 6 || M == 3)) {
+            if constexpr (std::is_same<T, double>::value && (M == 6 || M == 3)) {
                 // Reads up to two codes past a row: in the block's words, whose last hold the exponent.
                 const auto row = [a](const int b, float64x2_t *const v) {
                     if constexpr (M == 6) {
@@ -95,9 +95,9 @@ namespace sfem {
                 return;
             }
 #endif
-            real_t sum[TRANSPOSED ? M : B] = {0};
+            T sum[TRANSPOSED ? M : B] = {0};
             for (int b = 0; b < B; ++b) {
-                for (int m = 0; m < M; ++m) sum[TRANSPOSED ? m : b] += real_t(a[b * M + m]) * x[TRANSPOSED ? b : m];
+                for (int m = 0; m < M; ++m) sum[TRANSPOSED ? m : b] += T(a[b * M + m]) * x[TRANSPOSED ? b : m];
             }
             for (int o = 0; o < (TRANSPOSED ? M : B); ++o) y[o] += sum[o] * factor;
         }
