@@ -348,6 +348,8 @@ int test_laplace_crs_bsr() {
     auto mesh  = sfem::Mesh::create_cube(sfem::Communicator::self(), smesh::TET4, 2, 2, 2, 0, 0, 0, 1, 1, 1);
     auto sfc   = smesh::SFC::create_from_env();
     sfc->reorder(*mesh);
+    // First: it numbers the nodes.
+    auto packed_mesh = sfem::FunctionSpace::PackedMesh::create(mesh, {}, true);
     auto space = sfem::FunctionSpace::create(mesh, 1);
 
     auto generated_function = sfem::Function::create(space);
@@ -409,7 +411,6 @@ int test_laplace_crs_bsr() {
                                          1e-14,
                                          1e-12) == SFEM_SUCCESS);
 
-    auto packed_mesh = sfem::FunctionSpace::PackedMesh::create(mesh, {}, true);
     auto packed_space = sfem::FunctionSpace::create(packed_mesh, 1);
     auto packed_generated_op = sfem::create_op(packed_space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(packed_generated_op != nullptr);

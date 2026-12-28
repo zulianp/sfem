@@ -700,7 +700,7 @@ namespace sfem {
       }
     }
     impl_->element_values.reset(new real_t[impl_->element_capacity]);
-        impl_->use_packed_two_pass = smesh::Env::read("SFEM_PACKED_TWO_PASS", false);
+    impl_->use_packed_two_pass = smesh::Env::read("SFEM_PACKED_TWO_PASS", impl_->use_packed_two_pass);
     if (impl_->space->has_packed_mesh()) {
       auto packed = impl_->space->packed_mesh();
       const ptrdiff_t max_nodes_per_pack = packed->max_nodes_per_pack();
