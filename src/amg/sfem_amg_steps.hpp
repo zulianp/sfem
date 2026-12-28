@@ -68,9 +68,13 @@ namespace sfem {
         int           steps = 0;
         for (; steps < STEPS && rz > 0; ++steps) {
             const double pAp = v.direction(beta);
-            if (pAp == 0 || !std::isfinite(pAp)) break;
+            if (!std::isfinite(pAp)) break;
+            diagonal[steps] = pAp / rz + beta / alpha_old;
+            if (pAp == 0) {  // as on the kernel of a singular A: no next step, but this one counts
+                ++steps;
+                break;
+            }
             const double alpha = rz / pAp;
-            diagonal[steps]    = 1 / alpha + beta / alpha_old;
             const double next  = v.residual(alpha);
             beta               = next / rz;
             off[steps + 1]     = std::sqrt(std::max(0., beta)) / std::abs(alpha);

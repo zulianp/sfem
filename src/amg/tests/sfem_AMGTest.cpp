@@ -671,6 +671,26 @@ int test_symmetric_and_positive() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Two nodes and one edge, eigenvalues 0 and 2: from (1, 0) the second direction is the kernel, without rounding.
+int test_eigenvalue_of_singular_matrix() {
+    struct Edge {
+        double r[2] = {1, 0}, p[2] = {0, 0}, Ap[2] = {0, 0};
+
+        double start() { return r[0] * r[0] + r[1] * r[1]; }
+        double direction(const double beta) {
+            for (int i = 0; i < 2; ++i) p[i] = r[i] + beta * p[i];
+            Ap[0] = p[0] - p[1], Ap[1] = p[1] - p[0];
+            return p[0] * Ap[0] + p[1] * Ap[1];
+        }
+        double residual(const double alpha) {
+            for (int i = 0; i < 2; ++i) r[i] -= alpha * Ap[i];
+            return start();
+        }
+    };
+    SFEM_TEST_ASSERT(std::abs(largest_eigenvalue(Edge{}) - 2) < 1e-9);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Of A - s D, D the diagonal blocks of A, the largest eigenvalue is known from that of A: it is found whatever the sign
 // of most others, and for -A, which has none above zero, a bound of their size.
 int test_eigenvalue_of_indefinite_matrix() {
@@ -1000,6 +1020,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_corner_transfer);
     SFEM_RUN_TEST(test_windows_of_the_product);
     SFEM_RUN_TEST(test_symmetric_and_positive);
+    SFEM_RUN_TEST(test_eigenvalue_of_singular_matrix);
     SFEM_RUN_TEST(test_eigenvalue_of_indefinite_matrix);
     SFEM_RUN_TEST(test_indefinite_matrix);
     SFEM_RUN_TEST(test_iterations_do_not_grow);
