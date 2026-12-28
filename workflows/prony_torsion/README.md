@@ -1,6 +1,6 @@
 # Prony-series viscoelastic torsion
 
-A beam of `GeneratedMooneyRivlinProny` twisted about its axis, held while the torque relaxes,
+A beam of `MooneyRivlinProny` twisted about its axis, held while the torque relaxes,
 and released, run by the elasticity playground (`drivers/mech/playground.exe.cpp`). The cases
 and tools came from `spikes/prony-series`; [SPIKE.md](SPIKE.md) is that spike's report, kept
 as it was written. Its findings stand, but its build and run instructions describe the retired
@@ -27,7 +27,7 @@ arguments a case names on a `# validate_args:` line.
 | spike | playground |
 |---|---|
 | `mesh: mesh` | `mesh: {path: mesh, packed: false, sidesets: [{name: right, file: ...}]}` |
-| `material: {C10, C01, K, prony, wlf, history_storage}` | `material: {type: GeneratedMooneyRivlinProny, C10, C01, K, relaxation: {iso: {prony, wlf: {C1, C2, T_ref}, temperature, history_storage}}}` |
+| `material: {C10, C01, K, prony, wlf, history_storage}` | `material: {type: MooneyRivlinProny, C10, C01, K, relaxation: {iso: {prony, wlf: {C1, C2, T_ref}, temperature, history_storage}}}` |
 | `dynamics.type: quasi_static \| bdf2 \| newmark` | `regime: quasi_static`, or `regime: dynamic` with `dynamics.scheme` |
 | `torsion: {sideset, axis, rotation_center, angle}` | `constraints: [{type: rotation, sideset, axis, center, angle}]` |
 | `torsion.ramp_time` | the rotation's `profile: {type: linear_ramp, end_time: ...}` |

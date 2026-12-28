@@ -167,33 +167,19 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
-    int test_parallel_cg() { return run_parallel_cg("Laplacian"); }
+    // The team form of the operator under MPI (create_parallel_matrix_free_operator).
+    int test_parallel_cg() { return run_parallel_cg("Laplace"); }
 
-    // The generated operator's team form under MPI (create_parallel_matrix_free_operator).
-    int test_parallel_cg_generated_laplace() { return run_parallel_cg("GeneratedLaplace"); }
+    // The other solvers on executors, distributed through their operator (SolveSpan).
+    int test_parallel_bcgs() { return run_parallel_cg("Laplace", "bcgs"); }
 
-    // The other solvers on executors, distributed through their operator (SolveSpan): vector by
-    // vector (the hand-written Laplacian) and in one region (GeneratedLaplace).
-    int test_parallel_bcgs() {
-        for (const char *op : {"Laplacian", "GeneratedLaplace"}) {
-            SFEM_TEST_ASSERT(run_parallel_cg(op, "bcgs") == SFEM_TEST_SUCCESS);
-        }
-        return SFEM_TEST_SUCCESS;
-    }
-
-    int test_parallel_cg_chebyshev() {
-        for (const char *op : {"Laplacian", "GeneratedLaplace"}) {
-            SFEM_TEST_ASSERT(run_parallel_cg(op, "cg+cheb3") == SFEM_TEST_SUCCESS);
-        }
-        return SFEM_TEST_SUCCESS;
-    }
+    int test_parallel_cg_chebyshev() { return run_parallel_cg("Laplace", "cg+cheb3"); }
 
 }  // namespace
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_parallel_cg);
-    SFEM_RUN_TEST(test_parallel_cg_generated_laplace);
     SFEM_RUN_TEST(test_parallel_bcgs);
     SFEM_RUN_TEST(test_parallel_cg_chebyshev);
     SFEM_UNIT_TEST_FINALIZE();

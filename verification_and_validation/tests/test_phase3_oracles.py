@@ -36,9 +36,9 @@ class HyperelasticOracleTests(unittest.TestCase):
             np.asarray(((1.08, 0.07, -0.03), (-0.02, 0.96, 0.04), (0.01, -0.05, 1.03))),
         )
         operators = (
-            "GeneratedNeoHookeanOgden",
-            "GeneratedModifiedMooneyRivlin",
-            "GeneratedSaintVenantKirchhoff",
+            "NeoHookeanOgden",
+            "ModifiedMooneyRivlin",
+            "SaintVenantKirchhoff",
         )
         for deformation in deformations:
             for operator in operators:
@@ -51,7 +51,7 @@ class HyperelasticOracleTests(unittest.TestCase):
         mesh = rectangle_mesh(1.0, 1.0, 4, 4, "QUAD4")
         deformation = np.diag((1.1, 0.97))
         displacement = mesh.points @ (deformation - np.eye(2)).T
-        baseline_energy, baseline_stress = response("GeneratedNeoHookeanOgden", deformation, MATERIAL)
+        baseline_energy, baseline_stress = response("NeoHookeanOgden", deformation, MATERIAL)
         boundary = np.flatnonzero(
             np.isclose(mesh.points[:, 0], 0.0)
             | np.isclose(mesh.points[:, 0], 1.0)
@@ -69,7 +69,7 @@ class HyperelasticOracleTests(unittest.TestCase):
         for parameter in ("mu", "lambda"):
             perturbed = dict(MATERIAL)
             perturbed[parameter] *= 1.1
-            observed_energy, observed_stress = response("GeneratedNeoHookeanOgden", deformation, perturbed)
+            observed_energy, observed_stress = response("NeoHookeanOgden", deformation, perturbed)
             reaction = np.zeros_like(displacement)
             reaction[reaction_nodes] = (observed_stress @ np.asarray((1.0, 0.0))) / len(reaction_nodes)
             checks, _ = affine_checks(

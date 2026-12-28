@@ -1,4 +1,4 @@
-#include "sfem_GeneratedVectorMass_c_abi.hpp"
+#include "sfem_VectorMass_c_abi.hpp"
 
 extern "C" int vector_mass_proteus_hex27_hessian_bsr_i_msoa(
         const int scalar_bytes,

@@ -14,7 +14,7 @@ mesh:
   box: {n: [2, 2, 2]}
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 regime: dynamic
@@ -93,7 +93,7 @@ int test_refused_cases() {
     SFEM_TEST_ASSERT(assemble({"dynamics.gamma=0.6"}) == nullptr);
     SFEM_TEST_ASSERT(assemble({"dynamics.gamma=0.6", "dynamics.beta=0.64"}) != nullptr);
     // A material with a history and no time to relax in.
-    SFEM_TEST_ASSERT(assemble({"regime=steady", "material.type=GeneratedMooneyRivlinProny", "material.C10=1", "material.C01=1",
+    SFEM_TEST_ASSERT(assemble({"regime=steady", "material.type=MooneyRivlinProny", "material.C10=1", "material.C01=1",
                                "material.K=10"}) == nullptr);
     SFEM_TEST_ASSERT(assemble({"regime=bouncy"}) == nullptr);
     SFEM_TEST_ASSERT(assemble({"dynamics.scheme=leapfrog"}) == nullptr);

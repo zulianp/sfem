@@ -27,6 +27,70 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS>
+static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simplex_objective_at_state_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR q_weight,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      s_t gu_ref0_values;
+      s_t gu_ref1_values;
+      s_t gu_ref2_values;
+      s_t gu_ref3_values;
+      {
+        gu_ref0_values = s_t(0);
+        gu_ref1_values = s_t(0);
+        gu_ref2_values = s_t(0);
+        gu_ref3_values = s_t(0);
+      }
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t gref0 = grad_ref_x[q * NS + shape];
+        const s_t gref1 = grad_ref_y[q * NS + shape];
+        const s_t *const RSTR u_shape0 = u_streams[2 * shape];
+        const s_t *const RSTR u_shape1 = u_streams[2 * shape + 1];
+        {
+          gu_ref0_values += u_shape0[0] * gref0;
+          gu_ref1_values += u_shape0[0] * gref1;
+          gu_ref2_values += u_shape1[0] * gref0;
+          gu_ref3_values += u_shape1[0] * gref1;
+        }
+      }
+      {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t gu_ref0 = gu_ref0_values;
+      const s_t gu_ref1 = gu_ref1_values;
+      const s_t gu_ref2 = gu_ref2_values;
+      const s_t gu_ref3 = gu_ref3_values;
+    const s_t idet = s_t(1) / det_value0;
+    const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value2) * idet;
+    const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value3) * idet;
+    const s_t gu2 = (gu_ref2 * adj_value0 + gu_ref3 * adj_value2) * idet;
+    const s_t gu3 = (gu_ref2 * adj_value1 + gu_ref3 * adj_value3) * idet;
+    const s_t weak_obj_tmp0 = ((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu2);
+    const s_t weak_obj_tmp1 = ((s_t(1) / s_t(2)))*pow_2(gu1) + ((s_t(1) / s_t(2)))*pow_2(gu3) + gu3;
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp0 + weak_obj_tmp1) + mu*(pow_2(weak_obj_tmp0) + pow_2(weak_obj_tmp1) + s_t(2)*pow_2(((s_t(1) / s_t(2)))*gu1*(gu0 + s_t(1)) + ((s_t(1) / s_t(2)))*gu2*(gu3 + s_t(1)))));
+      }
+    }
+}
+
+template <typename s_t, int NQ, int NS>
 static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simplex_objective_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -47,6 +111,10 @@ static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simple
         s_t *const RSTR value
 ) {
   static_assert(NQ > 0, "NQ must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    saint_venant_kirchhoff_d2_simplex_objective_at_state_block<s_t, NQ, NS>(geometry_stride, adj0, adj1, adj2, adj3, det0, grad_ref_x, grad_ref_y, q_weight, lmbda, mu, u_streams, value);
+    return;
+  }
     for (int q = 0; q < NQ; ++q) {
       const s_t qw = q_weight[q];
       s_t gu_ref0_values;
@@ -130,6 +198,43 @@ static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simple
 }
 
 template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simplex_tri3_objective_at_state_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+    {
+      const s_t qw = (s_t(1) / s_t(2));
+      {
+      const ptrdiff_t goff = 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t gu_ref0 = -(u_streams[0][0]) + u_streams[2][0];
+      const s_t gu_ref1 = -(u_streams[0][0]) + u_streams[4][0];
+      const s_t gu_ref2 = -(u_streams[1][0]) + u_streams[3][0];
+      const s_t gu_ref3 = -(u_streams[1][0]) + u_streams[5][0];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_value0 + gu_ref3 * adj_value2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_value1 + gu_ref3 * adj_value3) * idet;
+    const s_t weak_obj_tmp0 = ((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu2);
+    const s_t weak_obj_tmp1 = ((s_t(1) / s_t(2)))*pow_2(gu1) + ((s_t(1) / s_t(2)))*pow_2(gu3) + gu3;
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp0 + weak_obj_tmp1) + mu*(pow_2(weak_obj_tmp0) + pow_2(weak_obj_tmp1) + s_t(2)*pow_2(((s_t(1) / s_t(2)))*gu1*(gu0 + s_t(1)) + ((s_t(1) / s_t(2)))*gu2*(gu3 + s_t(1)))));
+      }
+    }
+}
+
+template <typename s_t, int NS>
 static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simplex_tri3_objective_block(
         const s_t *const RSTR adj0,
         const s_t *const RSTR adj1,
@@ -145,6 +250,10 @@ static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_simple
         const ptrdiff_t value_stride,
         s_t *const RSTR value
 ) {
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    saint_venant_kirchhoff_d2_simplex_tri3_objective_at_state_block<s_t, NS>(adj0, adj1, adj2, adj3, det0, lmbda, mu, u_streams, value);
+    return;
+  }
     {
       const s_t qw = (s_t(1) / s_t(2));
       s_t gu_base_v[4];

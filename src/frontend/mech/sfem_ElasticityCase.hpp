@@ -33,7 +33,7 @@ namespace sfem {
     ///   sidesets:
     ///     - {name: left, plane: {axis: x, at: min}}   # at: min | max | a coordinate; tol relative
     ///     - {name: right, file: mesh/sidesets/right}
-    /// material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}   # create_op_from_yaml
+    /// material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}   # create_op_from_yaml
     /// loads:
     ///   body_force: {density: 1, g: [0, 0, -9.81]}   # blocks: [{name: core, density: 2}] for single blocks
     ///   neumann: [...]                       # NeumannConditions YAML; format: name, name: right
@@ -95,7 +95,7 @@ namespace sfem {
     ///                                        # blended along their axis)
     /// dynamics: {scheme: newmark, density: 1, beta: 0.25, gamma: 0.5}  # newmark | bdf2 | backward_euler
     ///   blocks: [{name: core, density: 2}]   # the density of single blocks
-    ///   mass: lumped                         # or consistent (GeneratedVectorMass), Newmark and BDF2
+    ///   mass: lumped                         # or consistent (VectorMass), Newmark and BDF2
     ///   max_order: 2                         # bdf2: 1 is the elastodynamic backward Euler
     /// solver:
     ///   newton: {max_it: 30, atol: 1e-9, rtol: 1e-8, divergence_factor: 1e4, merit: auto,

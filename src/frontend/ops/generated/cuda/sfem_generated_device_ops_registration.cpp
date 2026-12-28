@@ -1,41 +1,41 @@
 #include "sfem_generated_device_ops_registration.hpp"
 
 namespace sfem {
-  void register_GeneratedBodyForce_cuda_generated_op();
-  void register_GeneratedContinuedMooneyRivlinProny_cuda_generated_op();
-  void register_GeneratedLaplace_cuda_generated_op();
-  void register_GeneratedLinearElasticity_cuda_generated_op();
-  void register_GeneratedLinearKelvinVoigt_cuda_generated_op();
-  void register_GeneratedModifiedMooneyRivlin_cuda_generated_op();
-  void register_GeneratedMooneyRivlinKelvinVoigt_cuda_generated_op();
-  void register_GeneratedMooneyRivlinProny_cuda_generated_op();
-  void register_GeneratedNavierStokes_cuda_generated_op();
-  void register_GeneratedNeoHookeanKelvinVoigt_cuda_generated_op();
-  void register_GeneratedNeoHookeanOgden_cuda_generated_op();
-  void register_GeneratedNeumann_cuda_generated_op();
-  void register_GeneratedNeumannGeneral_cuda_generated_op();
-  void register_GeneratedSaintVenantKirchhoff_cuda_generated_op();
-  void register_GeneratedStableNeoHookean_cuda_generated_op();
-  void register_GeneratedTwoPhaseFlow_cuda_generated_op();
-  void register_GeneratedVectorMass_cuda_generated_op();
+  void register_BodyForce_cuda_generated_op();
+  void register_ContinuedMooneyRivlinProny_cuda_generated_op();
+  void register_Laplace_cuda_generated_op();
+  void register_LinearElasticity_cuda_generated_op();
+  void register_LinearKelvinVoigt_cuda_generated_op();
+  void register_ModifiedMooneyRivlin_cuda_generated_op();
+  void register_MooneyRivlinKelvinVoigt_cuda_generated_op();
+  void register_MooneyRivlinProny_cuda_generated_op();
+  void register_NavierStokes_cuda_generated_op();
+  void register_NeoHookeanKelvinVoigt_cuda_generated_op();
+  void register_NeoHookeanOgden_cuda_generated_op();
+  void register_Neumann_cuda_generated_op();
+  void register_NeumannGeneral_cuda_generated_op();
+  void register_SaintVenantKirchhoff_cuda_generated_op();
+  void register_StableNeoHookean_cuda_generated_op();
+  void register_TwoPhaseFlow_cuda_generated_op();
+  void register_VectorMass_cuda_generated_op();
 
   void register_generated_device_ops() {
-    register_GeneratedBodyForce_cuda_generated_op();
-    register_GeneratedContinuedMooneyRivlinProny_cuda_generated_op();
-    register_GeneratedLaplace_cuda_generated_op();
-    register_GeneratedLinearElasticity_cuda_generated_op();
-    register_GeneratedLinearKelvinVoigt_cuda_generated_op();
-    register_GeneratedModifiedMooneyRivlin_cuda_generated_op();
-    register_GeneratedMooneyRivlinKelvinVoigt_cuda_generated_op();
-    register_GeneratedMooneyRivlinProny_cuda_generated_op();
-    register_GeneratedNavierStokes_cuda_generated_op();
-    register_GeneratedNeoHookeanKelvinVoigt_cuda_generated_op();
-    register_GeneratedNeoHookeanOgden_cuda_generated_op();
-    register_GeneratedNeumann_cuda_generated_op();
-    register_GeneratedNeumannGeneral_cuda_generated_op();
-    register_GeneratedSaintVenantKirchhoff_cuda_generated_op();
-    register_GeneratedStableNeoHookean_cuda_generated_op();
-    register_GeneratedTwoPhaseFlow_cuda_generated_op();
-    register_GeneratedVectorMass_cuda_generated_op();
+    register_BodyForce_cuda_generated_op();
+    register_ContinuedMooneyRivlinProny_cuda_generated_op();
+    register_Laplace_cuda_generated_op();
+    register_LinearElasticity_cuda_generated_op();
+    register_LinearKelvinVoigt_cuda_generated_op();
+    register_ModifiedMooneyRivlin_cuda_generated_op();
+    register_MooneyRivlinKelvinVoigt_cuda_generated_op();
+    register_MooneyRivlinProny_cuda_generated_op();
+    register_NavierStokes_cuda_generated_op();
+    register_NeoHookeanKelvinVoigt_cuda_generated_op();
+    register_NeoHookeanOgden_cuda_generated_op();
+    register_Neumann_cuda_generated_op();
+    register_NeumannGeneral_cuda_generated_op();
+    register_SaintVenantKirchhoff_cuda_generated_op();
+    register_StableNeoHookean_cuda_generated_op();
+    register_TwoPhaseFlow_cuda_generated_op();
+    register_VectorMass_cuda_generated_op();
   }
 }  // namespace sfem

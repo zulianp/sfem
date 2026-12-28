@@ -10735,8 +10735,8 @@ def _scalar_packed_affine_jacobian_action_source(
 ):
     if not publishes_scalar_jacobian_action(system, dependencies):
         return []
-    # Affine packed two-pass is covered by isoparametric packed two-pass emission and
-    # hand-written PackedLaplacian; skip incomplete specialized affine two-pass paths.
+    # Affine packed two-pass is covered by isoparametric packed two-pass emission; skip
+    # incomplete specialized affine two-pass paths.
     if two_pass:
         return []
     rule = specialization.quadrature_rule

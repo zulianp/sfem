@@ -84,7 +84,7 @@ namespace sfem {
         SFEM_TRACE_SCOPE("Mass::initialize");
         if (impl_->space->block_size() != 1) {
             fprintf(stderr,
-                    "Mass: for scalar spaces, not for %d components; use GeneratedVectorMass\n",
+                    "Mass: for scalar spaces, not for %d components; use VectorMass\n",
                     impl_->space->block_size());
             return SFEM_FAILURE;
         }

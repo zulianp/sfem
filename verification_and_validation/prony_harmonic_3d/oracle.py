@@ -9,7 +9,7 @@ relaxes by a Prony series in Simo's form on the second Piola-Kirchhoff stress:
 
 with b_i = g_i (1 - alpha_i)/(dt/tau_i) (linear interpolation of the stress over the step,
 Taylor, Pister and Goudreau 1970) or b_i = g_i exp(-dt/(2 tau_i)) (midpoint rule, Simo 1987).
-The volumetric energy is GeneratedMooneyRivlinProny's K/2 (J - 1)^2; with J = lambda and
+The volumetric energy is MooneyRivlinProny's K/2 (J - 1)^2; with J = lambda and
 cof(F)_11 = 1 its P_11 is K (lambda - 1) at any stretch.
 
 Three oracles, from exact to continuum:

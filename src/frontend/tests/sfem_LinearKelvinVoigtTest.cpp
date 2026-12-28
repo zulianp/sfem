@@ -1,14 +1,12 @@
-// The generated linear Kelvin-Voigt material against the hand-written linear elasticity, and its
-// merit against its residual.
+// The linear Kelvin-Voigt material against linear elasticity, and its merit against its residual.
 //
-// The law is sigma = K tr(eps) I + k dev(eps) + eta dev(eps_dot): in the generated material's
-// parameters mu = k/2, lmbda = K - k/3, eta_s = eta/2, eta_b = 0. Both stresses are linear
+// The law is sigma = K tr(eps) I + k dev(eps) + eta dev(eps_dot): in the material's parameters
+// mu = k/2, lmbda = K - k/3, eta_s = eta/2, eta_b = 0. Both stresses are linear
 // elasticity: the elastic one with (k/2, K - k/3) in the state, the viscous one with
 // (eta/2, -eta/3) in the velocity the scheme implies, whose derivative in the state is its shift.
 //
-// On a semi-structured mesh the micro-element basis is the hand-written discretisation -- each
-// level-2 macro element as eight trilinear micro elements -- and the high-order basis a different
-// one, where the generated operator is one quadratic element on the same 27 nodes.
+// On a semi-structured mesh the micro-element basis is each level-2 macro element as eight trilinear
+// micro elements, and the high-order basis one quadratic element on the same 27 nodes.
 
 #include <algorithm>
 #include <cmath>
@@ -36,9 +34,9 @@ namespace {
         return scale > 0 ? worst / scale : 1;
     }
 
-    std::shared_ptr<sfem::Op> generated(const std::shared_ptr<sfem::FunctionSpace> &fs,
-                                        const std::shared_ptr<sfem::NewmarkScheme> &scheme) {
-        auto op = sfem::create_op(fs, "GeneratedLinearKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
+    std::shared_ptr<sfem::Op> kelvin_voigt(const std::shared_ptr<sfem::FunctionSpace> &fs,
+                                           const std::shared_ptr<sfem::NewmarkScheme> &scheme) {
+        auto op = sfem::create_op(fs, "LinearKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
         std::dynamic_pointer_cast<sfem::TimeSteppable>(op)->set_time_scheme(scheme);
         // After initialize, which sets every block to the defaults.
         if (op->initialize() != SFEM_SUCCESS) return nullptr;
@@ -51,7 +49,9 @@ namespace {
         return op;
     }
 
-    std::shared_ptr<sfem::Op> hand_written(const std::shared_ptr<sfem::FunctionSpace> &fs, const real_t mu, const real_t lambda) {
+    std::shared_ptr<sfem::Op> linear_elasticity(const std::shared_ptr<sfem::FunctionSpace> &fs,
+                                                const real_t                                mu,
+                                                const real_t                                lambda) {
         auto op = sfem::create_op(fs, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
         if (!op || op->initialize() != SFEM_SUCCESS) return nullptr;
         for (const auto &block : fs->mesh()->blocks()) {
@@ -73,8 +73,8 @@ namespace {
         seed(ndofs, 0, scheme->state()->data());
         seed(ndofs, 1, scheme->velocity()->data());
         seed(ndofs, 2, scheme->acceleration()->data());
-        auto gen = generated(fs, scheme);
-        SFEM_TEST_ASSERT(gen != nullptr);
+        auto kv = kelvin_voigt(fs, scheme);
+        SFEM_TEST_ASSERT(kv != nullptr);
         scheme->begin_step(0, dt);
 
         auto x = sfem::create_host_buffer<real_t>(ndofs);
@@ -85,27 +85,27 @@ namespace {
         seed(ndofs, 6, d->data());
         scheme->reconstruct(x->data(), v->data(), a->data());
 
-        auto elastic = hand_written(fs, k / 2, K - k / 3);
-        auto viscous = hand_written(fs, eta / 2, -eta / 3);
+        auto elastic = linear_elasticity(fs, k / 2, K - k / 3);
+        auto viscous = linear_elasticity(fs, eta / 2, -eta / 3);
         SFEM_TEST_ASSERT(elastic != nullptr && viscous != nullptr);
 
-        auto g_gen  = sfem::create_host_buffer<real_t>(ndofs);
-        auto g_hand = sfem::create_host_buffer<real_t>(ndofs);
-        SFEM_TEST_ASSERT(gen->gradient(x->data(), g_gen->data()) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(elastic->gradient(x->data(), g_hand->data()) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(viscous->gradient(v->data(), g_hand->data()) == SFEM_SUCCESS);
+        auto g_kv  = sfem::create_host_buffer<real_t>(ndofs);
+        auto g_elastic = sfem::create_host_buffer<real_t>(ndofs);
+        SFEM_TEST_ASSERT(kv->gradient(x->data(), g_kv->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(elastic->gradient(x->data(), g_elastic->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(viscous->gradient(v->data(), g_elastic->data()) == SFEM_SUCCESS);
 
         auto shifted = sfem::create_host_buffer<real_t>(ndofs);
         for (ptrdiff_t i = 0; i < ndofs; ++i) shifted->data()[i] = scheme->shift() * d->data()[i];
 
-        auto h_gen  = sfem::create_host_buffer<real_t>(ndofs);
-        auto h_hand = sfem::create_host_buffer<real_t>(ndofs);
-        SFEM_TEST_ASSERT(gen->apply(x->data(), d->data(), h_gen->data()) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(elastic->apply(x->data(), d->data(), h_hand->data()) == SFEM_SUCCESS);
-        SFEM_TEST_ASSERT(viscous->apply(v->data(), shifted->data(), h_hand->data()) == SFEM_SUCCESS);
+        auto h_kv  = sfem::create_host_buffer<real_t>(ndofs);
+        auto h_elastic = sfem::create_host_buffer<real_t>(ndofs);
+        SFEM_TEST_ASSERT(kv->apply(x->data(), d->data(), h_kv->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(elastic->apply(x->data(), d->data(), h_elastic->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(viscous->apply(v->data(), shifted->data(), h_elastic->data()) == SFEM_SUCCESS);
 
-        const real_t eg = worst_relative(ndofs, g_gen->data(), g_hand->data());
-        const real_t eh = worst_relative(ndofs, h_gen->data(), h_hand->data());
+        const real_t eg = worst_relative(ndofs, g_kv->data(), g_elastic->data());
+        const real_t eh = worst_relative(ndofs, h_kv->data(), h_elastic->data());
         printf("  %s, %td dofs: residual %.3g, tangent action %.3g\n",
                label,
                ndofs,
@@ -117,7 +117,7 @@ namespace {
     }
 }  // namespace
 
-int test_matches_the_hand_written_operator_on_hex8() {
+int test_matches_linear_elasticity_on_hex8() {
     return compare("HEX8", sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 2, 2, 0, 0, 0, 1, real_t(0.7), real_t(0.5)));
 }
 
@@ -135,7 +135,7 @@ int test_the_assembled_tangent_is_the_action() {
         auto scheme = std::make_shared<sfem::NewmarkScheme>(fs);
         scheme->set_density(2);
         SFEM_TEST_ASSERT(scheme->initialize() == SFEM_SUCCESS);
-        auto op = generated(fs, scheme);
+        auto op = kelvin_voigt(fs, scheme);
         SFEM_TEST_ASSERT(op != nullptr);
         scheme->begin_step(0, dt);
 
@@ -169,7 +169,7 @@ int test_the_assembled_tangent_is_the_action() {
     return SFEM_TEST_SUCCESS;
 }
 
-int test_matches_the_hand_written_operator_on_sshex8() {
+int test_matches_linear_elasticity_on_sshex8() {
     auto box = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 2, 1, 0, 0, 0, 1, real_t(0.7), real_t(0.5));
     return compare("SSHEX8 level 2, micro", smesh::to_semistructured(2, box, true, false));
 }
@@ -190,7 +190,7 @@ int test_the_merit_differentiates_to_the_residual() {
     seed(ndofs, 0, scheme->state()->data());
     seed(ndofs, 1, scheme->velocity()->data());
     seed(ndofs, 2, scheme->acceleration()->data());
-    auto op = generated(fs, scheme);
+    auto op = kelvin_voigt(fs, scheme);
     SFEM_TEST_ASSERT(op != nullptr);
     SFEM_TEST_ASSERT(!op->energy_or_potential_based());
     SFEM_TEST_ASSERT(op->residual_depends_on_state());
@@ -224,8 +224,8 @@ int test_the_merit_differentiates_to_the_residual() {
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
-    SFEM_RUN_TEST(test_matches_the_hand_written_operator_on_hex8);
-    SFEM_RUN_TEST(test_matches_the_hand_written_operator_on_sshex8);
+    SFEM_RUN_TEST(test_matches_linear_elasticity_on_hex8);
+    SFEM_RUN_TEST(test_matches_linear_elasticity_on_sshex8);
     SFEM_RUN_TEST(test_the_assembled_tangent_is_the_action);
     SFEM_RUN_TEST(test_the_merit_differentiates_to_the_residual);
     SFEM_UNIT_TEST_FINALIZE();

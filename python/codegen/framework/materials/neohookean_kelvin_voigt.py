@@ -88,7 +88,7 @@ material = gen.CodeGenerator(
     # isoparametric routes integrate with different rules: pinned to the
     # isoparametric one, as `mooney_rivlin_prony` does.
     quadrature_settings=(("TET10", 4),),
-    op_name="GeneratedNeoHookeanKelvinVoigt",
+    op_name="NeoHookeanKelvinVoigt",
     parameter_defaults=(
         ("lmbda", 1.0),
         ("mu", 1.0),

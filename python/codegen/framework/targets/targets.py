@@ -146,6 +146,11 @@ class TargetPlatform:
     def inline_qualifier(self):
         return "inline"
 
+    def lane_function_qualifier(self):
+        """The qualifier of a function a loop over a block's lanes calls: a loop with a call in it
+        is not vectorized, and gcc leaves a tangent of 1300 operations out of line when it may."""
+        return self.inline_qualifier()
+
     def library_local_type_prefix(self):
         """What a header-only type's declaration starts with so that its members bind
         inside the library that compiles them, or nothing."""
@@ -186,6 +191,12 @@ class TargetPlatform:
 
     def single_pragma(self):
         """The pragma that has one thread of an open region run the statement below it."""
+        return None
+
+    def team_barrier_pragma(self):
+        """What ends a team body that split its elements itself: its threads added to nodes
+        without atomics, which whatever comes next may take for its own.  None where the end of
+        a region does it."""
         return None
 
     def team_region_pragma(self):
@@ -487,7 +498,7 @@ class TargetPlatform:
         return ""
 
     def op_registration_prefix(self):
-        """The key the factory answers to.  `gpu:Laplacian`, `gpu:em:Laplacian`."""
+        """The key the factory answers to.  `gpu:Laplace`, `gpu:ss:Laplace`."""
         return ""
 
     def op_file_suffix(self):
@@ -552,10 +563,10 @@ class TargetPlatform:
         """Where this target's sources sit inside the directory they mirror.
 
         SFEM keeps device sources in a local `cuda/` folder beside the host
-        sources of the same module: `operators/tet4/tet4_laplacian.cpp` is
-        mirrored by `operators/tet4/cuda/tet4_laplacian_cuda.cu`, and the same
-        shape holds in `operators/hex8`, `operators/tet10`, `algebra`,
-        `resampling`, `frontend` and inside `external/smesh`.  The generated
+        sources of the same module: `operators/sstet4/sstet4_transfer.cpp`
+        is mirrored by `operators/sstet4/cuda/sstet4_transfer_cuda.cu`, and the
+        same shape holds in `operators/contact`, `algebra`, `resampling`,
+        `frontend` and inside `external/smesh`.  The generated
         tree follows the repository rather than inventing its own placement.
 
         Nothing for the host, whose sources are the ones being mirrored.
@@ -788,6 +799,9 @@ class OpenMPTarget(TargetPlatform):
     def inline_qualifier(self):
         return "SFEM_INLINE"
 
+    def lane_function_qualifier(self):
+        return "inline __attribute__((always_inline))"
+
     def library_local_type_prefix(self):
         # In a shared libsfem a member the compiler leaves out of line is otherwise called
         # through the PLT: the lane contraction, once per block of the stored-tangent apply.
@@ -822,6 +836,9 @@ class OpenMPTarget(TargetPlatform):
 
     def team_region_pragma(self):
         return "#pragma omp parallel"
+
+    def team_barrier_pragma(self):
+        return "#pragma omp barrier" if self.team_body else None
 
     def atomic_write_pragma(self):
         return "#pragma omp atomic write"

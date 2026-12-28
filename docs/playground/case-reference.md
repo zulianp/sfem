@@ -69,21 +69,23 @@ Each entry of `sidesets` has a **required** `name` and either a `file` (a sidese
 
 | `type` | Parameters (default) |
 |---|---|
-| `GeneratedLinearElasticity` | `mu` (1), `lmbda` (1) |
-| `GeneratedNeoHookeanOgden` | `mu` (1), `lmbda` (1) |
-| `GeneratedStableNeoHookean` | `mu` (1), `lmbda` (1): mu/2 (F:F - 3) + lmbda/2 (J - 1 - mu/lmbda)^2, finite for flattened and inverted elements; its small-strain Lame parameters are `mu` and `lmbda - mu`. TET4, TET10, HEX8 |
-| `GeneratedMooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
-| `GeneratedLinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
-| `GeneratedMooneyRivlinKelvinVoigt` | as `GeneratedLinearKelvinVoigt`; its small-strain Lame parameters are `4 mu` and `lmbda - 2 mu` |
-| `GeneratedNeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
-| `NeoHookeanOgden`, `NeoHookeanOgdenPacked`, `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` (hand-written; note `lambda`, not `lmbda`) |
+| `LinearElasticity` | `mu` (1), `lmbda` (1) |
+| `NeoHookeanOgden` | `mu` (1), `lmbda` (1) |
+| `StableNeoHookean` | `mu` (1), `lmbda` (1): mu/2 (F:F - 3) + lmbda/2 (J - 1 - mu/lmbda)^2, finite for flattened and inverted elements; its small-strain Lame parameters are `mu` and `lmbda - mu`. TET4, TET10, HEX8 |
+| `MooneyRivlinProny` | `C10` (1), `C01` (0), `K` (1), `relaxation` |
+| `LinearKelvinVoigt` | `mu`, `lmbda`, `eta_s` (0.1), `eta_b` (0), `u_dt_shift` (1) |
+| `MooneyRivlinKelvinVoigt` | as `LinearKelvinVoigt`; its small-strain Lame parameters are `4 mu` and `lmbda - 2 mu` |
+| `NeoHookeanKelvinVoigt` | `mu`, `lmbda`, `eta_s`, `eta_b`: a viscous stress in the rate of C, which the step reads from the time scheme's past states (set at each step's start). `regime: dynamic` with `bdf2` or `backward_euler`; TET4 or HEX8 (on HEX8 the rate is taken at the 2 x 2 x 2 Gauss points). |
+| `NeoHookeanOgdenActiveStrainPacked` | `mu`, `lambda` |
 
-For the generated materials:
+For all but the active-strain one:
 
+- `lambda` is another name of `lmbda`;
 - parameters may also sit under `parameters:`;
-- `young_modulus` and `poisson_ratio` (0 <= nu < 0.5) can replace `mu` and `lmbda` for linear
-  elasticity, the Neo-Hookean and the Kelvin-Voigt materials, which then have them at small strain
-  (mixing the two pairs is an error);
+- any two of `young_modulus` (or `E`), `poisson_ratio` (or `nu`, 0 <= nu < 0.5), `bulk_modulus`,
+  `shear_modulus` and `first_lame_parameter` can replace `mu` and `lmbda` for linear elasticity, the
+  Neo-Hookean and the Kelvin-Voigt materials, which then have them at small strain (giving `mu` or
+  `lmbda` too is an error);
 - `blocks: [{name: B, <parameters>}]` overrides parameters per block. A block that is left out, or listed
   without parameters, takes those of `material`: they have to be given then;
 - `assume_affine: true` (and `objective_assume_affine`, `gradient_assume_affine`,
@@ -91,11 +93,11 @@ For the generated materials:
 
 Unknown parameters are ignored: check their spelling.
 
-**Prony relaxation** (`GeneratedMooneyRivlinProny`, group `iso`):
+**Prony relaxation** (`MooneyRivlinProny`, group `iso`):
 
 ```yaml
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 0.5
   C01: 0.1
   K: 50
@@ -366,7 +368,7 @@ contact:
 | `newton.divergence_factor` | `1e4` | |
 | `newton.merit` | `auto` | `auto` (the energy where every operator has one, else the residual), `energy`, `residual`. |
 | `newton.fixed_iterations` | `false` | `true` accepts the state after `max_it` iterations. |
-| `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `contact.node_sdf.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and GeneratedMooneyRivlinProny; host or device. |
+| `newton.tangent_projection` | `none` | `on_failure`: where CG meets negative curvature or the line search finds no decrease along Newton's direction, the iteration is repeated from the same state on the tangent projected to positive semidefinite at every quadrature point (its eigenvalues replaced by their absolute values), kept until the line search takes a full step; the tangent itself is taken back once per time step, and failing again the projection stays. `always`: the projected tangent at every iteration. With a `node_sdf` obstacle the trigger is the contact QP meeting negative curvature (or, with `contact.node_sdf.qp.capped_projects`, stopped by its `max_it`), and the obstacle's curvature is projected too, node by node (its negative eigenvalues dropped). `newton.project_below_alpha` adds a step the line search shortened below that fraction to the triggers. Needs `linear.format: BSR` or `INEXACT` (every store; projected per point at its set-up, its apply unchanged) and MooneyRivlinProny; host or device. |
 | `newton.project_below_alpha` | `0` | With `tangent_projection: on_failure`: a step the line search shortened below this fraction (in [0, 1)) is not taken, and the iteration is repeated on the projected tangent, as for no decrease. On an indefinite tangent Newton's direction can stay a direction of descent only barely, and Newton then creeps on with tiny steps. The iteration's line reads `discarded, projected`. With `fixed_iterations` the short step of the last iteration is taken, no iteration being left to repeat it. `0`: off. Ignored, with a message, without `on_failure` and under `line_search.rule: damped`, whose step length does not measure the merit. Above the largest of `line_search.steps` it would discard every step, and is refused. |
 | `newton.verbose` | `true` | One line per Newton iteration. |
 | `newton.line_search.enabled` | on for nonlinear materials | |
@@ -402,9 +404,9 @@ matrix-free, which needs an operator with a diagonal: the generated materials ha
 curvature as a 3x3 block per contact node, its spectrum bounded by the power method instead of
 Gershgorin's rows. They run on one process, host or device.
 
-`format: INEXACT` applies the stored tangent of every operator that has one (GeneratedNeoHookeanOgden,
-GeneratedLinearElasticity, GeneratedLinearKelvinVoigt, GeneratedMooneyRivlinKelvinVoigt,
-GeneratedMooneyRivlinProny, on the 3D elements each is generated for) and the exact apply of the
+`format: INEXACT` applies the stored tangent of every operator that has one (NeoHookeanOgden,
+LinearElasticity, LinearKelvinVoigt, MooneyRivlinKelvinVoigt,
+MooneyRivlinProny, on the 3D elements each is generated for) and the exact apply of the
 others. The
 stored tangent is the exact one up to its encoding's rounding: `f64` gives BSR's iterations. A
 material whose tangent is not symmetric (Mooney-Rivlin Kelvin-Voigt) needs `linear.type: bcgs`.
@@ -415,7 +417,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, young_modulus: 1, poisson_ratio: 0.3}
+material: {type: NeoHookeanOgden, young_modulus: 1, poisson_ratio: 0.3}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
   - {type: sideset, format: name, name: right, component: [0], value: [0.1]}

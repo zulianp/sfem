@@ -17,7 +17,7 @@ mesh:
     - {name: right, plane: {axis: x, at: max}}
 
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 9.338236e7
   C01: 3.735294e8
   K: 9.027840e6

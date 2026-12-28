@@ -19,7 +19,7 @@ int test_linear_one_iteration() {
     // Both CG runs on one thread: their dot products then sum in the same order (with threads a
     // run could take one iteration more than the other at rtol 1e-12).
     sfem::test::SerialScope serial;
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 4, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 4, real_t(0.1));
 
     sfem::LinearSolverOptions linear;
     linear.rtol = 1e-12;
@@ -71,7 +71,7 @@ int test_linear_one_iteration() {
 // A tolerance below the rounding of the residual: the full steps leave the energy as it is, which the line search
 // accepts, and the residual no longer falls. That is the solution as far as it can be computed, not a failure.
 int test_stops_at_the_resolution() {
-    auto                      p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    auto                      p = sfem::test::make_cube_problem("NeoHookeanOgden", 4, real_t(0.3));
     sfem::LinearSolverOptions linear;
     linear.rtol = real_t(1e-3);
     sfem::NewtonOptions options;
@@ -92,7 +92,7 @@ int test_stops_at_the_resolution() {
 // With exact inner solves, Newton's residual contracts quadratically near the solution. Judged on
 // the residual merit: at rtol 1e-12 the decrease of the energy falls below the energy's rounding.
 int test_neohookean_quadratic() {
-    auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 4, real_t(0.3));
 
     sfem::LinearSolverOptions linear;
     linear.rtol = sfem::by_precision<real_t>(1e-12, 1e-6);
@@ -133,10 +133,10 @@ int test_block_jacobi() {
     struct {
         const char *material;
         const char *format;
-    } const cases[] = {{"GeneratedNeoHookeanOgden", sfem::op_type::BSR},
-                       {"GeneratedNeoHookeanOgden", sfem::op_type::MATRIX_FREE},
-                       {"GeneratedLinearElasticity", sfem::op_type::BSR},
-                       {"GeneratedLinearElasticity", sfem::op_type::MATRIX_FREE}};
+    } const cases[] = {{"NeoHookeanOgden", sfem::op_type::BSR},
+                       {"NeoHookeanOgden", sfem::op_type::MATRIX_FREE},
+                       {"LinearElasticity", sfem::op_type::BSR},
+                       {"LinearElasticity", sfem::op_type::MATRIX_FREE}};
     for (auto &c : cases) {
         std::vector<real_t> reference;
         for (const char *preconditioner : {"jacobi", "block_jacobi"}) {
@@ -179,12 +179,11 @@ int test_default_preconditioner() {
         int         block_size;
         const char *format;
         const char *expected;
-    } const cases[] = {{"GeneratedNeoHookeanOgden", 3, sfem::op_type::BSR, "block_jacobi"},
-                       {"GeneratedNeoHookeanOgden", 3, sfem::op_type::MATRIX_FREE, "block_jacobi"},
-                       {"NeoHookeanOgden", 3, sfem::op_type::BSR, "block_jacobi"},
-                       {"GeneratedLinearKelvinVoigt", 3, sfem::op_type::BSR, "block_jacobi"},
-                       {"GeneratedLinearKelvinVoigt", 3, sfem::op_type::INEXACT, "jacobi"},
-                       {"Laplacian", 1, sfem::op_type::MATRIX_FREE, "jacobi"}};
+    } const cases[] = {{"NeoHookeanOgden", 3, sfem::op_type::BSR, "block_jacobi"},
+                       {"NeoHookeanOgden", 3, sfem::op_type::MATRIX_FREE, "block_jacobi"},
+                       {"LinearKelvinVoigt", 3, sfem::op_type::BSR, "block_jacobi"},
+                       {"LinearKelvinVoigt", 3, sfem::op_type::INEXACT, "jacobi"},
+                       {"Laplace", 1, sfem::op_type::MATRIX_FREE, "jacobi"}};
     for (auto &c : cases) {
         auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::world(), 2, 2, 2);
         auto fs   = sfem::FunctionSpace::create(mesh, c.block_size);
@@ -282,7 +281,7 @@ int test_default_preconditioner_of_a_late_operator() {
     struct {
         const char *op;
         const char *expected;
-    } const cases[] = {{"GeneratedNeoHookeanOgden", "block_jacobi"}, {"GeneratedLinearKelvinVoigt", "jacobi"}};
+    } const cases[] = {{"NeoHookeanOgden", "block_jacobi"}, {"LinearKelvinVoigt", "jacobi"}};
     for (auto &c : cases) {
         auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::world(), 2, 2, 2);
         auto fs   = sfem::FunctionSpace::create(mesh, 3);
@@ -432,7 +431,7 @@ namespace {
 }  // namespace
 
 int test_fails_fast() {
-    auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
     const ptrdiff_t n = p.fs->n_dofs();
 
     // Along +r the residual grows: no decrease, stopped after one iteration.
@@ -530,7 +529,7 @@ namespace {
 int test_reference_of_a_moved_boundary() {
     for (const real_t stretch : {real_t(0.05), real_t(-0.3)}) {
         // 4^3 cells of width 0.25: the right face pushed by 0.3 passes the last layer's left face.
-        auto            p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, stretch);
+        auto            p = sfem::test::make_cube_problem("NeoHookeanOgden", 4, stretch);
         const ptrdiff_t n = p.fs->n_dofs();
 
         // From the undeformed state, its residual zero: the whole stretch is the increment.
@@ -620,7 +619,7 @@ int test_projects_below_alpha() {
     const real_t below[]  = {0, real_t(0.5), real_t(0.5), real_t(0.5)};
     const bool   damped[] = {false, false, false, true};
     for (int c = 0; c < 4; ++c) {
-        auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+        auto p          = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
         auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
         step->direction = -1e-3;  // a descent direction for the residual's merit, any step length
         sfem::NewtonOptions options;
@@ -687,7 +686,7 @@ int test_projects_below_alpha() {
 // it is discarded as on any other iteration. One iteration, a quarter of the direction.
 int test_below_alpha_last_fixed_iteration() {
     for (const bool fixed : {true, false}) {
-        auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+        auto p          = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
         auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
         step->direction = -1e-3;
         sfem::NewtonOptions options;
@@ -740,7 +739,7 @@ int test_below_alpha_last_fixed_iteration() {
 //    window's largest: a nonmonotone full step. With 5 in the window twice, 10 is out of it, and
 //    the line search finds no decrease.
 int test_discarded_step_keeps_window() {
-    auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto p          = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
     auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
     auto merit      = std::make_shared<ScriptedMerit>();
     merit->values   = {10, 5, 5};
@@ -782,7 +781,7 @@ int test_correction_below_the_rounding() {
     using Status = sfem::NonlinearReport::Status;
     for (const bool decreases : {true, false}) {
         for (const bool rounding : {true, false}) {
-            auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+            auto p          = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
             auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
             auto merit      = std::make_shared<ScriptedMerit>();
             merit->values   = {10};
@@ -810,7 +809,7 @@ int test_correction_below_the_rounding() {
 // Below the energy's resolution its rounding would have the line search take steps of 1/64, up to max_it: the slope at
 // the end of the full step says that it descends, and Newton goes on to the residual's own rounding.
 int test_full_steps_below_the_resolution() {
-    auto                      p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    auto                      p = sfem::test::make_cube_problem("NeoHookeanOgden", 4, real_t(0.3));
     sfem::LinearSolverOptions linear;
     linear.rtol = real_t(1e-3);
     sfem::NewtonOptions options;
@@ -837,7 +836,7 @@ int test_full_steps_below_the_resolution() {
 //  - from 5 again, 7 and 6, within Armijo of 10: a nonmonotone full step. With 5 in the window
 //    twice the line search finds no decrease again, and fails.
 int test_no_decrease_keeps_window() {
-    auto p          = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto p          = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
     auto step       = std::make_shared<ScriptedStep>(p.fs->n_dofs());
     auto merit      = std::make_shared<ScriptedMerit>();
     merit->values   = {10, 5, 5};
@@ -875,7 +874,7 @@ int test_no_decrease_keeps_window() {
 // state there is no increment, and no solve carries one.
 int test_increment_announced() {
     for (const bool from_rest : {true, false}) {
-        auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+        auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
         if (from_rest) std::fill(p.x->data(), p.x->data() + p.fs->n_dofs(), real_t(0));
         auto step      = std::make_shared<ScriptedStep>(p.fs->n_dofs());
         step->measures = {1};
@@ -911,7 +910,7 @@ int test_stop_after_full_step() {
     sfem::NonlinearReport            report[2];
     std::vector<real_t>              last;
     for (int stop = 0; stop < 2; ++stop) {
-        auto p    = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.8));
+        auto p    = sfem::test::make_cube_problem("NeoHookeanOgden", 4, real_t(0.8));
         auto step = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST);
         sfem::NewtonOptions options;
         options.rtol                 = sfem::by_precision<real_t>(1e-12, 1e-5);
@@ -987,7 +986,7 @@ namespace {
 // boundary, BOUNDED, after the iteration that met it; the iterations before it are Newton's own.
 int test_bounded_step() {
     sfem::test::SerialScope serial;
-    auto            p      = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 4, real_t(0.3));
+    auto            p      = sfem::test::make_cube_problem("NeoHookeanOgden", 4, real_t(0.3));
     const ptrdiff_t n      = p.fs->n_dofs();
     const real_t    radius = 0.02;
     std::vector<real_t> x0(p.x->data(), p.x->data() + n);

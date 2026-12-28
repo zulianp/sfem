@@ -53,7 +53,7 @@ material = gen.CodeGenerator(
     "scalar_potential",
     systems,
     elements=gen.sfem_default_element_types(),
-    op_name="GeneratedScalarPotential",
+    op_name="ScalarPotential",
     parameter_defaults=(("kappa", 1.0),),
 )
 

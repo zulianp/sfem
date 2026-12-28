@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 from enum import Enum
+import functools
 import math
 
 import sympy as sp
@@ -1413,6 +1414,7 @@ def _map_vector_component_symbols(
         substitutions[sp.Symbol("%s_grad[%d]" % (previous.name, flat))] = lowered.previous_gradient[d]
 
 
+@functools.lru_cache(maxsize=None)
 def _extract_row_weak_form(expression, residual_field):
     ret = sp.diff(expression, residual_field.test_value) * residual_field.test_value
     for symbol in residual_field.test_gradient:

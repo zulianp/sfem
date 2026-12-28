@@ -10,6 +10,7 @@
 #endif
 #include "kernel_math.cuh"
 #include "tensor_product_kernels.cuh"
+#include "tensor_product_diagonal.cuh"
 #include "sfem_TangentProjection.hpp"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
@@ -238,6 +239,281 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
       }
     }
   }
+}
+
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_hessian_diag_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t C01,
+        const s_t C10,
+        const s_t K,
+        const s_t iso_relaxation_gamma,
+        const s_t *const RSTR iso_history,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR out_streams[NS * 2]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NC = 2;
+  static constexpr int ND = 2;
+  static constexpr int NQ1 = integer_root(NQ, 2);
+  static constexpr int NO = 2;
+  static constexpr int NP = 3;
+  s_t gu_ref_q[NC * NQ * ND];
+  for (int c = 0; c < NC; ++c) {
+    tensor_gradient_scalar<s_t, NQ, NS, 2, 2>(shape_1d, grad_1d, u_streams, c, reinterpret_cast<s_t *>(gu_ref_q + c * NQ * ND));
+  }
+  s_t pulled_back[NQ * NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = q / NQ1;
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy];
+    const s_t *const RSTR iso_history_q = iso_history + q * qp_stride;
+    const int gu_at0 = ND * (0 * NQ + q) + 0;
+    const int gu_at1 = ND * (0 * NQ + q) + 1;
+    const int gu_at2 = ND * (1 * NQ + q) + 0;
+    const int gu_at3 = ND * (1 * NQ + q) + 1;
+    s_t (*const RSTR to) = &pulled_back[q * NO * NP];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t iso_history_qp[3] = {iso_history_q[0], iso_history_q[1 * NQ * qp_stride + 0], iso_history_q[2 * NQ * qp_stride + 0]};
+      const s_t gu_ref0 = gu_ref_q[gu_at0];
+      const s_t gu_ref1 = gu_ref_q[gu_at1];
+      const s_t gu_ref2 = gu_ref_q[gu_at2];
+      const s_t gu_ref3 = gu_ref_q[gu_at3];
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_value0 + gu_ref3 * adj_value2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_value1 + gu_ref3 * adj_value3) * idet;
+      const s_t tangent_tmp0 = gu3 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = gu1*gu2;
+      const s_t tangent_tmp3 = gu0 + s_t(1);
+      const s_t tangent_tmp4 = tangent_tmp0*tangent_tmp3 - tangent_tmp2;
+      const s_t tangent_tmp5 = sfem_rcbrt(tangent_tmp4);
+      const s_t tangent_tmp6 = pow_2(tangent_tmp5);
+      const s_t tangent_tmp7 = pow_m2(tangent_tmp4);
+      const s_t tangent_tmp8 = pow_2(gu2);
+      const s_t tangent_tmp9 = pow_2(tangent_tmp3);
+      const s_t tangent_tmp10 = tangent_tmp8 + tangent_tmp9;
+      const s_t tangent_tmp11 = pow_2(gu1);
+      const s_t tangent_tmp12 = tangent_tmp1 + tangent_tmp11;
+      const s_t tangent_tmp13 = tangent_tmp10 + tangent_tmp12;
+      const s_t tangent_tmp14 = ((s_t(10) / s_t(9)))*tangent_tmp6*tangent_tmp7*(tangent_tmp13 + s_t(1));
+      const s_t tangent_tmp15 = s_t(2)*tangent_tmp6;
+      const s_t tangent_tmp16 = pow_m1(tangent_tmp4);
+      const s_t tangent_tmp17 = tangent_tmp16*tangent_tmp6;
+      const s_t tangent_tmp18 = ((s_t(8) / s_t(3)))*tangent_tmp17;
+      const s_t tangent_tmp19 = -tangent_tmp0*tangent_tmp18*tangent_tmp3 + tangent_tmp15;
+      const s_t tangent_tmp20 = tangent_tmp16*tangent_tmp5;
+      const s_t tangent_tmp21 = gu1*tangent_tmp3;
+      const s_t tangent_tmp22 = gu2*tangent_tmp0;
+      const s_t tangent_tmp23 = tangent_tmp21 + tangent_tmp22;
+      const s_t tangent_tmp24 = s_t(2)*gu1;
+      const s_t tangent_tmp25 = s_t(2)*tangent_tmp3;
+      const s_t tangent_tmp26 = s_t(2)*gu0 - tangent_tmp10*tangent_tmp25 + tangent_tmp13*tangent_tmp25 - tangent_tmp23*tangent_tmp24 + s_t(2);
+      const s_t tangent_tmp27 = tangent_tmp5*tangent_tmp7;
+      const s_t tangent_tmp28 = tangent_tmp0*tangent_tmp27;
+      const s_t tangent_tmp29 = ((s_t(28) / s_t(9)))*tangent_tmp5*(-(s_t(1) / s_t(2))*pow_2(tangent_tmp10) - (s_t(1) / s_t(2))*pow_2(tangent_tmp12) + ((s_t(1) / s_t(2)))*pow_2(tangent_tmp13) + tangent_tmp13 - pow_2(tangent_tmp23))/pow_3(tangent_tmp4);
+      const s_t tangent_tmp30 = ((s_t(4) / s_t(3)))*gu1*tangent_tmp0*tangent_tmp17;
+      const s_t tangent_tmp31 = ((s_t(4) / s_t(3)))*gu2*tangent_tmp17*tangent_tmp3;
+      const s_t tangent_tmp32 = s_t(2)*tangent_tmp20;
+      const s_t tangent_tmp33 = s_t(2)*gu1*tangent_tmp13 + s_t(2)*gu1 - tangent_tmp12*tangent_tmp24 - tangent_tmp23*tangent_tmp25;
+      const s_t tangent_tmp34 = tangent_tmp15 + tangent_tmp18*tangent_tmp2;
+      const s_t tangent_tmp35 = ((s_t(8) / s_t(3)))*tangent_tmp27;
+      const s_t tangent_tmp36 = s_t(2)*gu2;
+      const s_t tangent_tmp37 = s_t(2)*tangent_tmp0;
+      const s_t tangent_tmp38 = s_t(2)*gu2*tangent_tmp13 + s_t(2)*gu2 - tangent_tmp10*tangent_tmp36 - tangent_tmp23*tangent_tmp37;
+      const s_t tangent_tmp39 = s_t(2)*gu3 - tangent_tmp12*tangent_tmp37 + tangent_tmp13*tangent_tmp37 - tangent_tmp23*tangent_tmp36 + s_t(2);
+      const s_t tangent0_0 = K*tangent_tmp1 + iso_history_qp[0] + iso_relaxation_gamma*(C01*(tangent_tmp1*tangent_tmp29 + tangent_tmp20*(s_t(2)*tangent_tmp1 + s_t(2)) - (s_t(8) / s_t(3))*tangent_tmp26*tangent_tmp28) + C10*(tangent_tmp1*tangent_tmp14 + tangent_tmp19));
+      const s_t tangent0_1 = -K*tangent_tmp22 + iso_history_qp[2] + iso_relaxation_gamma*(C01*(((s_t(4) / s_t(3)))*gu2*tangent_tmp26*tangent_tmp5*tangent_tmp7 - tangent_tmp22*tangent_tmp29 - tangent_tmp22*tangent_tmp32 - (s_t(4) / s_t(3))*tangent_tmp28*tangent_tmp33) + C10*(-tangent_tmp14*tangent_tmp22 - tangent_tmp30 + tangent_tmp31));
+      const s_t tangent1_1 = K*tangent_tmp8 + iso_history_qp[1] + iso_relaxation_gamma*(C01*(gu2*tangent_tmp33*tangent_tmp35 + tangent_tmp20*(s_t(2)*tangent_tmp8 + s_t(2)) + tangent_tmp29*tangent_tmp8) + C10*(tangent_tmp14*tangent_tmp8 + tangent_tmp34));
+      const s_t tangent2_2 = K*tangent_tmp11 + iso_history_qp[0] + iso_relaxation_gamma*(C01*(gu1*tangent_tmp35*tangent_tmp38 + tangent_tmp11*tangent_tmp29 + tangent_tmp20*(s_t(2)*tangent_tmp11 + s_t(2))) + C10*(tangent_tmp11*tangent_tmp14 + tangent_tmp34));
+      const s_t tangent2_3 = -K*tangent_tmp21 + iso_history_qp[2] + iso_relaxation_gamma*(C01*(((s_t(4) / s_t(3)))*gu1*tangent_tmp39*tangent_tmp5*tangent_tmp7 - tangent_tmp21*tangent_tmp29 - tangent_tmp21*tangent_tmp32 - (s_t(4) / s_t(3))*tangent_tmp27*tangent_tmp3*tangent_tmp38) + C10*(-tangent_tmp14*tangent_tmp21 + tangent_tmp30 - tangent_tmp31));
+      const s_t tangent3_3 = K*tangent_tmp9 + iso_history_qp[1] + iso_relaxation_gamma*(C01*(tangent_tmp20*(s_t(2)*tangent_tmp9 + s_t(2)) + tangent_tmp29*tangent_tmp9 - tangent_tmp3*tangent_tmp35*tangent_tmp39) + C10*(tangent_tmp14*tangent_tmp9 + tangent_tmp19));
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0 + adj_value1*tangent0_1;
+      const s_t half_00_01 = adj_value0*tangent0_1 + adj_value1*tangent1_1;
+      const s_t half_00_10 = adj_value2*tangent0_0 + adj_value3*tangent0_1;
+      const s_t half_00_11 = adj_value2*tangent0_1 + adj_value3*tangent1_1;
+      const s_t half_11_00 = adj_value0*tangent2_2 + adj_value1*tangent2_3;
+      const s_t half_11_01 = adj_value0*tangent2_3 + adj_value1*tangent3_3;
+      const s_t half_11_10 = adj_value2*tangent2_2 + adj_value3*tangent2_3;
+      const s_t half_11_11 = adj_value2*tangent2_3 + adj_value3*tangent3_3;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01);
+      to[1] = weight2 * (adj_value2*half_00_00 + adj_value3*half_00_01);
+      to[2] = weight1 * (adj_value2*half_00_10 + adj_value3*half_00_11);
+      to[3] = weight1 * (adj_value0*half_11_00 + adj_value1*half_11_01);
+      to[4] = weight2 * (adj_value2*half_11_00 + adj_value3*half_11_01);
+      to[5] = weight1 * (adj_value2*half_11_10 + adj_value3*half_11_11);
+    }
+  }
+  tensor_diagonal_2d<s_t, NQ, NS, NO>(shape_1d, grad_1d, pulled_back, out_streams);
+}
+
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_hessian_block_diag_sym_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t C01,
+        const s_t C10,
+        const s_t K,
+        const s_t iso_relaxation_gamma,
+        const s_t *const RSTR iso_history,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NC = 2;
+  static constexpr int ND = 2;
+  static constexpr int NQ1 = integer_root(NQ, 2);
+  static constexpr int NO = 3;
+  static constexpr int NP = 3;
+  s_t gu_ref_q[NC * NQ * ND];
+  for (int c = 0; c < NC; ++c) {
+    tensor_gradient_scalar<s_t, NQ, NS, 2, 2>(shape_1d, grad_1d, u_streams, c, reinterpret_cast<s_t *>(gu_ref_q + c * NQ * ND));
+  }
+  s_t pulled_back[NQ * NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = q / NQ1;
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy];
+    const s_t *const RSTR iso_history_q = iso_history + q * qp_stride;
+    const int gu_at0 = ND * (0 * NQ + q) + 0;
+    const int gu_at1 = ND * (0 * NQ + q) + 1;
+    const int gu_at2 = ND * (1 * NQ + q) + 0;
+    const int gu_at3 = ND * (1 * NQ + q) + 1;
+    s_t (*const RSTR to) = &pulled_back[q * NO * NP];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t iso_history_qp[3] = {iso_history_q[0], iso_history_q[1 * NQ * qp_stride + 0], iso_history_q[2 * NQ * qp_stride + 0]};
+      const s_t gu_ref0 = gu_ref_q[gu_at0];
+      const s_t gu_ref1 = gu_ref_q[gu_at1];
+      const s_t gu_ref2 = gu_ref_q[gu_at2];
+      const s_t gu_ref3 = gu_ref_q[gu_at3];
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_value0 + gu_ref3 * adj_value2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_value1 + gu_ref3 * adj_value3) * idet;
+      const s_t tangent_tmp0 = gu3 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = gu1*gu2;
+      const s_t tangent_tmp3 = gu0 + s_t(1);
+      const s_t tangent_tmp4 = tangent_tmp0*tangent_tmp3 - tangent_tmp2;
+      const s_t tangent_tmp5 = sfem_rcbrt(tangent_tmp4);
+      const s_t tangent_tmp6 = pow_2(tangent_tmp5);
+      const s_t tangent_tmp7 = pow_m2(tangent_tmp4);
+      const s_t tangent_tmp8 = pow_2(gu2);
+      const s_t tangent_tmp9 = pow_2(tangent_tmp3);
+      const s_t tangent_tmp10 = tangent_tmp8 + tangent_tmp9;
+      const s_t tangent_tmp11 = pow_2(gu1);
+      const s_t tangent_tmp12 = tangent_tmp1 + tangent_tmp11;
+      const s_t tangent_tmp13 = tangent_tmp10 + tangent_tmp12;
+      const s_t tangent_tmp14 = tangent_tmp13 + s_t(1);
+      const s_t tangent_tmp15 = ((s_t(10) / s_t(9)))*tangent_tmp14*tangent_tmp6*tangent_tmp7;
+      const s_t tangent_tmp16 = s_t(2)*tangent_tmp6;
+      const s_t tangent_tmp17 = tangent_tmp0*tangent_tmp3;
+      const s_t tangent_tmp18 = pow_m1(tangent_tmp4);
+      const s_t tangent_tmp19 = tangent_tmp18*tangent_tmp6;
+      const s_t tangent_tmp20 = ((s_t(8) / s_t(3)))*tangent_tmp19;
+      const s_t tangent_tmp21 = tangent_tmp16 - tangent_tmp17*tangent_tmp20;
+      const s_t tangent_tmp22 = tangent_tmp18*tangent_tmp5;
+      const s_t tangent_tmp23 = gu1*tangent_tmp3;
+      const s_t tangent_tmp24 = gu2*tangent_tmp0;
+      const s_t tangent_tmp25 = tangent_tmp23 + tangent_tmp24;
+      const s_t tangent_tmp26 = s_t(2)*gu1;
+      const s_t tangent_tmp27 = s_t(2)*tangent_tmp3;
+      const s_t tangent_tmp28 = s_t(2)*gu0 - tangent_tmp10*tangent_tmp27 + tangent_tmp13*tangent_tmp27 - tangent_tmp25*tangent_tmp26 + s_t(2);
+      const s_t tangent_tmp29 = tangent_tmp5*tangent_tmp7;
+      const s_t tangent_tmp30 = ((s_t(8) / s_t(3)))*tangent_tmp29;
+      const s_t tangent_tmp31 = -(s_t(1) / s_t(2))*pow_2(tangent_tmp10) - (s_t(1) / s_t(2))*pow_2(tangent_tmp12) + ((s_t(1) / s_t(2)))*pow_2(tangent_tmp13) + tangent_tmp13 - pow_2(tangent_tmp25);
+      const s_t tangent_tmp32 = pow_m3(tangent_tmp4);
+      const s_t tangent_tmp33 = ((s_t(28) / s_t(9)))*tangent_tmp31*tangent_tmp32*tangent_tmp5;
+      const s_t tangent_tmp34 = gu1*tangent_tmp0;
+      const s_t tangent_tmp35 = ((s_t(4) / s_t(3)))*tangent_tmp19;
+      const s_t tangent_tmp36 = tangent_tmp34*tangent_tmp35;
+      const s_t tangent_tmp37 = gu2*tangent_tmp3;
+      const s_t tangent_tmp38 = tangent_tmp35*tangent_tmp37;
+      const s_t tangent_tmp39 = s_t(2)*tangent_tmp22;
+      const s_t tangent_tmp40 = s_t(2)*gu1*tangent_tmp13 + s_t(2)*gu1 - tangent_tmp12*tangent_tmp26 - tangent_tmp25*tangent_tmp27;
+      const s_t tangent_tmp41 = ((s_t(4) / s_t(3)))*tangent_tmp29;
+      const s_t tangent_tmp42 = tangent_tmp0*tangent_tmp41;
+      const s_t tangent_tmp43 = tangent_tmp16 + tangent_tmp2*tangent_tmp20;
+      const s_t tangent_tmp44 = tangent_tmp23*tangent_tmp35;
+      const s_t tangent_tmp45 = tangent_tmp24*tangent_tmp35;
+      const s_t tangent_tmp46 = s_t(2)*gu2;
+      const s_t tangent_tmp47 = s_t(2)*tangent_tmp0;
+      const s_t tangent_tmp48 = s_t(2)*gu2*tangent_tmp13 + s_t(2)*gu2 - tangent_tmp10*tangent_tmp46 - tangent_tmp25*tangent_tmp47;
+      const s_t tangent_tmp49 = K*(gu0*gu3 + gu0 + gu3 - tangent_tmp2);
+      const s_t tangent_tmp50 = ((s_t(2) / s_t(3)))*tangent_tmp14*tangent_tmp19;
+      const s_t tangent_tmp51 = s_t(2)*gu3 - tangent_tmp12*tangent_tmp47 + tangent_tmp13*tangent_tmp47 - tangent_tmp25*tangent_tmp46 + s_t(2);
+      const s_t tangent_tmp52 = tangent_tmp31*tangent_tmp41;
+      const s_t tangent_tmp53 = tangent_tmp40*tangent_tmp41;
+      const s_t tangent0_0 = K*tangent_tmp1 + iso_history_qp[0] + iso_relaxation_gamma*(C01*(-tangent_tmp0*tangent_tmp28*tangent_tmp30 + tangent_tmp1*tangent_tmp33 + tangent_tmp22*(s_t(2)*tangent_tmp1 + s_t(2))) + C10*(tangent_tmp1*tangent_tmp15 + tangent_tmp21));
+      const s_t tangent0_1 = -K*tangent_tmp24 + iso_history_qp[2] + iso_relaxation_gamma*(C01*(((s_t(4) / s_t(3)))*gu2*tangent_tmp28*tangent_tmp5*tangent_tmp7 - tangent_tmp24*tangent_tmp33 - tangent_tmp24*tangent_tmp39 - tangent_tmp40*tangent_tmp42) + C10*(-tangent_tmp15*tangent_tmp24 - tangent_tmp36 + tangent_tmp38));
+      const s_t tangent1_1 = K*tangent_tmp8 + iso_history_qp[1] + iso_relaxation_gamma*(C01*(gu2*tangent_tmp30*tangent_tmp40 + tangent_tmp22*(s_t(2)*tangent_tmp8 + s_t(2)) + tangent_tmp33*tangent_tmp8) + C10*(tangent_tmp15*tangent_tmp8 + tangent_tmp43));
+      const s_t tangent0_2 = -K*tangent_tmp34 + iso_relaxation_gamma*(C01*(((s_t(4) / s_t(3)))*gu1*tangent_tmp28*tangent_tmp5*tangent_tmp7 - tangent_tmp0*tangent_tmp22*tangent_tmp26 - tangent_tmp33*tangent_tmp34 - tangent_tmp42*tangent_tmp48) + C10*(-tangent_tmp15*tangent_tmp34 + tangent_tmp44 - tangent_tmp45));
+      const s_t tangent0_3 = K*tangent_tmp17 + iso_relaxation_gamma*(C01*(((s_t(28) / s_t(9)))*tangent_tmp0*tangent_tmp3*tangent_tmp31*tangent_tmp32*tangent_tmp5 + tangent_tmp18*tangent_tmp5*(s_t(4)*tangent_tmp0*tangent_tmp3 - s_t(2)*tangent_tmp2) - tangent_tmp28*tangent_tmp3*tangent_tmp41 - tangent_tmp42*tangent_tmp51 - tangent_tmp52) + C10*(((s_t(10) / s_t(9)))*tangent_tmp0*tangent_tmp14*tangent_tmp3*tangent_tmp6*tangent_tmp7 - tangent_tmp1*tangent_tmp35 - tangent_tmp35*tangent_tmp9 - tangent_tmp50)) + tangent_tmp49;
+      const s_t tangent1_2 = K*tangent_tmp2 + iso_relaxation_gamma*(C01*(gu1*tangent_tmp53 + gu2*tangent_tmp41*tangent_tmp48 + tangent_tmp2*tangent_tmp33 + tangent_tmp22*(-s_t(2)*tangent_tmp17 + s_t(4)*tangent_tmp2) + tangent_tmp52) + C10*(tangent_tmp11*tangent_tmp35 + tangent_tmp15*tangent_tmp2 + tangent_tmp35*tangent_tmp8 + tangent_tmp50)) - tangent_tmp49;
+      const s_t tangent1_3 = -K*tangent_tmp37 + iso_relaxation_gamma*(C01*(((s_t(4) / s_t(3)))*gu2*tangent_tmp5*tangent_tmp51*tangent_tmp7 - tangent_tmp22*tangent_tmp3*tangent_tmp46 - tangent_tmp3*tangent_tmp53 - tangent_tmp33*tangent_tmp37) + C10*(-tangent_tmp15*tangent_tmp37 - tangent_tmp44 + tangent_tmp45));
+      const s_t tangent2_2 = K*tangent_tmp11 + iso_history_qp[0] + iso_relaxation_gamma*(C01*(gu1*tangent_tmp30*tangent_tmp48 + tangent_tmp11*tangent_tmp33 + tangent_tmp22*(s_t(2)*tangent_tmp11 + s_t(2))) + C10*(tangent_tmp11*tangent_tmp15 + tangent_tmp43));
+      const s_t tangent2_3 = -K*tangent_tmp23 + iso_history_qp[2] + iso_relaxation_gamma*(C01*(((s_t(4) / s_t(3)))*gu1*tangent_tmp5*tangent_tmp51*tangent_tmp7 - tangent_tmp23*tangent_tmp33 - tangent_tmp23*tangent_tmp39 - tangent_tmp3*tangent_tmp41*tangent_tmp48) + C10*(-tangent_tmp15*tangent_tmp23 + tangent_tmp36 - tangent_tmp38));
+      const s_t tangent3_3 = K*tangent_tmp9 + iso_history_qp[1] + iso_relaxation_gamma*(C01*(tangent_tmp22*(s_t(2)*tangent_tmp9 + s_t(2)) - tangent_tmp3*tangent_tmp30*tangent_tmp51 + tangent_tmp33*tangent_tmp9) + C10*(tangent_tmp15*tangent_tmp9 + tangent_tmp21));
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0 + adj_value1*tangent0_1;
+      const s_t half_00_01 = adj_value0*tangent0_1 + adj_value1*tangent1_1;
+      const s_t half_00_10 = adj_value2*tangent0_0 + adj_value3*tangent0_1;
+      const s_t half_00_11 = adj_value2*tangent0_1 + adj_value3*tangent1_1;
+      const s_t half_01_00 = adj_value0*tangent0_2 + adj_value1*tangent1_2;
+      const s_t half_01_01 = adj_value0*tangent0_3 + adj_value1*tangent1_3;
+      const s_t half_01_10 = adj_value2*tangent0_2 + adj_value3*tangent1_2;
+      const s_t half_01_11 = adj_value2*tangent0_3 + adj_value3*tangent1_3;
+      const s_t half_11_00 = adj_value0*tangent2_2 + adj_value1*tangent2_3;
+      const s_t half_11_01 = adj_value0*tangent2_3 + adj_value1*tangent3_3;
+      const s_t half_11_10 = adj_value2*tangent2_2 + adj_value3*tangent2_3;
+      const s_t half_11_11 = adj_value2*tangent2_3 + adj_value3*tangent3_3;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01);
+      to[1] = weight2 * (adj_value2*half_00_00 + adj_value3*half_00_01);
+      to[2] = weight1 * (adj_value2*half_00_10 + adj_value3*half_00_11);
+      to[3] = weight1 * (adj_value0*half_01_00 + adj_value1*half_01_01);
+      to[4] = weight1 * (adj_value0*half_01_10 + adj_value1*half_01_11 + adj_value2*half_01_00 + adj_value3*half_01_01);
+      to[5] = weight1 * (adj_value2*half_01_10 + adj_value3*half_01_11);
+      to[6] = weight1 * (adj_value0*half_11_00 + adj_value1*half_11_01);
+      to[7] = weight2 * (adj_value2*half_11_00 + adj_value3*half_11_01);
+      to[8] = weight1 * (adj_value2*half_11_10 + adj_value3*half_11_11);
+    }
+  }
+  tensor_diagonal_2d<s_t, NQ, NS, NO>(shape_1d, grad_1d, pulled_back, out_streams);
 }
 
 } // namespace codegen

@@ -5,7 +5,7 @@
 This note explains how to call the generated header-only NeoHookean dense local Hessian API:
 
 ```cpp
-#include "sfem_GeneratedNeoHookeanOgden_element_api.hpp"
+#include "sfem_NeoHookeanOgden_element_api.hpp"
 
 sfem::codegen::neohookean_ogden_hessian_2d_esoa<real_t, VECTOR_SIZE>(
         element_type, nelements, coords, lmbda, mu, u_streams, matrix_streams);

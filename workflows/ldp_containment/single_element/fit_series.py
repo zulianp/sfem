@@ -97,7 +97,7 @@ def material(mu_inf, weights):
     """The case's material block from mu_inf and the absolute weights [(tau, a)] (Pa)."""
     mu0 = mu_inf + sum(a for _, a in weights)
     k = mu_inf * 2 * (1 + NU) / (3 * (1 - 2 * NU))
-    return {"type": "GeneratedMooneyRivlinProny", "C10": mu0 / 10, "C01": 4 * mu0 / 10, "K": k,
+    return {"type": "MooneyRivlinProny", "C10": mu0 / 10, "C01": 4 * mu0 / 10, "K": k,
             "relaxation": {"iso": {"prony": [{"g": a / mu0, "tau": tau} for tau, a in weights],
                                    "history_storage": "full"}}}
 

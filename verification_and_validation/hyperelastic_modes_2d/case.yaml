@@ -75,8 +75,8 @@ verification:
     uniform_dilation_minimum_jacobian_deficit: 0.0
 
 variants:
-  - id: generated_neohookean_tri3
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_tri3
+    operator: NeoHookeanOgden
     element: TRI3
     resolution: {nx: 4, ny: 4, transform: skewed}
     driver: &driver_mf
@@ -125,48 +125,48 @@ variants:
     tolerances: &variant_tolerances
       uniaxial_extension_displacement_relative_l2: 1.0e-09
 
-  - id: generated_neohookean_quad4
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_quad4
+    operator: NeoHookeanOgden
     element: QUAD4
     resolution: {nx: 4, ny: 4, transform: aligned}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_modified_mooney_rivlin_tri3
-    operator: GeneratedModifiedMooneyRivlin
+  - id: modified_mooney_rivlin_tri3
+    operator: ModifiedMooneyRivlin
     element: TRI3
     resolution: {nx: 4, ny: 4, transform: skewed}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_modified_mooney_rivlin_quad4
-    operator: GeneratedModifiedMooneyRivlin
+  - id: modified_mooney_rivlin_quad4
+    operator: ModifiedMooneyRivlin
     element: QUAD4
     resolution: {nx: 4, ny: 4, transform: aligned}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_saint_venant_kirchhoff_tri3
-    operator: GeneratedSaintVenantKirchhoff
+  - id: saint_venant_kirchhoff_tri3
+    operator: SaintVenantKirchhoff
     element: TRI3
     resolution: {nx: 4, ny: 4, transform: skewed}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_saint_venant_kirchhoff_quad4
-    operator: GeneratedSaintVenantKirchhoff
+  - id: saint_venant_kirchhoff_quad4
+    operator: SaintVenantKirchhoff
     element: QUAD4
     resolution: {nx: 4, ny: 4, transform: aligned}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_tri6
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_tri6
+    operator: NeoHookeanOgden
     element: TRI6
     resolution: {nx: 4, ny: 4, transform: skewed, backend: matrix_free}
     driver: &driver_mf_initialized
@@ -212,32 +212,32 @@ variants:
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_modified_mooney_rivlin_tri6
-    operator: GeneratedModifiedMooneyRivlin
+  - id: modified_mooney_rivlin_tri6
+    operator: ModifiedMooneyRivlin
     element: TRI6
     resolution: {nx: 4, ny: 4, transform: skewed, backend: matrix_free}
     driver: *driver_mf_initialized
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_saint_venant_kirchhoff_tri6
-    operator: GeneratedSaintVenantKirchhoff
+  - id: saint_venant_kirchhoff_tri6
+    operator: SaintVenantKirchhoff
     element: TRI6
     resolution: {nx: 4, ny: 4, transform: skewed, backend: matrix_free}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_proteus_quad4
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_proteus_quad4
+    operator: NeoHookeanOgden
     element: PROTEUS_QUAD4
     resolution: {nx: 4, ny: 4, transform: aligned, backend: matrix_free}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_quad4_bsr
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_quad4_bsr
+    operator: NeoHookeanOgden
     element: QUAD4
     resolution: {nx: 4, ny: 4, transform: aligned, backend: bsr}
     driver: &driver_bsr

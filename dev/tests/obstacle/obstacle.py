@@ -7,6 +7,11 @@ import sys, getopt, os
 
 from sfem.sfem_config import *
 
+def set_lame_from_env(op):
+	for variable, name in (("SFEM_SHEAR_MODULUS", "mu"), ("SFEM_FIRST_LAME_PARAMETER", "lambda")):
+		if variable in os.environ:
+			op.set_value_in_block("", name, float(os.environ[variable]))
+
 # --------------------------------------
 # Solver parameters
 # --------------------------------------
@@ -98,6 +103,10 @@ def assemble_crs_and_write(fun, x, path):
 	sfem.numpy_view(colidx).tofile(f'{path}/colidx.raw')
 	sfem.numpy_view(values).tofile(f'{path}/values.raw')
 
+# The matrix of a vector problem is of blocks (BSR), which the bindings have no operator of
+def use_matrix_free(fs):
+	return matrix_free or fs.block_size() > 1
+
 def solve_shifted_penalty(fun, contact_surf, constrained_dofs, obs, x, out):
 	fs = fun.space()
 
@@ -125,7 +134,7 @@ def solve_shifted_penalty(fun, contact_surf, constrained_dofs, obs, x, out):
 	fun_diag = np.zeros(fs.n_dofs(), dtype=real_t)
 	sfem.hessian_diag(fun, sfem.view(x), sfem.view(fun_diag))
 
-	if matrix_free:
+	if use_matrix_free(fs):
 		# Matrix-free
 		lop = sfem.make_op(fun, sfem.view(x))
 	else:
@@ -277,7 +286,7 @@ def solve_obstacle(problem):
 		solver.set_rtol(1e-6);
 		solver.set_max_it(2000)
 
-		if matrix_free:
+		if use_matrix_free(fs):
 			# Matrix-free
 			lop = sfem.make_op(fun, sfem.view(x))
 		else:
@@ -345,6 +354,7 @@ class Cylinder:
 			fun = sfem.Function(fs)
 			elasticity = sfem.create_op(fs, "LinearElasticity")
 			elasticity.initialize()
+			set_lame_from_env(elasticity)
 			fun.add_operator(elasticity)
 
 			bc = sfem.DirichletConditions(fs)
@@ -362,7 +372,7 @@ class Cylinder:
 			self.contact_surf = sfem.mesh_connectivity_from_file(f'{path}/surface/outlet')
 		else:
 			fs = sfem.FunctionSpace(m, 1)
-			laplacian = sfem.create_op(fs, "Laplacian")
+			laplacian = sfem.create_op(fs, "Laplace")
 			laplacian.initialize()
 
 			fun = sfem.Function(fs)
@@ -404,6 +414,7 @@ class Box3D:
 			fun = sfem.Function(fs)
 			elasticity = sfem.create_op(fs, "LinearElasticity")
 			elasticity.initialize()
+			set_lame_from_env(elasticity)
 			fun.add_operator(elasticity)
 
 			bc = sfem.DirichletConditions(fs)

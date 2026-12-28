@@ -4,7 +4,7 @@
 // Point kernels of the augmented-Lagrangian self-contact solver (sfem_ALSelfContact.hpp): 3 x 3 determinant
 // and inverse, the vertex-triangle, vertex-quad and edge-edge closest points, the tangent frame of a contact
 // normal, the exact segment-triangle and segment-quad crossing tests and the HEX8 Jacobian. The body's
-// material is the generated operator GeneratedNeoHookeanKelvinVoigt (sfem_ALBody.hpp).
+// material is the generated operator NeoHookeanKelvinVoigt (sfem_ALBody.hpp).
 
 #if defined(__CUDACC__) || defined(__HIPCC__)
 #include "line_p1_q2.cuh"

@@ -4,16 +4,16 @@
 #include "sfem_NeumannConditions.hpp"
 #include "sfem_OpFactory.hpp"
 
-#include "generated/neumann/op/sfem_GeneratedNeumann.hpp"
-#include "generated/neumann/op/sfem_GeneratedNeumann_c_abi.hpp"
-#include "generated/neumann_general/op/sfem_GeneratedNeumannGeneral.hpp"
-#include "generated/neumann_general/op/sfem_GeneratedNeumannGeneral_c_abi.hpp"
-#include "sfem_GeneratedNeoHookeanOgden.hpp"
-#include "sfem_GeneratedNeoHookeanOgden_c_abi.hpp"
-#include "sfem_GeneratedBodyForce.hpp"
-#include "sfem_GeneratedMooneyRivlinKelvinVoigt.hpp"
-#include "sfem_GeneratedTwoPhaseFlow.hpp"
-#include "sfem_GeneratedTwoPhaseFlow_c_abi.hpp"
+#include "generated/neumann/op/sfem_Neumann.hpp"
+#include "generated/neumann/op/sfem_Neumann_c_abi.hpp"
+#include "generated/neumann_general/op/sfem_NeumannGeneral.hpp"
+#include "generated/neumann_general/op/sfem_NeumannGeneral_c_abi.hpp"
+#include "sfem_NeoHookeanOgden.hpp"
+#include "sfem_NeoHookeanOgden_c_abi.hpp"
+#include "sfem_BodyForce.hpp"
+#include "sfem_MooneyRivlinKelvinVoigt.hpp"
+#include "sfem_TwoPhaseFlow.hpp"
+#include "sfem_TwoPhaseFlow_c_abi.hpp"
 #include "smesh_sideset.hpp"
 
 #include <algorithm>
@@ -54,24 +54,24 @@ namespace {
 }  // namespace
 
 int test_generated_wrapper_headers_compile() {
-    require_op_type<sfem::GeneratedNeoHookeanOgden>();
-    require_op_type<sfem::GeneratedTwoPhaseFlow>();
-    require_op_type<sfem::GeneratedNeumann>();
-    require_op_type<sfem::GeneratedNeumannGeneral>();
+    require_op_type<sfem::NeoHookeanOgden>();
+    require_op_type<sfem::TwoPhaseFlow>();
+    require_op_type<sfem::Neumann>();
+    require_op_type<sfem::NeumannGeneral>();
     return SFEM_TEST_SUCCESS;
 }
 
 int test_generated_wrapper_factory_registration() {
-    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(3), "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST) != nullptr);
-    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(2), "GeneratedTwoPhaseFlow", sfem::EXECUTION_SPACE_HOST) != nullptr);
-    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(3), "GeneratedNeumann", sfem::EXECUTION_SPACE_HOST) != nullptr);
-    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(3), "GeneratedNeumannGeneral", sfem::EXECUTION_SPACE_HOST) != nullptr);
+    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(3), "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST) != nullptr);
+    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(2), "TwoPhaseFlow", sfem::EXECUTION_SPACE_HOST) != nullptr);
+    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(3), "Neumann", sfem::EXECUTION_SPACE_HOST) != nullptr);
+    SFEM_TEST_ASSERT(sfem::OpFactory::create(hex8_space(3), "NeumannGeneral", sfem::EXECUTION_SPACE_HOST) != nullptr);
     return SFEM_TEST_SUCCESS;
 }
 
 int test_generated_energy_wrapper_executes() {
     auto space = hex8_space(3);
-    auto op    = sfem::OpFactory::create(space, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+    auto op    = sfem::OpFactory::create(space, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     op->set_option("assume_affine", true);
 
@@ -97,7 +97,7 @@ int test_generated_energy_wrapper_executes() {
 
 int test_generated_residual_wrapper_executes() {
     auto space = hex8_space(2);
-    auto op    = sfem::OpFactory::create(space, "GeneratedTwoPhaseFlow", sfem::EXECUTION_SPACE_HOST);
+    auto op    = sfem::OpFactory::create(space, "TwoPhaseFlow", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
 
     const ptrdiff_t ndofs     = space->n_dofs();
@@ -127,8 +127,8 @@ int test_generated_residual_wrapper_executes() {
 int test_generated_boundary_wrapper_executes() {
     auto mesh  = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 1, 1, 1);
     auto space = sfem::FunctionSpace::create(mesh, 3);
-    auto base  = sfem::OpFactory::create(space, "GeneratedNeumann", sfem::EXECUTION_SPACE_HOST);
-    auto op    = std::dynamic_pointer_cast<sfem::GeneratedNeumann>(base);
+    auto base  = sfem::OpFactory::create(space, "Neumann", sfem::EXECUTION_SPACE_HOST);
+    auto op    = std::dynamic_pointer_cast<sfem::Neumann>(base);
     SFEM_TEST_ASSERT(op != nullptr);
 
     auto sidesets =
@@ -166,7 +166,7 @@ int test_node_wise_merit_includes_the_forcing() {
     // anything else, so the interior operator has to share that space.
     auto space = sfem::FunctionSpace::create(mesh, 3);
 
-    auto interior = sfem::OpFactory::create(space, "GeneratedMooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
+    auto interior = sfem::OpFactory::create(space, "MooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(interior != nullptr);
     // No potential, so it mandates the residual merit and is the operator
     // that reduces it.
@@ -182,8 +182,8 @@ int test_node_wise_merit_includes_the_forcing() {
     interior->set_field("previous", previous, 0);
     interior->update(previous->data(), current->data());
 
-    auto base    = sfem::OpFactory::create(space, "GeneratedNeumann", sfem::EXECUTION_SPACE_HOST);
-    auto forcing = std::dynamic_pointer_cast<sfem::GeneratedNeumann>(base);
+    auto base    = sfem::OpFactory::create(space, "Neumann", sfem::EXECUTION_SPACE_HOST);
+    auto forcing = std::dynamic_pointer_cast<sfem::Neumann>(base);
     SFEM_TEST_ASSERT(forcing != nullptr);
     auto sidesets =
             sfem::Sideset::create_from_selector(mesh, [](const geom_t x, const geom_t, const geom_t) { return x <= 1e-12; });
@@ -235,7 +235,7 @@ int test_node_wise_merit_includes_the_forcing() {
 
 /// A forcing operator reports the work it does, rather than nothing.
 ///
-/// `GeneratedNeumann::value` returned `SFEM_SUCCESS` having written nothing, so
+/// `Neumann::value` returned `SFEM_SUCCESS` having written nothing, so
 /// a traction contributed zero to the objective while contributing to the
 /// residual -- the objective was then not a potential of what the gradient
 /// computed.  The potential is the linear work `-t . u`, which equals `g . u`
@@ -243,8 +243,8 @@ int test_node_wise_merit_includes_the_forcing() {
 int test_forcing_operator_reports_its_linear_work() {
     auto mesh  = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 1, 1, 1);
     auto space = sfem::FunctionSpace::create(mesh, 3);
-    auto base  = sfem::OpFactory::create(space, "GeneratedNeumann", sfem::EXECUTION_SPACE_HOST);
-    auto op    = std::dynamic_pointer_cast<sfem::GeneratedNeumann>(base);
+    auto base  = sfem::OpFactory::create(space, "Neumann", sfem::EXECUTION_SPACE_HOST);
+    auto op    = std::dynamic_pointer_cast<sfem::Neumann>(base);
     SFEM_TEST_ASSERT(op != nullptr);
 
     auto sidesets =
@@ -301,7 +301,7 @@ int test_body_force_matches_the_lumped_construction() {
     const real_t density = 1300.0;
     const real_t gravity[3] = {0.0, 0.0, -9.81};
 
-    auto base = sfem::OpFactory::create(space, "GeneratedBodyForce", sfem::EXECUTION_SPACE_HOST);
+    auto base = sfem::OpFactory::create(space, "BodyForce", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(base != nullptr);
     auto op = std::shared_ptr<sfem::Op>(std::move(base));
     for (auto &block : mesh->blocks()) {

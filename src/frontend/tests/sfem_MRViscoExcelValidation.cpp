@@ -1,6 +1,6 @@
 /**
  * @file sfem_MRViscoExcelValidation.cpp
- * @brief Validate GeneratedMooneyRivlinProny against Excel Marc simulation data
+ * @brief Validate MooneyRivlinProny against Excel Marc simulation data
  * 
  * Reads displacement from Excel "Simulation viscoelastic" data,
  * computes stress using SFEM, and compares with Marc's output.
@@ -294,7 +294,7 @@ int main(int argc, char *argv[]) {
     auto context__ = sfem::initialize(argc, argv);
     
     printf("================================================================\n");
-    printf("  GeneratedMooneyRivlinProny Excel Validation Test (with WLF TTS)\n");
+    printf("  MooneyRivlinProny Excel Validation Test (with WLF TTS)\n");
     printf("================================================================\n");
     
     double DT = 0.0001;  // Time step

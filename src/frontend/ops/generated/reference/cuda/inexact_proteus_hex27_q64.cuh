@@ -1,6 +1,13 @@
 #ifndef SFEM_CODEGEN_INEXACT_PROTEUS_HEX27_Q64_CUH
 #define SFEM_CODEGEN_INEXACT_PROTEUS_HEX27_Q64_CUH
 
+#ifndef SFEM_RESTRICT
+#define SFEM_RESTRICT __restrict__
+#endif
+#ifndef RSTR
+#define RSTR SFEM_RESTRICT
+#endif
+
 namespace sfem {
 namespace codegen {
 

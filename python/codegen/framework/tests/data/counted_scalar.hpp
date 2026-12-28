@@ -27,10 +27,11 @@ namespace sfem {
             Counted  &operator/=(const Counted &b);
         };
 
-// The compiler folds a quotient of literals: it is how a kernel spells a rational number.
+// The compiler folds a quotient of literals, how a kernel spells a rational number, and a product of them:
+// a point's weight.
 #define COUNTED_OPERATOR(op, kind)                                        \
     constexpr Counted operator op(const Counted &a, const Counted &b) {   \
-        const bool folded = a.literal && b.literal && #op[0] == '/';      \
+        const bool folded = a.literal && b.literal && (#op[0] == '/' || #op[0] == '*'); \
         if (!folded) tally.kind++;                                        \
         return Counted(a.value op b.value, folded);                       \
     }                                                                     \
@@ -81,7 +82,7 @@ namespace std {
 namespace sfem {
     namespace codegen {
 
-        // Two elements that share every node, 27 nodes at most, and values around one.
+        // A few elements that share nodes, 27 nodes at most, and values around one.
         enum { VALUES = 4096, STREAMS = 32 };
         static idx_t                node_ids[64];
         static idx_t               *elements[64];
@@ -90,6 +91,10 @@ namespace sfem {
         static float                float_points_data[3][64];
         static const float *const   float_points[3] = {float_points_data[0], float_points_data[1], float_points_data[2]};
         static float                geometry[VALUES];
+        static geom_t               geometry_data[10][64];  // what a walk reads: an adjugate and a determinant at most
+        static const geom_t *const  geometry_streams[10] = {geometry_data[0], geometry_data[1], geometry_data[2], geometry_data[3],
+                                                            geometry_data[4], geometry_data[5], geometry_data[6], geometry_data[7],
+                                                            geometry_data[8], geometry_data[9]};
         static Counted              input[STREAMS][VALUES];
         static Counted              output[VALUES];
         static const Counted *const input_rows[3]  = {input[0], input[1], input[2]};
@@ -112,27 +117,34 @@ namespace sfem {
                 for (int d = 0; d < 3; d++) points_data[d][i] = float_points_data[d][i] = (float)around_one();
             }
             for (float &v : geometry) v = (float)around_one();
+            for (auto &stream : geometry_data)
+                for (geom_t &v : stream) v = (geom_t)around_one();
             for (auto &stream : input)
                 for (Counted &v : stream) v = Counted(around_one(), false);
         }
 
-        // One element is what two cost more than one: what a kernel does once per block is left out.
+        // The lanes of a walk, which computes all of a block whatever it is filled with.
+        static constexpr int WALK_LANES = 128 / (int)sizeof(Counted);
+
+        // One element is what two cost more than one, or two blocks than one, by lane: what a kernel does once
+        // per block is left out.
         template <class Kernel>
-        static int compare(const char *name, const KernelOperations &record, Kernel kernel) {
+        static int compare(const char *name, const KernelOperations &record, const int lanes, Kernel kernel) {
             long executed[2][8];
             for (int n = 1; n <= 2; n++) {
                 tally      = KernelOperations{};
                 next_input = 0;
-                kernel((ptrdiff_t)n);
+                kernel((ptrdiff_t)n * lanes);
                 const long counts[8] = {tally.add, tally.mul, tally.div, tally.sqrt, tally.pow, tally.exp, tally.log, tally.trig};
                 for (int k = 0; k < 8; k++) executed[n - 1][k] = counts[k];
             }
             const long recorded[8] = {
                     record.add, record.mul, record.div, record.sqrt, record.pow, record.exp, record.log, record.trig};
             bool equal = true;
-            for (int k = 0; k < 8; k++) equal = equal && recorded[k] == executed[1][k] - executed[0][k];
+            for (int k = 0; k < 8; k++) executed[1][k] = (executed[1][k] - executed[0][k]) / lanes;
+            for (int k = 0; k < 8; k++) equal = equal && recorded[k] == executed[1][k];
             printf("%s %s:", equal ? "equal" : "DIFFERENT", name);
-            for (int k = 0; k < 8; k++) printf(" %ld/%ld", recorded[k], executed[1][k] - executed[0][k]);
+            for (int k = 0; k < 8; k++) printf(" %ld/%ld", recorded[k], executed[1][k]);
             printf("\n");
             return equal ? 0 : 1;
         }

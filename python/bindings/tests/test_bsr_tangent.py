@@ -12,7 +12,7 @@ CELLS = {
     "HEX8": [range(8)],
     "TET4": [(0, 1, 2, 6), (0, 5, 1, 6), (0, 2, 3, 6), (0, 3, 7, 6), (0, 4, 5, 6), (0, 7, 4, 6)],
 }
-OPERATORS = ("GeneratedNeoHookeanOgden", "GeneratedSaintVenantKirchhoff", "LinearElasticity")
+OPERATORS = ("NeoHookeanOgden", "SaintVenantKirchhoff", "LinearElasticity")
 FLOAT32 = np.dtype(sfem.real_t) == np.float32
 
 
@@ -78,7 +78,7 @@ class BSRTangentTest(unittest.TestCase):
                     self.assertLess(np.linalg.norm((g[0] - g[1]) / (2 * eps) - Kh), tol)
 
     def test_reassembles_in_place(self):
-        fun, p = function("TET4", "GeneratedNeoHookeanOgden")
+        fun, p = function("TET4", "NeoHookeanOgden")
         tangent = sfem.BSRTangent.create(fun)
         values = tangent.values()
         x = self.state(p)
@@ -90,7 +90,7 @@ class BSRTangentTest(unittest.TestCase):
         np.testing.assert_allclose(values, at_rest, rtol=0, atol=1e-6 if FLOAT32 else 1e-12)
 
     def test_arrays_outlive_the_tangent(self):
-        fun, p = function("HEX8", "GeneratedNeoHookeanOgden")
+        fun, p = function("HEX8", "NeoHookeanOgden")
         tangent = sfem.BSRTangent.create(fun)
         tangent.assemble(sfem.view(self.state(p)))
         arrays = tangent.rowptr(), tangent.colidx(), tangent.values()

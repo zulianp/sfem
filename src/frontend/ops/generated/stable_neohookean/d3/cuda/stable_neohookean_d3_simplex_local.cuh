@@ -27,6 +27,111 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS>
+static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_objective_at_state_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR grad_ref_z,
+        const s_t *const RSTR q_weight,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      s_t gu_ref0_values;
+      s_t gu_ref1_values;
+      s_t gu_ref2_values;
+      s_t gu_ref3_values;
+      s_t gu_ref4_values;
+      s_t gu_ref5_values;
+      s_t gu_ref6_values;
+      s_t gu_ref7_values;
+      s_t gu_ref8_values;
+      {
+        gu_ref0_values = s_t(0);
+        gu_ref1_values = s_t(0);
+        gu_ref2_values = s_t(0);
+        gu_ref3_values = s_t(0);
+        gu_ref4_values = s_t(0);
+        gu_ref5_values = s_t(0);
+        gu_ref6_values = s_t(0);
+        gu_ref7_values = s_t(0);
+        gu_ref8_values = s_t(0);
+      }
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t gref0 = grad_ref_x[q * NS + shape];
+        const s_t gref1 = grad_ref_y[q * NS + shape];
+        const s_t gref2 = grad_ref_z[q * NS + shape];
+        const s_t *const RSTR u_shape0 = u_streams[3 * shape];
+        const s_t *const RSTR u_shape1 = u_streams[3 * shape + 1];
+        const s_t *const RSTR u_shape2 = u_streams[3 * shape + 2];
+        {
+          gu_ref0_values += u_shape0[0] * gref0;
+          gu_ref1_values += u_shape0[0] * gref1;
+          gu_ref2_values += u_shape0[0] * gref2;
+          gu_ref3_values += u_shape1[0] * gref0;
+          gu_ref4_values += u_shape1[0] * gref1;
+          gu_ref5_values += u_shape1[0] * gref2;
+          gu_ref6_values += u_shape2[0] * gref0;
+          gu_ref7_values += u_shape2[0] * gref1;
+          gu_ref8_values += u_shape2[0] * gref2;
+        }
+      }
+      {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t gu_ref0 = gu_ref0_values;
+      const s_t gu_ref1 = gu_ref1_values;
+      const s_t gu_ref2 = gu_ref2_values;
+      const s_t gu_ref3 = gu_ref3_values;
+      const s_t gu_ref4 = gu_ref4_values;
+      const s_t gu_ref5 = gu_ref5_values;
+      const s_t gu_ref6 = gu_ref6_values;
+      const s_t gu_ref7 = gu_ref7_values;
+      const s_t gu_ref8 = gu_ref8_values;
+    const s_t idet = s_t(1) / det_value0;
+    const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
+    const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
+    const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
+    const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
+    const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
+    const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
+    const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
+    const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
+    const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
+    const s_t weak_obj_tmp0 = gu0*gu4;
+    const s_t weak_obj_tmp1 = gu1*gu3;
+    const s_t weak_obj_tmp2 = gu2*gu6;
+    const s_t weak_obj_tmp3 = gu5*gu7;
+    const s_t weak_obj_tmp4 = gu0*gu8 - gu0*weak_obj_tmp3 + gu0 + gu1*gu5*gu6 + gu2*gu3*gu7 + gu4*gu8 - gu4*weak_obj_tmp2 + gu4 + gu8*weak_obj_tmp0 - gu8*weak_obj_tmp1 + gu8 + weak_obj_tmp0 - weak_obj_tmp1 - weak_obj_tmp2 - weak_obj_tmp3;
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp4) - mu*weak_obj_tmp4 + ((s_t(1) / s_t(2)))*mu*(pow_2(gu0) + s_t(2)*gu0 + pow_2(gu1) + pow_2(gu2) + pow_2(gu3) + pow_2(gu4) + s_t(2)*gu4 + pow_2(gu5) + pow_2(gu6) + pow_2(gu7) + pow_2(gu8) + s_t(2)*gu8));
+      }
+    }
+}
+
+template <typename s_t, int NQ, int NS>
 static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_objective_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -53,6 +158,10 @@ static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_obj
         s_t *const RSTR value
 ) {
   static_assert(NQ > 0, "NQ must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    stable_neohookean_d3_simplex_objective_at_state_block<s_t, NQ, NS>(geometry_stride, adj0, adj1, adj2, adj3, adj4, adj5, adj6, adj7, adj8, det0, grad_ref_x, grad_ref_y, grad_ref_z, q_weight, lmbda, mu, u_streams, value);
+    return;
+  }
     for (int q = 0; q < NQ; ++q) {
       const s_t qw = q_weight[q];
       s_t gu_ref0_values;
@@ -202,6 +311,66 @@ static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_obj
 }
 
 template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_tet4_objective_at_state_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR value
+) {
+    {
+      const s_t qw = (s_t(1) / s_t(6));
+      {
+      const ptrdiff_t goff = 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t gu_ref0 = -(u_streams[0][0]) + u_streams[3][0];
+      const s_t gu_ref1 = -(u_streams[0][0]) + u_streams[6][0];
+      const s_t gu_ref2 = -(u_streams[0][0]) + u_streams[9][0];
+      const s_t gu_ref3 = -(u_streams[1][0]) + u_streams[4][0];
+      const s_t gu_ref4 = -(u_streams[1][0]) + u_streams[7][0];
+      const s_t gu_ref5 = -(u_streams[1][0]) + u_streams[10][0];
+      const s_t gu_ref6 = -(u_streams[2][0]) + u_streams[5][0];
+      const s_t gu_ref7 = -(u_streams[2][0]) + u_streams[8][0];
+      const s_t gu_ref8 = -(u_streams[2][0]) + u_streams[11][0];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
+      const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
+      const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
+      const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
+      const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
+      const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
+      const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
+      const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
+    const s_t weak_obj_tmp0 = gu0*gu4;
+    const s_t weak_obj_tmp1 = gu1*gu3;
+    const s_t weak_obj_tmp2 = gu2*gu6;
+    const s_t weak_obj_tmp3 = gu5*gu7;
+    const s_t weak_obj_tmp4 = gu0*gu8 - gu0*weak_obj_tmp3 + gu0 + gu1*gu5*gu6 + gu2*gu3*gu7 + gu4*gu8 - gu4*weak_obj_tmp2 + gu4 + gu8*weak_obj_tmp0 - gu8*weak_obj_tmp1 + gu8 + weak_obj_tmp0 - weak_obj_tmp1 - weak_obj_tmp2 - weak_obj_tmp3;
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp4) - mu*weak_obj_tmp4 + ((s_t(1) / s_t(2)))*mu*(pow_2(gu0) + s_t(2)*gu0 + pow_2(gu1) + pow_2(gu2) + pow_2(gu3) + pow_2(gu4) + s_t(2)*gu4 + pow_2(gu5) + pow_2(gu6) + pow_2(gu7) + pow_2(gu8) + s_t(2)*gu8));
+      }
+    }
+}
+
+template <typename s_t, int NS>
 static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_tet4_objective_block(
         const s_t *const RSTR adj0,
         const s_t *const RSTR adj1,
@@ -222,6 +391,10 @@ static __host__ __device__ __forceinline__ void stable_neohookean_d3_simplex_tet
         const ptrdiff_t value_stride,
         s_t *const RSTR value
 ) {
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    stable_neohookean_d3_simplex_tet4_objective_at_state_block<s_t, NS>(adj0, adj1, adj2, adj3, adj4, adj5, adj6, adj7, adj8, det0, lmbda, mu, u_streams, value);
+    return;
+  }
     {
       const s_t qw = (s_t(1) / s_t(6));
       s_t gu_base_v[9];

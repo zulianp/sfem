@@ -72,7 +72,7 @@ verification:
 
 variants:
   - id: neo_tet4_moderate
-    operator: GeneratedNeoHookeanOgden
+    operator: NeoHookeanOgden
     element: TET4
     resolution: {levels: 3, finest_cells: 32}
     driver: &driver
@@ -140,7 +140,7 @@ variants:
       finest_inner_displacement_relative_l2: 0.02
 
   - id: neo_hex8_moderate
-    operator: GeneratedNeoHookeanOgden
+    operator: NeoHookeanOgden
     element: HEX8
     resolution: {levels: 3, finest_cells: 32}
     driver: *driver
@@ -148,7 +148,7 @@ variants:
     tolerances: *variant_tolerances
 
   - id: mr_tet4_moderate
-    operator: GeneratedModifiedMooneyRivlin
+    operator: ModifiedMooneyRivlin
     element: TET4
     resolution: {levels: 3, finest_cells: 32}
     driver: *driver
@@ -156,7 +156,7 @@ variants:
     tolerances: *variant_tolerances
 
   - id: mr_hex8_moderate
-    operator: GeneratedModifiedMooneyRivlin
+    operator: ModifiedMooneyRivlin
     element: HEX8
     resolution: {levels: 3, finest_cells: 32}
     driver: *driver
@@ -164,7 +164,7 @@ variants:
     tolerances: *variant_tolerances
 
   - id: neo_tet4_nearly_incompressible
-    operator: GeneratedNeoHookeanOgden
+    operator: NeoHookeanOgden
     element: TET4
     resolution: {levels: 3, finest_cells: 32}
     material: &near_material {mu: 2.0, lambda: 98.0, c1: 0.5, c2: 0.5, kappa: 100.0}
@@ -173,7 +173,7 @@ variants:
     tolerances: *variant_tolerances
 
   - id: neo_hex8_nearly_incompressible
-    operator: GeneratedNeoHookeanOgden
+    operator: NeoHookeanOgden
     element: HEX8
     resolution: {levels: 3, finest_cells: 32}
     material: *near_material
@@ -182,7 +182,7 @@ variants:
     tolerances: *variant_tolerances
 
   - id: mr_tet4_nearly_incompressible
-    operator: GeneratedModifiedMooneyRivlin
+    operator: ModifiedMooneyRivlin
     element: TET4
     resolution: {levels: 3, finest_cells: 32}
     material: *near_material
@@ -191,7 +191,7 @@ variants:
     tolerances: *variant_tolerances
 
   - id: mr_hex8_nearly_incompressible
-    operator: GeneratedModifiedMooneyRivlin
+    operator: ModifiedMooneyRivlin
     element: HEX8
     resolution: {levels: 3, finest_cells: 32}
     material: *near_material

@@ -243,7 +243,12 @@ from codegen.framework.targets import (
     ARMSVETarget,
     HIPTarget,
 )
-from codegen.framework.plans.conventions import generated_include, unit_output_name
+from codegen.framework.plans.conventions import (
+    ABI_ORDER_TAIL,
+    NODE_ORDER_PARAMETER,
+    generated_include,
+    unit_output_name,
+)
 from codegen.framework.plans.kernel_operations import with_counted_operations
 
 
@@ -318,9 +323,13 @@ class CodeGenerator:
     #: the projected one is reached only through `set_tangent_projection`.
     tangent_projection: bool = False
     #: The parameters mu and lmbda of a material that has them, as combinations (of mu, of lambda)
-    #: of the Lame parameters it has at small strain: what `young_modulus` and `poisson_ratio` in a
-    #: case file are converted with. None where no pair makes the material linear elastic at rest.
+    #: of the Lame parameters it has at small strain: what two elastic moduli in a case file, such as
+    #: `young_modulus` and `poisson_ratio`, are converted with. None where no pair makes the material
+    #: linear elastic at rest.
     small_strain_lame: tuple = ((1, 0), (0, 1))
+    #: Another name of a parameter, by the parameter, in case files and `set_value_in_block`.  `lmbda`
+    #: is called that because `lambda` is a word of Python.
+    parameter_aliases: tuple = (("lmbda", "lambda"),)
 
     def __post_init__(self):
         _validate_name(self.name)
@@ -1603,6 +1612,7 @@ def _replace_legacy_tensor_product_sources_with_proteus_aliases(files):
                     c_abi_path,
                     selected,
                     alias,
+                    defined,
                 )
 
 
@@ -1926,7 +1936,14 @@ def _extern_c_declarations(source):
     )
 
 
-def _tensor_product_proteus_alias_source(c_abi_path, declarations, alias):
+def _in_the_order_of(target, defined):
+    """The kernel an alias calls: the twin that is told the order of the nodes (`ABI_ORDER_TAIL`), where the
+    target's source defines one, or the target itself, which needs the connectivity permuted."""
+    twin = target + ABI_ORDER_TAIL
+    return (twin, (NODE_ORDER_PARAMETER,)) if twin in defined else (target, ())
+
+
+def _tensor_product_proteus_alias_source(c_abi_path, declarations, alias, defined):
     declarations = tuple(
         declaration
         for declaration in declarations
@@ -1944,28 +1961,36 @@ def _tensor_product_proteus_alias_source(c_abi_path, declarations, alias):
             continue
         emitted_targets.add(target_name)
         target = dict(declaration)
-        target["name"] = target_name
+        target["name"], order = _in_the_order_of(target_name, defined)
+        params = _c_params(declaration["params"])
+        at = len(params) - len(current_target().entry_point_suffix_parameters())
+        target["params"] = ", ".join([*params[:at], *order, *params[at:]])
         target_declarations.append(target)
     for declaration in target_declarations:
         lines.extend(_extern_c_prototype_lines(declaration))
     if target_declarations:
         lines.append("")
-    if any(_c_element_pointer_param_index(_c_params(d["params"])) is not None for d in declarations):
+    if any(
+        _c_element_pointer_param_index(_c_params(d["params"])) is not None
+        and not _in_the_order_of(_tensor_product_proteus_target_name(d["name"], alias), defined)[1]
+        for d in declarations
+    ):
         lines.extend(current_target().permuted_connectivity_preamble())
     for declaration in declarations:
         lines.extend(
             _tensor_product_proteus_alias_function(
                 declaration,
                 alias,
+                defined,
             )
         )
     return "\n".join(lines)
 
 
-def _tensor_product_proteus_alias_function(declaration, alias):
+def _tensor_product_proteus_alias_function(declaration, alias, defined):
     return_type = declaration["return_type"]
     name = declaration["name"]
-    target = _tensor_product_proteus_target_name(name, alias)
+    target, order = _in_the_order_of(_tensor_product_proteus_target_name(name, alias), defined)
     params = _c_params(declaration["params"])
     lines = ['extern "C" %s %s(' % (return_type, name)]
     if params:
@@ -1979,7 +2004,14 @@ def _tensor_product_proteus_alias_function(declaration, alias):
     args = [_c_param_name(param) for param in params]
     element_index = _c_element_pointer_param_index(params)
     after = ()
-    if element_index is not None:
+    if order:
+        at = len(args) - len(current_target().entry_point_suffix_parameters())
+        args.insert(at, _c_param_name(NODE_ORDER_PARAMETER))
+        lines.append(
+            "    static constexpr int order[%d] = {%s};"
+            % (len(alias["shape_order"]), ", ".join(str(index) for index in alias["shape_order"]))
+        )
+    elif element_index is not None:
         pointer_type = _c_element_pointer_type(params[element_index])
         before, after = current_target().permuted_connectivity(pointer_type, alias["shape_order"])
         lines.extend(before)
@@ -2194,6 +2226,15 @@ _CODEGEN_COMMON_HEADERS = frozenset(
         "kernel_diagnostics.cuh",
         "matrix_formats.hpp",
         "packed_thread_scratch.hpp",
+        "element_share.hpp",
+        "macro_lattice.hpp",
+        "macro_lattice.cuh",
+        "macro_walk.cuh",
+        "pair_assembly.cuh",
+        "macro_assembly.hpp",
+        "tensor_product_diagonal.hpp",
+        "tensor_product_diagonal.cuh",
+        "trilinear_point.cuh",
         "owner_computes.hpp",
         "tensor_product_kernels.hpp",
         "tensor_product_kernels.cuh",
@@ -2213,6 +2254,15 @@ _CODEGEN_SHARED_PRIMITIVE_HEADERS = frozenset(
         "kernel_diagnostics.hpp",
         "kernel_diagnostics.cuh",
         "packed_thread_scratch.hpp",
+        "element_share.hpp",
+        "macro_lattice.hpp",
+        "macro_lattice.cuh",
+        "macro_walk.cuh",
+        "pair_assembly.cuh",
+        "macro_assembly.hpp",
+        "tensor_product_diagonal.hpp",
+        "tensor_product_diagonal.cuh",
+        "trilinear_point.cuh",
         "owner_computes.hpp",
         "tensor_product_kernels.hpp",
         "tensor_product_kernels.cuh",
@@ -2911,6 +2961,15 @@ def _clean_outputs(out_dir, name, subdirectory=""):
         "kernel_diagnostics.cuh",
         "matrix_formats.hpp",
         "packed_thread_scratch.hpp",
+        "element_share.hpp",
+        "macro_lattice.hpp",
+        "macro_lattice.cuh",
+        "macro_walk.cuh",
+        "pair_assembly.cuh",
+        "macro_assembly.hpp",
+        "tensor_product_diagonal.hpp",
+        "tensor_product_diagonal.cuh",
+        "trilinear_point.cuh",
         "owner_computes.hpp",
         "tensor_product_kernels.hpp",
         "tensor_product_kernels.cuh",
@@ -3021,11 +3080,8 @@ def _smesh_source_include_dirs(repo_root):
     smesh_src = os.path.join(repo_root, "external", "smesh", "src")
     if not os.path.isdir(smesh_src):
         return []
-    include_dirs = [smesh_src]
-    include_dirs.extend(
-        path for path in sorted(glob.glob(os.path.join(smesh_src, "*"))) if os.path.isdir(path)
-    )
-    return include_dirs
+    headers = glob.glob(os.path.join(smesh_src, "**", "*.hpp"), recursive=True)
+    return [smesh_src, *sorted({os.path.dirname(header) for header in headers} - {smesh_src})]
 
 
 def _validate_name(name):

@@ -29,7 +29,7 @@ and three helper scripts: `scripts/import_weights.py` converts the authors' chec
 `tests/reference_from_nedo.py` writes the reference values `ml_test` compares with.
 
 Changes the spike made in the library: `Stepper::set_solver`, NeDO's material
-`GeneratedStableNeoHookean`, a density per block (`dynamics.blocks`, `loads.body_force.blocks`), and
+`StableNeoHookean`, a density per block (`dynamics.blocks`, `loads.body_force.blocks`), and
 the 3 × 3 diagonal blocks as preconditioner (`solver.linear.preconditioner: block_jacobi`, the default for
 3 dofs per node), the baseline it is measured against.
 

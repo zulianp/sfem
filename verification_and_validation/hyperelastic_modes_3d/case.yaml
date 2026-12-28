@@ -84,8 +84,8 @@ verification:
     combined_nonsymmetric_minimum_jacobian_deficit: 0.0
 
 variants:
-  - id: generated_neohookean_tet4
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_tet4
+    operator: NeoHookeanOgden
     element: TET4
     resolution: {nx: 4, ny: 4, nz: 4, transform: skewed}
     driver: &driver_mf
@@ -135,55 +135,7 @@ variants:
     tolerances: &variant_tolerances
       uniaxial_extension_displacement_relative_l2: 1.0e-09
 
-  - id: generated_neohookean_hex8
-    operator: GeneratedNeoHookeanOgden
-    element: HEX8
-    resolution: {nx: 4, ny: 4, nz: 4, transform: aligned}
-    driver: *driver_mf
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: generated_modified_mooney_rivlin_tet4
-    operator: GeneratedModifiedMooneyRivlin
-    element: TET4
-    resolution: {nx: 4, ny: 4, nz: 4, transform: skewed}
-    driver: *driver_mf
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: generated_modified_mooney_rivlin_hex8
-    operator: GeneratedModifiedMooneyRivlin
-    element: HEX8
-    resolution: {nx: 4, ny: 4, nz: 4, transform: aligned}
-    driver: *driver_mf
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: generated_saint_venant_kirchhoff_tet4
-    operator: GeneratedSaintVenantKirchhoff
-    element: TET4
-    resolution: {nx: 4, ny: 4, nz: 4, transform: skewed}
-    driver: *driver_mf
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: generated_saint_venant_kirchhoff_hex8
-    operator: GeneratedSaintVenantKirchhoff
-    element: HEX8
-    resolution: {nx: 4, ny: 4, nz: 4, transform: aligned}
-    driver: *driver_mf
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: legacy_neohookean_tet4
-    operator: NeoHookeanOgden
-    element: TET4
-    resolution: {nx: 4, ny: 4, nz: 4, transform: skewed}
-    driver: *driver_mf
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: legacy_neohookean_hex8
+  - id: neohookean_hex8
     operator: NeoHookeanOgden
     element: HEX8
     resolution: {nx: 4, ny: 4, nz: 4, transform: aligned}
@@ -191,8 +143,40 @@ variants:
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_tet10
-    operator: GeneratedNeoHookeanOgden
+  - id: modified_mooney_rivlin_tet4
+    operator: ModifiedMooneyRivlin
+    element: TET4
+    resolution: {nx: 4, ny: 4, nz: 4, transform: skewed}
+    driver: *driver_mf
+    expected_output: *expected_output
+    tolerances: *variant_tolerances
+
+  - id: modified_mooney_rivlin_hex8
+    operator: ModifiedMooneyRivlin
+    element: HEX8
+    resolution: {nx: 4, ny: 4, nz: 4, transform: aligned}
+    driver: *driver_mf
+    expected_output: *expected_output
+    tolerances: *variant_tolerances
+
+  - id: saint_venant_kirchhoff_tet4
+    operator: SaintVenantKirchhoff
+    element: TET4
+    resolution: {nx: 4, ny: 4, nz: 4, transform: skewed}
+    driver: *driver_mf
+    expected_output: *expected_output
+    tolerances: *variant_tolerances
+
+  - id: saint_venant_kirchhoff_hex8
+    operator: SaintVenantKirchhoff
+    element: HEX8
+    resolution: {nx: 4, ny: 4, nz: 4, transform: aligned}
+    driver: *driver_mf
+    expected_output: *expected_output
+    tolerances: *variant_tolerances
+
+  - id: neohookean_tet10
+    operator: NeoHookeanOgden
     element: TET10
     resolution: {nx: 4, ny: 4, nz: 4, transform: skewed, backend: matrix_free}
     driver: &driver_mf_initialized
@@ -239,64 +223,64 @@ variants:
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_modified_mooney_rivlin_tet10
-    operator: GeneratedModifiedMooneyRivlin
+  - id: modified_mooney_rivlin_tet10
+    operator: ModifiedMooneyRivlin
     element: TET10
     resolution: {nx: 4, ny: 4, nz: 4, transform: skewed, backend: matrix_free}
     driver: *driver_mf_initialized
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_saint_venant_kirchhoff_tet10
-    operator: GeneratedSaintVenantKirchhoff
+  - id: saint_venant_kirchhoff_tet10
+    operator: SaintVenantKirchhoff
     element: TET10
     resolution: {nx: 4, ny: 4, nz: 4, transform: skewed, backend: matrix_free}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_hex27
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_hex27
+    operator: NeoHookeanOgden
     element: HEX27
     resolution: {nx: 3, ny: 3, nz: 3, transform: aligned, backend: matrix_free}
     driver: *driver_mf_initialized
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_modified_mooney_rivlin_hex27
-    operator: GeneratedModifiedMooneyRivlin
+  - id: modified_mooney_rivlin_hex27
+    operator: ModifiedMooneyRivlin
     element: HEX27
     resolution: {nx: 3, ny: 3, nz: 3, transform: aligned, backend: matrix_free}
     driver: *driver_mf_initialized
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_saint_venant_kirchhoff_hex27
-    operator: GeneratedSaintVenantKirchhoff
+  - id: saint_venant_kirchhoff_hex27
+    operator: SaintVenantKirchhoff
     element: HEX27
     resolution: {nx: 3, ny: 3, nz: 3, transform: aligned, backend: matrix_free}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_proteus_hex8
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_proteus_hex8
+    operator: NeoHookeanOgden
     element: PROTEUS_HEX8
     resolution: {nx: 4, ny: 4, nz: 4, transform: aligned, backend: matrix_free}
     driver: *driver_mf
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_proteus_hex27
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_proteus_hex27
+    operator: NeoHookeanOgden
     element: PROTEUS_HEX27
     resolution: {nx: 3, ny: 3, nz: 3, transform: aligned, backend: semi_structured_matrix_free}
     driver: *driver_mf_initialized
     expected_output: *expected_output
     tolerances: *variant_tolerances
 
-  - id: generated_neohookean_hex8_bsr
-    operator: GeneratedNeoHookeanOgden
+  - id: neohookean_hex8_bsr
+    operator: NeoHookeanOgden
     element: HEX8
     resolution: {nx: 4, ny: 4, nz: 4, transform: aligned, backend: bsr}
     driver: &driver_bsr

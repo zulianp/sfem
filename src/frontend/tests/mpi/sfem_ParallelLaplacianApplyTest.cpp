@@ -104,7 +104,7 @@ namespace {
                                        const std::shared_ptr<sfem::Mesh> &parallel_mesh,
                                        const sfem::ExecutionSpace         es,
                                        const bool                         bench,
-                                       const char                        *op_name     = "Laplacian",
+                                       const char                        *op_name     = "Laplace",
                                        const int                          bs          = 1,
                                        const real_t                       state_scale = 0) {
         auto comm = sfem::Communicator::world();
@@ -359,7 +359,7 @@ namespace {
         const ptrdiff_t nx = 8, ny = 6, nz = 4;
         auto serial   = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), nx, ny, nz, -1, -0.5, 0.25, 1, 1.5, 2.0);
         auto parallel = sfem::Mesh::create_hex8_cube(comm, nx, ny, nz, -1, -0.5, 0.25, 1, 1.5, 2.0);
-        return check_parallel_laplacian_apply(serial, parallel, sfem::EXECUTION_SPACE_HOST, true, "GeneratedLaplace", 1);
+        return check_parallel_laplacian_apply(serial, parallel, sfem::EXECUTION_SPACE_HOST, true, "Laplace", 1);
     }
 
     int test_parallel_generated_laplace_apply_hex8_tet4() {
@@ -367,7 +367,7 @@ namespace {
         const ptrdiff_t nx = 8, ny = 6, nz = 4;
         auto            serial   = sfem::Mesh::create_hex8_tet4_cube(sfem::Communicator::self(), nx, ny, nz);
         auto            parallel = sfem::Mesh::create_hex8_tet4_cube(comm, nx, ny, nz);
-        return check_parallel_laplacian_apply(serial, parallel, sfem::EXECUTION_SPACE_HOST, false, "GeneratedLaplace", 1);
+        return check_parallel_laplacian_apply(serial, parallel, sfem::EXECUTION_SPACE_HOST, false, "Laplace", 1);
     }
 
     int test_parallel_generated_linear_elasticity_apply_checkerboard() {
@@ -376,7 +376,7 @@ namespace {
         auto            serial   = sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), nx, ny, nz);
         auto            parallel = sfem::Mesh::create_hex8_checkerboard_cube(comm, nx, ny, nz);
         return check_parallel_laplacian_apply(
-                serial, parallel, sfem::EXECUTION_SPACE_HOST, true, "GeneratedLinearElasticity", 3);
+                serial, parallel, sfem::EXECUTION_SPACE_HOST, true, "LinearElasticity", 3);
     }
 
     int test_parallel_generated_linear_elasticity_apply_hex8_tet4() {
@@ -385,7 +385,7 @@ namespace {
         auto            serial   = sfem::Mesh::create_hex8_tet4_cube(sfem::Communicator::self(), nx, ny, nz);
         auto            parallel = sfem::Mesh::create_hex8_tet4_cube(comm, nx, ny, nz);
         return check_parallel_laplacian_apply(
-                serial, parallel, sfem::EXECUTION_SPACE_HOST, false, "GeneratedLinearElasticity", 3);
+                serial, parallel, sfem::EXECUTION_SPACE_HOST, false, "LinearElasticity", 3);
     }
 
     // The hand-written mass in team form, over the same two element scopes.
@@ -405,8 +405,7 @@ namespace {
         return check_parallel_laplacian_apply(serial, parallel, sfem::EXECUTION_SPACE_HOST, false, "Mass", 1);
     }
 
-    // The hand-written Neo-Hookean (Ogden) in team form at a state: the partial assembly on HEX8,
-    // the product at the state on TET4.
+    // The Neo-Hookean (Ogden) in team form, at a state.
     int test_parallel_neohookean_ogden_apply_hex8_cube() {
         auto            comm = sfem::Communicator::world();
         const ptrdiff_t nx = 8, ny = 6, nz = 4;
@@ -451,7 +450,7 @@ namespace {
 
         auto space     = sfem::FunctionSpace::create(mesh, 1);
         auto function  = sfem::Function::create(space);
-        auto laplacian = sfem::create_op(space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+        auto laplacian = sfem::create_op(space, "Laplace", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(laplacian != nullptr);
         SFEM_TEST_ASSERT(laplacian->initialize() == SFEM_SUCCESS);
         function->add_operator(laplacian);

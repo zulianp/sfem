@@ -219,7 +219,7 @@ static int run_wall_mounted_hump(const std::shared_ptr<sfem::Communicator> &comm
     if (!supports_generated_navier_stokes_solver(element_type)) {
         std::fprintf(stderr,
                      "wall_mounted_hump: SFEM_ELEM_TYPE=%s is unsupported by this M10 solver. "
-                     "Use HEX27 or PROTEUS_HEX27 for the HEX27_HEX8 Taylor-Hood GeneratedNavierStokes path.\n",
+                     "Use HEX27 or PROTEUS_HEX27 for the HEX27_HEX8 Taylor-Hood NavierStokes path.\n",
                      smesh::type_to_string(element_type));
         return EXIT_FAILURE;
     }
@@ -255,9 +255,9 @@ static int run_wall_mounted_hump(const std::shared_ptr<sfem::Communicator> &comm
     mesh->write(output_dir / "mesh");
 
     auto space = sfem::FunctionSpace::create(mesh, 4, smesh::HEX27);
-    auto op = sfem::create_op(space, "GeneratedNavierStokes", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::create_op(space, "NavierStokes", sfem::EXECUTION_SPACE_HOST);
     if (!op) {
-        SFEM_ERROR("wall_mounted_hump: failed to create GeneratedNavierStokes for element type %d\n", element_type);
+        SFEM_ERROR("wall_mounted_hump: failed to create NavierStokes for element type %d\n", element_type);
         return SFEM_FAILURE;
     }
     op->set_value_in_block("fluid", "rho", rho);
@@ -328,13 +328,13 @@ static int run_wall_mounted_hump(const std::shared_ptr<sfem::Communicator> &comm
 
         for (int nonlinear_it = 0; nonlinear_it < nonlinear_max_it; ++nonlinear_it) {
             if (function->update(state->data()) != SFEM_SUCCESS) {
-                SFEM_ERROR("wall_mounted_hump: GeneratedNavierStokes update failed at step %d iteration %d\n", step, nonlinear_it);
+                SFEM_ERROR("wall_mounted_hump: NavierStokes update failed at step %d iteration %d\n", step, nonlinear_it);
                 return SFEM_FAILURE;
             }
 
             zero_buffer(residual);
             if (function->gradient(state->data(), residual->data()) != SFEM_SUCCESS) {
-                SFEM_ERROR("wall_mounted_hump: GeneratedNavierStokes residual failed at step %d iteration %d\n", step, nonlinear_it);
+                SFEM_ERROR("wall_mounted_hump: NavierStokes residual failed at step %d iteration %d\n", step, nonlinear_it);
                 return SFEM_FAILURE;
             }
 

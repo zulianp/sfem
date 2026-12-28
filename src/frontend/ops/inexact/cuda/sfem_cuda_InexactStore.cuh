@@ -837,6 +837,7 @@ namespace sfem {
                 void apply(const ptrdiff_t           nelements,
                            const idx_t *const *const elements,
                            const PackedView *const,
+                           const SharedNodes &,
                            const ptrdiff_t           stride,
                            const real_t *const       h,
                            real_t *const             out) const override {
@@ -918,6 +919,7 @@ namespace sfem {
                 void apply(const ptrdiff_t           nelements,
                            const idx_t *const *const elements,
                            const PackedView *const,
+                           const SharedNodes &,
                            const ptrdiff_t           stride,
                            const real_t *const       h,
                            real_t *const             out) const override {

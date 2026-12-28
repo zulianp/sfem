@@ -87,7 +87,7 @@ namespace {
                 "format: file, path: " + folder + "/nodes.raw, component: 0, value: {path: " + folder + "/values.raw}"};
         for (int k = 0; k < 2; ++k) {
             const std::string yaml   = "mesh: {path: " + folder +
-                                       "/bar}\nmaterial: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\n" +
+                                       "/bar}\nmaterial: {type: LinearElasticity, mu: 1, lmbda: 2}\n" +
                                        "regime: steady\ndirichlet_conditions:\n  - {" + list[k] + "}\n";
             auto              config = ElasticityCase::parse(yaml, "", options);
             SFEM_TEST_ASSERT(config != nullptr);
@@ -125,7 +125,7 @@ namespace {
         for (const char *packed : {"false", "true"}) {
             auto config = ElasticityCase::parse(
                     "mesh: {path: " + folder + "/bar, semistructured_level: 2, packed: " + packed + "}\n" +
-                            "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +
+                            "material: {type: LinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +
                             "dirichlet_conditions:\n  - {format: file, path: " + folder +
                             "/nodes.raw, component: 0, value: {path: " + folder + "/values.raw}}\n",
                     "",
@@ -182,7 +182,7 @@ int test_lost_numbers() {
     for (const char *options : {"blocks: [default], semistructured_level: 2", "reorder: hilbert3, semistructured_level: 2"}) {
         auto config =
                 ElasticityCase::parse("mesh: {path: " + folder + "/bar, " + options + "}\n" +
-                                              "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +
+                                              "material: {type: LinearElasticity, mu: 1, lmbda: 2}\nregime: steady\n" +
                                               "dirichlet_conditions:\n  - {format: expr, nodes: [6], component: 0, value: 2}\n",
                                       "",
                                       {});

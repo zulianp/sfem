@@ -457,7 +457,10 @@ PLAN_INPUTS = (
 #: 96 -> 93: what an element costs.  The emitters handed the plan of the flop
 #: model the kernel's variant, its geometry and its second graph; the operations
 #: are now counted in the finished kernel, `plans.kernel_operations`.
-BUDGET = 93
+#:
+#: 93 -> 92: the mesh's own loop.  An element is a macro element of level 1, and a mesh without a
+#: lattice is walked by the kernel of `emitters/macro_traversal.py`.
+BUDGET = 92
 
 
 def _tested_names(test):

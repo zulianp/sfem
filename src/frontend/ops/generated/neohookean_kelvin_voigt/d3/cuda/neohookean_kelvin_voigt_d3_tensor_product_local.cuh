@@ -27,7 +27,116 @@ typedef double geom_t;
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tensor_product_objective_at_state_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NQ1 = integer_root(NQ, 3);
+  static constexpr int NS1 = integer_root(NS, 3);
+  static_assert(ipow(NQ1, 3) == NQ, "NQ must be tensor-product compatible");
+  static_assert(ipow(NS1, 3) == NS, "NS must be tensor-product compatible");
+  s_t gu_ref_q[9 * NQ];
+  tensor_gradient_scalar<s_t, NQ, NS, 3, 3>(shape_1d, grad_1d, u_streams, 0, &gu_ref_q[0]);
+  tensor_gradient_scalar<s_t, NQ, NS, 3, 3>(shape_1d, grad_1d, u_streams, 1, &gu_ref_q[3 * NQ]);
+  tensor_gradient_scalar<s_t, NQ, NS, 3, 3>(shape_1d, grad_1d, u_streams, 2, &gu_ref_q[6 * NQ]);
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = (q / NQ1) % NQ1;
+    const int qz = q / (NQ1 * NQ1);
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy] * q_weight_1d[qz];
+    const s_t *const RSTR gu_ref0 = &gu_ref_q[(3 * q)];
+    const s_t *const RSTR gu_ref1 = &gu_ref_q[(3 * q + 1)];
+    const s_t *const RSTR gu_ref2 = &gu_ref_q[(3 * q + 2)];
+    const s_t *const RSTR gu_ref3 = &gu_ref_q[(3 * (NQ + q))];
+    const s_t *const RSTR gu_ref4 = &gu_ref_q[(3 * (NQ + q) + 1)];
+    const s_t *const RSTR gu_ref5 = &gu_ref_q[(3 * (NQ + q) + 2)];
+    const s_t *const RSTR gu_ref6 = &gu_ref_q[(3 * (2 * NQ + q))];
+    const s_t *const RSTR gu_ref7 = &gu_ref_q[(3 * (2 * NQ + q) + 1)];
+    const s_t *const RSTR gu_ref8 = &gu_ref_q[(3 * (2 * NQ + q) + 2)];
+    const s_t *const RSTR adj_q0 = adj0 + q * geometry_stride;
+    const s_t *const RSTR adj_q1 = adj1 + q * geometry_stride;
+    const s_t *const RSTR adj_q2 = adj2 + q * geometry_stride;
+    const s_t *const RSTR adj_q3 = adj3 + q * geometry_stride;
+    const s_t *const RSTR adj_q4 = adj4 + q * geometry_stride;
+    const s_t *const RSTR adj_q5 = adj5 + q * geometry_stride;
+    const s_t *const RSTR adj_q6 = adj6 + q * geometry_stride;
+    const s_t *const RSTR adj_q7 = adj7 + q * geometry_stride;
+    const s_t *const RSTR adj_q8 = adj8 + q * geometry_stride;
+    const s_t *const RSTR det_q0 = det0 + q * geometry_stride;
+    const s_t *const RSTR kv_rate_offset_q = kv_rate_offset + q * qp_stride;
+    {
+      const s_t adj_value0 = adj_q0[0];
+      const s_t adj_value1 = adj_q1[0];
+      const s_t adj_value2 = adj_q2[0];
+      const s_t adj_value3 = adj_q3[0];
+      const s_t adj_value4 = adj_q4[0];
+      const s_t adj_value5 = adj_q5[0];
+      const s_t adj_value6 = adj_q6[0];
+      const s_t adj_value7 = adj_q7[0];
+      const s_t adj_value8 = adj_q8[0];
+      const s_t det_value0 = det_q0[0];
+      const s_t kv_rate_offset_qp[6] = {kv_rate_offset_q[0], kv_rate_offset_q[1 * NQ * qp_stride + 0], kv_rate_offset_q[2 * NQ * qp_stride + 0], kv_rate_offset_q[3 * NQ * qp_stride + 0], kv_rate_offset_q[4 * NQ * qp_stride + 0], kv_rate_offset_q[5 * NQ * qp_stride + 0]};
+      s_t gu[9];
+      const s_t idet = s_t(1) / det_value0;
+      gu[0] = (gu_ref0[0] * adj_value0 + gu_ref1[0] * adj_value3 + gu_ref2[0] * adj_value6) * idet;
+      gu[1] = (gu_ref0[0] * adj_value1 + gu_ref1[0] * adj_value4 + gu_ref2[0] * adj_value7) * idet;
+      gu[2] = (gu_ref0[0] * adj_value2 + gu_ref1[0] * adj_value5 + gu_ref2[0] * adj_value8) * idet;
+      gu[3] = (gu_ref3[0] * adj_value0 + gu_ref4[0] * adj_value3 + gu_ref5[0] * adj_value6) * idet;
+      gu[4] = (gu_ref3[0] * adj_value1 + gu_ref4[0] * adj_value4 + gu_ref5[0] * adj_value7) * idet;
+      gu[5] = (gu_ref3[0] * adj_value2 + gu_ref4[0] * adj_value5 + gu_ref5[0] * adj_value8) * idet;
+      gu[6] = (gu_ref6[0] * adj_value0 + gu_ref7[0] * adj_value3 + gu_ref8[0] * adj_value6) * idet;
+      gu[7] = (gu_ref6[0] * adj_value1 + gu_ref7[0] * adj_value4 + gu_ref8[0] * adj_value7) * idet;
+      gu[8] = (gu_ref6[0] * adj_value2 + gu_ref7[0] * adj_value5 + gu_ref8[0] * adj_value8) * idet;
+    const s_t weak_obj_tmp0 = pow_2(gu[1]);
+    const s_t weak_obj_tmp1 = pow_2(gu[2]);
+    const s_t weak_obj_tmp2 = pow_2(gu[3]);
+    const s_t weak_obj_tmp3 = pow_2(gu[5]);
+    const s_t weak_obj_tmp4 = pow_2(gu[6]);
+    const s_t weak_obj_tmp5 = pow_2(gu[7]);
+    const s_t weak_obj_tmp6 = gu[0]*gu[4];
+    const s_t weak_obj_tmp7 = gu[1]*gu[3];
+    const s_t weak_obj_tmp8 = gu[2]*gu[6];
+    const s_t weak_obj_tmp9 = gu[5]*gu[7];
+    const s_t weak_obj_tmp10 = sfem_log1p(gu[0]*gu[8] - gu[0]*weak_obj_tmp9 + gu[0] + gu[1]*gu[5]*gu[6] + gu[2]*gu[3]*gu[7] + gu[4]*gu[8] - gu[4]*weak_obj_tmp8 + gu[4] + gu[8]*weak_obj_tmp6 - gu[8]*weak_obj_tmp7 + gu[8] + weak_obj_tmp6 - weak_obj_tmp7 - weak_obj_tmp8 - weak_obj_tmp9);
+    const s_t weak_obj_tmp11 = ((s_t(1) / s_t(2)))*kv_shift;
+    const s_t weak_obj_tmp12 = gu[0] + s_t(1);
+    const s_t weak_obj_tmp13 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + weak_obj_tmp11*pow_2(weak_obj_tmp12) + weak_obj_tmp11*weak_obj_tmp2 + weak_obj_tmp11*weak_obj_tmp4;
+    const s_t weak_obj_tmp14 = gu[4] + s_t(1);
+    const s_t weak_obj_tmp15 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + weak_obj_tmp0*weak_obj_tmp11 + weak_obj_tmp11*pow_2(weak_obj_tmp14) + weak_obj_tmp11*weak_obj_tmp5;
+    const s_t weak_obj_tmp16 = gu[8] + s_t(1);
+    const s_t weak_obj_tmp17 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[2] + weak_obj_tmp1*weak_obj_tmp11 + weak_obj_tmp11*pow_2(weak_obj_tmp16) + weak_obj_tmp11*weak_obj_tmp3;
+    const s_t weak_obj_tmp18 = gu[6]*weak_obj_tmp11;
+    const s_t weak_obj_tmp19 = weak_obj_tmp11*weak_obj_tmp12;
+    const s_t weak_obj_tmp20 = gu[3]*weak_obj_tmp11;
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp10) - mu*weak_obj_tmp10 + ((s_t(1) / s_t(2)))*mu*(pow_2(gu[0]) + s_t(2)*gu[0] + pow_2(gu[4]) + s_t(2)*gu[4] + pow_2(gu[8]) + s_t(2)*gu[8] + weak_obj_tmp0 + weak_obj_tmp1 + weak_obj_tmp2 + weak_obj_tmp3 + weak_obj_tmp4 + weak_obj_tmp5) + (eta_s*(pow_2(weak_obj_tmp13) + pow_2(weak_obj_tmp15) + pow_2(weak_obj_tmp17) + s_t(2)*pow_2(gu[1]*weak_obj_tmp19 + gu[7]*weak_obj_tmp18 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[3] + weak_obj_tmp14*weak_obj_tmp20) + s_t(2)*pow_2(gu[2]*weak_obj_tmp19 + gu[5]*weak_obj_tmp20 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[4] + weak_obj_tmp16*weak_obj_tmp18) + s_t(2)*pow_2(gu[1]*gu[2]*weak_obj_tmp11 + gu[5]*weak_obj_tmp11*weak_obj_tmp14 + gu[7]*weak_obj_tmp11*weak_obj_tmp16 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[5])) + (((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(3))*eta_s)*pow_2(weak_obj_tmp13 + weak_obj_tmp15 + weak_obj_tmp17))/kv_shift);
+    }
+  }
+}
+
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tensor_product_objective_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -40,8 +149,8 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
         const s_t *const RSTR adj7,
         const s_t *const RSTR adj8,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t *const RSTR q_weight_1d,
         const s_t eta_b,
         const s_t eta_s,
@@ -58,6 +167,10 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
         s_t *const RSTR value
 ) {
   static_assert(NQ > 0, "NQ must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    neohookean_kelvin_voigt_d3_tensor_product_objective_at_state_block<s_t, NQ, NS>(geometry_stride, adj0, adj1, adj2, adj3, adj4, adj5, adj6, adj7, adj8, det0, shape_1d, grad_1d, q_weight_1d, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset, qp_stride, u_streams, value);
+    return;
+  }
   static constexpr int NQ1 = integer_root(NQ, 3);
   static constexpr int NS1 = integer_root(NS, 3);
   static_assert(ipow(NQ1, 3) == NQ, "NQ must be tensor-product compatible");
@@ -179,7 +292,7 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
   }
 }
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tensor_product_gradient_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -192,8 +305,8 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
         const s_t *const RSTR adj7,
         const s_t *const RSTR adj8,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t *const RSTR q_weight_1d,
         const s_t eta_b,
         const s_t eta_s,
@@ -323,7 +436,7 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
   tensor_test_scalar<s_t, NQ, NS, 3, 3>(shape_1d, grad_1d, &loperand_q[6 * NQ], out_streams, 2);
 }
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tensor_product_apply_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -336,8 +449,8 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d3_tenso
         const s_t *const RSTR adj7,
         const s_t *const RSTR adj8,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t *const RSTR q_weight_1d,
         const s_t eta_b,
         const s_t eta_s,

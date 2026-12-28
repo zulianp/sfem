@@ -42,6 +42,5 @@ echo "OMP_PROC_BIND=$OMP_PROC_BIND"
 export SMESH_TRACE_FILE=output_blade/hyperelasticity.trace.csv
 
 rm -rf output_blade
-export SFEM_NEOHOOKEAN_OGDEN_USE_AOS=1
 $LAUNCH playground hyperelasticity_blade.yaml
 raw_to_db output_blade/mesh output_blade.vtk -p 'output_blade/out/*.*' $EXTRA_OPTIONS

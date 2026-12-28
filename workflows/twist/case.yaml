@@ -9,7 +9,7 @@ mesh:
   sidesets:
     - {name: neg, plane: {axis: y, at: min}}
     - {name: pos, plane: {axis: y, at: max}}
-material: {type: GeneratedNeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
+material: {type: NeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
 constraints:
   - {type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -15.707963267948966, hold_axial: true, profile: {type: tabulated, path: twist_profile.txt}}
   - {type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 15.707963267948966, hold_axial: true, profile: {type: tabulated, path: twist_profile.txt}}

@@ -538,9 +538,9 @@ int main(int argc, char **argv) {
 
     auto fs = sfem::FunctionSpace::create(mesh, case_data.dim + 1);
 
-    auto op = sfem::create_op(fs, "GeneratedStokes", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::create_op(fs, "Stokes", sfem::EXECUTION_SPACE_HOST);
     if (!op) {
-        std::fprintf(stderr, "failed to create GeneratedStokes\n");
+        std::fprintf(stderr, "failed to create Stokes\n");
         return SFEM_FAILURE;
     }
 

@@ -45,6 +45,30 @@ from codegen.framework.plans.form_transformations import (
 )
 
 
+#: The geometry of the affine mode's packed kernels, by whether it comes from the vertices.
+PACKED_AFFINE_GEOMETRY = {True: "isoparametric", False: "affine"}
+
+#: How a pack's elements are walked, by whether the element is a simplex of constant P1
+#: gradients whose geometry comes from the vertices: such an element reads each node of the
+#: pack once, so a lane reads the pack itself, and staging it in a block's arrays first is
+#: a third of the time of a TET4.
+PACKED_ELEMENT_LOOP = {True: "merged", False: "staged"}
+
+#: The function of smesh that forms a linear simplex's stored Jacobian, by the dimension,
+#: in `smesh_<element>_inline.hpp`.  A merged loop calls it on the pack's vertices, so that
+#: its geometry is that of the kernels that read the stored one, the energy's among them, up
+#: to how the compiler fuses the products.
+SIMPLEX_JACOBIAN = {2: "tri3_adjugate_and_det", 3: "tet4_adjugate_and_det"}
+
+
+def simplex_jacobian_header(dim):
+    return "smesh_%s_inline.hpp" % SIMPLEX_JACOBIAN[dim].split("_")[0]
+
+
+#: The lanes of a merged loop.  Only the element's outputs are staged, 12 streams on a TET4.
+MERGED_LOOP_LANES = 64
+
+
 @dataclass(frozen=True)
 class GeometryVariantPlan:
     """What one form publishes on one element."""
@@ -62,6 +86,8 @@ class GeometryVariantPlan:
     cached_metric: object = None
     #: Whether this form also emits matrix-assembly kernels.
     assembles_matrix: bool = False
+    #: Whether the element is a simplex of constant P1 gradients.
+    constant_p1: bool = False
 
     @property
     def emits_metric(self):
@@ -78,6 +104,24 @@ class GeometryVariantPlan:
         point of emission.
         """
         return ("packed",) if self.emits_packed else ()
+
+    @property
+    def packed_geometry(self):
+        """What each mode's packed kernels read their geometry from, by the mode.
+
+        A linear simplex takes it from the vertices, which its pack has gathered: they
+        are its Jacobian, and six elements to a node stream 240 bytes of stored adjugates
+        where the vertices are 12.  Its packed kernels are thereby the isoparametric ones.
+        The cached metric stays: its kernel is a closed form of six numbers.
+        """
+        return {
+            "affine": PACKED_AFFINE_GEOMETRY[self.constant_p1 and not self.emits_metric],
+            "isoparametric": "isoparametric",
+        }
+
+    @property
+    def packed_element_loop(self):
+        return PACKED_ELEMENT_LOOP[self.constant_p1 and not self.emits_metric]
 
     @property
     def affine_modes(self):
@@ -113,6 +157,18 @@ class GeometryVariantPlan:
         if not self.assembles_matrix:
             return ()
         return self.isoparametric_modes or self.affine_modes
+
+    @property
+    def nodal_diagonal_modes(self):
+        """The kernels of the nodes' own blocks (`plans/nodal_diagonal.py`): where a matrix is
+        assembled, one in each geometry the matrix-free product has."""
+        return self.affine_modes + self.isoparametric_modes if self.assembles_matrix else ()
+
+    @property
+    def affine_assembly_modes(self):
+        """Where the element matrix may have a closed form: with an affine product (whether it
+        has one is the form's to say, `AffineModeKernelPlan.element_matrix`)."""
+        return self.affine_modes if self.assembles_matrix else ()
 
     @property
     def geometry_modes(self):
@@ -213,4 +269,5 @@ def geometry_variant_plan(weak_form, rule, *, specialized=True, assembles_matrix
         emits_packed=packed_is_worth_emitting(dim),
         cached_metric=metric,
         assembles_matrix=assembles_matrix,
+        constant_p1=constant_p1,
     )

@@ -5,7 +5,7 @@ mesh:
   sidesets:
     - {name: inlet, file: geometry_hex8/inlet}
     - {name: outlet, file: geometry_hex8/outlet}
-material: {type: NeoHookeanOgdenPacked}
+material: {type: NeoHookeanOgden}
 dirichlet_conditions:
   - {type: sideset, format: name, name: inlet, value: [0, 0, 0], component: [0, 1, 2]}
   - {type: sideset, format: name, name: outlet, value: 0.2, component: 0}

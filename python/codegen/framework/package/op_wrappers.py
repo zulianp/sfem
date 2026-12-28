@@ -16,6 +16,7 @@ from codegen.framework.plans.conventions import (
     classify_abi_name,
     dimension_markers,
     restrict_prelude,
+    ABI_ORDER_TAIL,
     ABI_TEAM_TAIL,
 )
 import collections
@@ -562,7 +563,7 @@ _HEADER_TEAM_METHODS = {
 }
 
 
-def _hyperelastic_apply_head(op, team, publishes_inexact):
+def _hyperelastic_apply_head(op, team, publishes_inexact, shares_nodes):
     """The pieces of the hyperelastic `apply` that differ for a team: the method's head, how it
     reaches the inertia (and waits for it: the kernels write other threads' rows), and the
     methods a team operator adds -- the plain `apply` one region around `team_apply`."""
@@ -579,6 +580,7 @@ def _hyperelastic_apply_head(op, team, publishes_inexact):
             "apply_team_methods": "",
         }
     prepare_inexact = _TEAM_PREPARE_INEXACT[bool(publishes_inexact)]
+    shares_nodes = shares_nodes or publishes_inexact
     return {
         "apply_head": """  int %s::team_apply(const Team &team,
                       const real_t *const x,
@@ -609,17 +611,21 @@ def _hyperelastic_apply_head(op, team, publishes_inexact):
 
   int %(op)s::team_prepare() {
     impl_->domains->prepare_views();
-    if (auto term = time_scheme_term(impl_->time_scheme)) {
+%(prepare_sharing)s    if (auto term = time_scheme_term(impl_->time_scheme)) {
       if (term->team_prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
     }
 %(prepare_inexact)s    return SFEM_SUCCESS;
   }
-""" % {"op": op, "prepare_inexact": prepare_inexact},
+""" % {
+            "op": op,
+            "prepare_inexact": prepare_inexact,
+            "prepare_sharing": "    impl_->domains->prepare_sharing(*impl_->space->mesh());\n" if shares_nodes else "",
+        },
     }
 
 
 #: The packed views the stored-tangent traversal reads, made before the region: making
-#: one allocates its ghost buffer.
+#: one allocates its ghost buffer.  (Its node marks are the walks', prepared with theirs.)
 _TEAM_PREPARE_INEXACT = {
     False: "",
     True: """    if (!impl_->inexact.assembled() && impl_->space->has_packed_mesh()) {
@@ -638,6 +644,9 @@ _TEAM_PREPARE_INEXACT = {
 #: was asked for (`ElementScope`), after the element count of a kernel walking the mesh;
 #: the packed traversal, which walks packs, only for the whole mesh.
 _TEAM_RANGE_ARGUMENTS = ("range.begin", "range.end")
+_TEAM_RANGE = "range"
+_WHOLE_RANGE = "{0, domain.block->n_elements()}"
+_NODE_SHARING = "domain.sharing->of(%s, mesh->n_nodes())"
 _TEAM_PACKED_GUARD = "scope == ElementScope::ALL && "
 
 
@@ -681,6 +690,7 @@ def _team_product(plain, team, what):
         return False
     stripped = team.replace(ABI_TEAM_TAIL + "(", "(")
     stripped = stripped.replace(", %s" % ", ".join(_TEAM_RANGE_ARGUMENTS), "").replace(_TEAM_PACKED_GUARD, "")
+    stripped = stripped.replace(_NODE_SHARING % _TEAM_RANGE, _NODE_SHARING % _WHOLE_RANGE)
     if stripped != plain:
         import difflib
 
@@ -829,6 +839,7 @@ def _header(material, residual, publishes_value_steps=None, node_wise=False,
             holds_time_scheme=None, relaxes=False, state_independent=False, linear=False,
             publishes_inexact=False, team=False, projects_tangent=False, caches_geometry=False,
             point_fields=False, caches_load=False, assembles_block_diagonal=False,
+            assembles_diagonal=False,
             scalar_field=False):
     """The Op's declared interface.
 
@@ -910,6 +921,10 @@ def _header(material, residual, publishes_value_steps=None, node_wise=False,
     if assembles_block_diagonal:
         matrix_methods += """
     bool hessian_block_diag_sym_supported() const override { return true; }"""
+    if assembles_diagonal:
+        matrix_methods += """
+    int hessian_diag(const real_t *const x, real_t *const values) override;"""
+    if assembles_block_diagonal:
         # A scalar field's blocks are the diagonal, what a Jacobi smoother asks for.
         if scalar_field:
             matrix_methods += """
@@ -1039,7 +1054,7 @@ def _inexact_includes(material, kernel_sources):
     units = _inexact_units(kernel_sources)
     if not units:
         return ""
-    lines = ['#include "sfem_InexactStore.hpp"']
+    lines = ['#include "sfem_InexactStore.hpp"', '#include "sfem_NodeSharing.hpp"']
     lines.extend(_INEXACT_UNIT_ACCESS[_runs_on_device()](units))
     return "\n".join(lines) + "\n"
 
@@ -1186,6 +1201,7 @@ def _inexact_definitions(
     )
     previous = "      input.z = %s;\n" % previous_state if previous_state else ""
     fields = point_tangent_quadrature_fields((built[0],))
+    whole = _INEXACT_WHOLE_MACRO_ELEMENTS[device or bool(fields)] % affine_condition
     if fields:
         previous += (
             "      const real_t *const quadrature[%d] = {%s};\n"
@@ -1203,7 +1219,7 @@ def _inexact_definitions(
     //! The store for a domain's element: the generated unit of that element, the
     //! library's container for the options' encoding.
     std::unique_ptr<InexactStore> create_inexact_store(const smesh::ElemType element_type,
-                                                       const ptrdiff_t nelements,
+                                                       const ptrdiff_t nelements,%(level_parameter)s
                                                        const InexactOptions &options%(stream_parameter)s) {
       switch (element_type) {
 %(cases)s
@@ -1225,7 +1241,7 @@ def _inexact_definitions(
   bool %(op)s::inexact_supported() const {
     if (impl_->space->mesh()->spatial_dimension() != 3) return false;
     for (const auto &entry : impl_->domains->domains()) {
-      if (!inexact_element(entry.second.element_type)) return false;
+      if (!inexact_element(impl_->domains->iterated_type(entry.second))) return false;
     }
     return true;
   }
@@ -1252,7 +1268,7 @@ def _inexact_definitions(
       }
       store->second->diagonal(domain.block->n_elements(), element_connectivity(domain), 3, diag);
       return SFEM_SUCCESS;
-    });
+    }%(whole)s);
   }
 
   bool %(op)s::set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) {
@@ -1277,7 +1293,7 @@ def _inexact_definitions(
     return impl_->domains->iterate([&](const OpDomain &domain) {
       auto &store = impl_->inexact.stores[domain.block.get()];
       if (!store) {
-        store = create_inexact_store(domain.element_type, domain.block->n_elements(), impl_->inexact.options%(stream_argument)s);
+        store = create_inexact_store(domain.element_type, domain.block->n_elements(), %(level_argument)simpl_->inexact.options%(stream_argument)s);
         if (!store) {
           SFEM_ERROR("%(op)s::inexact_update has no stored tangent for element %%d\\n", (int)domain.element_type);
           return SFEM_FAILURE;
@@ -1298,7 +1314,7 @@ def _inexact_definitions(
       input.u = x;
 %(previous)s%(projection)s      store->update(input);
       return SFEM_SUCCESS;
-    });
+    }%(whole)s);
   }
 
 %(inexact_apply_methods)s""" % {
@@ -1325,12 +1341,17 @@ def _inexact_definitions(
         )
         else "false",
         "bsr_inertia_argument": ", inertia" if holds_scheme else "",
+        "whole": whole,
+        "level_parameter": _INEXACT_LEVEL_PARAMETER[device],
+        "level_argument": _INEXACT_LEVEL_ARGUMENT[device],
         "stream_parameter": _INEXACT_STREAM_PARAMETER[device],
         "stream_argument": _INEXACT_STREAM_ARGUMENT[device],
         "stream_binding": _INEXACT_STREAM_BINDING[device],
         "packed_view": _INEXACT_PACKED_VIEW[device],
         "inexact_apply_methods": _INEXACT_APPLY_METHODS[bool(team) and not device] % {
             "op": op,
+            "whole": whole,
+            "shared": _INEXACT_SHARED_NODES[device],
             "inertia": inertia,
             "team_inertia": _INEXACT_TEAM_INERTIA[bool(holds_scheme)],
             "inertia_after_bsr": "".join("  " + line + "\n" for line in inertia.splitlines()),
@@ -1360,9 +1381,9 @@ _INEXACT_APPLY_METHODS = {
         SFEM_ERROR("%(op)s::inexact_apply requires inexact_update first\\n");
         return SFEM_FAILURE;
       }
-%(packed_view)s      store->second->apply(domain.block->n_elements(), element_connectivity(domain), packed, 3, h, out);
+%(packed_view)s%(shared)s      store->second->apply(domain.block->n_elements(), element_connectivity(domain), packed, shared, 3, h, out);
       return SFEM_SUCCESS;
-    });
+    }%(whole)s);
   }""",
     True: """  int %(op)s::team_inexact_apply(const Team &team,
                       const real_t *const h,
@@ -1388,10 +1409,12 @@ _INEXACT_APPLY_METHODS = {
         return SFEM_FAILURE;
       }
       if (domain_index++ > 0) team.barrier();
-%(packed_view)s      store->second->team_apply(
-          team, domain.block->n_elements(), range.begin, range.end, element_connectivity(domain), packed, 3, h, out);
+%(packed_view)s      const auto marks = domain.sharing->of(range, mesh->n_nodes());
+      const inexact::SharedNodes shared{marks.threads, marks.shared};
+      store->second->team_apply(
+          team, domain.block->n_elements(), range.begin, range.end, element_connectivity(domain), packed, shared, 3, h, out);
       return SFEM_SUCCESS;
-    });
+    }%(whole)s);
   }
 
   int %(op)s::inexact_apply(const real_t *const h, real_t *const out) {
@@ -1429,12 +1452,30 @@ _INEXACT_TEAM_INERTIA = {
 #: How a domain's store is made: the unit's host templates, or its device factory
 #: on the operator's stream.
 _INEXACT_STORE_CALL = {
-    False: "inexact::create_store<codegen::%s>(nelements, options)",
+    False: "inexact::create_store<codegen::%s>(nelements, level, options)",
     True: "codegen::%s_store(nelements, options, stream)",
 }
+_INEXACT_LEVEL_PARAMETER = {False: "\n                                                       const int level,", True: ""}
+_INEXACT_LEVEL_ARGUMENT = {False: "domain.macro ? domain.macro->level : 0, ", True: ""}
 _INEXACT_STREAM_PARAMETER = {False: "", True: ",\n                                                       void *const stream"}
 _INEXACT_STREAM_ARGUMENT = {False: "", True: ", stream"}
 _INEXACT_STREAM_BINDING = {False: "", True: "    impl_->inexact.stream = stream;\n"}
+
+#: The host's stores take a semi-structured block whole, by its macro elements, where one geometry serves
+#: a macro element or none is cached.  Not with integration-point fields: these are kept per
+#: micro element.  The key says that they do not.
+_INEXACT_WHOLE_MACRO_ELEMENTS = {
+    False: ",\n    [&](const OpDomain &domain) { return domain.macro->affine || !(%s); }",
+    True: "%.0s",
+}
+
+#: The nodes the threads add to together, for the plain product of a whole block.
+_INEXACT_SHARED_NODES = {
+    False: """      const auto marks = domain.sharing->of({0, domain.block->n_elements()}, impl_->space->mesh()->n_nodes());
+      const inexact::SharedNodes shared{marks.threads, marks.shared};
+""",
+    True: "      const inexact::SharedNodes shared;\n",
+}
 
 #: The host stores traverse the packed mesh when the space has one; the device
 #: stores choose their own traversal.
@@ -1482,12 +1523,6 @@ def _hyperelastic_op(
     parameters = tuple(str(name) for name, _ in material.parameter_defaults)
     defaults = _seed_lines(material.parameter_defaults)
     declarations = []
-    gradient_cases = []
-    apply_cases = []
-    objective_cases = []
-    objective_steps_cases = []
-    hessian_crs_cases = []
-    hessian_bsr_cases = []
     generated_packed_apply = any("_packed_" in source for source in kernel_sources.values())
     packed_scratch_include = '#include "packed_thread_scratch.hpp"\n#include "smesh_env.hpp"' if generated_packed_apply else ""
     packed_scratch_prealloc = (
@@ -1513,8 +1548,6 @@ def _hyperelastic_op(
     )
     performance_cases = {"value": [], "gradient": [], "apply": []}
     dependencies_by_dim = {}
-    gradient_affine_aos_flags = []
-    apply_affine_aos_flags = []
     # Whether any affine entry point this wrapper calls takes the gradient
     # metric rather than the Jacobian adjugate.  The kernels decide; the
     # wrapper reads their declarations and caches what they ask for.
@@ -1565,61 +1598,6 @@ def _hyperelastic_op(
         declarations.extend(
             _hyperelastic_declarations(stem, dim, parameters, dependencies, n_field_components_by_dim=n_field_components_by_dim)
         )
-        objective_args = "".join(
-            ", %s" % arg for arg in _dependency_domain_parameter_args(objective_dependencies)
-        )
-        gradient_args = "".join(
-            ", %s" % arg for arg in _dependency_domain_parameter_args(gradient_dependencies)
-        )
-        apply_args = "".join(
-            ", %s" % arg for arg in _dependency_domain_parameter_args(apply_dependencies)
-        )
-        gradient_common_isoparametric_args = (
-            "domain.block->n_elements(), mesh->n_nodes(), "
-            "element_connectivity(domain), points%s" % gradient_args
-        )
-        gradient_common_affine_args = (
-            "domain.block->n_elements(), mesh->n_nodes(), "
-            "element_connectivity(domain), %s%s"
-            % (
-                _affine_geometry_offsets_for(
-                    kernel_sources, "%s_gradient_a_msoa" % stem, dim
-                ),
-                gradient_args,
-            )
-        )
-        gradient_common_affine_aos_args = (
-            "domain.block->n_elements(), mesh->n_nodes(), "
-            "element_connectivity(domain), adjugate_aos, determinant%s"
-            % gradient_args
-        )
-        apply_common_isoparametric_args = (
-            "domain.block->n_elements(), mesh->n_nodes(), "
-            "element_connectivity(domain), points%s" % apply_args
-        )
-        apply_common_affine_args = (
-            "domain.block->n_elements(), mesh->n_nodes(), "
-            "element_connectivity(domain), %s%s"
-            % (
-                _affine_geometry_offsets_for(
-                    kernel_sources, "%s_apply_a_msoa" % stem, dim
-                ),
-                apply_args,
-            )
-        )
-        apply_common_affine_aos_args = (
-            "domain.block->n_elements(), mesh->n_nodes(), "
-            "element_connectivity(domain), adjugate_aos, determinant%s"
-            % apply_args
-        )
-        gradient_affine_uses_aos = _c_abi_function_exists(
-            kernel_sources, "%s_gradient_a_msoa_aos_unit" % stem
-        )
-        apply_affine_uses_aos = _c_abi_function_exists(
-            kernel_sources, "%s_apply_a_msoa_aos_unit" % stem
-        )
-        gradient_affine_aos_flags.append(gradient_affine_uses_aos)
-        apply_affine_aos_flags.append(apply_affine_uses_aos)
         affine_metric_flags.extend(
             _affine_dispatch_uses_metric(kernel_sources, name)
             for name in (
@@ -1633,214 +1611,16 @@ def _hyperelastic_op(
                 "%s_objective_steps_%dd_a_msoa" % (material.name, dim),
             )
         )
-        gradient_affine_args = ", ".join(
-            _nonempty(
-                gradient_common_affine_args,
-                *_energy_field_args(gradient_dependencies, components, current="x"
-                ),
-                *_energy_output_args(components),
-            )
-        )
-        gradient_isoparametric_args = ", ".join(
-            _nonempty(
-                gradient_common_isoparametric_args,
-                *_energy_field_args(gradient_dependencies, components, current="x"
-                ),
-                *_energy_output_args(components),
-            )
-        )
-        if gradient_affine_uses_aos:
-            gradient_cases.append(
-                _dual_aos_unit_case(
-                    element,
-                    "gradient_uses_affine",
-                    "%s_gradient_a_msoa_aos_unit" % stem,
-                    ", ".join(
-                        _nonempty(
-                            gradient_common_affine_aos_args,
-                            *_energy_field_args(gradient_dependencies, components, current="x"
-                            ),
-                            *_energy_output_args(components),
-                        )
-                    ),
-                    "%s_gradient_a_msoa" % stem,
-                    gradient_affine_args,
-                    "%s_gradient_i_msoa" % stem,
-                    gradient_isoparametric_args,
-                )
-            )
-        else:
-            gradient_cases.append(
-                _dual_case(
-                    element,
-                    "gradient_uses_affine",
-                    "%s_gradient_a_msoa" % stem,
-                    gradient_affine_args,
-                    "%s_gradient_i_msoa" % stem,
-                    gradient_isoparametric_args,
-                )
-            )
-        apply_affine_args = ", ".join(
-            _nonempty(
-                apply_common_affine_args,
-                *_energy_field_args(apply_dependencies, components,
-                    current="x",
-                    direction="h",
-                ),
-                *_energy_output_args(components),
-            )
-        )
-        apply_isoparametric_args = ", ".join(
-            _nonempty(
-                apply_common_isoparametric_args,
-                *_energy_field_args(apply_dependencies, components,
-                    current="x",
-                    direction="h",
-                ),
-                *_energy_output_args(components),
-            )
-        )
-        if apply_affine_uses_aos:
-            apply_cases.append(
-                _dual_aos_unit_case(
-                    element,
-                    "apply_uses_affine",
-                    "%s_apply_a_msoa_aos_unit" % stem,
-                    ", ".join(
-                        _nonempty(
-                            apply_common_affine_aos_args,
-                            *_energy_field_args(apply_dependencies, components,
-                                current="x",
-                                direction="h",
-                            ),
-                            *_energy_output_args(components),
-                        )
-                    ),
-                    "%s_apply_a_msoa" % stem,
-                    apply_affine_args,
-                    "%s_apply_i_msoa" % stem,
-                    apply_isoparametric_args,
-                )
-            )
-        else:
-            apply_cases.append(
-                _dual_case(
-                    element,
-                    "apply_uses_affine",
-                    "%s_apply_a_msoa" % stem,
-                    apply_affine_args,
-                    "%s_apply_i_msoa" % stem,
-                    apply_isoparametric_args,
-                )
-            )
-        objective_cases.append(
-            _dual_status_case(
-                element,
-                "%s_objective_a_msoa" % stem,
-                ", ".join(_nonempty(
-                    "nelements, mesh->n_nodes(), element_connectivity(domain), %s, determinant%s"
-                    % (
-                        _affine_geometry_offsets_for(
-                            kernel_sources,
-                            "%s_objective_a_msoa" % stem,
-                            dim,
-                        ),
-                        objective_args,
-                    ),
-                    *_energy_field_args(objective_dependencies, components, current="x"),
-                    _element_values_pointer(),
-                )),
-                "%s_objective_i_msoa" % stem,
-                ", ".join(_nonempty(
-                    "nelements, mesh->n_nodes(), element_connectivity(domain), points%s"
-                    % objective_args,
-                    *_energy_field_args(objective_dependencies, components, current="x"),
-                    _element_values_pointer(),
-                )),
-            )
-        )
-        objective_steps_cases.append(
-            _dual_status_case(
-                element,
-                "%s_objective_steps_a_msoa" % stem,
-                ", ".join(_nonempty(
-                    "nelements, mesh->n_nodes(), element_connectivity(domain), %s, determinant%s"
-                    % (
-                        _affine_geometry_offsets_for(
-                            kernel_sources,
-                            "%s_objective_a_msoa" % stem,
-                            dim,
-                        ),
-                        objective_args,
-                    ),
-                    *_energy_field_args(objective_dependencies, components, current="x"),
-                    dim,
-                    _offsets("h", components),
-                    "nsteps",
-                    _steps_pointer(),
-                    _element_values_pointer(),
-                )),
-                "%s_objective_steps_i_msoa" % stem,
-                ", ".join(_nonempty(
-                    "nelements, mesh->n_nodes(), element_connectivity(domain), points%s"
-                    % objective_args,
-                    *_energy_field_args(objective_dependencies, components, current="x"),
-                    dim,
-                    _offsets("h", components),
-                    "nsteps",
-                    _steps_pointer(),
-                    _element_values_pointer(),
-                )),
-            )
-        )
-        hessian_state_args = ", ".join(
-            _nonempty(
-                apply_common_isoparametric_args,
-                *_energy_field_args(apply_dependencies, components,
-                    current="current",
-                ),
-            )
-        )
-        hessian_crs_function = "%s_hessian_crs_i_msoa" % stem
-        if _c_abi_function_exists(kernel_sources, hessian_crs_function):
-            hessian_crs_cases.append(
-                _case(
-                    element,
-                    hessian_crs_function,
-                    ", ".join(
-                        _nonempty(
-                            hessian_state_args,
-                            "rowptr",
-                            "colidx",
-                            "values",
-                        )
-                    ),
-                )
-            )
-        hessian_bsr_function = "%s_hessian_bsr_i_msoa" % stem
-        if _c_abi_function_exists(kernel_sources, hessian_bsr_function):
-            hessian_bsr_cases.append(
-                _case(
-                    element,
-                    hessian_bsr_function,
-                    ", ".join(
-                        _nonempty(
-                            hessian_state_args,
-                            "rowptr",
-                            "colidx",
-                            "values",
-                        )
-                    ),
-                )
-            )
     template = """#include "sfem_%(header_stem)s.hpp"
 %(c_abi_include)s
 %(packed_scratch_include)s
 
 %(element_scratch_include)s#include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "sfem_NodeToElementMaps.hpp"
 #include "sfem_Parameters.hpp"
 #include "smesh_kernel_data.hpp"
@@ -1879,7 +1659,7 @@ namespace sfem {
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
-      if (domain.micro_element >= 0) return -1;
+      if (domain.micro_element >= 0 || domain.macro) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
         if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
@@ -1890,16 +1670,12 @@ namespace sfem {
 
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_soa;
-      std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_aos;
 %(metric_cache_field)s
       //! The bytes of the layouts it built.
       std::size_t bytes() const {
         std::size_t total = 0;
         if (jacobian_soa) {
           total += jacobian_soa->jacobian_adjugate_SoA()->nbytes() + jacobian_soa->jacobian_determinant()->nbytes();
-        }
-        if (jacobian_aos) {
-          total += jacobian_aos->jacobian_adjugate_AoS()->nbytes() + jacobian_aos->jacobian_determinant()->nbytes();
         }
 %(metric_cache_bytes)s        return total;
       }
@@ -1924,9 +1700,6 @@ namespace sfem {
                                   MultiDomainOp &domains,
                                   const bool requested) {
       auto mesh = space->mesh();
-      const bool needs_jacobian_aos =
-          %(gradient_affine_uses_jacobian_aos)s ||
-          %(apply_affine_uses_jacobian_aos)s;
       const auto needed = [&](const smesh::ElemType element_type) {
         return requested || geometry_is_forced_affine(element_type);
       };
@@ -1938,13 +1711,6 @@ namespace sfem {
             mesh, %(geometry_memory_space)s, block_id);
         if (!cache->jacobian_soa) {
           return SFEM_FAILURE;
-        }
-        if (needs_jacobian_aos) {
-          cache->jacobian_aos = smesh::JacobianAdjugateAndDeterminant::create_AoS(
-              mesh, %(geometry_memory_space)s, block_id);
-          if (!cache->jacobian_aos) {
-            return SFEM_FAILURE;
-          }
         }
 %(metric_cache_setup)s        domain.user_data = std::static_pointer_cast<void>(cache);
         return SFEM_SUCCESS;
@@ -1974,7 +1740,7 @@ namespace sfem {
 %(block_size_lines)s
     }
 
-    // The graphs an assembly was last handed and found well formed: a few, as a stored
+%(macro_geometry_helpers)s    // The graphs an assembly was last handed and found well formed: a few, as a stored
     // tangent assembles window by window into graphs of its own (one per window of rows).
     struct CheckedGraph {
       struct Entry {
@@ -2139,7 +1905,7 @@ namespace sfem {
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const geom_t *const *adjugate = nullptr;
-%(gradient_adjugate_aos_declaration)s      const geom_t *determinant = nullptr;
+      const geom_t *determinant = nullptr;
 %(metric_declaration)s            if (%(gradient_affine_condition)s) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
@@ -2151,18 +1917,9 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (%(gradient_affine_uses_jacobian_aos)s) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("%(op)s affine gradient requires cached AoS geometry\\n");
-            return SFEM_FAILURE;
-          }
-%(gradient_adjugate_aos_binding)s          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
 %(gradient_metric_binding)s            }
-%(gradient_packed_dispatch_body)s
-%(gradient_dispatch_body)s
-    });
+%(gradient_macro_body)s%(gradient_dispatch_body)s
+    }%(gradient_macro_guard)s);
   }
 
 %(apply_head)s
@@ -2175,7 +1932,7 @@ namespace sfem {
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {%(apply_domain_range)s
       const geom_t *const *adjugate = nullptr;
-%(apply_adjugate_aos_declaration)s      const geom_t *determinant = nullptr;
+      const geom_t *determinant = nullptr;
 %(metric_declaration)s            if (%(apply_affine_condition)s) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
@@ -2187,17 +1944,9 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (%(apply_affine_uses_jacobian_aos)s) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("%(op)s affine hessian action requires cached AoS geometry\\n");
-            return SFEM_FAILURE;
-          }
-%(apply_adjugate_aos_binding)s          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
 %(apply_metric_binding)s            }
-%(apply_dispatch_body)s
-    });
+%(apply_macro_body)s%(apply_dispatch_body)s
+    }%(apply_macro_guard)s);
   }
 %(apply_team_methods)s
   int %(op)s::value(const real_t *x, real_t *const out) {
@@ -2246,7 +1995,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const ptrdiff_t nelements = domain.block->n_elements();
       const ptrdiff_t nvalues = (ptrdiff_t)nsteps * nelements;
-      const geom_t *const *adjugate = nullptr;
+%(energy_count_declaration)s      const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
 %(metric_declaration)s            if (%(objective_affine_condition)s) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
@@ -2266,14 +2015,14 @@ namespace sfem {
         impl_->element_capacity = nvalues;
       }
 %(element_scratch_zero)s      int status = SFEM_FAILURE;
-%(objective_steps_packed_dispatch_body)s
+%(objective_steps_macro_body)s
       if (status == SFEM_FAILURE) {
 %(objective_steps_dispatch_body)s
       }
       if (status != SFEM_SUCCESS) return status;
 %(element_scalar_reduction)s
       return SFEM_SUCCESS;
-    });
+    }%(objective_steps_macro_guard)s);
   }
 
 %(hessian_crs_method)s%(hessian_bsr_forwarder)s  int %(op)s::hessian_bsr_typed(%(hessian_bsr_current_parameter)s,
@@ -2290,8 +2039,8 @@ namespace sfem {
 %(hessian_bsr_current_prologue)s
     auto mesh = impl_->space->mesh();
 %(hessian_bsr_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_bsr_domain_parameter)s) {
-%(hessian_bsr_dispatch_body)s
-    });
+%(hessian_bsr_macro_body)s%(hessian_bsr_dispatch_body)s
+    }%(hessian_bsr_macro_guard)s);
   }
 
 
@@ -2308,10 +2057,10 @@ namespace sfem {
 %(hessian_block_diag_sym_current_prologue)s
     auto mesh = impl_->space->mesh();
 %(hessian_block_diag_sym_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_block_diag_sym_domain_parameter)s) {
-%(hessian_block_diag_sym_dispatch_body)s
-    });
+%(hessian_block_diag_sym_macro_body)s%(hessian_block_diag_sym_dispatch_body)s
+    }%(hessian_block_diag_sym_macro_guard)s);
   }
-
+%(hessian_diag_method)s
   void %(op)s::set_option(const std::string &name, const bool val) {
     SFEM_TRACE_SCOPE("%(op)s::set_option");
     if (name == "PACKED_TWO_PASS" || name == "two_pass") {
@@ -2333,7 +2082,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
   }
 %(derefine)s
 #ifdef SFEM_ENABLE_RYAML
@@ -2423,9 +2172,12 @@ namespace sfem {
     )
     apply_dispatch_body = apply_dispatch_bodies[team]
     projected_elements = _projected_tangent_elements(material, kernel_sources)
+    macro_fragments = _macro_fragments(
+        material.name, kernel_sources, dependencies_by_dim, n_field_components_by_dim, team, bool(projected_elements),
+    )
     substitutions = {
         "op": _op_class_name(material),
-        "derefine": _derefine_op_source(_op_class_name(material), True, relaxes=relaxation),
+        "derefine": _derefine_op_source(_op_class_name(material), True, _ENERGY_AFFINE_FLAGS, relaxes=relaxation),
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "c_abi_include": '#include "%s"' % c_abi_header if c_abi_header else "",
@@ -2433,13 +2185,16 @@ namespace sfem {
         "gradient_recordable_method": _gradient_recordable_method(_op_class_name(material)),
         "packed_scratch_include": packed_scratch_include,
         "packed_scratch_prealloc": packed_scratch_prealloc,
-        "element_scratch_include": _element_scratch_include() + _metric_include(any(affine_metric_flags)),
-        "element_scratch_fields": "\n".join(_element_scratch_fields()),
-        "element_scratch_alloc": _element_scratch_allocation("    ", "impl_->element_capacity"),
-        "element_scratch_grow": _element_scratch_allocation("        ", "nvalues"),
-        "element_scratch_zero": _element_scratch_zeroing("      ", "nvalues"),
-        "steps_staging": _steps_staging("      "),
-        "element_scalar_reduction": _element_scalar_reduction("      "),
+        "element_scratch_include": _element_scratch_include(_energy_walks(kernel_sources)) + _metric_include(any(affine_metric_flags)),
+        "element_scratch_fields": "\n".join(_element_scratch_fields(_energy_walks(kernel_sources))),
+        "element_scratch_alloc": _element_scratch_allocation("    ", "impl_->element_capacity", _energy_walks(kernel_sources)),
+        "element_scratch_grow": _element_scratch_allocation("        ", "nvalues", _energy_walks(kernel_sources)),
+        "element_scratch_zero": _element_scratch_zeroing("      ", "nvalues", _energy_walks(kernel_sources)),
+        "steps_staging": _steps_staging("      ", _energy_walks(kernel_sources)),
+        "energy_count_declaration": "".join(
+            _ENERGY_COUNT_DECLARATION[_runs_on_device()] for _walk in _energy_walks(kernel_sources)
+        ),
+        "element_scalar_reduction": _element_scalar_reduction("      ", _energy_walks(kernel_sources)),
         "declaration_block": (
             ""
             if c_abi_header
@@ -2452,8 +2207,6 @@ namespace sfem {
         "declarations": "\n".join(declarations),
         "defaults": defaults,
         "yaml_helpers": _yaml_helpers(material),
-        "gradient_affine_uses_jacobian_aos": _cpp_bool(any(gradient_affine_aos_flags)),
-        "apply_affine_uses_jacobian_aos": _cpp_bool(any(apply_affine_aos_flags)),
         "metric_cache_field": _metric_cache_field(any(affine_metric_flags)),
         "metric_cache_bytes": _metric_cache_bytes(any(affine_metric_flags)),
         "metric_cache_setup": _metric_cache_setup(any(affine_metric_flags)),
@@ -2506,20 +2259,17 @@ namespace sfem {
         "objective_steps_metric_binding": _metric_binding(
             any(affine_metric_flags), _op_class_name(material), "objective_steps"
         ),
-        "gradient_cases": "\n".join(gradient_cases),
-        "apply_cases": "\n".join(apply_cases),
-        "objective_cases": "\n".join(objective_cases),
-        "objective_steps_cases": "\n".join(objective_steps_cases),
-        "hessian_crs_cases": "\n".join(hessian_crs_cases),
-        "hessian_bsr_cases": "\n".join(hessian_bsr_cases),
         "apply_dispatch_body": apply_dispatch_body,
-        **_hyperelastic_apply_head(_op_class_name(material), team, bool(_inexact_units(kernel_sources))),
-        "gradient_packed_dispatch_body": _hyperelastic_gradient_packed_dispatch_body(
-            material.name,
-            kernel_sources,
-            {dim: deps[1] for dim, deps in dependencies_by_dim.items()},
-            indent="      ",
-            n_field_components_by_dim=n_field_components_by_dim,
+        **macro_fragments,
+        **_hyperelastic_apply_head(
+            _op_class_name(material),
+            team,
+            bool(_inexact_units(kernel_sources)),
+            any(
+                _node_sharing_args(kernel_sources, name)
+                for name in _c_abi_signatures(kernel_sources, public_only=True)
+                if name.endswith(ABI_TEAM_TAIL)
+            ),
         ),
         "gradient_dispatch_body": _hyperelastic_gradient_dispatch_body(
             material.name,
@@ -2529,13 +2279,6 @@ namespace sfem {
             n_field_components_by_dim=n_field_components_by_dim,
         ),
         "objective_dispatch_body": _hyperelastic_objective_dispatch_body(
-            material.name,
-            kernel_sources,
-            {dim: deps[0] for dim, deps in dependencies_by_dim.items()},
-            indent="      ",
-            n_field_components_by_dim=n_field_components_by_dim,
-        ),
-        "objective_steps_packed_dispatch_body": _hyperelastic_objective_steps_packed_dispatch_body(
             material.name,
             kernel_sources,
             {dim: deps[0] for dim, deps in dependencies_by_dim.items()},
@@ -2605,6 +2348,15 @@ namespace sfem {
             "hessian_block_diag_sym",
             {dim: deps[2] for dim, deps in dependencies_by_dim.items()},
         ),
+        "hessian_diag_dispatch_body": _hyperelastic_hessian_dispatch_body(
+            material.name,
+            "hessian_diag",
+            kernel_sources,
+            {dim: deps[2] for dim, deps in dependencies_by_dim.items()},
+            ("values",),
+            indent="      ",
+            n_field_components_by_dim=n_field_components_by_dim,
+        ),
         "inexact_include": _inexact_includes(material, kernel_sources),
         "inexact_impl_field": _inexact_impl_field(material, kernel_sources),
         "tangent_projection_impl_field": "    bool project_tangent{false};\n" if projected_elements else "",
@@ -2631,6 +2383,15 @@ namespace sfem {
     substitutions["hessian_crs_method"] = (
         _HESSIAN_CRS_FROM_BSR if crs_from_bsr else _HESSIAN_CRS_METHOD
     ) % substitutions
+    substitutions["hessian_diag_method"] = (
+        _HESSIAN_DIAG_METHOD
+        % dict(
+            substitutions,
+            projected=_HESSIAN_DIAG_OF_THE_PROJECTED % substitutions if projected_elements else "",
+        )
+        if any("_hessian_diag_" in name for name in kernels)
+        else ""
+    )
     source = template % substitutions
     # The inexact methods are appended rather than woven into the template: they
     # are additive, reached only through their own entry points, and absent
@@ -2668,6 +2429,7 @@ namespace sfem {
             assembles_block_diagonal=any(
                 "_hessian_block_diag_sym_" in name for name in _c_abi_signatures(kernel_sources)
             ),
+            assembles_diagonal=any("_hessian_diag_" in name for name in _c_abi_signatures(kernel_sources)),
             scalar_field=all(n == 1 for n in n_field_components_by_dim.values()),
         ),
         _bind_team_views(source, _op_class_name(material)),
@@ -3269,10 +3031,7 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
         *(len(names) for names in parameter_names_by_dim.values()),
     )
     parameter_lines = _residual_parameter_array_lines(parameter_names_by_dim)
-    laplace_packed_apply = material.name == "laplace"
     generated_packed_apply = any("_jacobian_action_packed_" in source for source in kernel_sources.values())
-    use_laplace_packed_fast_path = laplace_packed_apply and not generated_packed_apply
-    laplace_packed_include = '#include "sfem_PackedLaplacian.hpp"' if use_laplace_packed_fast_path else ""
     packed_scratch_include = '#include "packed_thread_scratch.hpp"' if generated_packed_apply else ""
     packed_scratch_prealloc = (
         """        if (impl_->space->has_packed_mesh()) {
@@ -3289,65 +3048,6 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
           3, (size_t)max_nodes_per_pack);
     }"""
         if generated_packed_apply
-        else ""
-    )
-    laplace_packed_helpers = (
-        """
-    bool packed_laplacian_apply_supported(const smesh::ElemType element_type) {
-      switch (element_type) {
-        case smesh::TET4:
-        case smesh::TET10:
-        case smesh::HEX8:
-          return true;
-        default:
-          return false;
-      }
-    }
-
-    bool can_use_packed_laplacian_apply(const FunctionSpace &space,
-                      MultiDomainOp &domains) {
-      if (!space.has_packed_mesh()) {
-        return false;
-      }
-
-      for (auto &entry : domains.domains()) {
-        const OpDomain &domain = entry.second;
-        if (!packed_laplacian_apply_supported(domain.element_type)) {
-          return false;
-        }
-        if (domain.parameters->require_real_value("kappa") != real_t(1)) {
-          return false;
-        }
-      }
-
-      return true;
-    }
-"""
-        if laplace_packed_apply
-        and use_laplace_packed_fast_path
-        else ""
-    )
-    laplace_packed_member = (
-        "    std::shared_ptr<Op> packed_affine_apply;"
-        if use_laplace_packed_fast_path
-        else ""
-    )
-    laplace_packed_apply_fast_path = (
-        """
-    if (impl_->jacobian_action_uses_affine &&
-      can_use_packed_laplacian_apply(*impl_->space, *impl_->domains)) {
-      if (!impl_->packed_affine_apply) {
-        impl_->packed_affine_apply = std::make_shared<PackedLaplacian>(impl_->space);
-        if (impl_->packed_affine_apply->initialize() != SFEM_SUCCESS) {
-          SFEM_ERROR("%s failed to initialize packed affine apply backend\\n");
-          return SFEM_FAILURE;
-        }
-      }
-      return impl_->packed_affine_apply->apply(current, direction, out);
-    }
-"""
-        % _op_class_name(material)
-        if use_laplace_packed_fast_path
         else ""
     )
     private_declarations = []
@@ -3429,8 +3129,7 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
         mixed_order=mixed_order,
     )
     # The product is published for a team when its kernels have `_team` twins: the same
-    # dispatch, the twins called (`_team_product`).  The packed Laplacian fast path applies
-    # another operator, which opens its own region, so it has no team form.
+    # dispatch, the twins called (`_team_product`).
     action_dispatch_bodies = tuple(
         _residual_apply_dispatch_body(
             dispatch_stem,
@@ -3463,17 +3162,16 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
     )
     team = (
         current_target().team_region_pragma() is not None
-        and not use_laplace_packed_fast_path
         and has_team_twins
         and _team_product(*action_dispatch_bodies, what=material.name)
     )
     action_dispatch_body = action_dispatch_bodies[team]
     template = """#include "sfem_%(header_stem)s.hpp"
 %(c_abi_include)s
-%(laplace_packed_include)s
 %(packed_scratch_include)s
 
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
@@ -3504,7 +3202,7 @@ namespace sfem {
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
-      if (domain.micro_element >= 0) return -1;
+      if (domain.micro_element >= 0 || domain.macro) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
         if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
@@ -3608,7 +3306,6 @@ namespace sfem {
     ptrdiff_t block_size_for_dim(const int dim) {
 %(block_size_lines)s
     }
-%(laplace_packed_helpers)s
 
     // The graphs an assembly was last handed and found well formed: a few, as a stored
     // tangent assembles window by window into graphs of its own (one per window of rows).
@@ -3684,7 +3381,6 @@ namespace sfem {
 
     std::shared_ptr<FunctionSpace> space;
     std::shared_ptr<MultiDomainOp> domains;
-%(laplace_packed_member)s
 %(time_scheme_member)s    std::shared_ptr<Buffer<real_t>> previous_buffer;
     const real_t *previous{nullptr};
     const real_t *current{nullptr};
@@ -3781,7 +3477,7 @@ namespace sfem {
 %(apply_trace)s
 %(apply_current_alias)s%(apply_state_check)s%(scheme_apply_term)s
     auto mesh = impl_->space->mesh();
-%(apply_points_alias)s%(laplace_packed_apply_fast_path)s
+%(apply_points_alias)s
     return impl_->domains->iterate([&](const OpDomain &domain) {%(apply_domain_range)s
 %(apply_affine_geometry)s      real_t storage[MAX_PARAMETERS];
       parameter_array(*domain.parameters,%(scheme_argument)s
@@ -3808,7 +3504,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
 %(load_reset)s  }
 %(derefine)s
   void %(op)s::set_option(const std::string &name, const bool val) {
@@ -3911,20 +3607,12 @@ namespace sfem {
 """
     substitutions = {
         "op": _op_class_name(material),
-        "derefine": _derefine_op_source(_op_class_name(material), holds_scheme),
+        "derefine": _derefine_op_source(_op_class_name(material), holds_scheme, _RESIDUAL_AFFINE_FLAGS),
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "c_abi_include": '#include "%s"' % c_abi_header if c_abi_header else "",
-        "laplace_packed_include": laplace_packed_include,
         "packed_scratch_include": packed_scratch_include,
         "packed_scratch_prealloc": packed_scratch_prealloc,
-        "element_scratch_include": _element_scratch_include(),
-        "element_scratch_fields": "\n".join(_element_scratch_fields()),
-        "element_scratch_alloc": _element_scratch_allocation("    ", "impl_->element_capacity"),
-        "element_scratch_grow": _element_scratch_allocation("        ", "nvalues"),
-        "element_scratch_zero": _element_scratch_zeroing("      ", "nvalues"),
-        "steps_staging": _steps_staging("      "),
-        "element_scalar_reduction": _element_scalar_reduction("      "),
         "declaration_block": (
             declaration_block
         ),
@@ -3940,8 +3628,6 @@ namespace sfem {
         "graph_host_view": _graph_host_view(),
         "geometry_memory_space": _geometry_memory_space_expression(),
         "block_size_lines": _residual_block_size_lines(block_size_by_dim),
-        "laplace_packed_helpers": laplace_packed_helpers,
-        "laplace_packed_member": laplace_packed_member,
         # The time scheme, which used to reach only the coupled wrapper.
         # A material carrying a rate needs the same six hooks whichever
         # shape its wrapper has, and they were already factored into
@@ -3955,7 +3641,6 @@ namespace sfem {
         "scheme_apply_term": (_RESIDUAL_SCHEME_TEAM_APPLY if team else _RESIDUAL_SCHEME_APPLY)[holds_scheme],
         "scheme_parameter": _COUPLED_SCHEME_PARAMETER[holds_scheme],
         "scheme_argument": _RESIDUAL_SCHEME_ARGUMENT[holds_scheme],
-        "laplace_packed_apply_fast_path": laplace_packed_apply_fast_path,
         **_residual_apply_head(
             _op_class_name(material), team, holds_scheme, bool(_inexact_units(kernel_sources))
         ),
@@ -4239,29 +3924,12 @@ def _residual_without_assembly(linear_work):
 def _hyperelastic_signature_names(substitutions):
     """The energy wrapper's optional locals, declared where their body reads them.
 
-    The AoS adjugate is bound only for an operation whose dispatch passes it,
-    and a Hessian with no kernel to dispatch to names neither the coordinates
-    nor the domain it is handed.
+    A Hessian with no kernel to dispatch to names neither the coordinates nor
+    the domain it is handed.
     """
     names = {}
-    for operation, keys in (
-        ("gradient", ("gradient_packed_dispatch_body", "gradient_dispatch_body")),
-        ("apply", ("apply_dispatch_body",)),
-    ):
-        reads = _wrapper_reads(
-            "\n".join(substitutions[key] for key in keys), "adjugate_aos"
-        )
-        names["%s_adjugate_aos_declaration" % operation] = (
-            "      const geom_t *adjugate_aos = nullptr;\n" if reads else ""
-        )
-        names["%s_adjugate_aos_binding" % operation] = (
-            "          adjugate_aos = reinterpret_cast<const geom_t *>(\n"
-            "              cache->jacobian_aos->jacobian_adjugate_AoS()->data());\n"
-            if reads
-            else ""
-        )
-    for method in ("hessian_crs", "hessian_bsr", "hessian_block_diag_sym"):
-        body = substitutions["%s_dispatch_body" % method]
+    for method in ("hessian_crs", "hessian_bsr", "hessian_block_diag_sym", "hessian_diag"):
+        body = substitutions["%s_dispatch_body" % method] + substitutions.get("%s_macro_body" % method, "")
         names["%s_points_alias" % method] = (
             "    auto points = element_points(mesh);\n"
             if _wrapper_reads(body, "points")
@@ -4411,7 +4079,6 @@ def _residual_signature_names(substitutions):
         for key in (
             "apply_state_check",
             "scheme_apply_term",
-            "laplace_packed_apply_fast_path",
             "apply_affine_geometry",
             "apply_previous_alias",
             "action_dispatch_body",
@@ -4904,6 +4571,7 @@ def _boundary_residual_op(material, elements, c_abi_header=None, form_collection
 
 #include "sfem_aliases.hpp"
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_NeumannConditions.hpp"
 #include "sfem_OpTracer.hpp"
@@ -5223,7 +4891,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
   }
 
 #ifdef SFEM_ENABLE_RYAML
@@ -5451,10 +5119,12 @@ def _coupled_energy_residual_op(
     source = """#include "sfem_%(header_stem)s.hpp"
 %(c_abi_include)s
 
-%(element_scratch_include)s#include "sfem_FunctionSpace.hpp"
+#include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "sfem_NodeToElementMaps.hpp"
 #include "sfem_Parameters.hpp"
 #include "smesh_kernel_data.hpp"
@@ -5607,7 +5277,6 @@ namespace sfem {
     std::shared_ptr<FunctionSpace> space;
     std::shared_ptr<MultiDomainOp> domains;
     std::shared_ptr<Buffer<real_t>> previous_buffer;
-%(element_scratch_fields)s
     const real_t *previous{nullptr};
     const real_t *current{nullptr};
 %(time_scheme_member)s    bool objective_uses_affine{false};
@@ -5656,12 +5325,7 @@ namespace sfem {
         impl_->apply_uses_affine ||
         impl_->residual_uses_affine ||
         impl_->jacobian_action_uses_affine;
-    for (auto &entry : impl_->domains->domains()) {
-      impl_->element_capacity =
-          std::max(impl_->element_capacity, entry.second.block->n_elements());
-    }
     if (needs_affine_geometry && cache_affine_geometry(impl_->space, *impl_->domains) != SFEM_SUCCESS) return SFEM_FAILURE;
-%(element_scratch_alloc)s
     return SFEM_SUCCESS;
   }
 
@@ -5780,7 +5444,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
   }
 %(derefine)s
 #ifdef SFEM_ENABLE_RYAML
@@ -5847,7 +5511,7 @@ namespace sfem {
 %(hessian_bsr_method)s}  // namespace sfem
 """ % {
         "op": _op_class_name(material),
-        "derefine": _derefine_op_source(_op_class_name(material), _has_time_rate(material)),
+        "derefine": _derefine_op_source(_op_class_name(material), _has_time_rate(material), _RESIDUAL_AFFINE_FLAGS),
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "hessian_bsr_method": _coupled_hessian_bsr_method(
@@ -5906,15 +5570,7 @@ namespace sfem {
             else ""
         ),
         "gradient_cases": "\n".join(cases["gradient"]),
-        "element_scratch_include": _element_scratch_include(),
-        "element_scratch_fields": "\n".join(_element_scratch_fields()),
-        "element_scratch_alloc": _element_scratch_allocation("    ", "impl_->element_capacity"),
-        "element_scratch_grow": _element_scratch_allocation("        ", "nvalues"),
-        "element_scratch_zero": _element_scratch_zeroing("      ", "nvalues"),
-        "steps_staging": _steps_staging("      "),
-        "element_scalar_reduction": _element_scalar_reduction("      "),
         "apply_cases": "\n".join(cases["apply"]),
-        "objective_cases": "\n".join(cases["objective"]),
         "value_steps_method": _residual_merit_methods(_op_class_name(material)),
         "affine_options": _affine_option_entries(
             "objective_uses_affine",
@@ -6076,8 +5732,6 @@ def _coupled_cases(
         "gradient": [],
         "apply": [],
         "hessian_bsr": [],
-        "objective": [],
-        "objective_steps": [],
         "performance": {"value": [], "gradient": [], "apply": []},
     }
     for element in elements:
@@ -6101,7 +5755,6 @@ def _coupled_cases(
         energy_dispatch_stem = "%s_%s" % (material.name, energy_name)
         residual_dispatch_stem = "%s_%s" % (material.name, residual_name)
         has_objective = _publishes_either_geometry(kernel_sources, energy_stem, "objective")
-        has_objective_steps = _publishes_either_geometry(kernel_sources, energy_stem, "objective_steps")
         has_gradient = _publishes_either_geometry(
             kernel_sources, energy_stem, "gradient"
         ) and _publishes_either_geometry(
@@ -6154,14 +5807,12 @@ def _coupled_cases(
                     affine_flags=tuple(affine_flags),
                 )
             )
-        energy_objective_dependencies = energy_collection.form_metadata(FormOrder.ZERO).dependencies
         energy_gradient_dependencies = energy_collection.form_metadata(FormOrder.ONE).dependencies
         energy_apply_dependencies = energy_collection.form_metadata(FormOrder.TWO).dependencies
         residual_dependencies = residual_collection.form_metadata(FormOrder.ONE).dependencies
         residual_apply_dependencies = residual_collection.form_metadata(FormOrder.TWO).dependencies
         energy_params = _metadata_parameter_args(energy_gradient_dependencies, parameter_index)
         energy_apply_params = _metadata_parameter_args(energy_apply_dependencies, parameter_index)
-        energy_objective_params = _metadata_parameter_args(energy_objective_dependencies, parameter_index)
         residual_params = _dependency_parameter_args(
             residual_dependencies.parameters,
             parameter_index,
@@ -6175,7 +5826,6 @@ def _coupled_cases(
         energy_components = tuple(range(int(energy_field.components)))
         energy_data = _component_offsets("state", field_offsets[energy_field.name], energy_components)
         energy_direction = _component_offsets("direction", field_offsets[energy_field.name], energy_components)
-        energy_increment = _component_offsets("h", field_offsets[energy_field.name], energy_components)
         energy_out = _component_offsets("out", field_offsets[energy_field.name], energy_components)
         residual_state_setup = _residual_soa_view_declarations(residual_fields, "state", "data", "const real_t")
         residual_current_setup = _residual_soa_view_declarations(residual_fields, "current", "data", "const real_t")
@@ -6209,11 +5859,11 @@ def _coupled_cases(
             )
         )
         energy_grad_affine = _coupled_dispatch_call(
-            energy_dispatch_stem, "gradient", dim, "a",
+            kernel_sources, energy_dispatch_stem, "gradient", dim, "a",
             "%s%s, %s" % (common_affine_dispatch, energy_params, energy_grad_args),
         )
         energy_grad_iso = _coupled_dispatch_call(
-            energy_dispatch_stem, "gradient", dim, "i",
+            kernel_sources, energy_dispatch_stem, "gradient", dim, "i",
             "%s%s, %s" % (common_iso_dispatch, energy_params, energy_grad_args),
         )
         residual_gradient_args = []
@@ -6233,11 +5883,11 @@ def _coupled_cases(
             )
         )
         residual_grad_affine = _coupled_dispatch_call(
-            residual_dispatch_stem, "residual", dim, "a",
+            kernel_sources, residual_dispatch_stem, "residual", dim, "a",
             "%s, %s" % (common_affine_dispatch, residual_args_common),
         )
         residual_grad_iso = _coupled_dispatch_call(
-            residual_dispatch_stem, "residual", dim, "i",
+            kernel_sources, residual_dispatch_stem, "residual", dim, "i",
             "%s, %s" % (common_iso_dispatch, residual_args_common),
         )
         if has_gradient:
@@ -6276,11 +5926,11 @@ def _coupled_cases(
             )
         )
         energy_apply_affine = _coupled_dispatch_call(
-            energy_dispatch_stem, "apply", dim, "a",
+            kernel_sources, energy_dispatch_stem, "apply", dim, "a",
             "%s%s, %s" % (common_affine_dispatch, energy_apply_params, energy_apply_args),
         )
         energy_apply_iso = _coupled_dispatch_call(
-            energy_dispatch_stem, "apply", dim, "i",
+            kernel_sources, energy_dispatch_stem, "apply", dim, "i",
             "%s%s, %s" % (common_iso_dispatch, energy_apply_params, energy_apply_args),
         )
         residual_apply_args = []
@@ -6303,11 +5953,11 @@ def _coupled_cases(
             )
         )
         residual_apply_affine = _coupled_dispatch_call(
-            residual_dispatch_stem, "jacobian_action", dim, "a",
+            kernel_sources, residual_dispatch_stem, "jacobian_action", dim, "a",
             "%s, %s" % (common_affine_dispatch, residual_apply_args_common),
         )
         residual_apply_iso = _coupled_dispatch_call(
-            residual_dispatch_stem, "jacobian_action", dim, "i",
+            kernel_sources, residual_dispatch_stem, "jacobian_action", dim, "i",
             "%s, %s" % (common_iso_dispatch, residual_apply_args_common),
         )
         if has_apply:
@@ -6376,7 +6026,7 @@ def _coupled_cases(
                         "          return %s;"
                     ) % (
                         _coupled_dispatch_call(
-                            energy_dispatch_stem, "hessian_bsr", dim, "i",
+                            kernel_sources, energy_dispatch_stem, "hessian_bsr", dim, "i",
                             ", ".join(
                                 [
                                     "%s%s, %s" % (common_iso_values_dispatch, energy_apply_params, energy_hessian_args),
@@ -6387,85 +6037,49 @@ def _coupled_cases(
                             ),
                         ),
                         _coupled_dispatch_call(
-                            residual_dispatch_stem, "hessian_bsr", dim, "i",
+                            kernel_sources, residual_dispatch_stem, "hessian_bsr", dim, "i",
                             "%s, %s" % (common_iso_values_dispatch, residual_hessian_args_common),
                         ),
                     ),
                 )
             )
-
-        energy_objective_args = ", ".join(
-            _nonempty(
-                *_coupled_energy_field_args(
-                    energy_objective_dependencies,
-                    block_size,
-                    current=energy_data,
-                ),
-                _element_values_pointer(),
-            )
-        )
-        energy_objective_affine = _coupled_dispatch_call(
-            energy_dispatch_stem, "objective", dim, "a",
-            "%s%s, %s" % (common_affine_dispatch, energy_objective_params, energy_objective_args),
-        )
-        energy_objective_iso = _coupled_dispatch_call(
-            energy_dispatch_stem, "objective", dim, "i",
-            "%s%s, %s" % (common_iso_dispatch, energy_objective_params, energy_objective_args),
-        )
-        if has_objective:
-            cases["objective"].append(
-                """%(cases)s
-          status = %(call)s;
-          break;""" % {
-                    "cases": _mesh_case_labels(element, "        "),
-                    "call": _geometry_variant_expression(
-                        kernel_sources, energy_stem, "objective",
-                        "impl_->objective_uses_affine", energy_objective_affine, energy_objective_iso,
-                    ),
-                }
-            )
-
-        # The steps kernel is the objective's, with the increment and the step
-        # lengths threaded in ahead of the output: the same energy evaluated at
-        # `state + steps[s] * h` for every s in one traversal of the mesh.
-        energy_objective_steps_args = ", ".join(
-            _nonempty(
-                *_coupled_energy_field_args(
-                    energy_objective_dependencies,
-                    block_size,
-                    current=energy_data,
-                ),
-                str(block_size),
-                energy_increment,
-                "nsteps",
-                _steps_pointer(),
-                _element_values_pointer(),
-            )
-        )
-        energy_objective_steps_affine = _coupled_dispatch_call(
-            energy_dispatch_stem, "objective_steps", dim, "a",
-            "%s%s, %s" % (common_affine_dispatch, energy_objective_params,
-                          energy_objective_steps_args),
-        )
-        energy_objective_steps_iso = _coupled_dispatch_call(
-            energy_dispatch_stem, "objective_steps", dim, "i",
-            "%s%s, %s" % (common_iso_dispatch, energy_objective_params,
-                          energy_objective_steps_args),
-        )
-        if has_objective_steps:
-            cases["objective_steps"].append(
-                """%(cases)s
-          status = %(call)s;
-          break;""" % {
-                    "cases": _mesh_case_labels(element, "        "),
-                    "call": _geometry_variant_expression(
-                        kernel_sources, energy_stem, "objective_steps",
-                        "impl_->objective_uses_affine", energy_objective_steps_affine, energy_objective_steps_iso,
-                    ),
-                }
-            )
     return cases
 
+
+#: A vector field's diagonal.
+_HESSIAN_DIAG_METHOD = """
+  int %(op)s::hessian_diag(const real_t *const x, real_t *const values) {
+    SFEM_TRACE_SCOPE("%(op)s::hessian_diag");
+%(projected)s    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (term->hessian_diag(x, values) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+    }
+%(hessian_block_diag_sym_current_prologue)s
+    auto mesh = impl_->space->mesh();
+%(hessian_diag_points_alias)s    return impl_->domains->iterate([&](const OpDomain &%(hessian_diag_domain_parameter)s) {
+%(hessian_diag_macro_body)s%(hessian_diag_dispatch_body)s
+    }%(hessian_diag_macro_guard)s);
+  }
+"""
+
+#: Its diagonal where the tangent is projected: that of its blocks.
+_HESSIAN_DIAG_OF_THE_PROJECTED = """    if (impl_->project_tangent) {
+      const int n = impl_->space->block_size();
+      const int n_entries = n * (n + 1) / 2;
+      const ptrdiff_t n_nodes = impl_->space->mesh()->n_nodes();
+      auto blocks = create_host_buffer<real_t>(n_nodes * n_entries);
+      if (hessian_block_diag_sym(x, blocks->data()) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+      const real_t *const b = blocks->data();
+#pragma omp parallel for
+      for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+        for (int c = 0, entry = 0; c < n; entry += n - c, ++c) values[i * n + c] += b[i * n_entries + entry];
+      }
+      return SFEM_SUCCESS;
+    }
+"""
 
 _HESSIAN_CRS_METHOD = """\
   int %(op)s::hessian_crs(%(hessian_crs_current_parameter)s,
@@ -6786,7 +6400,8 @@ def _residual_apply_head(op, team, holds_scheme, publishes_inexact):
             "op": op,
             "term_supported": term_supported,
             "term_prepare": term_prepare,
-            "prepare_inexact": _TEAM_PREPARE_INEXACT[bool(publishes_inexact)],
+            "prepare_inexact": "    impl_->domains->prepare_sharing(*impl_->space->mesh());\n" * bool(publishes_inexact)
+            + _TEAM_PREPARE_INEXACT[bool(publishes_inexact)],
         },
     }
 
@@ -6878,7 +6493,7 @@ _DEREFINE_OP = """
   std::shared_ptr<Op> %(op)s::derefine(const std::shared_ptr<FunctionSpace> &space) {
     SFEM_TRACE_SCOPE("%(op)s::derefine");
     auto ret = std::make_shared<%(op)s>(space);%(scheme)s
-    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
+%(affine)s    if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
         ret->set_value_in_block(entry.first,
@@ -6907,9 +6522,15 @@ _DEREFINE_SCHEME = {
 }
 
 
-def _derefine_op_source(op_name, holds_scheme, relaxes=False):
+#: Which geometry an operator's kernels take, a member of its state per form.
+_ENERGY_AFFINE_FLAGS = ("objective_uses_affine", "gradient_uses_affine", "apply_uses_affine")
+_RESIDUAL_AFFINE_FLAGS = ("residual_uses_affine", "jacobian_action_uses_affine")
+
+
+def _derefine_op_source(op_name, holds_scheme, affine_flags, relaxes=False):
     return _DEREFINE_OP % {
         "op": op_name,
+        "affine": "".join("    ret->impl_->%s = impl_->%s;\n" % (flag, flag) for flag in affine_flags),
         "scheme": _DEREFINE_SCHEME[holds_scheme],
         "relaxation": _DEREFINE_RELAXATION[bool(relaxes)],
     }
@@ -7164,7 +6785,7 @@ def _geometry_variant_expression(kernel_sources, stem, operation, flag, affine_e
     return affine_expr if has_affine else iso_expr
 
 
-def _coupled_dispatch_call(stem, operation, dim, geometry, arguments):
+def _coupled_dispatch_call(kernel_sources, stem, operation, dim, geometry, arguments):
     """One coupled dispatch call, spelled the way the bound target spells it.
 
     Two target facts apply to every such call and both were missing here: the
@@ -7177,7 +6798,10 @@ def _coupled_dispatch_call(stem, operation, dim, geometry, arguments):
     other.
     """
     name = "%s_%s_%dd_%s_msoa" % (stem, operation, dim, geometry)
-    return "%s(%s)" % (_entry_point_name(name), _with_stream(arguments))
+    return "%s(%s)" % (
+        _entry_point_name(name),
+        _with_stream(", ".join([arguments, *_node_sharing_args(kernel_sources, name)])),
+    )
 
 
 def _publishes_either_geometry(kernel_sources, stem, operation):
@@ -8273,6 +7897,8 @@ _DISPATCH_SOURCE_KIND_ORDER = (
     "affine",
     "packed_isoparametric",
     "packed_affine",
+    "macro_isoparametric",
+    "macro_affine",
 )
 
 
@@ -8397,7 +8023,7 @@ def _geometry_qualified_dispatch_name(name, params):
     Only the metric is qualified; the adjugate keeps the plain name because it
     is the shape every element can be handed.
     """
-    if not any("g_met0" in parameter for parameter in params):
+    if not any("g_met0" in parameter or "g_mets" in parameter for parameter in params):
         return name
     return abi_with_geometry_qualifier(name)
 
@@ -8530,9 +8156,8 @@ def _runtime_typed_parameter(param):
 
     A pointer whose element type is the scalar being dispatched crosses as
     ``void *``; a plain scalar crosses as ``real_t``.  Both are SFEM's own
-    choices -- ``cu_tet4_laplacian_apply`` takes ``const void *const x``, and
-    ``cu_linear_elasticity_apply`` takes ``const real_t mu`` rather than
-    putting the material parameter on the runtime axis.
+    choices -- ``cu_sstet4_prolongate`` takes ``const void *const coarse`` --
+    and a material parameter is not on the runtime axis.
     """
     if "*" in param:
         return re.sub(r"\b(double|float)\b", "void", param, count=1)
@@ -8560,15 +8185,13 @@ def _runtime_typed_argument(param, scalar_type):
 def _merged_pair_dispatch_function_lines(group):
     """One entry point where there were two, taking the scalar type as a value.
 
-    This is the shape ``operators/tet4/cuda/tet4_laplacian_cuda.cu`` uses: the
+    This is the shape ``operators/sstet4/cuda/sstet4_transfer_cuda.cu`` uses: the
     buffers cross as ``void *`` and a ``smesh::PrimitiveType`` says what they
     hold, the body switches, casts, and calls the concrete implementation.
-    SFEM splits the two switches across two functions -- element type in
-    ``cu_laplacian_apply``, scalar type in the leaf -- and they are nested here
-    only because this layer emits a single dispatcher.
+    The switch over the element types is nested in it because this layer emits
+    a single dispatcher.
 
-    ``SMESH_DEFAULT`` is resolved through ``smesh::TypeToEnum<real_t>``, so it
-    means what it means in ``GPULaplacian``: the build's own ``real_t``, not a
+    ``SMESH_DEFAULT`` is resolved through ``smesh::TypeToEnum<real_t>``: the build's own ``real_t``, not a
     fixed width.  It is a caller's default rather than a fallback, so it is
     resolved once, up front, rather than repeated in every element case.
     """
@@ -9096,7 +8719,7 @@ namespace sfem {
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "registered": _op_registered_name(material),
-        #: `gpu:` first, the way SFEM spells `gpu:em:Laplacian`.
+        #: `gpu:` first, then `ss:`.
         "registered_ss": "%sss:%s" % (
             current_target().op_registration_prefix(),
             material.op_name,
@@ -9394,6 +9017,8 @@ def _extract_c_abi_declarations(kernel_sources, public_only=False):
             else:
                 break
             name = _c_abi_function_name(declaration)
+            if name and name.endswith(ABI_ORDER_TAIL):
+                continue  # One generated source calling another.
             declaration_prefix = source[max(0, start - 32) : start]
             if public_only and "SFEM_CODEGEN_PUBLIC_C_ABI" not in declaration_prefix:
                 is_int_kernel = declaration.startswith('extern "C" int ')
@@ -9509,6 +9134,16 @@ def _node_to_element_args(kernel_sources, function_name):
     return ["%s.ptr" % lookup, "%s.idx" % lookup]
 
 
+def _node_sharing_args(kernel_sources, function_name):
+    """The nodes the threads share, for a kernel that adds to nodes (the host's, `element_share.hpp`):
+    those of the elements it walks, the team's range where it has one."""
+    names = _c_abi_parameter_names(kernel_sources, function_name, public_only=True)
+    if "shared_nodes" not in names:
+        return []
+    sharing = _NODE_SHARING % (_TEAM_RANGE if "element_begin" in names else _WHOLE_RANGE)
+    return ["%s.threads" % sharing, "%s.shared" % sharing]
+
+
 def _c_abi_parameter_names(kernel_sources, function_name, public_only=False):
     signature = _c_abi_signatures(kernel_sources, public_only=public_only).get(
         function_name
@@ -9558,27 +9193,40 @@ def _steps_pointer():
     """
     if not _runs_on_device():
         return "steps"
-    return "impl_->step_values->data()"
+    return "step_values"
 
 
-def _steps_staging(indent):
-    """Copy the caller's step lengths to where the kernels can read them."""
+def _steps_staging(indent, walks=()):
+    """Copy the caller's step lengths to where the kernels can read them: a walk (`macro_walk.cuh`) reads none
+    for the state alone."""
     if not _runs_on_device():
         return ""
     space = current_target().execution_space()
     return "\n".join(
         (
-            "%sif (nsteps > impl_->step_capacity) {" % indent,
-            "%s  impl_->step_values = create_buffer<real_t>(nsteps, %s);" % (indent, space),
-            "%s  impl_->step_capacity = nsteps;" % indent,
+            "%sreal_t *step_values = nullptr;" % indent,
+            "%s%s" % (indent, _NEEDS_STEPS[bool(walks)]),
+            *_copied_steps(indent + "  ", space),
+            "%s  step_values = impl_->step_values->data();" % indent,
             "%s}" % indent,
-            "%scopy_host_to_device(nsteps * sizeof(real_t), steps, impl_->step_values->data());"
-            % indent,
         )
     )
 
 
-def _element_scratch_include():
+_NEEDS_STEPS = {False: "{", True: "if (nsteps > 1 || steps[0] != 0) {  // A step of length zero is the state alone."}
+
+
+def _copied_steps(indent, space):
+    return (
+        "%sif (nsteps > impl_->step_capacity) {" % indent,
+        "%s  impl_->step_values = create_buffer<real_t>(nsteps, %s);" % (indent, space),
+        "%s  impl_->step_capacity = nsteps;" % indent,
+        "%s}" % indent,
+        "%scopy_host_to_device(nsteps * sizeof(real_t), steps, impl_->step_values->data());" % indent,
+    )
+
+
+def _element_scratch_include(walks):
     """The headers the target's scratch needs: `blas` (`sfem_blas_factory.hpp`)
     and the device copies (`sfem_BLAS_cuda.hpp`).
 
@@ -9587,11 +9235,11 @@ def _element_scratch_include():
     library's own, so the headers come in with them.
     """
     if not _runs_on_device():
-        return '#include "sfem_fixed_chunks.hpp"\n'
+        return "".join('#include "%s"\n' % header for header in ("element_share.hpp",) * len(walks) + ("sfem_fixed_chunks.hpp",))
     return '#include "sfem_blas_factory.hpp"\n#include "sfem_BLAS_cuda.hpp"\n'
 
 
-def _element_scratch_fields():
+def _element_scratch_fields(walks=()):
     """The `Impl` fields holding the merit's per-element scratch.
 
     On the host this is an owning array and the reduction is a loop over it.
@@ -9599,7 +9247,8 @@ def _element_scratch_fields():
     it from the device -- and the reduction then has to be a device reduction,
     which SFEM spells `BLAS::dot`.  There is no device sum in
     `algebra/sfem_tpl_blas.hpp`, so the ones vector is what turns the dot into
-    one; it is allocated once beside the values it reduces.
+    one; it is allocated once beside the values it reduces.  A walk over macro
+    elements (`macro_walk.cuh`) adds up its own and leaves a number per step.
     """
     if not _runs_on_device():
         return (
@@ -9608,7 +9257,7 @@ def _element_scratch_fields():
         )
     return (
         "    SharedBuffer<real_t> element_values;",
-        "    SharedBuffer<real_t> element_ones;",
+        "    std::vector<real_t> step_energies;" if walks else "    SharedBuffer<real_t> element_ones;",
         "    ptrdiff_t element_capacity{0};",
         "    SharedBuffer<real_t> step_values;",
         "    int step_capacity{0};",
@@ -9622,10 +9271,20 @@ def _element_values_pointer():
     return "impl_->element_values->data()"
 
 
-def _element_scratch_allocation(indent, count):
+def _energy_sums_args(kernel_sources, function_name):
+    """Where a device's walk leaves the energy of each step (`macro_walk.cuh`): past the room for the elements'."""
+    if "sums" not in _c_abi_parameter_names(kernel_sources, function_name, public_only=True):
+        return []
+    return ["impl_->element_values->data() + nvalues"]
+
+
+def _element_scratch_allocation(indent, count, walks=()):
     if not _runs_on_device():
         return "%simpl_->element_values.reset(new real_t[%s]);" % (indent, count)
     space = current_target().execution_space()
+    if walks:
+        # A number per step follows them: at least one element per step is walked.
+        return "%simpl_->element_values = create_buffer<real_t>(2 * (%s), %s);" % (indent, count, space)
     return "\n".join(
         (
             "%simpl_->element_values = create_buffer<real_t>(%s, %s);" % (indent, count, space),
@@ -9636,9 +9295,9 @@ def _element_scratch_allocation(indent, count):
     )
 
 
-def _element_scratch_zeroing(indent, count):
-    """The device's kernels add to the values; the host's clear those of their batch first."""
-    if not _runs_on_device():
+def _element_scratch_zeroing(indent, count, walks=()):
+    """The device's kernels add to the values; the host's, and the walks, clear theirs first."""
+    if walks or not _runs_on_device():
         return ""
     return "%ssfem::blas<real_t>(%s)->zeros(%s, impl_->element_values->data());\n" % (
         indent,
@@ -9647,7 +9306,39 @@ def _element_scratch_zeroing(indent, count):
     )
 
 
-def _element_scalar_reduction(indent):
+def _energy_walks(kernel_sources):
+    """`("grains",)` where the energies come from walks over the mesh (`plans/macro_traversal.py`): these leave
+    the sums of `ElementShare::GRAIN` elements each, the packed kernels and the device's a value per element."""
+    walks, loops = (
+        any(re.search(pattern, source) for source in (kernel_sources or {}).values())
+        for pattern in (
+            r"_objective_steps_macro_[ai]_msoa_(impl\(|kernel )",
+            r"(?<!packed)_objective_steps_[ai]_msoa_impl\(",
+        )
+    )
+    if walks and loops:
+        raise ValueError("energies of one operator as sums of grains and as values of elements")
+    return ("grains",) if walks else ()
+
+
+#: Before the walk: the host's says how many numbers it leaves; a device's leaves the sums, none of no element.
+_ENERGY_COUNT_DECLARATION = {
+    False: "      ptrdiff_t n_energies = nelements;\n",
+    True: "      if (nelements == 0) return SFEM_SUCCESS;\n",
+}
+
+
+def _energy_count_lines(kernel_sources, indent):
+    """How many numbers per step the walk called next leaves: on a device it adds them up itself."""
+    if _runs_on_device():
+        return []
+    return [
+        "%sn_energies = sfem::codegen::ElementShare::n_grains(nelements);" % indent
+        for _walk in _energy_walks(kernel_sources)
+    ]
+
+
+def _element_scalar_reduction(indent, walks=()):
     """Sum the per-element values of each step into `out[step]`.
 
     Two spellings for one operation, and this is the case the rule allows: the
@@ -9657,7 +9348,21 @@ def _element_scalar_reduction(indent):
     `nelements` doubles back to sum them.
     """
     if not _runs_on_device():
-        return "%sadd_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);" % indent
+        return "%sadd_chunked_sums<real_t>(nsteps, %s, impl_->element_values.get(), out);" % (
+            indent,
+            "n_energies" if walks else "nelements",
+        )
+    if walks:
+        # One copy waits for the kernels of this `Op`'s stream and brings a number per step.
+        return "\n".join(
+            (
+                "%ssfem::device_synchronize();" % indent,
+                "%simpl_->step_energies.resize(nsteps);" % indent,
+                "%scopy_device_to_host(nsteps * sizeof(real_t), impl_->element_values->data() + nvalues, impl_->step_energies.data());"
+                % indent,
+                "%sfor (int step = 0; step < nsteps; ++step) out[step] += impl_->step_energies[step];" % indent,
+            )
+        )
     space = current_target().execution_space()
     return "\n".join(
         (
@@ -9757,6 +9462,7 @@ _RUNTIME_OPERATION_MARKERS = (
     ("jacobian_action", "_jacobian_action_"),
     ("hessian_block_diag_sym_psd", "_hessian_block_diag_sym_psd_"),
     ("hessian_block_diag_sym", "_hessian_block_diag_sym_"),
+    ("hessian_diag", "_hessian_diag_"),
     ("hessian_bsr_psd", "_hessian_bsr_psd_"),
     ("hessian_bsr", "_hessian_bsr_"),
     ("hessian_crs", "_hessian_crs_"),
@@ -10150,10 +9856,6 @@ def _hyperelastic_declarations(stem, dim, parameters, dependencies=None, n_field
         + ", const geom_t *"
         + parameter_decl
     )
-    affine_aos_unit_common = (
-        "ptrdiff_t, ptrdiff_t, idx_t **, const geom_t *, const geom_t *"
-        + parameter_decl
-    )
     objective_steps_field_decl = (
         _energy_declaration_field_args(
             objective_dependencies,
@@ -10234,35 +9936,10 @@ def _hyperelastic_declarations(stem, dim, parameters, dependencies=None, n_field
             ),
             outputs,
         ),
-        "int %s_gradient_a_msoa_aos_unit(%s%s, ptrdiff_t%s);"
-        % (
-            stem,
-            affine_aos_unit_common,
-            _energy_declaration_field_args(
-                gradient_dependencies,
-                dim,
-                components,
-                current=True,
-            ),
-            outputs,
-        ),
         "int %s_apply_a_msoa(%s%s, ptrdiff_t%s);"
         % (
             stem,
             affine_common,
-            _energy_declaration_field_args(
-                apply_dependencies,
-                dim,
-                components,
-                current=True,
-                direction=True,
-            ),
-            outputs,
-        ),
-        "int %s_apply_a_msoa_aos_unit(%s%s, ptrdiff_t%s);"
-        % (
-            stem,
-            affine_aos_unit_common,
             _energy_declaration_field_args(
                 apply_dependencies,
                 dim,
@@ -11210,6 +10887,49 @@ def _hyperelastic_packed_return(indent, function, leading_args, trailing_args, k
     return lines
 
 
+def _packed_dispatch_lines(indent, guard, kernel_sources, affine_flag, affine, isoparametric, dim, trailing):
+    """The packed traversals of one dimension, ahead of the elementwise ones: `affine` where
+    the operator asks for it or the element has no other, else `isoparametric`.  `trailing`
+    is what both take after the geometry."""
+    routes = []
+    if _c_abi_function_exists(kernel_sources, affine, public_only=True):
+        condition = _affine_branch_condition(
+            kernel_sources, affine_flag, (affine, _metric_dispatch_name(affine)), isoparametric
+        )
+        routes += [
+            "%s    if (%s) {" % (indent, condition),
+            *_hyperelastic_packed_return(
+                indent + "      ",
+                affine,
+                ["domain.element_type"],
+                lambda callee: [*_affine_geometry_call_args(kernel_sources, callee, dim), *trailing],
+                kernel_sources,
+            ),
+            "%s    }" % indent,
+        ]
+    if _c_abi_function_exists(kernel_sources, isoparametric, public_only=True):
+        routes += _hyperelastic_packed_return(
+            indent + "    ", isoparametric, ["domain.element_type"], ["points", *trailing], kernel_sources
+        )
+    if not routes:
+        return []
+    views = (
+        "elements", "owned_nodes_ptr", "n_shared", "ghost_ptr", "ghost_idx",
+        "ghost_reduce_ptr", "ghost_reduce_idx", "ghost_reduce_dest",
+    )
+    names = {"elements": "packed_elements", "n_shared": "n_shared_nodes"}
+    return [
+        "%sif (%simpl_->space->has_packed_mesh()) {" % (indent, guard),
+        "%s  auto packed = impl_->space->packed_mesh();" % indent,
+        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
+        "%s  if (packed_block >= 0) {" % indent,
+        *("%s    auto %s = packed->%s(packed_block);" % (indent, names.get(view, view), view) for view in views),
+        *routes,
+        "%s  }" % indent,
+        "%s}" % indent,
+    ]
+
+
 def _packed_return_lines(indent, function, leading_args, trailing_args, kernel_sources):
     """One packed dispatch call, one-pass or two-pass as the operator asks."""
     trailing = (
@@ -11251,9 +10971,20 @@ def _hyperelastic_gradient_dispatch_body(material_name, kernel_sources, gradient
         current_args = [str(arg) for arg in _energy_field_args(dependencies, components, current="x")]
         output_args = [str(arg) for arg in _energy_output_args(components)]
         affine = "%s_gradient_%dd_a_msoa" % (material_name, dim)
-        affine_aos_unit = "%s_gradient_%dd_a_msoa_aos_unit" % (material_name, dim)
         isop = "%s_gradient_%dd_i_msoa" % (material_name, dim)
         lines.append("%s%s (dim == %d) {" % (indent, prefix, dim))
+        lines.extend(
+            _packed_dispatch_lines(
+                indent + "  ",
+                "",
+                kernel_sources,
+                "gradient_uses_affine",
+                "%s_gradient_packed_%dd_a_msoa" % (material_name, dim),
+                "%s_gradient_packed_%dd_i_msoa" % (material_name, dim),
+                dim,
+                [*_dependency_domain_parameter_args(dependencies), *current_args, *output_args],
+            )
+        )
         lines.append(
             "%s  if (%s) {"
             % (
@@ -11261,47 +10992,11 @@ def _hyperelastic_gradient_dispatch_body(material_name, kernel_sources, gradient
                 _affine_branch_condition(
                     kernel_sources,
                     "gradient_uses_affine",
-                    (affine, _metric_dispatch_name(affine), affine_aos_unit),
+                    (affine, _metric_dispatch_name(affine)),
                     isop,
                 ),
             )
         )
-        affine_aos_unit_elements = _c_abi_public_dispatch_case_elements(
-            kernel_sources,
-            affine_aos_unit,
-        )
-        if affine_aos_unit_elements:
-            lines.append(
-                "%s    if (adjugate_aos && (%s)) {"
-                % (
-                    indent,
-                    _element_condition("domain.element_type", affine_aos_unit_elements),
-                )
-            )
-            lines.append(
-                "%s      return %s(%s);"
-                % (
-                    indent, _entry_point_name(affine_aos_unit), _with_stream(", ".join(
-                        [
-                            "domain.element_type",
-                            "real_type",
-                            "domain.block->n_elements()",
-                            "mesh->n_nodes()",
-                            "element_connectivity(domain)",
-                            "adjugate_aos",
-                            "determinant",
-                            *_c_abi_ordered_domain_parameter_args(
-                                kernel_sources,
-                                affine_aos_unit,
-                                dependencies,
-                            ),
-                            *current_args,
-                            *output_args,
-                        ]
-                    )),
-                )
-            )
-            lines.append("%s    }" % indent)
         if _c_abi_function_exists(kernel_sources, affine, public_only=True):
             lines.extend(
                 _affine_dispatch_call_lines(
@@ -11350,6 +11045,7 @@ def _hyperelastic_gradient_dispatch_body(material_name, kernel_sources, gradient
                             ),
                             *current_args,
                             *output_args,
+                            *_node_sharing_args(kernel_sources, isop),
                         ]
                     )),
                 )
@@ -11456,7 +11152,10 @@ def _hyperelastic_objective_dispatch_body(material_name, kernel_sources, objecti
 
 
 def _hyperelastic_objective_steps_dispatch_body(material_name, kernel_sources, objective_dependencies_by_dim, indent, n_field_components_by_dim=None):
-    lines = ["%sconst int dim = mesh->spatial_dimension();" % indent]
+    lines = [
+        *_energy_count_lines(kernel_sources, indent),
+        "%sconst int dim = mesh->spatial_dimension();" % indent,
+    ]
     emitted = False
     emitted_dims = []
     for dim in (2, 3):
@@ -11505,6 +11204,7 @@ def _hyperelastic_objective_steps_dispatch_body(material_name, kernel_sources, o
                             "nsteps",
                             _steps_pointer(),
                             _element_values_pointer(),
+                            *_energy_sums_args(kernel_sources, callee),
                         ]
                     ),
                 )
@@ -11531,6 +11231,7 @@ def _hyperelastic_objective_steps_dispatch_body(material_name, kernel_sources, o
                             "nsteps",
                             _steps_pointer(),
                             _element_values_pointer(),
+                            *_energy_sums_args(kernel_sources, isop),
                         ]
                     )),
                 )
@@ -11576,6 +11277,18 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
         packed = "%s_apply_packed_%dd_i_msoa%s" % (material_name, dim, tail)
         packed_affine = "%s_apply_packed_%dd_a_msoa%s" % (material_name, dim, tail)
         lines.append("%s%s (dim == %d) {" % (indent, prefix, dim))
+        lines.extend(
+            _packed_dispatch_lines(
+                indent + "  ",
+                packed_guard,
+                kernel_sources,
+                "apply_uses_affine",
+                packed_affine,
+                packed,
+                dim,
+                [*parameter_args, *current_args, *direction_args, *output_args],
+            )
+        )
         lines.append(
             "%s  if (%s) {"
             % (
@@ -11589,44 +11302,6 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
             )
         )
         if _c_abi_function_exists(kernel_sources, affine, public_only=True):
-            if _c_abi_function_exists(kernel_sources, packed_affine, public_only=True):
-                lines.extend(
-                    [
-                        "%s    if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
-                        "%s      auto packed = impl_->space->packed_mesh();" % indent,
-                        "%s      const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
-                        "%s      if (packed_block >= 0) {" % indent,
-                        "%s        auto packed_elements = packed->elements(packed_block);" % indent,
-                        "%s        auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
-                        "%s        auto n_shared_nodes = packed->n_shared(packed_block);" % indent,
-                        "%s        auto ghost_ptr = packed->ghost_ptr(packed_block);" % indent,
-                        "%s        auto ghost_idx = packed->ghost_idx(packed_block);" % indent,
-                        "%s        auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);" % indent,
-                        "%s        auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);" % indent,
-                        "%s        auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);" % indent,
-                    ]
-                )
-                lines.extend(
-                    _hyperelastic_packed_return(
-                        indent + "        ",
-                        packed_affine,
-                        ["domain.element_type"],
-                        lambda callee: [
-                            *_affine_geometry_call_args(kernel_sources, callee, dim),
-                            *parameter_args,
-                            *current_args,
-                            *direction_args,
-                            *output_args,
-                        ],
-                        kernel_sources,
-                    )
-                )
-                lines.extend(
-                    [
-                        "%s      }" % indent,
-                        "%s    }" % indent,
-                    ]
-                )
             lines.extend(
                 _affine_dispatch_call_lines(
                     kernel_sources,
@@ -11653,44 +11328,6 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
             lines.append('%s    SFEM_ERROR("%s affine apply %dd dispatch was not generated\\n");' % (indent, material_name, dim))
             lines.append("%s    return SFEM_FAILURE;" % indent)
         lines.append("%s  }" % indent)
-        if _c_abi_function_exists(kernel_sources, packed, public_only=True):
-            lines.extend(
-                [
-                    "%s  if (%simpl_->space->has_packed_mesh()) {" % (indent, packed_guard),
-                    "%s    auto packed = impl_->space->packed_mesh();" % indent,
-                    "%s    const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
-                    "%s    if (packed_block >= 0) {" % indent,
-                    "%s      auto packed_elements = packed->elements(packed_block);" % indent,
-                    "%s      auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
-                    "%s      auto n_shared_nodes = packed->n_shared(packed_block);" % indent,
-                    "%s      auto ghost_ptr = packed->ghost_ptr(packed_block);" % indent,
-                    "%s      auto ghost_idx = packed->ghost_idx(packed_block);" % indent,
-                    "%s      auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);" % indent,
-                    "%s      auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);" % indent,
-                    "%s      auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);" % indent,
-                ]
-            )
-            lines.extend(
-                _hyperelastic_packed_return(
-                    indent + "      ",
-                    packed,
-                    ["domain.element_type"],
-                    [
-                        "points",
-                        *parameter_args,
-                        *current_args,
-                        *direction_args,
-                        *output_args,
-                    ],
-                    kernel_sources,
-                )
-            )
-            lines.extend(
-                [
-                    "%s    }" % indent,
-                    "%s  }" % indent,
-                ]
-            )
         if _c_abi_function_exists(kernel_sources, isop, public_only=True):
             lines.append(
                 "%s  return %s(%s);"
@@ -11708,6 +11345,7 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
                             *current_args,
                             *direction_args,
                             *output_args,
+                            *_node_sharing_args(kernel_sources, isop),
                         ]
                     )),
                 )
@@ -11725,304 +11363,245 @@ def _hyperelastic_apply_dispatch_body(material_name, kernel_sources, apply_depen
     return "\n".join(lines)
 
 
-def _hyperelastic_gradient_packed_dispatch_body(material_name, kernel_sources, gradient_dependencies_by_dim, indent, n_field_components_by_dim=None):
-    # The packed route takes the element's mode as the preamble does: the flag, widened by the
-    # elements with only an affine kernel (TET4 and TRI3, whose geometry the preamble caches).
-    affine = _affine_preamble_condition(kernel_sources, material_name, ("gradient",), "gradient_uses_affine")
-    affine_lines = [
-        "%sif ((%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
-        "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
-        "%s  if (packed_block >= 0) {" % indent,
-        "%s    auto packed_elements = packed->elements(packed_block);" % indent,
-        "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
-        "%s    auto n_shared_nodes = packed->n_shared(packed_block);" % indent,
-        "%s    auto ghost_ptr = packed->ghost_ptr(packed_block);" % indent,
-        "%s    auto ghost_idx = packed->ghost_idx(packed_block);" % indent,
-        "%s    auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);" % indent,
-        "%s    auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);" % indent,
-        "%s    auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);" % indent,
-        "%s    const int dim = mesh->spatial_dimension();" % indent,
-    ]
-    emitted_affine = False
-    for dim in (2, 3):
-        dependencies = gradient_dependencies_by_dim.get(dim)
-        if dependencies is None:
-            continue
-        function = "%s_gradient_packed_%dd_a_msoa" % (material_name, dim)
-        if not _c_abi_function_exists(kernel_sources, function, public_only=True):
-            continue
-        prefix = "if" if not emitted_affine else "else if"
-        emitted_affine = True
-        parameter_args = list(_dependency_domain_parameter_args(dependencies))
-        current_args = (
-            [str(_packed_n_components(n_field_components_by_dim, dim))] + ["x + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-            if getattr(dependencies, "current", True)
-            else []
-        )
-        output_args = [str(_packed_n_components(n_field_components_by_dim, dim))] + ["out + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-        affine_lines.append("%s    %s (dim == %d) {" % (indent, prefix, dim))
-        affine_lines.extend(
-            _hyperelastic_packed_return(
-                indent + "      ",
-                function,
-                ["domain.element_type"],
-                lambda callee: [
-                    *_affine_geometry_call_args(kernel_sources, callee, dim),
-                    *parameter_args,
-                    *current_args,
-                    *output_args,
-                ],
-                kernel_sources,
-            )
-        )
-        affine_lines.append("%s    }" % indent)
-    affine_lines.extend(
-        [
-            "%s  }" % indent,
-            "%s}" % indent,
-        ]
-    )
-    lines = [
-        "%sif (!(%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
-        "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
-        "%s  if (packed_block >= 0) {" % indent,
-        "%s    auto packed_elements = packed->elements(packed_block);" % indent,
-        "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
-        "%s    auto n_shared_nodes = packed->n_shared(packed_block);" % indent,
-        "%s    auto ghost_ptr = packed->ghost_ptr(packed_block);" % indent,
-        "%s    auto ghost_idx = packed->ghost_idx(packed_block);" % indent,
-        "%s    auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);" % indent,
-        "%s    auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);" % indent,
-        "%s    auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);" % indent,
-        "%s    const int dim = mesh->spatial_dimension();" % indent,
-    ]
-    emitted = False
-    for dim in (2, 3):
-        dependencies = gradient_dependencies_by_dim.get(dim)
-        if dependencies is None:
-            continue
-        function = "%s_gradient_packed_%dd_i_msoa" % (material_name, dim)
-        if not _c_abi_function_exists(kernel_sources, function, public_only=True):
-            continue
-        emitted = True
-        prefix = "if" if emitted and not any("if (dim ==" in line for line in lines) else "else if"
-        parameter_args = list(_dependency_domain_parameter_args(dependencies))
-        current_args = (
-            [str(_packed_n_components(n_field_components_by_dim, dim))] + ["x + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-            if getattr(dependencies, "current", True)
-            else []
-        )
-        output_args = [str(_packed_n_components(n_field_components_by_dim, dim))] + ["out + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-        lines.append("%s    %s (dim == %d) {" % (indent, prefix, dim))
-        lines.extend(
-            _hyperelastic_packed_return(
-                indent + "      ",
-                function,
-                ["domain.element_type"],
-                [
-                    "points",
-                    *parameter_args,
-                    *current_args,
-                    *output_args,
-                ],
-                kernel_sources,
-            )
-        )
-        lines.append("%s    }" % indent)
-    lines.extend(
-        [
-            "%s  }" % indent,
-            "%s}" % indent,
-        ]
-    )
-    packed_blocks = []
-    if emitted_affine:
-        packed_blocks.append("\n".join(affine_lines))
-    if emitted:
-        packed_blocks.append("\n".join(lines))
-    return "\n".join(packed_blocks)
+#: The operations with macro-element kernels (`plans/macro_traversal.py`): the flag that
+#: asks for the affine mode, the forms whose elements force it, and the form it is of,
+#: by its place in the dependencies.
+_MACRO_OPERATIONS = (
+    ("gradient", "gradient_uses_affine", ("gradient",), 1),
+    ("apply", "apply_uses_affine", ("apply",), 2),
+    ("objective_steps", "objective_uses_affine", ("objective", "objective_steps"), 0),
+    ("hessian_diag", "apply_uses_affine", ("apply",), 2),
+    ("hessian_block_diag_sym", "apply_uses_affine", ("apply",), 2),
+    ("hessian_bsr", "apply_uses_affine", ("apply",), 2),
+)
+
+#: Those with a twin of the projected tangent.
+_TANGENT_OPERATIONS = ("hessian_diag", "hessian_block_diag_sym", "hessian_bsr")
+
+#: The numbers per node of those that are not one per component, and where they go.
+_MACRO_OUTPUTS = {
+    "hessian_diag": lambda n: ("values", n),
+    "hessian_block_diag_sym": lambda n: ("values", n * (n + 1) // 2),
+}
 
 
-def _hyperelastic_objective_steps_packed_dispatch_body(material_name, kernel_sources, apply_dependencies_by_dim, indent, n_field_components_by_dim=None):
-    # As the gradient's: the preamble's mode, the flag widened by the affine-only elements.
-    affine = _affine_preamble_condition(
-        kernel_sources, material_name, ("objective", "objective_steps"), "objective_uses_affine"
-    )
-    affine_lines = [
-        "%sif ((%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
-        "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
-        "%s  if (packed_block >= 0) {" % indent,
-        "%s    auto packed_elements = packed->elements(packed_block);" % indent,
-        "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
-        "%s    auto n_shared_nodes = packed->n_shared(packed_block);" % indent,
-        "%s    auto ghost_ptr = packed->ghost_ptr(packed_block);" % indent,
-        "%s    auto ghost_idx = packed->ghost_idx(packed_block);" % indent,
-        "%s    const int dim = mesh->spatial_dimension();" % indent,
-    ]
-    emitted_affine = False
-    for dim in (2, 3):
-        dependencies = apply_dependencies_by_dim.get(dim)
-        if dependencies is None:
-            continue
-        function = "%s_objective_steps_packed_%dd_a_msoa" % (material_name, dim)
-        if not _c_abi_function_exists(kernel_sources, function, public_only=True):
-            continue
-        prefix = "if" if not emitted_affine else "else if"
-        emitted_affine = True
-        parameter_args = list(_dependency_domain_parameter_args(dependencies))
-        current_args = (
-            [str(_packed_n_components(n_field_components_by_dim, dim))] + ["x + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-            if getattr(dependencies, "current", True)
-            else []
+def _macro_fragments(material_name, kernel_sources, dependencies_by_dim, n_components_by_dim, team, projects=False):
+    """What an operator does with a semi-structured domain handed over whole.
+
+    `<operation>_macro_guard` is what `MultiDomainOp::iterate` is told: which of those
+    domains the operation has a kernel for.  `<operation>_macro_body` calls it.  Both are
+    empty for an operation without macro-element kernels, whose domains then come as the
+    views of their micro elements.
+
+    Those of three dimensions have an affine kernel, and the hexahedra an isoparametric
+    one; the quadrilaterals of two only have the latter.
+    """
+    fragments = {}
+    helpers = set()
+    for operation, flag, forced_by, form in _MACRO_OPERATIONS:
+        tail = ABI_TEAM_TAIL if team and operation == "apply" else ""
+        affine, isoparametric, plane = (
+            "%s_%s_macro_%s_msoa%s" % (material_name, operation, geometry, tail) for geometry in ("3d_a", "3d_i", "2d_i")
         )
-        direction_args = [str(_packed_n_components(n_field_components_by_dim, dim))] + ["h + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-        affine_lines.extend(
-            [
-                "%s    %s (dim == %d) {" % (indent, prefix, dim),
-                "%s      status = %s(%s);" % (
-                    indent, _entry_point_name(function), _with_stream(", ".join(
-                        [
-                            "domain.element_type",
-                            "real_type",
-                            "packed->n_packs(packed_block)",
-                            "packed->n_elements_per_pack(packed_block)",
-                            "domain.block->n_elements()",
-                            "mesh->n_nodes()",
-                            "packed->max_nodes_per_pack()",
-                            "packed_elements->data()",
-                            "owned_nodes_ptr->data()",
-                            "n_shared_nodes->data()",
-                            "ghost_ptr->data()",
-                            "ghost_idx->data()",
-                            *_affine_geometry_call_args(kernel_sources, function, dim),
-                            *parameter_args,
-                            *current_args,
-                            *direction_args,
-                            "nsteps",
-                            _steps_pointer(),
-                            _element_values_pointer(),
-                        ]
-                    )),
-                ),
-                "%s    }" % indent,
+
+        def published(function):
+            return function if _c_abi_function_exists(kernel_sources, function, public_only=True) else None
+
+        def call(function, geometry, dim):
+            """The call of one of them, on a mesh of `dim` dimensions."""
+            form_dependencies = dependencies_by_dim[dim][form]
+            n_components = _packed_n_components(n_components_by_dim, dim)
+            fields = []
+            if operation == "objective_steps" or getattr(form_dependencies, "current", True):
+                fields.append("x")
+            if operation == "objective_steps" or (
+                operation == "apply" and getattr(form_dependencies, "direction", True)
+            ):
+                fields.append("h")
+            streams = [
+                argument
+                for field in fields
+                for argument in (str(n_components), *("%s + %d" % (field, d) for d in range(n_components)))
             ]
+            if operation == "objective_steps":
+                streams += ["nsteps", _steps_pointer(), _element_values_pointer(), *_energy_sums_args(kernel_sources, function)]
+            elif operation == "hessian_bsr":
+                streams = ["rowptr", "colidx", "values", *_node_to_element_args(kernel_sources, function)]
+            else:
+                out, n_out = _MACRO_OUTPUTS.get(operation, lambda n: ("out", n))(n_components)
+                streams += [str(n_out), *("%s + %d" % (out, d) for d in range(n_out))]
+            return "%s(%s)" % (
+                _entry_point_name(function),
+                _with_stream(", ".join(
+                    [
+                        "domain.element_type",
+                        *_runtime_type_arguments(operation),
+                        "domain.macro->level",
+                        "domain.block->n_elements()",
+                        *(_TEAM_RANGE_ARGUMENTS if tail else ()),
+                        "mesh->n_nodes()",
+                        "element_connectivity(domain)",
+                        geometry,
+                        *_dependency_domain_parameter_args(form_dependencies),
+                        *streams,
+                        *_node_sharing_args(kernel_sources, function),
+                    ]
+                )),
+            )
+
+        guard, body = "", ""
+        in_three = 3 in dependencies_by_dim and published(affine)
+        in_two = 2 in dependencies_by_dim and published(plane)
+        plane_elements = (
+            _element_condition("domain.element_type", _c_abi_public_dispatch_case_elements(kernel_sources, plane))
+            if in_two
+            else ""
         )
-    affine_lines.extend(
-        [
-            "%s  }" % indent,
-            "%s}" % indent,
-        ]
+        # The blocks of the projected tangent are assembled, micro element by micro element.
+        unprojected = "        if (impl_->project_tangent) return false;\n" if projects and operation in _TANGENT_OPERATIONS else ""
+        if in_two and not in_three:
+            guard = ",\n      [&](const OpDomain &domain) {\n%s        return %s;\n      }" % (unprojected, plane_elements)
+            lines = ["      if (domain.macro) {"]
+            if operation == "objective_steps":
+                lines.extend(_energy_count_lines(kernel_sources, "        "))
+                lines.append("        status = %s;" % call(plane, "points", 2))
+                lines.append("        if (status != SFEM_SUCCESS) return SFEM_FAILURE;")
+            else:
+                lines.append("        return %s;" % call(plane, "points", 2))
+            body = "\n".join([*lines, "      }"]) + "\n"
+        elif in_three:
+            condition = _affine_preamble_condition(kernel_sources, material_name, forced_by, flag)
+            uses_metric = "g_mets" in _affine_dispatch_parameters(kernel_sources, affine)
+            helper = "macro_metrics" if uses_metric else "macro_jacobians"
+            helpers.add(helper)
+            elements = _c_abi_public_dispatch_case_elements(kernel_sources, affine)
+            has_isoparametric = published(isoparametric)
+            isoparametric_elements = (
+                _c_abi_public_dispatch_case_elements(kernel_sources, isoparametric) if has_isoparametric else ()
+            )
+            guard = (
+                ",\n      [&](const OpDomain &domain) {\n"
+                + unprojected
+                + ("        if (%s) return true;\n" % plane_elements if in_two else "") +
+                "        if (%s) return domain.macro->affine && (%s);\n"
+                "        return %s;\n"
+                "      }"
+            ) % (
+                condition,
+                _element_condition("domain.element_type", elements),
+                _element_condition("domain.element_type", isoparametric_elements) if has_isoparametric else "false",
+            )
+            calls = [(condition, "%s(domain, macro_geometry)" % helper, affine)]
+            if has_isoparametric:
+                calls.append((None, "points", isoparametric))
+            lines = ["      if (domain.macro) {"]
+            if operation == "objective_steps":
+                lines.extend(_energy_count_lines(kernel_sources, "        "))
+                if in_two:
+                    lines.append("        if (mesh->spatial_dimension() == 2) {")
+                    lines.append("          status = %s;" % call(plane, "points", 2))
+                    lines.append("        } else")
+            elif in_two:
+                lines.append("        if (mesh->spatial_dimension() == 2) {")
+                lines.append("          return %s;" % call(plane, "points", 2))
+                lines.append("        }")
+            for case, geometry, function in calls:
+                indent = "        "
+                if case is not None:
+                    lines.append("        if (%s) {" % case)
+                    lines.append("          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];")
+                    indent += "  "
+                if operation == "objective_steps":
+                    lines.append("%sstatus = %s;" % (indent, call(function, geometry, 3)))
+                    if case is None:
+                        lines[-2:] = ["        } else {", "  " + lines[-1]]
+                else:
+                    lines.append("%sreturn %s;" % (indent, call(function, geometry, 3)))
+                if case is not None:
+                    lines.append("        }")
+            if operation == "objective_steps":
+                if has_isoparametric:
+                    lines.append("        }")
+                lines.append("        if (status != SFEM_SUCCESS) return SFEM_FAILURE;")
+            elif not has_isoparametric:
+                lines.append("        return SFEM_FAILURE;")
+            lines.append("      }")
+            body = "\n".join(lines) + "\n"
+        fragments["%s_macro_guard" % operation] = guard
+        fragments["%s_macro_body" % operation] = body
+    fragments["macro_geometry_helpers"] = "".join(
+        _MACRO_GEOMETRY_HELPERS[name].replace("%(metric)s", _metric_component_pointers()) for name in sorted(helpers)
     )
-    lines = [
-        "%sif (!(%s) && impl_->space->has_packed_mesh()) {" % (indent, affine),
-        "%s  auto packed = impl_->space->packed_mesh();" % indent,
-        "%s  const int packed_block = packed_block_id_for_domain(*packed, domain);" % indent,
-        "%s  if (packed_block >= 0) {" % indent,
-        "%s    auto packed_elements = packed->elements(packed_block);" % indent,
-        "%s    auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);" % indent,
-        "%s    auto n_shared_nodes = packed->n_shared(packed_block);" % indent,
-        "%s    auto ghost_ptr = packed->ghost_ptr(packed_block);" % indent,
-        "%s    auto ghost_idx = packed->ghost_idx(packed_block);" % indent,
-        "%s    const int dim = mesh->spatial_dimension();" % indent,
-    ]
-    emitted = False
-    for dim in (2, 3):
-        dependencies = apply_dependencies_by_dim.get(dim)
-        if dependencies is None:
-            continue
-        function = "%s_objective_steps_packed_%dd_i_msoa" % (material_name, dim)
-        if not _c_abi_function_exists(kernel_sources, function, public_only=True):
-            continue
-        emitted = True
-        prefix = "if" if emitted and not any("if (dim ==" in line for line in lines) else "else if"
-        parameter_args = list(_dependency_domain_parameter_args(dependencies))
-        current_args = (
-            [str(_packed_n_components(n_field_components_by_dim, dim))] + ["x + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-            if getattr(dependencies, "current", True)
-            else []
-        )
-        direction_args = (
-            [str(_packed_n_components(n_field_components_by_dim, dim))] + ["h + %d" % d for d in range(_packed_n_components(n_field_components_by_dim, dim))]
-        )
-        lines.extend(
-            [
-                "%s    %s (dim == %d) {" % (indent, prefix, dim),
-                "%s      status = %s(%s);" % (
-                    indent, _entry_point_name(function), _with_stream(", ".join(
-                        [
-                            "domain.element_type",
-                            "real_type",
-                            "packed->n_packs(packed_block)",
-                            "packed->n_elements_per_pack(packed_block)",
-                            "domain.block->n_elements()",
-                            "mesh->n_nodes()",
-                            "packed->max_nodes_per_pack()",
-                            "packed_elements->data()",
-                            "owned_nodes_ptr->data()",
-                            "n_shared_nodes->data()",
-                            "ghost_ptr->data()",
-                            "ghost_idx->data()",
-                            "points",
-                            *parameter_args,
-                            *current_args,
-                            *direction_args,
-                            "nsteps",
-                            _steps_pointer(),
-                            _element_values_pointer(),
-                        ]
-                    )),
-                ),
-                "%s    }" % indent,
-            ]
-        )
-    lines.extend(
-        [
-            "%s  }" % indent,
-            "%s}" % indent,
-        ]
-    )
-    packed_blocks = []
-    if emitted_affine:
-        packed_blocks.append("\n".join(affine_lines))
-    if emitted:
-        packed_blocks.append("\n".join(lines))
-    return "\n".join(packed_blocks)
+    if helpers:
+        fragments["macro_geometry_helpers"] = _MACRO_GEOMETRY_STREAMS + fragments["macro_geometry_helpers"]
+    return fragments
+
+
+_MACRO_GEOMETRY_STREAMS = """    //! The geometry streams of a macro element: the adjugate and the determinant at most.
+    constexpr int MACRO_GEOMETRY_STREAMS = 10;
+
+"""
+
+#: The cached geometry of a semi-structured domain handed over whole, as its kernels
+#: index it: that of the first shape of micro element, which gives the others'.
+_MACRO_GEOMETRY_HELPERS = {
+    "macro_jacobians": """    //! The adjugates and determinants of the first micro element of a domain's macro elements.
+    const geom_t *const *macro_jacobians(const OpDomain &domain, const geom_t **const out) {
+      const auto *const cache = static_cast<const AffineGeometryCache *>(domain.user_data.get());
+      for (int d = 0; d < 9; ++d) out[d] = reinterpret_cast<const geom_t *>(cache->jacobian_soa->adjugate_components()[d]);
+      out[9] = reinterpret_cast<const geom_t *>(cache->jacobian_soa->jacobian_determinant()->data());
+      return out;
+    }
+
+""",
+    "macro_metrics": """    //! The metrics of the first micro element of a domain's macro elements.
+    const geom_t *const *macro_metrics(const OpDomain &domain, const geom_t **const out) {
+      const auto *const cache = static_cast<const AffineGeometryCache *>(domain.user_data.get());
+      for (int d = 0; d < 6; ++d) out[d] = reinterpret_cast<const geom_t *>(%(metric)s[d]);
+      return out;
+    }
+
+""",
+}
 
 
 def _hyperelastic_hessian_dispatch_body(material_name, operation, kernel_sources, apply_dependencies_by_dim, tail_args, indent, n_field_components_by_dim=None, projected=False):
-    # `projected`: the BSR assembly goes to its `hessian_bsr_psd` twin where the
+    # `projected`: the assembly goes to its `_psd` twin where the
     # operator's projection is on (`_projected_tangent_elements`).
     lines = []
     # Assembly takes the element's own geometry, like every other kernel.  An
     # element with no isoparametric kernel assembles through its affine one,
     # which reads the adjugate the operator has already cached rather than
     # rebuilding it from the coordinates -- the second spelling of the same
-    # Jacobian that ISSUES.md item 1 objects to.
-    affine_by_dim = {
-        dim: _c_abi_public_dispatch_case_elements(
-            kernel_sources, "%s_%s_%dd_a_msoa" % (material_name, operation, dim)
+    # Jacobian that ISSUES.md item 1 objects to.  One with both takes the
+    # affine one where the product does.
+    def published(name):
+        return (
+            _c_abi_public_dispatch_case_elements(kernel_sources, name)
+            if _c_abi_function_exists(kernel_sources, name, public_only=True)
+            else ()
         )
-        if _c_abi_function_exists(
-            kernel_sources,
-            "%s_%s_%dd_a_msoa" % (material_name, operation, dim),
-            public_only=True,
-        )
-        else ()
-        for dim in (2, 3)
-    }
-    affine_elements = tuple(
-        element for dim in (2, 3) for element in affine_by_dim[dim]
-    )
+
+    def named(dim, geometry, verb=operation):
+        return "%s_%s_%dd_%s_msoa" % (material_name, verb, dim, geometry)
+
+    affine_by_dim = {dim: published(named(dim, "a")) for dim in (2, 3)}
+    affine_elements = affine_by_dim[2] + affine_by_dim[3]
+    has_both = any(set(affine_by_dim[dim]) & set(published(named(dim, "i"))) for dim in (2, 3))
+    uses_metric = any(_affine_dispatch_uses_metric(kernel_sources, named(dim, "a")) for dim in (2, 3) if affine_by_dim[dim])
     if affine_elements:
         lines.extend(
             [
                 "%sconst geom_t *const *adjugate = nullptr;" % indent,
                 "%sconst geom_t *determinant = nullptr;" % indent,
+                *_metric_declaration(uses_metric).splitlines(),
                 "%sif (%s) {"
-                % (indent, _element_condition("domain.element_type", affine_elements)),
+                % (
+                    indent,
+                    _affine_preamble_condition(kernel_sources, material_name, ("apply",), "apply_uses_affine")
+                    if has_both
+                    else _element_condition("domain.element_type", affine_elements),
+                ),
                 "%s  auto cache = std::static_pointer_cast<AffineGeometryCache>(" % indent,
                 "%s      domain.user_data);" % indent,
                 "%s  if (!cache || !cache->jacobian_soa) {" % indent,
@@ -12034,18 +11613,14 @@ def _hyperelastic_hessian_dispatch_body(material_name, operation, kernel_sources
                 "%s      cache->jacobian_soa->adjugate_components());" % indent,
                 "%s  determinant = reinterpret_cast<const geom_t *>(" % indent,
                 "%s      cache->jacobian_soa->jacobian_determinant()->data());" % indent,
+                *_metric_binding(uses_metric, material_name, operation).splitlines(),
                 "%s}" % indent,
             ]
         )
     lines.append("%sconst int dim = mesh->spatial_dimension();" % indent)
     for dim in (2, 3):
         prefix = "if" if dim == 2 else "else if"
-        function = "%s_%s_%dd_i_msoa" % (
-            material_name,
-            operation,
-            dim,
-        )
-        affine_function = "%s_%s_%dd_a_msoa" % (material_name, operation, dim)
+        function, affine_function = named(dim, "i"), named(dim, "a")
         dependencies = apply_dependencies_by_dim.get(dim)
         parameter_args = list(_dependency_domain_parameter_args(dependencies))
         # The stride and the offsets are the field's component count, not the
@@ -12058,67 +11633,63 @@ def _hyperelastic_hessian_dispatch_body(material_name, operation, kernel_sources
             if getattr(dependencies, "current", True)
             else []
         )
-        lines.append("%s%s (dim == %d) {" % (indent, prefix, dim))
-        if affine_by_dim[dim]:
-            lines.append(
-                "%s  if (%s) {"
-                % (
-                    indent,
-                    _element_condition("domain.element_type", affine_by_dim[dim]),
-                )
+
+        def call(name, geometry):
+            return "return %s(%s);" % (
+                _entry_point_name(name),
+                _with_stream(
+                    ", ".join(
+                        [
+                            "domain.element_type",
+                            *_runtime_type_arguments(operation),
+                            "domain.block->n_elements()",
+                            "mesh->n_nodes()",
+                            "element_connectivity(domain)",
+                            *geometry,
+                            *parameter_args,
+                            *current_args,
+                            *tail_args,
+                            *_node_to_element_args(kernel_sources, name),
+                            *_node_sharing_args(kernel_sources, name),
+                        ]
+                    )
+                ),
             )
-            affine_arguments = _with_stream(", ".join(
-                [
-                    "domain.element_type",
-                    *_runtime_type_arguments(operation),
-                    "domain.block->n_elements()",
-                    "mesh->n_nodes()",
-                    "element_connectivity(domain)",
-                    *_affine_geometry_call_args(
-                        kernel_sources, affine_function, dim
-                    ),
-                    *parameter_args,
-                    *current_args,
-                    *tail_args,
-                    *_node_to_element_args(kernel_sources, affine_function),
+
+        lines.append("%s%s (dim == %d) {" % (indent, prefix, dim))
+        projected_calls = []
+        if projected:
+            verb = "%s_psd" % operation
+            of_affine, of_points = (named(dim, geometry, verb) for geometry in ("a", "i"))
+            if published(of_affine):
+                projected_calls += [
+                    "if (%s) {" % _element_condition("domain.element_type", published(of_affine)),
+                    "  %s" % call(of_affine, _affine_geometry_call_args(kernel_sources, of_affine, dim)),
+                    "}",
                 ]
-            ))
-            projected_affine = "%s_%s_psd_%dd_a_msoa" % (material_name, operation, dim)
-            if projected and _c_abi_function_exists(kernel_sources, projected_affine, public_only=True):
-                lines.extend(
-                    [
-                        "%s    if (impl_->project_tangent) {" % indent,
-                        "%s      return %s(%s);" % (indent, _entry_point_name(projected_affine), affine_arguments),
-                        "%s    }" % indent,
-                    ]
-                )
-            lines.append("%s    return %s(%s);" % (indent, _entry_point_name(affine_function), affine_arguments))
+            if published(of_points):
+                projected_calls.append(call(of_points, ("points",)))
+        if projected_calls:
+            lines.append("%s  if (impl_->project_tangent) {" % indent)
+            lines.extend("%s    %s" % (indent, line) for line in projected_calls)
             lines.append("%s  }" % indent)
-        if _c_abi_function_exists(kernel_sources, function, public_only=True):
-            arguments = _with_stream(", ".join(
+        if affine_by_dim[dim]:
+            lines.extend(
                 [
-                    "domain.element_type",
-                    *_runtime_type_arguments(operation),
-                    "domain.block->n_elements()",
-                    "mesh->n_nodes()",
-                    "element_connectivity(domain)",
-                    "points",
-                    *parameter_args,
-                    *current_args,
-                    *tail_args,
-                    *_node_to_element_args(kernel_sources, function),
+                    "%s  if (%s) {"
+                    % (
+                        indent,
+                        _affine_branch_condition(kernel_sources, "apply_uses_affine", (affine_function,), function)
+                        if set(affine_by_dim[dim]) & set(published(function))
+                        else _element_condition("domain.element_type", affine_by_dim[dim]),
+                    ),
+                    "%s    %s"
+                    % (indent, call(affine_function, _affine_geometry_call_args(kernel_sources, affine_function, dim))),
+                    "%s  }" % indent,
                 ]
-            ))
-            projected_function = "%s_%s_psd_%dd_i_msoa" % (material_name, operation, dim)
-            if projected and _c_abi_function_exists(kernel_sources, projected_function, public_only=True):
-                lines.extend(
-                    [
-                        "%s  if (impl_->project_tangent) {" % indent,
-                        "%s    return %s(%s);" % (indent, _entry_point_name(projected_function), arguments),
-                        "%s  }" % indent,
-                    ]
-                )
-            lines.append("%s  return %s(%s);" % (indent, _entry_point_name(function), arguments))
+            )
+        if published(function):
+            lines.append("%s  %s" % (indent, call(function, ("points",))))
         elif not affine_by_dim[dim]:
             lines.append('%s  SFEM_ERROR("%s %s %dd dispatch was not generated\\n");' % (indent, material_name, operation, dim))
             lines.append("%s  return SFEM_FAILURE;" % indent)
@@ -12170,56 +11741,6 @@ def _hyperelastic_hessian_current_prologue(op_name, operation, apply_dependencie
     )
 
 
-def _dual_case(element, flag, affine_function, affine_arguments, isoparametric_function, isoparametric_arguments):
-    return """%(cases)s
-          return impl_->%(flag)s ? %(affine_function)s(%(affine_arguments)s) : %(isoparametric_function)s(%(isoparametric_arguments)s);""" % {
-        "cases": _mesh_case_labels(element, "        "),
-        "flag": flag,
-        "affine_function": affine_function,
-        "affine_arguments": affine_arguments,
-        "isoparametric_function": isoparametric_function,
-        "isoparametric_arguments": isoparametric_arguments,
-    }
-
-
-def _dual_aos_unit_case(
-    element,
-    flag,
-    affine_aos_function,
-    affine_aos_arguments,
-    affine_function,
-    affine_arguments,
-    isoparametric_function,
-    isoparametric_arguments,
-):
-    return """%(cases)s
-          if (impl_->%(flag)s) {
-            return adjugate_aos ? %(affine_aos_function)s(%(affine_aos_arguments)s) : %(affine_function)s(%(affine_arguments)s);
-          }
-          return %(isoparametric_function)s(%(isoparametric_arguments)s);""" % {
-        "cases": _mesh_case_labels(element, "        "),
-        "flag": flag,
-        "affine_aos_function": affine_aos_function,
-        "affine_aos_arguments": affine_aos_arguments,
-        "affine_function": affine_function,
-        "affine_arguments": affine_arguments,
-        "isoparametric_function": isoparametric_function,
-        "isoparametric_arguments": isoparametric_arguments,
-    }
-
-
-def _dual_status_case(element, affine_function, affine_arguments, isoparametric_function, isoparametric_arguments):
-    return """%(cases)s
-          status = impl_->objective_uses_affine ? %(affine_function)s(%(affine_arguments)s) : %(isoparametric_function)s(%(isoparametric_arguments)s);
-          break;""" % {
-        "cases": _mesh_case_labels(element, "        "),
-        "affine_function": affine_function,
-        "affine_arguments": affine_arguments,
-        "isoparametric_function": isoparametric_function,
-        "isoparametric_arguments": isoparametric_arguments,
-    }
-
-
 def _seed_lines(defaults):
     return "\n".join(
         '      parameters.set_value("%s", %.17g);' % (name, value)
@@ -12232,6 +11753,7 @@ def _yaml_helpers(material):
     nparameters = len(defaults)
     storage_size = max(1, nparameters)
     names = ", ".join('"%s"' % name for name, _ in defaults) or "nullptr"
+    aliases = dict(material.parameter_aliases)
     default_lines = []
     for i, (_, value) in enumerate(defaults):
         default_lines.append("      values[%d] = %.17g;" % (i, value))
@@ -12270,6 +11792,19 @@ def _yaml_helpers(material):
     [[maybe_unused]] constexpr int N_DEFINED_MATERIAL_PARAMETERS = %(nparameters)d;
     [[maybe_unused]] constexpr int N_MATERIAL_PARAMETERS = %(storage_size)d;
     [[maybe_unused]] static const char *const MATERIAL_PARAMETER_NAMES[N_MATERIAL_PARAMETERS] = {%(names)s};
+    // Another name a parameter is given by, empty where it has none.
+    [[maybe_unused]] static const char *const MATERIAL_PARAMETER_ALIASES[N_MATERIAL_PARAMETERS] = {%(aliases)s};
+
+    // The parameter's own name.  A name that is none of them would be kept and never read.
+    [[maybe_unused]] const char *material_parameter(const std::string &name) {
+      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
+        if (name == MATERIAL_PARAMETER_NAMES[i] || (*MATERIAL_PARAMETER_ALIASES[i] && name == MATERIAL_PARAMETER_ALIASES[i])) {
+          return MATERIAL_PARAMETER_NAMES[i];
+        }
+      }
+      SFEM_ERROR("%(op_name)s has no parameter %%s\\n", name.c_str());
+      return nullptr;
+    }
 
 #ifdef SFEM_ENABLE_RYAML
 
@@ -12317,7 +11852,13 @@ def _yaml_helpers(material):
                 real_t *const values) {
       copy_material_parameters(base, values);
       bool changed = false;
-%(read_parameters)s%(lame_from_engineering)s      return changed;
+      [[maybe_unused]] bool read[N_MATERIAL_PARAMETERS] = {false};
+      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
+        read[i] = yaml_read_parameter(node, MATERIAL_PARAMETER_NAMES[i], values[i]) ||
+                  (*MATERIAL_PARAMETER_ALIASES[i] && yaml_read_parameter(node, MATERIAL_PARAMETER_ALIASES[i], values[i]));
+        changed |= read[i];
+      }
+%(lame_from_moduli)s      return changed;
     }
 
     void set_material(MultiDomainOp &domains,
@@ -12370,87 +11911,56 @@ def _yaml_helpers(material):
       }
     }
 #endif  // SFEM_ENABLE_RYAML""" % {
+        "op_name": material.op_name,
         "nparameters": nparameters,
         "storage_size": storage_size,
         "names": names,
         "default_lines": "\n".join(default_lines),
-        "lame_from_engineering": _lame_from_engineering_lines(
-            [name for name, _ in defaults], material.small_strain_lame
-        ),
-        "read_parameters": _READ_PARAMETERS["read[" in _lame_from_engineering_lines(
-            [name for name, _ in defaults], material.small_strain_lame
-        )],
+        "aliases": ", ".join('"%s"' % aliases.get(name, "") for name, _ in defaults) or '""',
+        "lame_from_moduli": _lame_from_moduli_lines(material),
     }
 
 
 def _lame_combination(coefficients):
-    """The C++ sum of (of mu, of lambda), each the expression of a standard Lame parameter."""
-    lame = (
-        "young_modulus / (2 * (1 + poisson_ratio))",
-        "young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio))",
-    )
+    """The C++ sum of (of mu, of lambda), each a Lame parameter at small strain."""
     return " + ".join(
         text if factor == 1 else "real_t(%.17g) * %s" % (factor, text)
-        for factor, text in zip(coefficients, lame)
+        for factor, text in zip(coefficients, ("lame_mu", "lame_lambda"))
         if factor != 0
     )
 
 
-#: `material_from_yaml`'s loop over the parameters, keyed on whether what follows asks which were given.
-_READ_PARAMETERS = {
-    False: """      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
-        changed |= yaml_read_parameter(node, MATERIAL_PARAMETER_NAMES[i], values[i]);
-      }
-""",
-    True: """      bool read[N_MATERIAL_PARAMETERS] = {false};
-      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
-        read[i] = yaml_read_parameter(node,
-                                               MATERIAL_PARAMETER_NAMES[i],
-                                               values[i]);
-        changed |= read[i];
-      }
-""",
-}
+def _has_lame_pair(material):
+    names = [name for name, _ in material.parameter_defaults]
+    return "mu" in names and "lmbda" in names
 
 
-def _lame_from_engineering_lines(names, small_strain_lame):
-    """`material_from_yaml`'s reading of Young's modulus and Poisson's ratio, for a material whose
-    parameters include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for
-    the others."""
-    if "mu" not in names or "lmbda" not in names:
+def _lame_from_moduli_lines(material):
+    """`material_from_yaml`'s reading of two elastic moduli, for a material whose parameters
+    include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for the
+    others."""
+    if not _has_lame_pair(material):
         return ""
-    if small_strain_lame is None:
-        return """      if (node.has_child("young_modulus") || node.has_child("poisson_ratio")) {
-        SFEM_ERROR("material: give mu and lmbda, this material has no Young's modulus at rest\\n");
-      }
+    names = [name for name, _ in material.parameter_defaults]
+    mu, lmbda = names.index("mu"), names.index("lmbda")
+    if material.small_strain_lame is None:
+        convert = """        SFEM_ERROR("material: give mu and lmbda, this material has no elastic moduli at rest\\n");
 """
-    of_mu, of_lmbda = small_strain_lame
-    return """      // Young's modulus and Poisson's ratio in place of the Lame parameters.
-      real_t young_modulus = 0;
-      real_t poisson_ratio = 0;
-      const bool has_young = yaml_read_parameter(node, "young_modulus", young_modulus);
-      const bool has_poisson = yaml_read_parameter(node, "poisson_ratio", poisson_ratio);
-      if (has_young || has_poisson) {
-        if (!has_young || !has_poisson) {
-          SFEM_ERROR("material: young_modulus and poisson_ratio are given together\\n");
+    else:
+        of_mu, of_lmbda = material.small_strain_lame
+        convert = """        if (read[%d] || read[%d]) {
+          SFEM_ERROR("material: give two elastic moduli or mu and lmbda, not both\\n");
         }
-        if (read[%(mu)d] || read[%(lmbda)d]) {
-          SFEM_ERROR("material: give young_modulus and poisson_ratio or mu and lmbda, not both\\n");
-        }
-        if (!(young_modulus > 0) || !(poisson_ratio >= 0 && poisson_ratio < real_t(0.5))) {
-          SFEM_ERROR("material: young_modulus > 0 and 0 <= poisson_ratio < 0.5 (got %%g, %%g)\\n",
-                     (double)young_modulus, (double)poisson_ratio);
-        }
-        values[%(mu)d] = %(mu_value)s;
-        values[%(lmbda)d] = %(lmbda_value)s;
+        values[%d] = %s;
+        values[%d] = %s;
         changed = true;
-      }
-""" % {
-        "mu": names.index("mu"),
-        "lmbda": names.index("lmbda"),
-        "mu_value": _lame_combination(of_mu),
-        "lmbda_value": _lame_combination(of_lmbda),
-    }
+""" % (mu, lmbda, mu, _lame_combination(of_mu), lmbda, _lame_combination(of_lmbda))
+    return """      // Two elastic moduli in place of the Lame parameters.
+      real_t lame_mu = 0;
+      real_t lame_lambda = 0;
+      if (lame_from_yaml(node, lame_mu, lame_lambda)) {
+%s      }
+""" % convert
 
 
 def _parameter_args(parameters):
@@ -12534,11 +12044,23 @@ def _affine_dispatch_call_lines(kernel_sources, name, indent, arguments):
                         for element in elements
                     ),
                 ),
-                "%s  return %s(%s);" % (indent, _entry_point_name(metric), _with_stream(arguments(metric))),
+                "%s  return %s(%s);"
+                % (
+                    indent,
+                    _entry_point_name(metric),
+                    _with_stream(", ".join([arguments(metric), *_node_sharing_args(kernel_sources, metric)])),
+                ),
                 "%s}" % indent,
             ]
         )
-    lines.append("%sreturn %s(%s);" % (indent, _entry_point_name(name), _with_stream(arguments(name))))
+    lines.append(
+        "%sreturn %s(%s);"
+        % (
+            indent,
+            _entry_point_name(name),
+            _with_stream(", ".join([arguments(name), *_node_sharing_args(kernel_sources, name)])),
+        )
+    )
     return lines
 
 
@@ -12657,10 +12179,15 @@ def _metric_binding(uses_metric, op_name, label):
     ) % (
         op_name,
         label,
-        "cache->metric_components.data()"
-        if current_target().geometry_tables_on_device()
-        else "cache->metric_soa->fff_SoA()->data()",
+        _metric_component_pointers(),
     )
+
+
+def _metric_component_pointers():
+    """The metric's streams, their table where the caller can read it."""
+    if current_target().geometry_tables_on_device():
+        return "cache->metric_components.data()"
+    return "cache->metric_soa->fff_SoA()->data()"
 
 
 def _cpp_bool(value):

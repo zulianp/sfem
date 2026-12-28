@@ -41,7 +41,13 @@ from codegen.framework.plans.form_transformations import (
     one_point_arithmetic,
     stabilise_constant_cancellation,
 )
-from codegen.framework.plans.geometry_variants import geometry_variant_plan, kernel_target
+from codegen.framework.plans.geometry_variants import (
+    MERGED_LOOP_LANES,
+    SIMPLEX_JACOBIAN,
+    geometry_variant_plan,
+    kernel_target,
+    simplex_jacobian_header,
+)
 from codegen.framework.plans.stress_increments import stress_from_rest
 from codegen.framework.plans import quadrature_fields
 from codegen.framework.emitters.kernel_diagnostics_record import (
@@ -67,6 +73,7 @@ from codegen.framework.plans.form_emission import (
     form_reads_current,
     state_parameter_names,
     form_reads_direction,
+    at_the_state,
     publishes_objective_steps,
     form_accumulation,
     mesh_output_shape,
@@ -83,6 +90,42 @@ from codegen.framework.plans.form_emission import (
 )
 from codegen.framework.plans.evaluation_strategy import (
     quadrature_scope_lines,
+)
+from codegen.framework.emitters.macro_traversal import (
+    NODE_SHARING_ARGUMENTS,
+    NODE_SHARING_PARAMETERS,
+    element_share_header_source,
+    macro_kernel_lines,
+    macro_lattice_header_source,
+    mesh_entry_point_lines,
+)
+from codegen.framework.emitters.device_assembly import pair_assembly_header_source, pair_assembly_lines
+from codegen.framework.emitters.device_points import trilinear_point_header_source
+from codegen.framework.emitters.device_walk import (
+    ENERGY_SUMS_PARAMETER,
+    device_lattice_header_source,
+    device_walk_header_source,
+    weights_lines,
+    device_walk_lines,
+)
+from codegen.framework.plans.macro_traversal import replaced_loops, walk_plan, walk_plans
+from codegen.framework.emitters.macro_assembly import (
+    affine_assembly_mesh_lines,
+    element_matrix_block_lines,
+    macro_assembly_header_source,
+)
+from codegen.framework.emitters.nodal_diagonal import (
+    affine_diagonal_block_lines,
+    constant_p1_diagonal_block_lines,
+    nodal_diagonal_mesh_lines,
+    quadrature_diagonal_block_lines,
+    tensor_product_diagonal_header_source,
+)
+from codegen.framework.plans.nodal_diagonal import forms_blocks_by_points, nodal_diagonal_plans, tangent_entries
+from codegen.framework.plans.affine_modes import (
+    affine_mode_family_elements,
+    affine_mode_kernel_plans,
+    node_symbol,
 )
 from codegen.framework.plans.affine_element_kernel import (
     expanded_simplex_metric_plan,
@@ -186,6 +229,7 @@ from codegen.framework.plans.diagnostics import validate_diagnostics_plan_names
 from codegen.framework.plans.reference_data import validate_reference_data_plan
 from codegen.framework.plans.form_transformations import (
     constant_p1_simplex_reference_gradients,
+    constant_p1_simplex_weight,
 )
 from codegen.framework.plans.direct_assembly import (
     assembles_in_closed_form,
@@ -301,12 +345,12 @@ def _sfem_owner_computes_header_source():
             "namespace sfem {",
             "namespace codegen {",
             "",
-            "// body(element, owned): owned has bit a set where node a of the element is a row of the calling thread.",
+            "// body(element, owned): owned(node) is whether that node is a row of the calling thread. The elements have",
+            "// ns nodes.",
             "// The elements of a node are ascending in n2e_idx, one that has the node twice (a wedge as HEX8) is there twice.",
-            "template <int NS, typename C, typename I, typename E, typename Body>",
-            "inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, const C *const RSTR rowptr,",
+            "template <typename C, typename I, typename E, typename Body>",
+            "inline void owner_computes(const int ns, const ptrdiff_t nnodes, I **const RSTR elements, const C *const RSTR rowptr,",
             "                           const C *const RSTR n2e_ptr, const E *const RSTR n2e_idx, Body &&body) {",
-            "  static_assert(NS <= 64, \"an element's nodes as the bits of one word\");",
             "  // The rows with blocks lie in [r0, r1), their first elements in [begin, end).",
             "  const ptrdiff_t r0 = std::upper_bound(rowptr, rowptr + nnodes + 1, rowptr[0]) - rowptr - 1;",
             "  const ptrdiff_t r1 = std::lower_bound(rowptr, rowptr + nnodes + 1, rowptr[nnodes]) - rowptr;",
@@ -351,7 +395,7 @@ def _sfem_owner_computes_header_source():
             "      for (ptrdiff_t b = 0; b < nbuckets; ++b) {",
             "        int64_t sum = 0;",
             "        for (int k = 0; k < nt; ++k) sum += counts[k * nbuckets + b];",
-            "        counts[b] = NS * std::min(sum, int64_t(1) << shift) + 3 * sum;",
+            "        counts[b] = ns * std::min(sum, int64_t(1) << shift) + 3 * sum;",
             "      }",
             target.single_pragma(),
             "      {",
@@ -380,7 +424,7 @@ def _sfem_owner_computes_header_source():
             "        }",
             "        const E self = (E)e;",
             "        // The element, then the elements of its nodes that are not walked and are met here first",
-            "        for (int a = -1; a < NS; ++a) {",
+            "        for (int a = -1; a < ns; ++a) {",
             "          const E *p = &self, *last = p + 1;",
             "          ptrdiff_t row = -1;",
             "          if (a >= 0) {",
@@ -397,15 +441,15 @@ def _sfem_owner_computes_header_source():
             "          for (const E *const first = p; p < last; ++p) {",
             "            const ptrdiff_t element = (ptrdiff_t)*p;",
             "            if (a >= 0 && (is_walked(element) || (p != first && p[-1] == *p))) continue;",
-            "            uint64_t owned = 0;",
+            "            bool any = false;",
             "            bool least = true;  // An element that is not walked is visited at its least row.",
-            "            for (int b = 0; b < NS; ++b) {",
+            "            for (int b = 0; b < ns; ++b) {",
             "              const ptrdiff_t n = (ptrdiff_t)elements[b][element];",
             "              if (!is_mine(n)) continue;",
-            "              owned |= uint64_t(1) << b;",
+            "              any = true;",
             "              least = least && n >= row;",
             "            }",
-            "            if (owned && least) body(element, owned);",
+            "            if (any && least) body(element, is_mine);",
             "          }",
             "        }",
             "      }",
@@ -925,7 +969,6 @@ def generate_sfem_soa_cpp_files(
     )
 
     local_prefix = prefix if local_prefix is None else str(local_prefix)
-    use_shared_weak_local = local_prefix != prefix
     local_name = source_builder.header_name("%s_local" % local_prefix)
     math_name = source_builder.header_name("kernel_math")
     tensor_product_name = source_builder.header_name("tensor_product_kernels")
@@ -977,7 +1020,6 @@ def generate_sfem_soa_cpp_files(
                     array_inputs,
                     quadrature_rule,
                     basis_family,
-                    use_shared_weak_local,
                     math_name,
                     tensor_product_name,
                     source_builder,
@@ -998,7 +1040,6 @@ def generate_sfem_soa_cpp_files(
                     array_inputs,
                     quadrature_rule,
                     basis_family,
-                    use_shared_weak_local,
                     source_builder,
                 ),
             ),
@@ -1021,7 +1062,6 @@ def generate_sfem_soa_cpp_files(
                 affine_quadrature_rule,
                 basis_family,
                 geometry_family,
-                use_shared_weak_local,
                 matrix_format_plan,
                 source_builder,
             ),
@@ -1127,7 +1167,6 @@ def _sfem_soa_local_header(
     array_inputs,
     quadrature_rule,
     basis_family=None,
-    use_shared_weak_local=False,
     math_name="kernel_math.hpp",
     tensor_product_name="tensor_product_kernels.hpp",
     source_builder=None,
@@ -1180,7 +1219,6 @@ def _sfem_soa_local_header(
                 array_inputs,
                 quadrature_rule,
                 basis_family,
-                use_shared_weak_local,
                 source_builder,
             )
         )
@@ -1208,7 +1246,6 @@ def _sfem_soa_local_header(
                     array_inputs,
                     specialized_rule,
                     basis_family,
-                    use_shared_weak_local,
                     source_builder,
                     function_name="%s_%s_block" % (specialized_prefix, form.name),
                     constant_p1_gradient_expansion=True,
@@ -1233,7 +1270,6 @@ def _sfem_soa_local_header(
                         metric_array_inputs,
                         specialized_rule,
                         basis_family,
-                        use_shared_weak_local,
                         source_builder,
                         function_name="%s_metric_%s_block"
                         % (specialized_prefix, form.name),
@@ -1242,8 +1278,63 @@ def _sfem_soa_local_header(
                 )
                 lines.append("")
 
+        for affine_plan in (
+            plan
+            for element_type in affine_mode_family_elements(prefix, dim)
+            for plan in _affine_mode_plans(form, prefix, element_type)
+        ):
+            lines.extend(
+                _affine_mode_block_function(form, dim, affine_plan, source_builder)
+            )
+            lines.append("")
+
     lines.extend(["} // namespace codegen", "} // namespace sfem", "", "#endif", ""])
     return "\n".join(resolve_dead_parameters(resolve_kernel_constants(lines)))
+
+
+def _affine_mode_plans(form, local_prefix, element_type):
+    """The exact affine kernel of this form on this element: one plan or none."""
+    return affine_mode_kernel_plans(
+        form,
+        local_prefix,
+        element_type,
+        form_material_parameter_names(form),
+        bool(quadrature_fields.quadrature_field_streams(form)),
+    )
+
+
+#: The mesh kernels that can call it: the affine ones.
+_AFFINE_MODE_PLANS_BY_GEOMETRY = {
+    "affine": _affine_mode_plans,
+    "isoparametric": lambda form, local_prefix, element_type: (),
+}
+
+
+def _mesh_affine_mode_plans(form, local_prefix, quadrature_rule, geometry_mode):
+    return _AFFINE_MODE_PLANS_BY_GEOMETRY[geometry_mode](
+        form, local_prefix, getattr(quadrature_rule, "element_type", "")
+    )
+
+
+#: What a mesh kernel stages for that block: its own inputs with the metric in the
+#: place of the adjugate where the form reads the metric.
+_AFFINE_MODE_MESH_INPUTS = {
+    True: lambda array_inputs, dim: _metric_array_inputs(array_inputs, dim)
+    + _sfem_soa_reference_inputs(array_inputs),
+    False: lambda array_inputs, dim: array_inputs,
+}
+
+
+def _affine_mode_mesh_inputs(plan, array_inputs, dim):
+    return _AFFINE_MODE_MESH_INPUTS[plan.reads_metric](array_inputs, dim)
+
+
+def _affine_mode_array_inputs(plan, dim):
+    """The geometry that kernel reads: the metric, or the adjugate and determinant."""
+    return tuple(
+        array_input
+        for array_input in _packed_affine_geometry_inputs(dim, plan.metric_scale)
+    )
 
 
 def _sfem_soa_emits_hessian_header(
@@ -1373,6 +1464,8 @@ def _sfem_soa_hessian_header(
         lines.insert(lines.index(math_include) + 1, tensor_include)
     if tangent_projection:
         lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % TANGENT_PROJECTION_HEADER)
+    for _diagonal in _nodal_diagonal_plans_of(forms, block_diagonal and use_tensor_product_reference)[:1]:
+        lines.insert(lines.index(tensor_include) + 1, '#include "%s"' % current_target().header_name("tensor_product_diagonal"))
     # A device assembles a higher-order simplex a thread per point (`COOPERATIVE_ASSEMBLY_HEADER`),
     # from each point's tangent: the header defines it beside the element matrix.
     cooperative = simplex_point_tangent_admits(
@@ -1466,6 +1559,14 @@ def _sfem_soa_hessian_header(
                 )
             )
             lines.append("")
+        lines.extend(
+            _nodal_diagonal_block_lines(
+                form, prefix, dim, block_diagonal, quadrature_rule, use_tensor_product_reference, source_builder
+            )
+        )
+        lines.extend(
+            _AFFINE_ELEMENT_MATRIX_BY_DEVICE[current_target().supports_device_kernels](form, prefix, dim, source_builder)
+        )
 
     lines.extend(["} // namespace codegen", "} // namespace sfem", "", "#endif", ""])
     return "\n".join(resolve_dead_parameters(resolve_kernel_constants(lines)))
@@ -2107,10 +2208,27 @@ _BLOCK_TEMPLATE_ASSERTS = {
 }
 
 
+#: A device's block that integrates over a tensor-product element is a template on what it is handed in the place
+#: of its 1D tables: them, or one point (`emitters/device_points.py`).
+_LINE_TABLE_TYPE = {False: "s_t", True: "B"}
+
+
+def _line_table_params():
+    """The 1D tables of the basis, as a block's parameters."""
+    scalar = _LINE_TABLE_TYPE[current_target().supports_device_kernels]
+    return ["const %s *const RSTR %s" % (scalar, name) for name in ("shape_1d", "grad_1d")]
+
+
 def _sfem_soa_block_signature_lines(name, params, source_builder, expanded=False):
     """The template header, parameter list and asserts both kernels open with."""
     lines = [
-        _block_template_header(expanded, _width_factors()),
+        "template <%s>"
+        % ", ".join(
+            (
+                *_block_template_params(expanded, _width_factors()),
+                *("typename B" for param in params if param == "const B *const RSTR shape_1d"),
+            )
+        ),
         "static %s void %s(" % (_inline_qualifier(source_builder), name),
     ]
     lines.extend(parameter_list_lines(params))
@@ -2137,10 +2255,7 @@ def _sfem_soa_reference_basis_params(dim, shared, omit_reference_basis_inputs):
     if omit_reference_basis_inputs:
         return []
     if shared.use_tensor_product_reference:
-        return [
-            "const s_t *const RSTR shape_1d",
-            "const s_t *const RSTR grad_1d",
-        ]
+        return _line_table_params()
     if shared.use_reference_gradient_vectors:
         return list(_sfem_reference_gradient_vector_params(dim))
     return [
@@ -2158,7 +2273,6 @@ def _sfem_soa_block_function(
     array_inputs,
     quadrature_rule,
     basis_family=None,
-    use_shared_weak_local=False,
     source_builder=None,
     function_name=None,
     constant_p1_gradient_expansion=False,
@@ -2209,10 +2323,29 @@ def _sfem_soa_block_function(
         uses_direction=_weak_form_reads_direction(form),
         source_builder=source_builder,
     )
+    lines = [
+        line
+        for plain in at_the_state(form)
+        for line in (
+            *_sfem_soa_block_function(
+                plain,
+                prefix,
+                dim,
+                n_nodes,
+                array_inputs,
+                quadrature_rule,
+                basis_family,
+                source_builder,
+                _at_the_state_block_name(shared.name),
+                constant_p1_gradient_expansion,
+            ),
+            "",
+        )
+    ]
     # Selected, not branched on.  Both take the same arguments now, so which
     # one runs is a lookup on a property of the form rather than a conditional
     # in emission.
-    return _BLOCK_FUNCTION_BY_CONTRACTION[form_contraction(form)](
+    return lines + _BLOCK_FUNCTION_BY_CONTRACTION[form_contraction(form)](
         form,
         prefix,
         dim,
@@ -2220,9 +2353,34 @@ def _sfem_soa_block_function(
         array_inputs,
         quadrature_rule,
         shared,
-        use_shared_weak_local=use_shared_weak_local,
         constant_p1_gradient_expansion=constant_p1_gradient_expansion,
     )
+
+
+def _at_the_state_block_name(stepped_name):
+    return stepped_name.replace("_objective_block", "_objective_at_state_block")
+
+
+def _at_the_state_lines(form, name, params, direction, expanded):
+    """A stepped energy at one step of zero: the block of the state alone (`plans.form_emission.at_the_state`),
+    with the stepped one's arguments but the `direction`, the steps and the stride between them."""
+    names = [param.split("[")[0].split()[-1].lstrip("*") for param in params]
+    unread = {*direction, *(param.split()[-1] for param in _objective_step_parameters(form))}
+    return [
+        line
+        for _plain in at_the_state(form)
+        for line in (
+            "  if (nsteps == 1 && steps[0] == s_t(0)) {",
+            "    %s%s(%s);"
+            % (
+                _at_the_state_block_name(name),
+                _block_template_arguments(expanded, _width_factors()),
+                ", ".join(argument for argument in names if argument not in unread),
+            ),
+            "    return;",
+            "  }",
+        )
+    ]
 
 
 #: Whether a weak-form body forms the direction's gradient as well as the
@@ -2432,13 +2590,11 @@ def _sfem_soa_weak_form_block_function(
     array_inputs,
     quadrature_rule,
     shared,
-    use_shared_weak_local=False,
     constant_p1_gradient_expansion=False,
 ):
     """The quadrature kernel: a form with a lowered weak form."""
     n_field_components = form_n_field_components(form, dim)
     source_builder = shared.source_builder
-    use_stream_arrays = use_shared_weak_local
     omit_reference_basis_inputs = (
         constant_p1_gradient_expansion and not shared.use_tensor_product_reference
     )
@@ -2471,98 +2627,38 @@ def _sfem_soa_weak_form_block_function(
     )
     params.extend(_form_material_parameter_declarations(form))
     params.extend(quadrature_fields.block_parameters(quadrature_fields.quadrature_field_streams(form)))
-    if use_stream_arrays:
-        if shared.uses_current:
-            params.append(
-                "const s_t *const RSTR u_streams[NS * %d]" % n_field_components
-            )
-        if shared.uses_direction:
-            params.append(
-                "const s_t *const RSTR h_streams[NS * %d]" % n_field_components
-            )
-        params.extend(_objective_step_parameters(form))
-        params.extend(
-            _BLOCK_OUTPUT_PARAMETER[form_accumulation(form)](n_field_components)
-        )
-    else:
-        if shared.uses_current:
-            params.extend(
-                "const s_t *const RSTR %s" % name
-                for name in _field_stream_names("u", n_field_components, n_nodes)
-            )
-        if shared.uses_direction:
-            params.extend(
-                "const s_t *const RSTR %s" % name
-                for name in _field_stream_names("h", n_field_components, n_nodes)
-            )
-        params.extend(_objective_step_parameters(form))
-        params.extend(
-            "s_t *const RSTR %s" % name
-            for name in _output_stream_names(form, n_field_components, n_nodes)
-        )
+    params.extend(
+        "const s_t *const RSTR %s_streams[NS * %d]" % (role, n_field_components)
+        for role, read in (("u", shared.uses_current), ("h", shared.uses_direction))
+        if read
+    )
+    params.extend(_objective_step_parameters(form))
+    params.extend(
+        _BLOCK_OUTPUT_PARAMETER[form_accumulation(form)](n_field_components)
+    )
 
     lines = _sfem_soa_block_signature_lines(
         shared.name, params, source_builder, expanded=omit_reference_basis_inputs
     )
-    if not use_stream_arrays:
-        lines.append(
-            '  static_assert(NS == %d, \"NS does not match generated expression\");'
-            % n_nodes
+    lines.extend(
+        _at_the_state_lines(
+            form,
+            shared.name,
+            params,
+            ("h_streams",),
+            omit_reference_basis_inputs,
         )
+    )
     if shared.use_tensor_product_reference:
-        if use_stream_arrays:
-            lines.extend(
-                [
-                    kernel_constant("NQ1", "integer_root(NQ, %d)" % quadrature_rule.dim, indent="  "),
-                    kernel_constant("NS1", "integer_root(NS, %d)" % quadrature_rule.dim, indent="  "),
-                    '  static_assert(ipow(NQ1, %d) == NQ, \"NQ must be tensor-product compatible\");'
-                    % quadrature_rule.dim,
-                    '  static_assert(ipow(NS1, %d) == NS, \"NS must be tensor-product compatible\");'
-                    % quadrature_rule.dim,
-                ]
-            )
-        else:
-            lines.extend(
-                [
-                    kernel_constant("NQ1", "%d" % quadrature_rule.tensor_product_n_qp_1d, indent="  "),
-                    kernel_constant("NS1", "%d" % quadrature_rule.tensor_product_n_shape_1d, indent="  "),
-                ]
-            )
-    if not use_stream_arrays and shared.uses_current:
-        lines.append(
-            "  const s_t *const weak_u_streams[NS * %d] = {%s};"
-            % (
-                n_field_components,
-                ", ".join(
-                    streams_in_shape_order(
-                        _field_stream_names("u", n_field_components, n_nodes),
-                        n_field_components,
-                        shared.stream_shape_order,
-                    )
-                ),
-            )
-        )
-    if not use_stream_arrays and shared.uses_direction:
-        lines.append(
-            "  const s_t *const weak_h_streams[NS * %d] = {%s};"
-            % (
-                n_field_components,
-                ", ".join(
-                    streams_in_shape_order(
-                        _field_stream_names("h", n_field_components, n_nodes),
-                        n_field_components,
-                        shared.stream_shape_order,
-                    )
-                ),
-            )
-        )
-    if not use_stream_arrays:
-        # Whether the block takes stream arrays is the caller's axis; what there
-        # is to declare is the plan's, and a scalar accumulator declares nothing.
         lines.extend(
-            _WEAK_OUTPUT_STREAM_ARRAY[form_accumulation(form)](
-                form, n_field_components, n_nodes, shared.stream_shape_order
-            )
+            [
+                kernel_constant("NQ1", "integer_root(NQ, %d)" % quadrature_rule.dim, indent="  "),
+                kernel_constant("NS1", "integer_root(NS, %d)" % quadrature_rule.dim, indent="  "),
+                '  static_assert(ipow(NQ1, %d) == NQ, "NQ must be tensor-product compatible");'
+                % quadrature_rule.dim,
+                '  static_assert(ipow(NS1, %d) == NS, "NS must be tensor-product compatible");'
+                % quadrature_rule.dim,
+            ]
         )
     if shared.use_tensor_product_reference:
         _append_sfem_soa_tensor_weak_form_lines(
@@ -2570,7 +2666,6 @@ def _sfem_soa_weak_form_block_function(
             form,
             prefix,
             dim,
-            use_stream_arrays,
             source_builder,
         )
         lines.append("}")
@@ -2585,7 +2680,6 @@ def _sfem_soa_weak_form_block_function(
         shared.reference_inputs,
         shared.use_tensor_product_reference,
         quadrature_rule,
-        use_stream_arrays,
         source_builder,
         constant_p1_gradient_expansion=constant_p1_gradient_expansion,
         # The geometry this block was given says which kernel it is: the metric
@@ -2604,6 +2698,133 @@ def _sfem_soa_weak_form_block_function(
     return lines
 
 
+def _affine_mode_program_lines(plan, program, streams, dim, work_item, indent):
+    """An `ElementProgram` with its inputs bound to this block's arguments.
+
+    Returns the lines and the outputs' text.
+    """
+    bound = {
+        node_symbol(role, index): sp.Symbol("%s[%d][%s]" % (streams(role), index, work_item))
+        for role in ("u", "h")
+        for index in range(plan.n_streams)
+    }
+    bound.update(
+        (sp.Symbol(stream), sp.Symbol("%s[%s]" % (stream, work_item)))
+        for array_input in _packed_affine_geometry_inputs(dim, plan.metric_scale)
+        for stream in _soa_array_stream_names(array_input)
+    )
+    lines = [
+        "%sconst s_t %s = %s;" % (indent, symbol, _sfem_ccode(expression.xreplace(bound)))
+        for symbol, expression in program.steps
+    ]
+    return lines, [_sfem_ccode(expression.xreplace(bound)) for expression in program.outputs]
+
+
+def _affine_mode_element_vector_lines(plan, streams, dim, work_item, source_builder):
+    """A 1- or 2-form: one loop over the lanes, one contribution per stream."""
+    lines, outputs = _affine_mode_program_lines(plan, plan.element_vector(), streams, dim, work_item, "    ")
+    return [
+        *_work_item_loop_lines(source_builder, "  "),
+        *lines,
+        *("    %s[%d][%s] += %s;" % (streams("out"), i, work_item, output) for i, output in enumerate(outputs)),
+        "  }",
+    ]
+
+
+def _affine_mode_objective_lines(plan, streams, dim, work_item, source_builder):
+    """The 0-form along a line: a quadratic in the step, formed once.
+
+    A single step of zero is the energy at the state (`value` asks for it that
+    way), and reads no direction.
+    """
+    state, (energy,) = _affine_mode_program_lines(plan, plan.energy(), streams, dim, work_item, "      ")
+    line, coefficients = _affine_mode_program_lines(
+        plan, plan.energy_along_a_direction(), streams, dim, work_item, "    "
+    )
+    return [
+        "  if (nsteps == 1 && steps[0] == s_t(0)) {",
+        *_work_item_loop_lines(source_builder, "    "),
+        *state,
+        "      value[%s] += %s;" % (work_item, energy),
+        "    }",
+        "    return;",
+        "  }",
+        *_QUADRATIC_BY_DEVICE[current_target().supports_device_kernels](line, coefficients, work_item, source_builder),
+    ]
+
+
+def _quadratic_at_the_steps_lines(line, coefficients, work_item, source_builder):
+    slot = _wi_slot()
+    return [
+        *("  s_t energy%d%s;" % (order, _wi_extent()) for order in range(3)),
+        *_work_item_loop_lines(source_builder, "  "),
+        *line,
+        *("    energy%d%s = %s;" % (order, slot, value) for order, value in enumerate(coefficients)),
+        "  }",
+        "  for (int step = 0; step < nsteps; ++step) {",
+        "    const s_t alpha = steps[step];",
+        *_work_item_loop_lines(source_builder, "    "),
+        "      value[step * value_stride + %s] += energy0%s + alpha * (energy1%s + alpha * energy2%s);"
+        % (work_item, slot, slot, slot),
+        "    }",
+        "  }",
+    ]
+
+
+def _quadratic_coefficients_lines(line, coefficients, work_item, source_builder):
+    """The walk adds up the coefficients, and leaves the energies of the steps itself (`macro_walk.cuh`)."""
+    return [
+        *_work_item_loop_lines(source_builder, "  "),
+        *line,
+        *("    value[%d * value_stride + %s] += %s;" % (order, work_item, value) for order, value in enumerate(coefficients)),
+        "  }",
+    ]
+
+
+_QUADRATIC_BY_DEVICE = {False: _quadratic_at_the_steps_lines, True: _quadratic_coefficients_lines}
+
+#: What a form does with the modes, by whether it writes per shape.
+_AFFINE_MODE_BODY = {True: _affine_mode_element_vector_lines, False: _affine_mode_objective_lines}
+
+
+def _affine_mode_block_function(form, dim, plan, source_builder):
+    """The exact affine kernel: `plans.affine_modes`, in one loop over the lanes.
+
+    Same arguments as the quadrature kernel of the form without what belongs to
+    the rule: no stride between points, no reference tables, no weights.
+    """
+    components = plan.flux.n_field_components
+    n_nodes = len(plan.element.nodes)
+    work_item = _work_item_index(source_builder)
+    fields = tuple(
+        role
+        for role, read in (
+            ("u", form_reads_current(form, default=True)),
+            ("h", _weak_form_reads_direction(form)),
+        )
+        if read
+    )
+    params = list(_count_params())
+    params.extend(
+        "const s_t *const RSTR %s" % stream
+        for array_input in _packed_affine_geometry_inputs(dim, plan.metric_scale)
+        for stream in _soa_array_stream_names(array_input)
+    )
+    params.extend(_form_material_parameter_declarations(form))
+    params.extend("const s_t *const RSTR %s_streams[NS * %d]" % (role, components) for role in fields)
+    params.extend(_objective_step_parameters(form))
+    params.extend(_BLOCK_OUTPUT_PARAMETER[form_accumulation(form)](components))
+    lines = _sfem_soa_block_signature_lines(plan.block_name, params, source_builder, expanded=True)
+    lines.append('  static_assert(NS == %d, "NS does not match the element");' % n_nodes)
+    lines.extend(
+        _AFFINE_MODE_BODY[writes_per_shape(form)](
+            plan, lambda role: "%s_streams" % role, dim, work_item, source_builder
+        )
+    )
+    lines.append("}")
+    return lines
+
+
 def _sfem_soa_pointwise_block_function(
     form,
     prefix,
@@ -2612,7 +2833,6 @@ def _sfem_soa_pointwise_block_function(
     array_inputs,
     quadrature_rule,
     shared,
-    use_shared_weak_local=False,
     constant_p1_gradient_expansion=True,
 ):
     """Emit the block kernel for a form whose contraction is already done.
@@ -2913,7 +3133,6 @@ def _append_sfem_soa_tensor_weak_form_lines(
     form,
     prefix,
     dim,
-    use_stream_arrays,
     source_builder=None,
 ):
     n_field_components = form_n_field_components(form, dim)
@@ -2924,9 +3143,9 @@ def _append_sfem_soa_tensor_weak_form_lines(
     uses_current = form_reads_current(form, default=True)
     uses_direction = _weak_form_reads_direction(form)
     gradient_name = _weak_gradient_name(form)
-    u_streams = "u_streams" if use_stream_arrays else "weak_u_streams"
-    h_streams = "h_streams" if use_stream_arrays else "weak_h_streams"
-    out_streams = "out_streams" if use_stream_arrays else "weak_out_streams"
+    u_streams = "u_streams"
+    h_streams = "h_streams"
+    out_streams = "out_streams"
     block_extent = c_product("NQ", dim * dim, *_width_factors())
 
     if uses_current:
@@ -3165,15 +3384,13 @@ _METRIC_DOF_NAMES = {
 }
 
 
-def _metric_plan_bindings(form, dim, source_builder, use_stream_arrays):
+def _metric_plan_bindings(form, dim, source_builder):
     """The plan's abstract `fff` and `u` bound to what this ABI calls them."""
     n_field_components = form_n_field_components(form, dim)
     work_item = _work_item_index(source_builder)
-    stream_prefix = "" if use_stream_arrays else "weak_"
 
     def stream(field, shape):
-        return "%s%s_streams[%s][%s]" % (
-            stream_prefix,
+        return "%s_streams[%s][%s]" % (
             field,
             c_product(shape, n_field_components),
             work_item,
@@ -3191,9 +3408,9 @@ def _metric_plan_bindings(form, dim, source_builder, use_stream_arrays):
 
 
 def _metric_scatter_lines(dim, metric, plan, bindings, n_field_components,
-                          work_item, use_stream_arrays, value_index, indent):
+                          work_item, value_index, indent):
     """A 1- or 2-form: one contribution per shape, scattered."""
-    output_streams = "out_streams" if use_stream_arrays else "weak_out_streams"
+    output_streams = "out_streams"
     return [
         "%s%s[%s][%s] += %s;"
         % (
@@ -3208,7 +3425,7 @@ def _metric_scatter_lines(dim, metric, plan, bindings, n_field_components,
 
 
 def _metric_value_lines(dim, metric, plan, bindings, n_field_components,
-                        work_item, use_stream_arrays, value_index, indent):
+                        work_item, value_index, indent):
     """A 0-form: half the gradient contracted with its own flux, per element.
 
     `plan.outputs` after the first are the flux entries -- the first is minus
@@ -3239,7 +3456,6 @@ def _append_constant_p1_metric_weak_form_lines(
     form,
     dim,
     metric,
-    use_stream_arrays,
     source_builder,
 ):
     """The P1 simplex contraction carried through a cached metric.
@@ -3255,7 +3471,7 @@ def _append_constant_p1_metric_weak_form_lines(
     plan = p1_simplex_metric_apply_plan(dim)
     steps = publishes_objective_steps(form)
     bindings, n_field_components, work_item, stream = _metric_plan_bindings(
-        form, dim, source_builder, use_stream_arrays
+        form, dim, source_builder
     )
     # Nothing this body computes is independent of the step -- the metric read
     # is, and it is a load -- so the alphas go outside the work-item loop rather
@@ -3295,7 +3511,7 @@ def _append_constant_p1_metric_weak_form_lines(
     lines.extend(
         _METRIC_BODY_BY_WRITES_PER_SHAPE[writes_per_shape(form)](
             dim, metric, plan, bindings, n_field_components,
-            work_item, use_stream_arrays, value_index, indent,
+            work_item, value_index, indent,
         )
     )
     lines.append("%s}" % loop_indent)
@@ -3309,7 +3525,7 @@ def _append_constant_p1_metric_weak_form_lines(
 #: `plans.form_emission.form_accumulation`.
 def _constant_p1_weak_scalar_tail(
     lines, form, weak_form, substitutions, dim, n_field_components,
-    work_item, geometry_value, reference_gradients, use_stream_arrays, closing,
+    work_item, geometry_value, reference_gradients, closing, places,
     step_gradient=None,
 ):
     """A 0-form: weight the density and add it in."""
@@ -3321,7 +3537,7 @@ def _constant_p1_weak_scalar_tail(
 
 def _constant_p1_weak_per_shape_tail(
     lines, form, weak_form, substitutions, dim, n_field_components,
-    work_item, geometry_value, reference_gradients, use_stream_arrays, closing,
+    work_item, geometry_value, reference_gradients, closing, places,
     step_gradient=None,
 ):
     """A 1- or 2-form: form the loperand and contract it onto the tests."""
@@ -3342,8 +3558,6 @@ def _constant_p1_weak_per_shape_tail(
         geometry_value,
         scalar_temporaries=True,
     )
-    output_streams = "out_streams" if use_stream_arrays else "weak_out_streams"
-    op = output_assignment(form)
     for shape in range(dim + 1):
         for row in range(n_field_components):
             terms = []
@@ -3354,12 +3568,10 @@ def _constant_p1_weak_per_shape_tail(
                 terms.append(_scaled_cpp_term(factor, "loperand%d" % (row * dim + col)))
             if terms:
                 lines.append(
-                    "      %s[%s][%s] %s %s;"
+                    "      %s %s %s;"
                     % (
-                        output_streams,
-                        c_sum(c_product(shape, n_field_components), row),
-                        work_item,
-                        op,
+                        places.output(c_sum(c_product(shape, n_field_components), row)),
+                        places.assignment,
                         _sum_cpp_terms(terms),
                     )
                 )
@@ -3368,7 +3580,7 @@ def _constant_p1_weak_per_shape_tail(
 
 def _constant_p1_weak_per_point_tail(
     lines, form, weak_form, substitutions, dim, n_field_components,
-    work_item, geometry_value, reference_gradients, use_stream_arrays, closing,
+    work_item, geometry_value, reference_gradients, closing, places,
     step_gradient=None,
 ):
     """A quadrature output at the element's one point: evaluate, store."""
@@ -3384,30 +3596,90 @@ _CONSTANT_P1_WEAK_TAIL = {
 }
 
 
+@dataclass(frozen=True)
+class _ClosedFormPlaces:
+    """Where a lane of a closed-form body finds its element and leaves its results."""
+
+    #: A field's value at a node, by the field, the component and the shape function.
+    field_value: object
+    #: What opens a lane: the adjugate and the determinant, by the names the body uses.
+    element_lines: tuple
+    #: Where an output stream's contribution goes, by the stream.
+    output: object
+    #: How it goes there.
+    assignment: str
+    #: What is added to a stream of integration-point fields to reach the first lane's element.
+    first_element: str = ""
+
+
+def _block_places(form, dim, source_builder):
+    """A block's: the streams it is handed, one entry per lane."""
+    n_field_components = form_n_field_components(form, dim)
+    work_item = _work_item_index(source_builder)
+    return _ClosedFormPlaces(
+        field_value=lambda field, row, shape: "%s_streams[%s][%s]"
+        % (field, c_sum(c_product(shape, n_field_components), row), work_item),
+        element_lines=(
+            "const ptrdiff_t goff = %s;" % work_item,
+            *(
+                "const s_t %s = adj%d[goff];" % (_work_item_name(source_builder, "adj", component), component)
+                for component in range(dim * dim)
+            ),
+            "const s_t %s = det0[goff];" % _work_item_name(source_builder, "det", 0),
+        ),
+        output=lambda stream: "out_streams[%s][%s]" % (stream, work_item),
+        assignment=output_assignment(form),
+    )
+
+
+def _pack_places(dim, source_builder):
+    """A merged pack loop's: the pack's own nodes, and one row of outputs per stream."""
+    entries = [*("adj%d" % component for component in range(dim * dim)), "det0"]
+    return _ClosedFormPlaces(
+        field_value=lambda field, row, shape: "pack_%s%d[node%d]" % (field, row, shape),
+        element_lines=(
+            *("const ptrdiff_t node%d = nodes%d%s;" % (shape, shape, _wi_slot()) for shape in range(dim + 1)),
+            *("geom_t jacobian_%s;" % entry for entry in entries),
+            "smesh::%s(%s);"
+            % (
+                SIMPLEX_JACOBIAN[dim],
+                ", ".join(
+                    [
+                        "pack_%s[node%d]" % (_component_name(row), shape)
+                        for row in range(dim)
+                        for shape in range(dim + 1)
+                    ]
+                    + ["&jacobian_%s" % entry for entry in entries]
+                ),
+            ),
+            *(
+                "const s_t %s = jacobian_%s;"
+                % (_work_item_name(source_builder, entry[:3], int(entry[3:])), entry)
+                for entry in entries
+            ),
+        ),
+        output=lambda stream: "bout_data[%s]%s" % (stream, _wi_slot()),
+        assignment="=",
+        first_element=" + evb",
+    )
+
+
 def _append_constant_p1_sfem_soa_weak_form_lines(
     lines,
     form,
     dim,
     reference_gradients,
-    use_stream_arrays,
     source_builder,
     quadrature_weight,
+    places=None,
 ):
+    places = places or _block_places(form, dim, source_builder)
     n_field_components = form_n_field_components(form, dim)
     work_item = _work_item_index(source_builder)
     weak_form = form.weak_form
     uses_current = form_reads_current(form, default=True)
     uses_direction = _weak_form_reads_direction(form)
     gradient_name = _weak_gradient_name(form)
-
-    def field_value(field, row, shape):
-        stream_prefix = "" if use_stream_arrays else "weak_"
-        return "%s%s_streams[%s][%s]" % (
-            stream_prefix,
-            field,
-            c_sum(c_product(shape, n_field_components), row),
-            work_item,
-        )
 
     def geometry_value(name, component):
         return _work_item_name(source_builder, name, component)
@@ -3456,20 +3728,15 @@ def _append_constant_p1_sfem_soa_weak_form_lines(
         "      const s_t qw = %s;" % _sfem_ccode(sp.nsimplify(quadrature_weight))
         for _integrated in [candidate for candidate in (form,) if form_is_integrated(candidate)]
     )
-    lines.extend(quadrature_fields.point_base_lines(point_streams, "      ", quadrature_fields.SINGLE_POINT))
+    lines.extend(
+        quadrature_fields.point_base_lines(
+            point_streams, "      ", quadrature_fields.SINGLE_POINT, first_element=places.first_element
+        )
+    )
     if step_loop is not None:
         lines.extend(step_loop.buffer_lines())
     lines.extend(_work_item_loop_lines(source_builder, "      "))
-    lines.append("      const ptrdiff_t goff = %s;" % work_item)
-    for component in range(dim * dim):
-        lines.append(
-            "      const s_t %s = adj%d[goff];"
-            % (geometry_value("adj", component), component)
-        )
-    lines.append(
-        "      const s_t %s = det0[goff];"
-        % geometry_value("det", 0)
-    )
+    lines.extend("      %s" % line for line in places.element_lines)
     # With steps, this loop only maps the two gradients and the step loop,
     # which evaluates the density, reads the integration-point fields.
     for _unstepped in [candidate for candidate in (step_loop,) if candidate is None]:
@@ -3487,7 +3754,7 @@ def _append_constant_p1_sfem_soa_weak_form_lines(
                         _constant_p1_field_gradient_expr(
                             reference_gradients,
                             dim,
-                            lambda shape, row=row: field_value("u", row, shape),
+                            lambda shape, row=row: places.field_value("u", row, shape),
                             col,
                         ),
                     )
@@ -3500,7 +3767,7 @@ def _append_constant_p1_sfem_soa_weak_form_lines(
                         _constant_p1_field_gradient_expr(
                             reference_gradients,
                             dim,
-                            lambda shape, row=row: field_value("h", row, shape),
+                            lambda shape, row=row: places.field_value("h", row, shape),
                             col,
                         ),
                     )
@@ -3558,8 +3825,8 @@ def _append_constant_p1_sfem_soa_weak_form_lines(
         work_item,
         geometry_value,
         reference_gradients,
-        use_stream_arrays,
         ["    }"] if step_loop is not None else ["      }", "    }"],
+        places,
         step_gradient=step_loop,
     )
 
@@ -3570,7 +3837,7 @@ def _append_constant_p1_sfem_soa_weak_form_lines(
 #: `plans.form_emission.form_accumulation`.
 def _simplex_weak_scalar_tail(
     lines, form, weak_form, substitutions, dim, n_field_components,
-    work_item, geometry_value, reference_gradient, source_builder, use_stream_arrays, closing,
+    work_item, geometry_value, reference_gradient, source_builder, closing,
     step_gradient=None,
 ):
     """A 0-form: weight the density and add it in."""
@@ -3582,7 +3849,7 @@ def _simplex_weak_scalar_tail(
 
 def _simplex_weak_per_shape_tail(
     lines, form, weak_form, substitutions, dim, n_field_components,
-    work_item, geometry_value, reference_gradient, source_builder, use_stream_arrays, closing,
+    work_item, geometry_value, reference_gradient, source_builder, closing,
     step_gradient=None,
 ):
     """A 1- or 2-form: form the loperand and contract it onto the tests."""
@@ -3612,7 +3879,7 @@ def _simplex_weak_per_shape_tail(
     )
     lines.append("      }")
     op = output_assignment(form)
-    output_streams = "out_streams" if use_stream_arrays else "weak_out_streams"
+    output_streams = "out_streams"
     lines.append("      for (int shape = 0; shape < NS; ++shape) {")
     # The contraction's other half, hoisted for the same reason as the
     # accumulation above it: the reference gradient and the output stream's
@@ -3647,7 +3914,7 @@ def _simplex_weak_per_shape_tail(
 
 def _simplex_weak_per_point_tail(
     lines, form, weak_form, substitutions, dim, n_field_components,
-    work_item, geometry_value, reference_gradient, source_builder, use_stream_arrays, closing,
+    work_item, geometry_value, reference_gradient, source_builder, closing,
     step_gradient=None,
 ):
     """A quadrature output: evaluate at the point, store, nothing to contract."""
@@ -3670,7 +3937,6 @@ def _append_sfem_soa_weak_form_lines(
     reference_inputs,
     use_tensor_product_reference,
     quadrature_rule,
-    use_stream_arrays=False,
     source_builder=None,
     constant_p1_gradient_expansion=False,
     metric=None,
@@ -3680,7 +3946,7 @@ def _append_sfem_soa_weak_form_lines(
     # kernel rather than this one, and it is answered before them.
     if constant_p1_gradient_expansion and metric is not None:
         _append_constant_p1_metric_weak_form_lines(
-            lines, form, dim, metric, use_stream_arrays, source_builder,
+            lines, form, dim, metric, source_builder,
         )
         return
 
@@ -3711,7 +3977,6 @@ def _append_sfem_soa_weak_form_lines(
             form,
             dim,
             reference_gradients,
-            use_stream_arrays,
             source_builder,
             quadrature_rule.weights[0],
         )
@@ -3726,9 +3991,7 @@ def _append_sfem_soa_weak_form_lines(
         )
 
     def field_value(field, row, shape="shape"):
-        stream_prefix = "" if use_stream_arrays else "weak_"
-        return "%s%s_streams[%s][%s]" % (
-            stream_prefix,
+        return "%s_streams[%s][%s]" % (
             field,
             c_sum(c_product(shape, n_field_components), row),
             work_item,
@@ -3740,9 +4003,7 @@ def _append_sfem_soa_weak_form_lines(
         What is left is the part that does not vary over the lanes, which is
         the part that belongs above the lane loop.
         """
-        stream_prefix = "" if use_stream_arrays else "weak_"
-        return "%s%s_streams[%s]" % (
-            stream_prefix,
+        return "%s_streams[%s]" % (
             field,
             c_sum(c_product(shape, n_field_components), row),
         )
@@ -3917,7 +4178,6 @@ def _append_sfem_soa_weak_form_lines(
         geometry_value,
         reference_gradient,
         source_builder,
-        use_stream_arrays,
         ["    }"] if step_loop is not None else ["      }", "    }"],
         step_gradient=step_loop,
     )
@@ -4642,7 +4902,7 @@ def _append_sfem_soa_output_lines(lines, form, dim, n_nodes, work_item):
             lines.append("    %s[%s] %s element_vector[%d];" % (stream, work_item, op, idx))
 
 
-def _sfem_soa_reference_header_paths(rules, forms):
+def _sfem_soa_reference_header_paths(rules, forms, local_prefix, matrix_formats):
     """The shared reference headers a source forwards into, once each.
 
     Paths rather than `#include` lines: `operator_preamble_lines` already takes
@@ -4655,11 +4915,15 @@ def _sfem_soa_reference_header_paths(rules, forms):
     # that is gone with `_sfem_soa_mesh_reference_alias_lines`.  Iterated rather
     # than tested, so emission walks the rules that carry data instead of asking
     # about each one.  A pointwise form folds nothing: it reads every rule's tables.
+    # Neither do the nodes' own blocks, but for those with a closed form.
     reads_point_tables = any(form_contraction(form) is FormContraction.POINTWISE for form in forms)
+    diagonals = tuple(form for form in forms if _nodal_diagonal_plans_of((form,), "block_diag_sym" in matrix_formats))
     for rule in (
         rule
         for rule in rules
-        if reads_point_tables or constant_p1_simplex_reference_gradients(rule) is None
+        if reads_point_tables
+        or constant_p1_simplex_reference_gradients(rule) is None
+        or any(not _affine_mode_plans(form, local_prefix, rule.element_type) for form in diagonals)
     ):
         for line in reference_include_lines(rule, sfem_mesh_reference_data(rule)):
             path = line.split('"')[1]
@@ -4693,7 +4957,6 @@ def _sfem_soa_operator_source(
     affine_quadrature_rule,
     basis_family=None,
     geometry_family=None,
-    use_shared_weak_local=False,
     matrix_format_plan=None,
     source_builder=None,
 ):
@@ -4707,7 +4970,10 @@ def _sfem_soa_operator_source(
             extra_headers=(
                 (() if hessian_name is None else (hessian_name,))
                 + _sfem_soa_reference_header_paths(
-                    (affine_quadrature_rule, quadrature_rule), forms
+                    (affine_quadrature_rule, quadrature_rule),
+                    forms,
+                    local_prefix,
+                    published_matrix_formats(matrix_format_plan),
                 )
             ),
         ),
@@ -4717,7 +4983,22 @@ def _sfem_soa_operator_source(
     ]
     if getattr(source_builder, "operator_extension", "cpp") == "cpp":
         lines.append('#include "packed_thread_scratch.hpp"')
+        lines.append('#include "element_share.hpp"')
+        lines.append('#include "macro_lattice.hpp"')
         lines.append('#include "owner_computes.hpp"')
+        lines.append('#include "macro_assembly.hpp"')
+        lines.extend(
+            '#include "%s"' % header
+            for header in dict.fromkeys(
+                simplex_jacobian_header(dim)
+                for variants in (geometry_variant_plan(form.weak_form, quadrature_rule) for form in forms)
+                if variants.packed_mesh_layouts and variants.packed_element_loop == "merged"
+            )
+        )
+    else:
+        lines.append('#include "macro_walk.cuh"')
+        lines.append('#include "pair_assembly.cuh"')
+        lines.append('#include "trilinear_point.cuh"')
     lines = [line for line in lines if line != ""]
     lines.append("")
     lines.extend(
@@ -4782,23 +5063,11 @@ def _sfem_soa_operator_source(
                                 affine_rule,
                                 basis_family,
                                 geometry_family,
-                                use_shared_weak_local,
                                 geometry_mode="affine",
                                 matrix_format_plan=matrix_format_plan,
                                 source_builder=builder,
                             )
                         )
-                fast_aos_unit_lines = _tet4_linear_elasticity_aos_unit_mesh_operator_function(
-                    form,
-                    prefix,
-                    dim,
-                    n_nodes,
-                    affine_rule,
-                    source_builder=source_builder,
-                )
-                if fast_aos_unit_lines:
-                    lines.append("")
-                    lines.extend(fast_aos_unit_lines)
                 if "steps" in objective_variants:
                     lines.append("")
                     lines.extend(
@@ -4814,7 +5083,6 @@ def _sfem_soa_operator_source(
                             affine_rule,
                             basis_family,
                             geometry_family,
-                            use_shared_weak_local,
                             geometry_mode="affine",
                             source_builder=source_builder,
                         )
@@ -4836,7 +5104,6 @@ def _sfem_soa_operator_source(
                                 quadrature_rule,
                                 basis_family,
                                 geometry_family,
-                                use_shared_weak_local,
                                 geometry_mode="isoparametric",
                                 matrix_format_plan=matrix_format_plan,
                                 source_builder=builder,
@@ -4857,7 +5124,6 @@ def _sfem_soa_operator_source(
                             quadrature_rule,
                             basis_family,
                             geometry_family,
-                            use_shared_weak_local,
                             geometry_mode="isoparametric",
                             source_builder=source_builder,
                         )
@@ -4866,6 +5132,38 @@ def _sfem_soa_operator_source(
             # isoparametric matrix-free kernel still assembles a matrix if it
             # was asked to.  This used to sit inside the isoparametric loop,
             # which is why the P1 rule had to keep that mode alive.
+            for _diagonal_mode in variants.nodal_diagonal_modes:
+                lines.extend(
+                    _nodal_diagonal_operator_lines(
+                        form,
+                        prefix,
+                        local_prefix,
+                        dim,
+                        n_nodes,
+                        vector_size,
+                        array_inputs,
+                        {"affine": affine_rule, "isoparametric": quadrature_rule}[_diagonal_mode],
+                        basis_family,
+                        geometry_family,
+                        published_matrix_formats(matrix_format_plan),
+                        _diagonal_mode,
+                        source_builder,
+                    )
+                )
+            for _affine_mode in variants.affine_assembly_modes:
+                lines.extend(
+                    _affine_assembly_operator_lines(
+                        form,
+                        prefix,
+                        local_prefix,
+                        dim,
+                        n_nodes,
+                        affine_rule,
+                        basis_family,
+                        array_inputs,
+                        published_matrix_formats(matrix_format_plan),
+                    )
+                )
             for _assembly_mode in variants.assembly_modes:
                 lines.append("")
                 lines.extend(
@@ -4880,7 +5178,6 @@ def _sfem_soa_operator_source(
                         quadrature_rule,
                         basis_family,
                         geometry_family,
-                        use_shared_weak_local,
                         matrix_format_plan,
                         geometry_mode=_assembly_mode,
                         source_builder=source_builder,
@@ -4891,262 +5188,13 @@ def _sfem_soa_operator_source(
     return "\n".join(resolve_dead_parameters(resolve_kernel_constants(lines)))
 
 
-def _is_tet4_linear_elasticity_aos_unit_candidate(form, prefix, dim, n_nodes, quadrature_rule):
-    if form.name not in ("gradient", "apply"):
-        return False
-    if form.weak_form is None:
-        return False
-    if dim != 3 or n_nodes != 4:
-        return False
-    if not str(prefix).startswith("linear_elasticity_"):
-        return False
-    element_type = str(getattr(quadrature_rule, "element_type", "")).lower()
-    return element_type == "tet4"
-
-
-def _tet4_linear_elasticity_aos_unit_mesh_operator_function(
-    form,
-    prefix,
-    dim,
-    n_nodes,
-    quadrature_rule,
-    source_builder=None,
-):
-    if source_builder is None:
-        source_builder = _default_openmp_energy_source_builder()
-    if not _is_tet4_linear_elasticity_aos_unit_candidate(
-        form, prefix, dim, n_nodes, quadrature_rule
-    ):
-        return []
-
-    function_name = "%s_aos_unit" % _sfem_soa_mesh_public_function_name(
-        prefix,
-        form.name,
-        quadrature_rule,
-        "affine",
+def _packed_coordinate_scratch_line(coordinate_type="geom_t"):
+    """The scratch of a pack's coordinates, in the mesh's precision: half the size of doubles."""
+    return (
+        "    %s *const RSTR pk_coordinates = "
+        "sfem::codegen::thread_scratch<%s>(0, (size_t)ND * (size_t)max_nodes_per_pack);"
+        % (coordinate_type, coordinate_type)
     )
-    implementation_name = "%s_impl" % function_name
-    input_prefix = "u" if form.name == "gradient" else "h"
-    stride_name = "%s_stride" % input_prefix
-    input_components = tuple("%s%s" % (input_prefix, _component_name(d)) for d in range(3))
-
-    impl_params = (
-        "const ptrdiff_t nelements",
-        "const ptrdiff_t nnodes",
-        "idx_t **const RSTR elements",
-        "const g_t *const RSTR g_adj_aos",
-        "const g_t *const RSTR g_det0",
-        "const s_t mu",
-        "const s_t lmbda",
-        "const ptrdiff_t %s" % stride_name,
-        "const s_t *const RSTR %s" % input_components[0],
-        "const s_t *const RSTR %s" % input_components[1],
-        "const s_t *const RSTR %s" % input_components[2],
-        "const ptrdiff_t out_stride",
-        "s_t *const RSTR outx",
-        "s_t *const RSTR outy",
-        "s_t *const RSTR outz",
-    )
-    wrapper_params = tuple(
-        param.replace("g_t", "geom_t") for param in impl_params
-    )
-
-    vx, vy, vz = input_components
-    lines = [
-        "namespace sfem {",
-        "namespace codegen {",
-        "",
-        "template <typename s_t, typename g_t>",
-        source_builder.mesh_function_line(implementation_name),
-    ]
-    lines.extend(parameter_list_lines(impl_params))
-    lines.extend(
-        [
-            ") {",
-            discard_unused("nnodes", indent="  "),
-            "",
-            *source_builder.element_loop_lines(),
-            "    const idx_t ev0 = elements[0][element];",
-            "    const idx_t ev1 = elements[1][element];",
-            "    const idx_t ev2 = elements[2][element];",
-            "    const idx_t ev3 = elements[3][element];",
-            "",
-            "    const s_t ux0 = %s[ev0 * %s];" % (vx, stride_name),
-            "    const s_t ux1 = %s[ev1 * %s];" % (vx, stride_name),
-            "    const s_t ux2 = %s[ev2 * %s];" % (vx, stride_name),
-            "    const s_t ux3 = %s[ev3 * %s];" % (vx, stride_name),
-            "    const s_t uy0 = %s[ev0 * %s];" % (vy, stride_name),
-            "    const s_t uy1 = %s[ev1 * %s];" % (vy, stride_name),
-            "    const s_t uy2 = %s[ev2 * %s];" % (vy, stride_name),
-            "    const s_t uy3 = %s[ev3 * %s];" % (vy, stride_name),
-            "    const s_t uz0 = %s[ev0 * %s];" % (vz, stride_name),
-            "    const s_t uz1 = %s[ev1 * %s];" % (vz, stride_name),
-            "    const s_t uz2 = %s[ev2 * %s];" % (vz, stride_name),
-            "    const s_t uz3 = %s[ev3 * %s];" % (vz, stride_name),
-            "",
-            "    const g_t *const RSTR adjugate = g_adj_aos + element * 9;",
-        ]
-    )
-    for component in range(9):
-        lines.append(
-            "    const s_t a%d = s_t(adjugate[%d]);"
-            % (component, component)
-        )
-    lines.extend(
-        [
-            "    const s_t inv_det = s_t(1) / s_t(g_det0[element]);",
-            "",
-            "    const s_t x1 = ux0 - ux1;",
-            "    const s_t x2 = ux0 - ux2;",
-            "    const s_t x3 = ux0 - ux3;",
-            "    const s_t x4 = uy0 - uy1;",
-            "    const s_t x5 = uy0 - uy2;",
-            "    const s_t x6 = uy0 - uy3;",
-            "    const s_t x7 = uz0 - uz1;",
-            "    const s_t x8 = uz0 - uz2;",
-            "    const s_t x9 = uz0 - uz3;",
-            "",
-            "    s_t p0 = inv_det * (-a0 * x1 - a3 * x2 - a6 * x3);",
-            "    s_t p1 = inv_det * (-a1 * x1 - a4 * x2 - a7 * x3);",
-            "    s_t p2 = inv_det * (-a2 * x1 - a5 * x2 - a8 * x3);",
-            "    s_t p3 = inv_det * (-a0 * x4 - a3 * x5 - a6 * x6);",
-            "    s_t p4 = inv_det * (-a1 * x4 - a4 * x5 - a7 * x6);",
-            "    s_t p5 = inv_det * (-a2 * x4 - a5 * x5 - a8 * x6);",
-            "    s_t p6 = inv_det * (-a0 * x7 - a3 * x8 - a6 * x9);",
-            "    s_t p7 = inv_det * (-a1 * x7 - a4 * x8 - a7 * x9);",
-            "    s_t p8 = inv_det * (-a2 * x7 - a5 * x8 - a8 * x9);",
-            "",
-            "    const s_t m0 = (s_t(1) / s_t(6)) * mu;",
-            "    const s_t m1 = m0 * (p1 + p3);",
-            "    const s_t m2 = m0 * (p2 + p6);",
-            "    const s_t m3 = s_t(2) * mu;",
-            "    const s_t m4 = lmbda * (p0 + p4 + p8);",
-            "    const s_t m5 = (s_t(1) / s_t(6)) * p0 * m3 + (s_t(1) / s_t(6)) * m4;",
-            "    const s_t m6 = m0 * (p5 + p7);",
-            "    const s_t m7 = (s_t(1) / s_t(6)) * p4 * m3 + (s_t(1) / s_t(6)) * m4;",
-            "    const s_t m8 = (s_t(1) / s_t(6)) * p8 * m3 + (s_t(1) / s_t(6)) * m4;",
-            "",
-            "    const s_t q0 = a0 * m5 + a1 * m1 + a2 * m2;",
-            "    const s_t q1 = a3 * m5 + a4 * m1 + a5 * m2;",
-            "    const s_t q2 = a6 * m5 + a7 * m1 + a8 * m2;",
-            "    const s_t q3 = a0 * m1 + a1 * m7 + a2 * m6;",
-            "    const s_t q4 = a3 * m1 + a4 * m7 + a5 * m6;",
-            "    const s_t q5 = a6 * m1 + a7 * m7 + a8 * m6;",
-            "    const s_t q6 = a0 * m2 + a1 * m6 + a2 * m8;",
-            "    const s_t q7 = a3 * m2 + a4 * m6 + a5 * m8;",
-            "    const s_t q8 = a6 * m2 + a7 * m6 + a8 * m8;",
-            "",
-        ]
-    )
-    scatter_values = (
-        ("outx", "ev0", "-q0 - q1 - q2"),
-        ("outx", "ev1", "q0"),
-        ("outx", "ev2", "q1"),
-        ("outx", "ev3", "q2"),
-        ("outy", "ev0", "-q3 - q4 - q5"),
-        ("outy", "ev1", "q3"),
-        ("outy", "ev2", "q4"),
-        ("outy", "ev3", "q5"),
-        ("outz", "ev0", "-q6 - q7 - q8"),
-        ("outz", "ev1", "q6"),
-        ("outz", "ev2", "q7"),
-        ("outz", "ev3", "q8"),
-    )
-    scatter = _target_scatter_add_lines(source_builder)
-    for out, ev, value in scatter_values:
-        lines.extend(scatter("%s[%s * out_stride]" % (out, ev), value, "    "))
-    lines.extend(
-        [
-            "  }",
-            "",
-            *source_builder.success_return_lines(),
-            "}",
-            "",
-            "} // namespace codegen",
-            "} // namespace sfem",
-            "",
-        ]
-    )
-
-    wrapper_args = tuple(_cpp_argument_name(param) for param in wrapper_params)
-    lines.extend(
-        runtime_typed_entry_point_lines(
-            function_name,
-            wrapper_params,
-            lambda scalar_type, _positional: list(
-                source_builder.wrapper_call_lines(
-                    implementation_name,
-                    scalar_type,
-                    ", geom_t",
-                    cast_arguments(wrapper_params, wrapper_args, scalar_type),
-                )
-            ),
-            parameter_lines=parameter_list_lines,
-        )
-    )
-    return lines
-
-
-def _expanded_simplex_metric_packed_value_body(plan):
-    """The pack's stepped 0-form, in closed form.
-
-    The packed counterpart of `_expanded_simplex_metric_value_body`, reading
-    the pack-local base state and direction the pack gather already produced.
-    There is nothing to scatter: the 0-form writes one value per element per
-    step, so the pack's output scratch and its reduction do not apply here.
-    """
-    from codegen.framework.plans.form_transformations import (
-        symmetric_metric_component_count,
-    )
-
-    scale = _sfem_ccode(plan.scale)
-    lines = ["      for (ptrdiff_t element = e_start; element < e_end; ++element) {"]
-    lines.extend(
-        "        const uint16_t ev%d = elements[%d][element];" % (shape, shape)
-        for shape in range(plan.n_shape)
-    )
-    lines.extend(
-        "        const s_t x%d = pk_u_base[ev%d];" % (shape, shape)
-        for shape in range(plan.n_shape)
-    )
-    lines.extend(
-        "        const s_t h%d = pk_h[ev%d];" % (shape, shape)
-        for shape in range(plan.n_shape)
-    )
-    for component in range(symmetric_metric_component_count(plan.dim)):
-        value = "s_t(g_met%d[element])" % component
-        if scale != "1":
-            value = "%s * %s" % (scale, value)
-        lines.append("        const s_t fff%d = %s;" % (component, value))
-    lines.append("        for (int step = 0; step < nsteps; ++step) {")
-    lines.append("          const s_t alpha = steps[step];")
-    lines.extend(
-        "          const s_t u%d = x%d + alpha * h%d;" % (shape, shape, shape)
-        for shape in range(plan.n_shape)
-    )
-    lines.extend(
-        "          const s_t %s = %s;" % (symbol, _sfem_ccode(expression))
-        for symbol, expression in plan.kernel.temporaries
-    )
-    (energy,) = plan.kernel.outputs
-    lines.extend(
-        [
-            "          value[(ptrdiff_t)step * nelements + element] = %s;"
-            % _sfem_ccode(energy),
-            "        }",
-            "      }",
-            "",
-        ]
-    )
-    return lines
-
-
-#: As for the other two, the choice is a table lookup on a plan the planning
-#: layer produced, not a condition emission evaluates.
-_PACKED_VALUE_BODY_BY_EXPANDED = {
-    True: _expanded_simplex_metric_packed_value_body,
-    False: lambda plan: None,
-}
 
 
 def _packed_coordinate_gather_lines(dim, coordinate_type="geom_t"):
@@ -5158,440 +5206,120 @@ def _packed_coordinate_gather_lines(dim, coordinate_type="geom_t"):
         "      const %s *const coordinate_components[ND] = {%s};"
         % (coordinate_type, ", ".join(_component_name(d) for d in range(dim))),
         "      for (int d = 0; d < ND; ++d) {",
-        "        s_t *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;",
+        "        %s *const RSTR pk_coordinate = pk_coordinates + d * max_nodes_per_pack;" % coordinate_type,
         "        const %s *const RSTR coordinate_component = coordinate_components[d];" % coordinate_type,
         "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
-        "          pk_coordinate[k] = s_t(coordinate_component[owned_nodes_ptr[pack] + k]);",
+        "          pk_coordinate[k] = coordinate_component[owned_nodes_ptr[pack] + k];",
         "        }",
         "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
-        "          pk_coordinate[n_contiguous + k] = s_t(coordinate_component[ghosts[k]]);",
+        "          pk_coordinate[n_contiguous + k] = coordinate_component[ghosts[k]];",
         "        }",
         "      }",
     ]
 
 
-def _sfem_soa_packed_objective_steps_public_wrappers(
-    function_name,
+def _staged_block_geometry_lines(
     dim,
     n_nodes,
-    n_qp,
-    prefix,
-    local_prefix,
-    block_name,
     quadrature_rule,
+    local_prefix,
     reference_inputs,
     use_tensor_product_reference,
     use_tensor_product_geometry,
     use_reference_gradient_vectors,
-    omit_reference_basis_inputs,
-    stream_shape_order,
-    identity_stream_shape_order,
-    vector_size,
-    geometry_mode,
-    material_parameter_names,
+    reference_prefix,
     source_builder,
-    n_field_components=None,
-    metric=None,
-    expanded_value_plan=None,
-    quadrature_streams=(),
 ):
-    n_field_components = dim if n_field_components is None else n_field_components
-    if geometry_mode not in ("affine", "isoparametric"):
-        return []
-    if getattr(source_builder, "operator_extension", "cpp") != "cpp":
-        return []
+    """The adjugate and the determinant at the points of a block, from its gathered
+    coordinates: what every traversal that stages coordinates calls its block with."""
+    if use_tensor_product_geometry:
+        return tensor_product_gradient_isoparametric_geometry_lines(
+            dim_name="ND",
+            dim=dim,
+            n_shape=n_nodes,
+            n_qp=quadrature_rule.n_qp,
+            local_prefix=local_prefix,
+            coordinate_streams="bcoordinate_data",
+            contiguous_coordinate_streams=True,
+            adjugate_target=lambda component, index: "badj%d[%s]" % (component, index),
+            determinant_target=lambda index: "bdet0[%s]" % index,
+            adjugate_streams=tuple("badj%d" % component for component in range(dim * dim)),
+            determinant_stream="bdet0",
+            shape_name="%sshape_1d" % reference_prefix,
+            grad_name="%sgrad_1d" % reference_prefix,
+        )
+    geometry_lines = _sfem_soa_isoparametric_geometry_lines(
+        dim,
+        n_nodes,
+        quadrature_rule,
+        use_tensor_product_reference,
+        use_reference_gradient_vectors,
+        reference_inputs,
+        q_major=True,
+        reference_prefix=reference_prefix,
+        source_builder=source_builder,
+        coordinate_streams="bcoordinate_data",
+    )
+    return [
+        "",
+        *quadrature_scope_lines(quadrature_rule.element_type, "        "),
+        *("  %s" % line if line else line for line in geometry_lines),
+        "        }",
+    ]
 
-    public_base = function_name.replace("_objective_steps_", "_objective_steps_packed_")
-    is_affine = geometry_mode == "affine"
-    reference_prefix = "%s_" % geometry_mode
-    tensor_shape_name = "%sshape_1d" % reference_prefix
-    tensor_grad_name = "%sgrad_1d" % reference_prefix
-    tensor_weight_name = "%sq_weight_1d" % reference_prefix
-    scalar_weight_name = "%sq_weight" % reference_prefix
-    lines = ["namespace sfem {", "namespace codegen {", ""]
 
-    # One body, two entry points -- see `_packed_precision_forwarders`.
-    for scalar_type in ("s_t",):
-        suffix = ""
-        public_name = "%s_impl" % public_base
-        signature_start = len(lines)
-        lines.extend(
-            [
-                'extern "C" int %s(' % public_name,
-                *["    %s," % argument.declaration
-                  for argument in PACKED_MESH_CORE_ARGUMENTS],
-            ]
-        )
-        if is_affine:
-            for array_input in _packed_affine_geometry_inputs(dim, metric):
-                for stream in _soa_array_stream_names(array_input):
-                    lines.append(
-                        "    const geom_t *const RSTR %s," % abi_geometry_name(stream)
-                    )
-        else:
-            lines.append("    const geom_t *const *const RSTR points,")
-        lines.extend(
-            "    const %s %s," % (scalar_type, parameter)
-            for parameter in material_parameter_names
-        )
-        lines.extend(
-            "    %s," % parameter
-            for parameter in quadrature_fields.mesh_parameters(quadrature_streams, scalar_type)
-        )
-        lines.append("    const ptrdiff_t u_stride,")
-        for d in range(n_field_components):
-            lines.append(
-                "    const %s *const RSTR u%s,"
-                % (scalar_type, _component_name(d))
-            )
-        lines.append("    const ptrdiff_t h_stride,")
-        for d in range(n_field_components):
-            lines.append(
-                "    const %s *const RSTR h%s,"
-                % (scalar_type, _component_name(d))
-            )
-        lines.extend(
-            [
-                "    const int nsteps,",
-                "    const %s *const RSTR steps," % scalar_type,
-                "    %s *const RSTR value" % scalar_type,
-                ") {",
-                "  using s_t = %s;" % scalar_type,
-                kernel_constant("NC", n_field_components, indent="  "),
-                kernel_constant("ND", dim, indent="  "),
-                kernel_constant("NQ", n_qp, indent="  "),
-                kernel_constant("NS", n_nodes, indent="  "),
-                kernel_constant("VS", vector_size, indent="  "),
-                discard_unused("nnodes", indent="  "),
-                discard_unused("n_shared_nodes", indent="  "),
-                "",
-            ]
-        )
-        if not is_affine:
-            for d in range(dim):
-                lines.append(
-                    "  const geom_t *const RSTR %s = points[%d];"
-                    % (_component_name(d), d)
-                )
-            lines.extend(
-                _ordered_element_pointer_array_lines(
-                    "uint16_t",
-                    "coordinate_elements",
-                    "elements",
-                    stream_shape_order,
-                    "  ",
-                )
-            )
-        lines.extend(
-            _sfem_soa_mesh_reference_alias_lines(
-                prefix,
-                quadrature_rule,
-                reference_inputs,
-                use_tensor_product_reference,
-                use_reference_gradient_vectors,
-                geometry_mode,
-                emit_reference_basis=True,
-            )
-        )
-        if use_tensor_product_reference:
-            lines.extend(
-                [
-                    kernel_constant("NQ1", "%d" % quadrature_rule.tensor_product_n_qp_1d, indent="  "),
-                    kernel_constant("NS1", "%d" % quadrature_rule.tensor_product_n_shape_1d, indent="  "),
-                ]
-            )
-        lines.extend(
-            [
-                "",
-                "#pragma omp parallel",
-                "  {",
-            ]
-        )
-        if not is_affine:
-            lines.append(
-                "    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)max_nodes_per_pack);"
-            )
-        lines.extend(
-            [
-                "    s_t *const RSTR pk_u_base = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)max_nodes_per_pack);",
-                "    s_t *const RSTR pk_h = sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)max_nodes_per_pack);",
-                "",
-                "#pragma omp for schedule(static)",
-                "    for (ptrdiff_t pack = 0; pack < n_packs; ++pack) {",
-                "      const ptrdiff_t e_start = pack * n_elements_per_pack;",
-                "      const ptrdiff_t e_end = MIN(nelements, (pack + 1) * n_elements_per_pack);",
-                "      const ptrdiff_t n_contiguous = owned_nodes_ptr[pack + 1] - owned_nodes_ptr[pack];",
-                "      const ptrdiff_t n_ghost = ghost_ptr[pack + 1] - ghost_ptr[pack];",
-                "      const idx_t *const RSTR ghosts = &ghost_idx[ghost_ptr[pack]];",
-            ]
-        )
-        # Two loops, because the counts differ: the mesh has ND
-        # coordinates per node and the field has NC values.  One
-        # loop served both for as long as every energy material was a
-        # displacement, where the two are equal.
-        if not is_affine:
-            lines.extend(_packed_coordinate_gather_lines(dim))
-        lines.extend(
-            [
-                "      const s_t *const u_components[NC] = {%s};"
-                % ", ".join("u%s" % _component_name(d) for d in range(n_field_components)),
-                "      const s_t *const h_components[NC] = {%s};"
-                % ", ".join("h%s" % _component_name(d) for d in range(n_field_components)),
-                "      for (int d = 0; d < NC; ++d) {",
-                "        s_t *const RSTR pk_u_base_component = pk_u_base + d * max_nodes_per_pack;",
-                "        s_t *const RSTR pk_h_component = pk_h + d * max_nodes_per_pack;",
-                "        const s_t *const RSTR u_component = u_components[d];",
-                "        const s_t *const RSTR h_component = h_components[d];",
-                "        for (ptrdiff_t k = 0; k < n_contiguous; ++k) {",
-                "          const idx_t node = owned_nodes_ptr[pack] + k;",
-                "          pk_u_base_component[k] = u_component[node * u_stride];",
-                "          pk_h_component[k] = h_component[node * h_stride];",
-                "        }",
-                "        for (ptrdiff_t k = 0; k < n_ghost; ++k) {",
-                "          const idx_t node = ghosts[k];",
-                "          pk_u_base_component[n_contiguous + k] = u_component[node * u_stride];",
-                "          pk_h_component[n_contiguous + k] = h_component[node * h_stride];",
-                "        }",
-                "      }",
-            ]
-        )
-        lines.append("")
-        element_loop_start = len(lines)
-        lines.extend(
-            [
-                "      for (ptrdiff_t evb = e_start; evb < e_end; evb += VS) {",
-                "        const int ne = (int)MIN((ptrdiff_t)VS, e_end - evb);",
-                "        s_t bu_data[NS * NC]%s;" % _wi_extent(),
-                "        s_t bh_data[NS * NC]%s;" % _wi_extent(),
-            ]
-        )
-        if not is_affine:
-            lines.append("        s_t bcoordinate_data[NS * ND]%s;" % _wi_extent())
-            for stream in _soa_array_stream_names(_adjugate_input(dim)):
-                lines.append("        s_t b%s[%s];" % (stream, c_product("NQ", *_width_factors())))
-            lines.append("        s_t bdet0[%s];" % c_product("NQ", *_width_factors()))
-        lines.extend(
-            [
-                "",
-                *[
-                    "        const s_t *b%s_streams[NS * NC] = {%s};"
-                    % (
-                        field,
-                        ", ".join(
-                            "b%s_data[%d]" % (field, stream)
-                            for stream in streams_in_shape_order(
-                                tuple(range(n_field_components * n_nodes)),
-                                n_field_components,
-                                stream_shape_order,
-                            )
-                        ),
-                    )
-                    for field in ("u", "h")
-                ],
-                "",
-                "        for (int shape = 0; shape < NS; ++shape) {",
-                "          const uint16_t *const RSTR element_shape = elements[shape];",
-                *([] if is_affine or identity_stream_shape_order else ["          const uint16_t *const RSTR coordinate_shape = coordinate_elements[shape];"]),
-            ]
-        )
-                # The coordinates carry one component per spatial direction and
-                # the field one per field component.  Those are the same number
-                # for a displacement and different for everything else, which is
-                # why gathering both in one loop bounded by ND went
-                # unnoticed: a scalar field read `pack_h[2 * max_nodes_per_pack
-                # + node]` out of a buffer holding a single component.  Found by
-                # AddressSanitizer the first time the gate could reach a packed
-                # kernel at all.
-        if not is_affine:
-            coordinate_node = (
-                "packed_node" if identity_stream_shape_order else "coordinate_packed_node"
-            )
-            coordinate_rows, coordinate_row = _hoisted_row(
-                "s_t *const RSTR",
-                "bcoordinate_row",
-                "bcoordinate_data[shape * ND + d]",
-                "            ",
-            )
-            lines.extend(
-                [
-                    "          for (int d = 0; d < ND; ++d) {",
-                    *coordinate_rows,
-                    *_lane_loop_header_lines(source_builder, "            "),
-                    "              const uint16_t %s = %s[%s];"
-                    % (
-                        coordinate_node,
-                        "element_shape" if identity_stream_shape_order else "coordinate_shape",
-                        _element_index(source_builder),
-                    ),
-                    "              %s%s = pk_coordinates[d * max_nodes_per_pack + %s];"
-                    % (coordinate_row, _wi_slot(), coordinate_node),
-                    "            }",
-                    "          }",
-                ]
-            )
-        current_rows, current_row = _hoisted_row(
-            "s_t *const RSTR", "bu_row", "bu_data[shape * NC + d]", "            "
-        )
-        direction_rows, direction_row = _hoisted_row(
-            "s_t *const RSTR", "bh_row", "bh_data[shape * NC + d]", "            "
-        )
-        lines.extend(
-            [
-                "          for (int d = 0; d < NC; ++d) {",
-                *current_rows,
-                *direction_rows,
-                *_lane_loop_header_lines(source_builder, "            "),
-                "              const uint16_t packed_node = element_shape[%s];"
-                % _element_index(source_builder),
-                "              %s%s = pk_u_base[d * max_nodes_per_pack + packed_node];"
-                % (current_row, _wi_slot()),
-                "              %s%s = pk_h[d * max_nodes_per_pack + packed_node];"
-                % (direction_row, _wi_slot()),
-                "            }",
-                "          }",
-                "        }",
-                "",
-            ]
-        )
-        if is_affine:
-            lines.extend(
-                _sfem_soa_affine_geometry_stream_lines(
-                    source_builder,
-                    _packed_affine_geometry_inputs(dim, metric),
-                    "        ",
-                    geometry_scalar_type="geom_t",
-                )
-            )
-        elif use_tensor_product_geometry:
-            lines.extend(
-                tensor_product_gradient_isoparametric_geometry_lines(
-                    dim_name="ND",
-                    dim=dim,
-                    n_shape=n_nodes,
-                    n_qp=quadrature_rule.n_qp,
-                    local_prefix=local_prefix,
-                    coordinate_streams="bcoordinate_data",
-                    contiguous_coordinate_streams=True,
-                    adjugate_target=lambda component, index: "badj%d[%s]" % (component, index),
-                    determinant_target=lambda index: "bdet0[%s]" % index,
-                    adjugate_streams=tuple("badj%d" % component for component in range(dim * dim)),
-                    determinant_stream="bdet0",
-                    shape_name=tensor_shape_name,
-                    grad_name=tensor_grad_name,
-                )
-            )
-        else:
-            lines.extend(["", *quadrature_scope_lines(quadrature_rule.element_type, "        ")])
-            geometry_lines = _sfem_soa_isoparametric_geometry_lines(
-                dim,
-                n_nodes,
-                quadrature_rule,
-                use_tensor_product_reference,
-                use_reference_gradient_vectors,
-                reference_inputs,
-                q_major=True,
-                reference_prefix=reference_prefix,
-                source_builder=source_builder,
-                coordinate_streams="bcoordinate_data",
-            )
-            lines.extend("  %s" % line if line else line for line in geometry_lines)
-            lines.append("        }")
-        call_args = _count_args()
-        # An expanded kernel indexes no quadrature point, so it takes
-        # neither the stride between points nor the weight below.
+def _staged_block_call_arguments(
+    dim,
+    metric,
+    is_affine,
+    reference_inputs,
+    use_tensor_product_reference,
+    use_reference_gradient_vectors,
+    omit_reference_basis_inputs,
+    reference_prefix,
+    material_parameter_names,
+    quadrature_streams,
+):
+    """The block's arguments before the fields it reads and what it writes."""
+    call_args = _count_args()
+    # An expanded kernel indexes no quadrature point, so it takes
+    # neither the stride between points nor the weight below.
+    call_args.extend(
+        argument
+        for argument in (_AFFINE_GEOMETRY_STRIDE[bool(is_affine)](),)
+        if not omit_reference_basis_inputs
+    )
+    if is_affine:
         call_args.extend(
-            argument
-            for argument in (_AFFINE_GEOMETRY_STRIDE[bool(is_affine)](),)
-            if not omit_reference_basis_inputs
+            _BLOCK_FMT % stream
+            for array_input in _packed_affine_geometry_inputs(dim, metric)
+            for stream in _soa_array_stream_names(array_input)
         )
-        if is_affine:
-            call_args.extend(
-                _BLOCK_FMT % stream
-                for array_input in _packed_affine_geometry_inputs(dim, metric)
-                for stream in _soa_array_stream_names(array_input)
-            )
-        else:
-            call_args.extend(
-                ["badj%d" % i for i in range(dim * dim)]
-                + ["bdet0"]
-            )
-        if omit_reference_basis_inputs:
-            pass
-        elif use_tensor_product_reference:
-            call_args.extend((tensor_shape_name, tensor_grad_name))
-        elif use_reference_gradient_vectors:
-            call_args.extend(
-                "%s%s" % (reference_prefix, _sfem_reference_gradient_vector_name(component))
-                for component in range(dim)
-            )
-        else:
-            call_args.extend(
-                "%s%s" % (reference_prefix, array_input.name)
-                for array_input in reference_inputs
-            )
+    else:
+        call_args.extend(["badj%d" % i for i in range(dim * dim)] + ["bdet0"])
+    if omit_reference_basis_inputs:
+        pass
+    elif use_tensor_product_reference:
+        call_args.extend(("%sshape_1d" % reference_prefix, "%sgrad_1d" % reference_prefix))
+    elif use_reference_gradient_vectors:
         call_args.extend(
-            argument
-            for argument in (
-                tensor_weight_name if use_tensor_product_reference else scalar_weight_name,
-            )
-            if not omit_reference_basis_inputs
+            "%s%s" % (reference_prefix, _sfem_reference_gradient_vector_name(component))
+            for component in range(dim)
         )
-        call_args.extend(material_parameter_names)
-        call_args.extend(
-            quadrature_fields.block_call_arguments(quadrature_streams, "evb", "nelements")
+    else:
+        call_args.extend("%s%s" % (reference_prefix, array_input.name) for array_input in reference_inputs)
+    call_args.extend(
+        argument
+        for argument in (
+            _QUADRATURE_WEIGHT_ARGUMENT[bool(use_tensor_product_reference)](
+                "%sq_weight_1d" % reference_prefix, "%sq_weight" % reference_prefix
+            ),
         )
-        # The packed half of the same arrangement the mesh kernel makes: the
-        # block owns the step loop, so this gathers once and calls once.
-        call_args.extend(
-            ("bu_streams", "bh_streams", "nsteps", "steps", "nelements", "&value[evb]")
-        )
-        lines.extend(
-            [
-                "",
-                "        for (int step = 0; step < nsteps; ++step) {",
-                *_lane_loop_header_lines(source_builder, "          "),
-                "            value[(ptrdiff_t)step * nelements + %s] = s_t(0);"
-                % _element_index(source_builder),
-                "          }",
-                "        }",
-                "",
-                "        %s%s(%s);"
-                % (
-                    block_name,
-                    _block_template_arguments(omit_reference_basis_inputs, _width_factors()),
-                    ", ".join(call_args),
-                ),
-                "      }",
-            ]
-        )
-        expanded_body = _PACKED_VALUE_BODY_BY_EXPANDED[expanded_value_plan is not None](
-            expanded_value_plan
-        )
-        if expanded_body is not None:
-            # The element's own strategy reaching the packed 0-form, the last
-            # of the three matrix-free kernels to get it.
-            lines[element_loop_start:] = expanded_body
-        lines.extend(
-            [
-                "    }",
-                "  }",
-                "  return SFEM_SUCCESS;",
-                "}",
-                "",
-            ]
-        )
-
-        brace = lines.index(") {", signature_start)
-        signature = lines[signature_start + 1 : brace]
-        lines[signature_start] = "static SFEM_INLINE int %s(" % public_name
-        lines.insert(signature_start, "template <typename s_t>")
-        lines.remove("  using s_t = s_t;")
-        lines.extend(
-            _packed_precision_forwarders(public_base, signature, public_name)
-        )
-
-    lines.extend(["} // namespace codegen", "} // namespace sfem", ""])
-    return lines
+        if not omit_reference_basis_inputs
+    )
+    call_args.extend(material_parameter_names)
+    call_args.extend(quadrature_fields.block_call_arguments(quadrature_streams, "evb", "nelements"))
+    return call_args
 
 
 def _mesh_operator_parameters(
@@ -5684,7 +5412,6 @@ def _append_mesh_operator_stream_arrays(
     form,
     dim,
     n_nodes,
-    use_stream_arrays,
     compact_stream_buffers,
     stream_shape_order,
     uses_current,
@@ -5693,133 +5420,46 @@ def _append_mesh_operator_stream_arrays(
     """The stream pointer arrays a mesh operator hands its block kernel.
 
     Lifted out of `_sfem_soa_mesh_operator_function` unchanged.  It reads
-    nine values and writes only to `lines`, which is what makes it safe to
+    eight values and writes only to `lines`, which is what makes it safe to
     move: nothing it computes is read further down.
     """
     n_field_components = form_n_field_components(form, dim)
-    if use_stream_arrays:
+    if compact_stream_buffers:
         lines.append("")
-        if uses_current and compact_stream_buffers:
-            lines.extend(
-                _ordered_stream_pointer_array_lines(
-                    "const s_t *",
-                    "bu_streams",
-                    "bu_data",
-                    n_field_components,
-                    stream_shape_order,
-                    "    ",
-                )
-            )
-        elif uses_current:
-            lines.append(
-                "    const s_t *const bu_streams[NS * %d] = {%s};"
-                % (
-                    n_field_components,
-                    ", ".join(
-                        _BLOCK_FMT % stream
-                        for stream in streams_in_shape_order(
-                            _field_stream_names("u", n_field_components, n_nodes),
-                            n_field_components,
-                            stream_shape_order,
-                        )
-                    ),
-                )
-            )
-        if uses_direction:
-            if compact_stream_buffers:
+        for field, read in (("u", uses_current), ("h", uses_direction)):
+            if read:
                 lines.extend(
                     _ordered_stream_pointer_array_lines(
                         "const s_t *",
-                        "bh_streams",
-                        "bh_data",
+                        "b%s_streams" % field,
+                        "b%s_data" % field,
                         n_field_components,
                         stream_shape_order,
                         "    ",
                     )
                 )
-            else:
-                lines.append(
-                    "    const s_t *const bh_streams[NS * %d] = {%s};"
-                    % (
-                        n_field_components,
-                        ", ".join(
-                            _BLOCK_FMT % stream
-                            for stream in streams_in_shape_order(
-                                _field_stream_names("h", n_field_components, n_nodes),
-                                n_field_components,
-                                stream_shape_order,
-                            )
-                        ),
-                    )
-                )
         lines.extend(
             _BLOCK_OUTPUT_STREAM_ARRAY[form_accumulation(form)](
-                form, n_field_components, n_nodes,
-                compact_stream_buffers, stream_shape_order,
+                form, n_field_components, n_nodes, stream_shape_order,
             )
         )
 
 
-def _per_shape_weak_output_stream_array(form, n_field_components, n_nodes,
-                                        stream_shape_order):
-    """The stream array a per-shape weak block writes through."""
-    return [
-        "  s_t *const weak_out_streams[NS * %d] = {%s};"
-        % (
-            n_field_components,
-            ", ".join(
-                streams_in_shape_order(
-                    _output_stream_names(form, n_field_components, n_nodes),
-                    n_field_components,
-                    stream_shape_order,
-                )
-            ),
-        )
-    ]
-
-
-_WEAK_OUTPUT_STREAM_ARRAY = {
-    FormAccumulation.SCALAR: (
-        lambda form, n_field_components, n_nodes, order: []
-    ),
-    FormAccumulation.PER_POINT: (
-        lambda form, n_field_components, n_nodes, order: []
-    ),
-    FormAccumulation.PER_SHAPE: _per_shape_weak_output_stream_array,
-}
-
-
-def _per_shape_block_output_stream_array(form, n_field_components, n_nodes,
-                                         compact_stream_buffers, stream_shape_order):
+def _per_shape_block_output_stream_array(form, n_field_components, n_nodes, stream_shape_order):
     """The pointer array the block writes its per-shape output through."""
-    if compact_stream_buffers:
-        return _ordered_stream_pointer_array_lines(
-            "s_t *", "bout_streams", "bout_data", n_field_components, stream_shape_order, "    "
-        )
-    return [
-        "    s_t *const bout_streams[NS * %d] = {%s};"
-        % (
-            n_field_components,
-            ", ".join(
-                _BLOCK_FMT % stream
-                for stream in streams_in_shape_order(
-                    _output_stream_names(form, n_field_components, n_nodes),
-                    n_field_components,
-                    stream_shape_order,
-                )
-            ),
-        )
-    ]
+    return _ordered_stream_pointer_array_lines(
+        "s_t *", "bout_streams", "bout_data", n_field_components, stream_shape_order, "    "
+    )
 
 
 #: The output pointer arrays a block declares.  A scalar accumulator has none --
 #: an empty sequence, which emits nothing without anyone deciding not to.
 _BLOCK_OUTPUT_STREAM_ARRAY = {
     FormAccumulation.SCALAR: (
-        lambda form, n_field_components, n_nodes, compact, order: []
+        lambda form, n_field_components, n_nodes, order: []
     ),
     FormAccumulation.PER_POINT: (
-        lambda form, n_field_components, n_nodes, compact, order: []
+        lambda form, n_field_components, n_nodes, order: []
     ),
     FormAccumulation.PER_SHAPE: _per_shape_block_output_stream_array,
 }
@@ -6260,6 +5900,232 @@ def _append_mesh_operator_isoparametric_jacobian(
             lines.append("    }")
 
 
+def _macro_traversal_lines(
+    form,
+    form_name,
+    function_name,
+    block_name,
+    dim,
+    n_nodes,
+    n_qp,
+    prefix,
+    local_prefix,
+    quadrature_rule,
+    reference_inputs,
+    use_tensor_product_reference,
+    use_tensor_product_geometry,
+    use_reference_gradient_vectors,
+    omit_reference_basis_inputs,
+    vector_size,
+    geometry_mode,
+    uses_current,
+    uses_direction,
+    material_parameter_names,
+    source_builder,
+    n_field_components,
+    metric,
+    stream_shape_order,
+    public_params,
+    walks,
+    weights=(),
+):
+    """The mesh kernel of a form that walks its mesh (`plans/macro_traversal.py`): the kernel of
+    macro elements, and at level 1 that of a mesh of elements."""
+    lines = []
+    components = tuple(_component_name(d) for d in range(n_field_components))
+    streams = quadrature_fields.quadrature_field_streams(form)
+    reference_prefix = "%s_" % geometry_mode
+    is_affine = geometry_mode == "affine"
+    geometry_streams = tuple(
+        stream
+        for array_input in _packed_affine_geometry_inputs(dim, metric)
+        for stream in _soa_array_stream_names(array_input)
+    )
+    for plan in walks:
+        walk_name = function_name.replace("_%s_" % form_name, "_%s_macro_" % form_name)
+        call_args = _staged_block_call_arguments(
+            dim,
+            metric,
+            is_affine,
+            reference_inputs,
+            use_tensor_product_reference,
+            use_reference_gradient_vectors,
+            omit_reference_basis_inputs,
+            reference_prefix,
+            material_parameter_names,
+            streams,
+        )
+        reference_lines = _sfem_soa_mesh_reference_alias_lines(
+            prefix,
+            quadrature_rule,
+            reference_inputs,
+            use_tensor_product_reference,
+            use_reference_gradient_vectors,
+            geometry_mode,
+            emit_reference_basis=not (is_affine and omit_reference_basis_inputs),
+        )
+        block_geometry_lines = [
+            line
+            for _geometry in plan.computed_geometry
+            for line in _staged_block_geometry_lines(
+                dim,
+                n_nodes,
+                quadrature_rule,
+                local_prefix,
+                reference_inputs,
+                use_tensor_product_reference,
+                use_tensor_product_geometry,
+                use_reference_gradient_vectors,
+                reference_prefix,
+                source_builder,
+            )
+        ]
+        block = "%s%s(%%s);" % (block_name, _block_template_arguments(omit_reference_basis_inputs, _width_factors()))
+        lines.extend(
+            _WALK_BY_DEVICE[plan.on_device](
+                plan,
+                walk_name,
+                function_name,
+                public_params,
+                components,
+                dim,
+                n_nodes,
+                n_qp,
+                geometry_streams,
+                _MACRO_GEOMETRY_PARAMETER[is_affine](metric),
+                material_parameter_names,
+                reference_lines,
+                block_geometry_lines,
+                lambda outputs: block % ", ".join(call_args + list(outputs)),
+                stream_shape_order,
+                streams,
+                source_builder,
+                weights,
+            )
+        )
+    return lines
+
+
+def _host_walk_lines(
+    plan,
+    walk_name,
+    function_name,
+    public_params,
+    components,
+    dim,
+    n_nodes,
+    n_qp,
+    geometry_streams,
+    geometry_parameter,
+    material_parameter_names,
+    reference_lines,
+    block_geometry_lines,
+    block_call,
+    shape_order,
+    streams,
+    source_builder,
+    _weights,
+):
+    return macro_kernel_lines(
+        plan,
+        walk_name,
+        components,
+        dim,
+        n_nodes,
+        n_qp,
+        geometry_streams,
+        geometry_parameter,
+        material_parameter_names,
+        reference_lines,
+        block_geometry_lines,
+        block_call,
+        source_builder,
+        streams=streams,
+        entry_points=plan.macro_entries,
+    ) + list(
+        mesh_entry_point_lines(
+            plan,
+            walk_name,
+            function_name,
+            (*public_params, *(param for _output in plan.nodal_outputs for param in NODE_SHARING_PARAMETERS)),
+            shape_order,
+            geometry_streams,
+            material_parameter_names,
+            streams,
+            components,
+            lambda scalar_type: [
+                *(
+                    argument
+                    for _output in plan.nodal_outputs
+                    for argument in (
+                        "out_stride",
+                        *("(%s *)out%s" % (scalar_type, component) for component in components),
+                        *NODE_SHARING_ARGUMENTS,
+                    )
+                ),
+                *(
+                    argument
+                    for _output in plan.steps_outputs
+                    for argument in ("nsteps", "(const %s *)steps" % scalar_type, "(%s *)value" % scalar_type)
+                ),
+            ],
+        )
+    )
+
+
+def _device_walk_lines(
+    plan,
+    walk_name,
+    function_name,
+    public_params,
+    components,
+    dim,
+    n_nodes,
+    n_qp,
+    geometry_streams,
+    geometry_parameter,
+    material_parameter_names,
+    reference_lines,
+    block_geometry_lines,
+    block_call,
+    shape_order,
+    streams,
+    _source_builder,
+    weights,
+):
+    return device_walk_lines(
+        plan,
+        walk_name,
+        function_name,
+        (*public_params, *(ENERGY_SUMS_PARAMETER for _output in plan.steps_outputs)),
+        components,
+        dim,
+        n_nodes,
+        n_qp,
+        geometry_streams,
+        geometry_parameter,
+        material_parameter_names,
+        reference_lines,
+        block_geometry_lines,
+        block_call,
+        shape_order,
+        streams=streams,
+        weights=weights_lines(weights, geometry_streams),
+    )
+
+
+_WALK_BY_DEVICE = {False: _host_walk_lines, True: _device_walk_lines}
+
+
+#: The geometry a macro-element kernel is handed: the cached metric or Jacobian of its
+#: first shape of micro element, `[component][element]`, or the coordinates.  The
+#: operator reads which from the name.
+_MACRO_GEOMETRY_PARAMETER = {
+    True: lambda metric: "g_mets" if metric is not None else "g_jacs",
+    False: lambda metric: "points",
+}
+
+
 def _append_mesh_operator_packed_entry_points(
     block_name,
     dim,
@@ -6328,6 +6194,9 @@ def _append_mesh_operator_packed_entry_points(
                 metric=metric,
                 expanded_plan=expanded_plan,
                 quadrature_streams=quadrature_fields.quadrature_field_streams(form),
+                merged_loop=_PACKED_ELEMENT_LOOP[
+                    geometry_variant_plan(form.weak_form, quadrature_rule).packed_element_loop
+                ](form, dim, quadrature_rule, MERGED_LOOP_LANES, source_builder),
             )
         )
 
@@ -6444,7 +6313,6 @@ def _sfem_soa_mesh_operator_function(
     quadrature_rule,
     basis_family=None,
     geometry_family=None,
-    use_shared_weak_local=False,
     geometry_mode="affine",
     matrix_format_plan=None,
     source_builder=None,
@@ -6485,9 +6353,17 @@ def _sfem_soa_mesh_operator_function(
     # been converted, so they keep the general block.  Only the kernel whose
     # arguments are built below moves to the metric one.
     general_block_name = block_name
+    cached_metric = metric
     if metric is not None:
         block_name = "%s_metric_%s_block" % (specialized_prefix, form.name)
         array_inputs = _metric_array_inputs(array_inputs, dim)
+    # The exact affine kernel of an element that has one: another block, with the
+    # geometry it reads, and nothing of the rule.
+    affine_plans = _mesh_affine_mode_plans(form, local_prefix, quadrature_rule, geometry_mode)
+    for affine_plan in affine_plans:
+        general_block_name = block_name = affine_plan.block_name
+        metric = affine_plan.metric_scale
+        array_inputs = _affine_mode_mesh_inputs(affine_plan, array_inputs, dim)
     element_inputs = _sfem_soa_element_inputs(array_inputs)
     reference_inputs = _sfem_soa_reference_inputs(array_inputs)
     use_tensor_product_reference = _use_tensor_product_reference(
@@ -6508,8 +6384,8 @@ def _sfem_soa_mesh_operator_function(
         specialized_prefix is not None
         and form.weak_form is not None
         and not use_tensor_product_reference
-    )
-    use_stream_arrays = use_shared_weak_local and form.weak_form is not None
+    ) or bool(affine_plans)
+    compact_stream_buffers = form.weak_form is not None
     compact_coordinate_buffers = geometry_mode == "isoparametric"
     uses_current = form_reads_current(form, default=True)
     uses_direction = form_reads_direction(form, default=form.has_direction)
@@ -6531,7 +6407,7 @@ def _sfem_soa_mesh_operator_function(
     )
 
     expanded_plan = expanded_simplex_metric_plan(
-        metric,
+        cached_metric,
         dim,
         n_nodes,
         n_qp,
@@ -6609,7 +6485,6 @@ def _sfem_soa_mesh_operator_function(
     lines.extend(source_builder.mesh_loop_lines())
     lines.append("    idx_t ev[%s];" % c_product(*(_width_factors() + ("NS",))))
 
-    compact_stream_buffers = use_stream_arrays
     _append_mesh_operator_compact_buffers(
         compact_coordinate_buffers,
         compact_stream_buffers,
@@ -6677,7 +6552,6 @@ def _sfem_soa_mesh_operator_function(
         form,
         dim,
         n_nodes,
-        use_stream_arrays,
         compact_stream_buffers,
         stream_shape_order,
         uses_current,
@@ -6762,7 +6636,7 @@ def _sfem_soa_mesh_operator_function(
             quadrature_fields.quadrature_field_streams(form), "evb", "nelements"
         )
     )
-    if use_stream_arrays:
+    if compact_stream_buffers:
         if uses_current:
             call_args.append("bu_streams")
         if uses_direction:
@@ -6835,6 +6709,18 @@ def _sfem_soa_mesh_operator_function(
         )
 
 
+    walks = walk_plans(
+        form,
+        form.name,
+        quadrature_rule.element_type,
+        n_nodes,
+        geometry_mode,
+        uses_current,
+        uses_direction,
+        on_device=current_target().supports_device_kernels,
+        line_table_points=quadrature_rule.n_qp * bool(use_tensor_product_reference and not omit_reference_basis_inputs),
+        closed_form=bool(affine_plans),
+    )
     wrapper_args = tuple(_cpp_argument_name(param) for param in wrapper_params)
     # The apply of a tensor-product element of the orders the plan admits runs on the FP64 matrix
     # units (`TENSOR_PRODUCT_MATRIX_CORE_APPLY_HEADER`), in double; the generated kernel stays float's
@@ -6880,19 +6766,25 @@ def _sfem_soa_mesh_operator_function(
             parameter_lines=parameter_list_lines,
         )
     )
+    # A mesh kernel that is the walk at level 1 has no loop of its own: the one above is built
+    # and then dropped, like the general body where the element is evaluated in closed form.
+    for _loop in replaced_loops(walks):
+        del lines[:]
     # Iterated, not tested: the plan says which packed layouts this element
     # publishes, and an element that publishes none simply does not enter the
     # loop.  A branch here would be emission choosing what to emit.
-    for _packed_layout in geometry_variant_plan(
-        form.weak_form, quadrature_rule
-    ).packed_mesh_layouts:
+    variants = geometry_variant_plan(form.weak_form, quadrature_rule)
+    packed_geometry = variants.packed_geometry[geometry_mode]
+    for _packed_layout in variants.packed_mesh_layouts:
         _append_mesh_operator_packed_entry_points(
             general_block_name,
             dim,
             effective_vector_size,
             form,
-            function_name,
-            geometry_mode,
+            function_name.replace(
+                "_%s" % abi_mesh_fragment(geometry_mode), "_%s" % abi_mesh_fragment(packed_geometry)
+            ),
+            packed_geometry,
             identity_stream_shape_order,
             lines,
             local_prefix,
@@ -6915,6 +6807,37 @@ def _sfem_soa_mesh_operator_function(
             metric_block_name=block_name,
             expanded_plan=expanded_plan,
         )
+    lines.extend(
+        _macro_traversal_lines(
+            form,
+            form.name,
+            function_name,
+            block_name,
+            dim,
+            n_nodes,
+            n_qp,
+            prefix,
+            local_prefix,
+            quadrature_rule,
+            reference_inputs,
+            use_tensor_product_reference,
+            use_tensor_product_geometry,
+            use_reference_gradient_vectors,
+            omit_reference_basis_inputs,
+            effective_vector_size,
+            geometry_mode,
+            uses_current,
+            uses_direction,
+            material_parameter_names,
+            source_builder,
+            n_field_components,
+            metric,
+            stream_shape_order,
+            wrapper_params,
+            walks,
+            weights=tuple(weight for affine_plan in affine_plans for weight in affine_plan.lattice_weights()),
+        )
+    )
     return lines
 
 
@@ -6984,6 +6907,87 @@ _PACKED_BODY_BY_EXPANDED = {
     ),
     False: lambda plan, uses_current, uses_direction: None,
 }
+
+
+def _merged_pack_loop_lines(form, dim, rule, lanes, source_builder):
+    """A pack's element loop where a lane reads the pack itself.
+
+    The element's algebra is the block's: the same body, told other places.
+    """
+    reference_gradients = constant_p1_simplex_reference_gradients(rule)
+    n_shape = dim + 1
+    n_components = form_n_field_components(form, dim)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    fields = [
+        field
+        for field, read in (
+            ("u", form_reads_current(form, default=True)),
+            ("h", _weak_form_reads_direction(form)),
+        )
+        if read
+    ]
+    body = []
+    _append_constant_p1_sfem_soa_weak_form_lines(
+        body,
+        form,
+        dim,
+        reference_gradients,
+        source_builder,
+        rule.weights[0],
+        _pack_places(dim, source_builder),
+    )
+    return [
+        *(
+            "      const geom_t *const RSTR pack_%s = pk_coordinates + %d * max_nodes_per_pack;"
+            % (_component_name(d), d)
+            for d in range(dim)
+        ),
+        *(
+            "      const s_t *const RSTR pack_%s%d = pk_%s + %d * max_nodes_per_pack;" % (field, d, field, d)
+            for field in fields
+            for d in range(n_components)
+        ),
+        kernel_constant("LANES", lanes, indent="      "),
+        "      for (ptrdiff_t evb = e_start; evb < e_end; evb += LANES) {",
+        "        const int ne = (int)MIN((ptrdiff_t)LANES, e_end - evb);",
+        *(
+            "        const uint16_t *const RSTR nodes%d = elements[%d] + evb;" % (shape, shape)
+            for shape in range(n_shape)
+        ),
+        *quadrature_fields.stride_lines(streams, "nelements", "        "),
+        "        s_t bout_data[NS * NC][LANES];",
+        *("    %s" % line for line in body),
+        *_pack_scatter_lines(source_builder),
+        "      }",
+        "",
+    ]
+
+
+def _pack_scatter_lines(source_builder):
+    """A block's outputs added to the pack: a lane's node once, for all its components.
+
+    Serial on purpose: two work items of one block can land on the same packed node, so
+    this scope must not vectorize.
+    """
+    return [
+        "        for (int shape = 0; shape < NS; ++shape) {",
+        "          const uint16_t *const RSTR element_shape = elements[shape];",
+        *work_item_scope_header_lines("          ", serial=True),
+        "            const ptrdiff_t packed_node = element_shape[%s];" % _element_index(source_builder),
+        "            for (int d = 0; d < NC; ++d) {",
+        "              pk_out[d * max_nodes_per_pack + packed_node] += bout_data[shape * NC + d]%s;" % _wi_slot(),
+        "            }",
+        "          }",
+        "        }",
+    ]
+
+
+#: The closed-form element loop of a pack, by the plan's `packed_element_loop`.
+_PACKED_ELEMENT_LOOP = {
+    "merged": _merged_pack_loop_lines,
+    "staged": lambda form, dim, rule, lanes, source_builder: None,
+}
+
 
 def _packed_affine_geometry_inputs(dim, metric):
     """The geometry a packed affine kernel reads, in ABI order.
@@ -7065,6 +7069,7 @@ def _sfem_soa_packed_apply_public_wrappers(
     metric=None,
     expanded_plan=None,
     quadrature_streams=(),
+    merged_loop=None,
 ):
     n_field_components = dim if n_field_components is None else n_field_components
     if geometry_mode not in ("affine", "isoparametric"):
@@ -7078,11 +7083,6 @@ def _sfem_soa_packed_apply_public_wrappers(
 
     is_affine = geometry_mode == "affine"
     reference_prefix = "%s_" % geometry_mode
-    tensor_shape_name = "%sshape_1d" % reference_prefix
-    tensor_grad_name = "%sgrad_1d" % reference_prefix
-    tensor_weight_name = "%sq_weight_1d" % reference_prefix
-    scalar_weight_name = "%sq_weight" % reference_prefix
-    coordinate_streams_name = "bcoordinate_data"
     lines = ["namespace sfem {", "namespace codegen {", ""]
 
     for pass_mode in ("one_pass", "two_pass"):
@@ -7183,7 +7183,7 @@ def _sfem_soa_packed_apply_public_wrappers(
                     use_tensor_product_reference,
                     use_reference_gradient_vectors,
                     geometry_mode,
-                    emit_reference_basis=True,
+                    emit_reference_basis=not (is_affine and omit_reference_basis_inputs),
                 )
             )
             if use_tensor_product_reference:
@@ -7202,7 +7202,7 @@ def _sfem_soa_packed_apply_public_wrappers(
             )
             if not is_affine:
                 lines.append(
-                    "    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)max_nodes_per_pack);"
+                    _packed_coordinate_scratch_line()
                 )
             if uses_current:
                 lines.append(
@@ -7453,91 +7453,33 @@ def _sfem_soa_packed_apply_public_wrappers(
                         geometry_scalar_type="geom_t",
                     )
                 )
-            elif use_tensor_product_geometry:
+            else:
                 lines.extend(
-                    tensor_product_gradient_isoparametric_geometry_lines(
-                        dim_name="ND",
-                        dim=dim,
-                        n_shape=n_nodes,
-                        n_qp=quadrature_rule.n_qp,
-                        local_prefix=local_prefix,
-                        coordinate_streams="bcoordinate_data",
-                        contiguous_coordinate_streams=True,
-                        adjugate_target=lambda component, index: (
-                            "badj%d[%s]" % (component, index)
-                        ),
-                        determinant_target=lambda index: (
-                            "bdet0[%s]" % index
-                        ),
-                        adjugate_streams=tuple(
-                            "badj%d" % component
-                            for component in range(dim * dim)
-                        ),
-                        determinant_stream="bdet0",
-                        shape_name=tensor_shape_name,
-                        grad_name=tensor_grad_name,
+                    _staged_block_geometry_lines(
+                        dim,
+                        n_nodes,
+                        quadrature_rule,
+                        local_prefix,
+                        reference_inputs,
+                        use_tensor_product_reference,
+                        use_tensor_product_geometry,
+                        use_reference_gradient_vectors,
+                        reference_prefix,
+                        source_builder,
                     )
                 )
-            else:
-                lines.extend(["", *quadrature_scope_lines(quadrature_rule.element_type, "        ")])
-                geometry_lines = _sfem_soa_isoparametric_geometry_lines(
-                    dim,
-                    n_nodes,
-                    quadrature_rule,
-                    use_tensor_product_reference,
-                    use_reference_gradient_vectors,
-                    reference_inputs,
-                    q_major=True,
-                    reference_prefix=reference_prefix,
-                    source_builder=source_builder,
-                    coordinate_streams=coordinate_streams_name,
-                )
-                lines.extend("  %s" % line if line else line for line in geometry_lines)
-                lines.append("        }")
 
-            call_args = _count_args()
-            # An expanded kernel indexes no quadrature point, so it takes
-            # neither the stride between points nor the weight below.
-            call_args.extend(
-                argument
-                for argument in (_AFFINE_GEOMETRY_STRIDE[bool(is_affine)](),)
-                if not omit_reference_basis_inputs
-            )
-            if is_affine:
-                call_args.extend(
-                    _BLOCK_FMT % stream
-                    for array_input in _packed_affine_geometry_inputs(dim, metric)
-                    for stream in _soa_array_stream_names(array_input)
-                )
-            else:
-                call_args.extend(
-                    ["badj%d" % i for i in range(dim * dim)]
-                    + ["bdet0"]
-                )
-            if omit_reference_basis_inputs:
-                pass
-            elif use_tensor_product_reference:
-                call_args.extend((tensor_shape_name, tensor_grad_name))
-            elif use_reference_gradient_vectors:
-                call_args.extend(
-                    "%s%s" % (reference_prefix, _sfem_reference_gradient_vector_name(component))
-                    for component in range(dim)
-                )
-            else:
-                call_args.extend(
-                    "%s%s" % (reference_prefix, array_input.name)
-                    for array_input in reference_inputs
-                )
-            call_args.extend(
-                argument
-                for argument in (
-                    tensor_weight_name if use_tensor_product_reference else scalar_weight_name,
-                )
-                if not omit_reference_basis_inputs
-            )
-            call_args.extend(material_parameter_names)
-            call_args.extend(
-                quadrature_fields.block_call_arguments(quadrature_streams, "evb", "nelements")
+            call_args = _staged_block_call_arguments(
+                dim,
+                metric,
+                is_affine,
+                reference_inputs,
+                use_tensor_product_reference,
+                use_reference_gradient_vectors,
+                omit_reference_basis_inputs,
+                reference_prefix,
+                material_parameter_names,
+                quadrature_streams,
             )
             if uses_current:
                 call_args.append("bu_streams")
@@ -7554,38 +7496,12 @@ def _sfem_soa_packed_apply_public_wrappers(
                         ", ".join(call_args),
                     ),
                     "",
-                    "        for (int shape = 0; shape < NS; ++shape) {",
-                    "          const uint16_t *const RSTR element_shape = elements[shape];",
-                    "          for (int d = 0; d < NC; ++d) {",
-                    "            s_t *const RSTR pk_component_out = pk_out + d * max_nodes_per_pack;",
-                    *_hoisted_row(
-                        "const s_t *const RSTR",
-                        "bout_row",
-                        "bout_data[shape * NC + d]",
-                        "            ",
-                    )[0],
-                    # Serial on purpose: two work items of one block can land
-                    # on the same packed node, so this scope must not vectorize.
-                    *work_item_scope_header_lines("            ", serial=True),
-                    "              pk_component_out[element_shape[%s]] += %s%s;"
-                    % (
-                        _element_index(source_builder),
-                        _hoisted_row(
-                            "const s_t *const RSTR",
-                            "bout_row",
-                            "bout_data[shape * NC + d]",
-                            "            ",
-                        )[1],
-                        _wi_slot(),
-                    ),
-                    "            }",
-                    "          }",
-                    "        }",
+                    *_pack_scatter_lines(source_builder),
                     "      }",
                     "",
                 ]
             )
-            expanded_lines = _PACKED_BODY_BY_EXPANDED[expanded_plan is not None](
+            expanded_lines = merged_loop or _PACKED_BODY_BY_EXPANDED[expanded_plan is not None](
                 expanded_plan, uses_current, uses_direction
             )
             if expanded_lines is not None:
@@ -7791,7 +7707,6 @@ def _sfem_soa_mesh_objective_steps_function(
     quadrature_rule,
     basis_family=None,
     geometry_family=None,
-    use_shared_weak_local=False,
     geometry_mode="affine",
     source_builder=None,
 ):
@@ -7815,7 +7730,6 @@ def _sfem_soa_mesh_objective_steps_function(
         quadrature_rule,
         basis_family,
         geometry_family,
-        use_shared_weak_local,
         geometry_mode,
         source_builder,
     )
@@ -7833,7 +7747,6 @@ def _objective_steps_lines(
     quadrature_rule,
     basis_family,
     geometry_family,
-    use_shared_weak_local,
     geometry_mode,
     source_builder,
 ):
@@ -7891,6 +7804,11 @@ def _objective_steps_lines(
     array_inputs = _OBJECTIVE_STEPS_INPUTS_BY_EXPANDED[value_plan is not None](
         array_inputs, dim
     )
+    affine_plans = _mesh_affine_mode_plans(form, local_prefix, quadrature_rule, geometry_mode)
+    for affine_plan in affine_plans:
+        block_name = affine_plan.block_name
+        metric = affine_plan.metric_scale
+        array_inputs = _affine_mode_mesh_inputs(affine_plan, array_inputs, dim)
     element_inputs = _sfem_soa_element_inputs(array_inputs)
     reference_inputs = _sfem_soa_reference_inputs(array_inputs)
     use_tensor_product_reference = _use_tensor_product_reference(
@@ -7909,8 +7827,7 @@ def _objective_steps_lines(
     )
     omit_reference_basis_inputs = (
         specialized_prefix is not None and not use_tensor_product_reference
-    )
-    use_stream_arrays = use_shared_weak_local
+    ) or bool(affine_plans)
     compact_coordinate_buffers = geometry_mode == "isoparametric"
     stream_shape_order = (
         _tensor_product_stream_shape_order(quadrature_rule, dim, n_nodes)
@@ -8036,27 +7953,15 @@ def _objective_steps_lines(
         ]
     )
 
-    compact_stream_buffers = use_stream_arrays
-    if compact_stream_buffers:
-        lines.append("    s_t bu_data[NS * NC]%s;" % current_target().work_item_extent())
-        lines.append("    s_t bh_data[NS * NC]%s;" % current_target().work_item_extent())
-        if compact_coordinate_buffers:
-            lines.append("    s_t bcoordinate_data[NS * ND]%s;" % _wi_extent())
-    elif compact_coordinate_buffers:
+    lines.append("    s_t bu_data[NS * NC]%s;" % current_target().work_item_extent())
+    lines.append("    s_t bh_data[NS * NC]%s;" % current_target().work_item_extent())
+    if compact_coordinate_buffers:
         lines.append("    s_t bcoordinate_data[NS * ND]%s;" % _wi_extent())
-    elif geometry_mode == "isoparametric":
-        for stream in _coordinate_stream_names(dim, n_nodes):
-            lines.append("    s_t b%s%s;" % (stream, _wi_extent()))
     if geometry_mode == "isoparametric":
         for array_input in element_inputs:
             for stream in _soa_array_stream_names(array_input):
                 extent = c_product("NQ", *_width_factors())
                 lines.append("    s_t b%s[%s];" % (stream, extent))
-    if not compact_stream_buffers:
-        for stream in _field_stream_names("u", n_field_components, n_nodes):
-            lines.append("    s_t b%s%s;" % (stream, _wi_extent()))
-        for stream in _field_stream_names("h", n_field_components, n_nodes):
-            lines.append("    s_t b%s%s;" % (stream, _wi_extent()))
 
     lines.extend(
         [
@@ -8117,83 +8022,52 @@ def _objective_steps_lines(
                     )
             lines.append("    }")
 
-    if compact_stream_buffers:
-        lines.append("")
-        lines.append("    const s_t *const u_components[NC] = {%s};" % ", ".join("u%s" % _component_name(d) for d in range(n_field_components)))
-        lines.append("    const s_t *const h_components[NC] = {%s};" % ", ".join("h%s" % _component_name(d) for d in range(n_field_components)))
-        lines.extend(
-            [
-                *_ordered_stream_pointer_array_lines(
-                    "const s_t *",
-                    "bu_streams",
-                    "bu_data",
-                    n_field_components,
-                    stream_shape_order,
-                    "    ",
-                ),
-                *_ordered_stream_pointer_array_lines(
-                    "const s_t *",
-                    "bh_streams",
-                    "bh_data",
-                    n_field_components,
-                    stream_shape_order,
-                    "    ",
-                ),
-            ]
-        )
-        current_rows, current_row = _hoisted_row(
-            "s_t *const RSTR", "bu_row", "bu_data[shape * NC + d]", "        "
-        )
-        direction_rows, direction_row = _hoisted_row(
-            "s_t *const RSTR", "bh_row", "bh_data[shape * NC + d]", "        "
-        )
-        lines.extend(
-            [
-                "",
-                "    for (int shape = 0; shape < NS; ++shape) {",
-                "      const idx_t *const RSTR ev_shape = &ev[%s];" % c_product("shape", *_width_factors()),
-                "      for (int d = 0; d < NC; ++d) {",
-                *current_rows,
-                *direction_rows,
-                *_work_item_loop_lines(source_builder, "        "),
-                "          const idx_t node = ev_shape[%s];" % work_item,
-                "          %s%s = u_components[d][node * u_stride];" % (current_row, _wi_slot()),
-                "          %s%s = h_components[d][node * h_stride];" % (direction_row, _wi_slot()),
-                "        }",
-                "      }",
-                "    }",
-            ]
-        )
-    else:
-        for field in ("u", "h"):
-            lines.append(
-                "    const s_t *const b%s_streams[NS * %d] = {%s};"
-                % (
-                    field,
-                    n_field_components,
-                    ", ".join(
-                        _BLOCK_FMT % stream
-                        for stream in streams_in_shape_order(
-                            _field_stream_names(field, n_field_components, n_nodes),
-                            n_field_components,
-                            stream_shape_order,
-                        )
-                    ),
-                )
-            )
-        lines.extend(["", *_work_item_loop_lines(source_builder, "    ")])
-        for shape in range(n_nodes):
-            for d in range(dim):
-                component = _component_name(d)
-                lines.append(
-                    "      bu%s%d%s = u%s[ev[%s] * u_stride];"
-                    % (component, shape, _wi_slot(), component, _ev_slot(shape))
-                )
-                lines.append(
-                    "      bh%s%d%s = h%s[ev[%s] * h_stride];"
-                    % (component, shape, _wi_slot(), component, _ev_slot(shape))
-                )
-        lines.append("    }")
+    lines.append("")
+    lines.append("    const s_t *const u_components[NC] = {%s};" % ", ".join("u%s" % _component_name(d) for d in range(n_field_components)))
+    lines.append("    const s_t *const h_components[NC] = {%s};" % ", ".join("h%s" % _component_name(d) for d in range(n_field_components)))
+    lines.extend(
+        [
+            *_ordered_stream_pointer_array_lines(
+                "const s_t *",
+                "bu_streams",
+                "bu_data",
+                n_field_components,
+                stream_shape_order,
+                "    ",
+            ),
+            *_ordered_stream_pointer_array_lines(
+                "const s_t *",
+                "bh_streams",
+                "bh_data",
+                n_field_components,
+                stream_shape_order,
+                "    ",
+            ),
+        ]
+    )
+    current_rows, current_row = _hoisted_row(
+        "s_t *const RSTR", "bu_row", "bu_data[shape * NC + d]", "        "
+    )
+    direction_rows, direction_row = _hoisted_row(
+        "s_t *const RSTR", "bh_row", "bh_data[shape * NC + d]", "        "
+    )
+    lines.extend(
+        [
+            "",
+            "    for (int shape = 0; shape < NS; ++shape) {",
+            "      const idx_t *const RSTR ev_shape = &ev[%s];" % c_product("shape", *_width_factors()),
+            "      for (int d = 0; d < NC; ++d) {",
+            *current_rows,
+            *direction_rows,
+            *_work_item_loop_lines(source_builder, "        "),
+            "          const idx_t node = ev_shape[%s];" % work_item,
+            "          %s%s = u_components[d][node * u_stride];" % (current_row, _wi_slot()),
+            "          %s%s = h_components[d][node * h_stride];" % (direction_row, _wi_slot()),
+            "        }",
+            "      }",
+            "    }",
+        ]
+    )
 
     if geometry_mode == "isoparametric" and use_tensor_product_geometry:
         lines.append("")
@@ -8296,14 +8170,7 @@ def _objective_steps_lines(
             quadrature_fields.quadrature_field_streams(form), "evb", "nelements"
         )
     )
-    if use_stream_arrays:
-        call_args.extend(("bu_streams", "bh_streams"))
-    else:
-        call_args.extend(
-            _BLOCK_FMT % stream
-            for field in ("u", "h")
-            for stream in _field_stream_names(field, n_field_components, n_nodes)
-        )
+    call_args.extend(("bu_streams", "bh_streams"))
     # `nsteps` evaluations of one element block, in one call.  The block owns
     # the step loop now (`_append_weak_objective_accumulation`), so it is handed
     # the element's column of the `nsteps x nelements` output rather than a
@@ -8372,39 +8239,51 @@ def _objective_steps_lines(
             parameter_lines=parameter_list_lines,
         )
     )
-    # The objective_steps packed wrappers are the other half of the packed
-    # family, emitted from here rather than from the mesh operator, and they
-    # follow the same plan.
-    for _packed_layout in geometry_variant_plan(
-        form.weak_form, quadrature_rule
-    ).packed_mesh_layouts:
-        lines.extend(
-            _sfem_soa_packed_objective_steps_public_wrappers(
-                function_name=function_name,
-                dim=dim,
-                n_nodes=n_nodes,
-                n_qp=n_qp,
-                prefix=prefix,
-                local_prefix=local_prefix,
-                block_name=block_name,
-                quadrature_rule=quadrature_rule,
-                reference_inputs=reference_inputs,
-                use_tensor_product_reference=use_tensor_product_reference,
-                use_tensor_product_geometry=use_tensor_product_geometry,
-                use_reference_gradient_vectors=use_reference_gradient_vectors,
-                omit_reference_basis_inputs=omit_reference_basis_inputs,
-                stream_shape_order=stream_shape_order,
-                identity_stream_shape_order=identity_stream_shape_order,
-                vector_size=effective_vector_size,
-                geometry_mode=geometry_mode,
-                material_parameter_names=material_parameter_names,
-                source_builder=source_builder,
-                n_field_components=n_field_components,
-                metric=metric,
-                expanded_value_plan=value_plan,
-                quadrature_streams=quadrature_fields.quadrature_field_streams(form),
-            )
+    walks = walk_plans(
+        form,
+        "objective_steps",
+        quadrature_rule.element_type,
+        n_nodes,
+        geometry_mode,
+        True,
+        True,
+        on_device=current_target().supports_device_kernels,
+        line_table_points=quadrature_rule.n_qp * bool(use_tensor_product_reference and not omit_reference_basis_inputs),
+        closed_form=bool(affine_plans),
+    )
+    for _loop in replaced_loops(walks):  # The loop above is dropped, as in `_sfem_soa_mesh_operator_function`.
+        del lines[:]
+    lines.extend(
+        _macro_traversal_lines(
+            form,
+            "objective_steps",
+            function_name,
+            block_name,
+            dim,
+            n_nodes,
+            n_qp,
+            prefix,
+            local_prefix,
+            quadrature_rule,
+            reference_inputs,
+            use_tensor_product_reference,
+            use_tensor_product_geometry,
+            use_reference_gradient_vectors,
+            omit_reference_basis_inputs,
+            effective_vector_size,
+            geometry_mode,
+            True,
+            True,
+            material_parameter_names,
+            source_builder,
+            n_field_components,
+            metric,
+            stream_shape_order,
+            wrapper_params,
+            walks,
+            weights=tuple(weight for affine_plan in affine_plans for weight in affine_plan.lattice_weights()),
         )
+    )
     return lines
 
 
@@ -8467,8 +8346,21 @@ def shared_primitive_files(source_builder, basis_family):
                 _sfem_packed_thread_scratch_header_source(),
             )
         )
+        files.append(GeneratedKernelFile("macro_lattice.hpp", macro_lattice_header_source()))
+        files.append(GeneratedKernelFile("macro_assembly.hpp", macro_assembly_header_source()))
+        files.append(GeneratedKernelFile("element_share.hpp", element_share_header_source()))
         files.append(GeneratedKernelFile("owner_computes.hpp", _sfem_owner_computes_header_source()))
+    else:
+        files.append(GeneratedKernelFile("macro_lattice.cuh", device_lattice_header_source()))
+        files.append(GeneratedKernelFile("macro_walk.cuh", device_walk_header_source()))
+        files.append(GeneratedKernelFile("pair_assembly.cuh", pair_assembly_header_source()))
+        files.append(GeneratedKernelFile("trilinear_point.cuh", trilinear_point_header_source()))
     if source_builder.emits_tensor_product_header(basis_family):
+        files.append(
+            GeneratedKernelFile(
+                source_builder.header_name("tensor_product_diagonal"), tensor_product_diagonal_header_source()
+            )
+        )
         files.append(
             GeneratedKernelFile(
                 source_builder.header_name("tensor_product_kernels"),
@@ -9556,7 +9448,7 @@ def _sfem_soa_hessian_packed_crs_passes(
                 "",
                 "#pragma omp parallel",
                 "  {",
-                "    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)max_nodes_per_pack);",
+                _packed_coordinate_scratch_line("g_t"),
             ]
         )
         if uses_current:
@@ -9708,6 +9600,477 @@ def _sfem_soa_hessian_packed_crs_passes(
         )
 
 
+def _nodal_diagonal_tangent(plan, form, dim):
+    """The entries of the point's tangent `plan` needs: the lines, and each one's symbol."""
+    material = _sfem_soa_direct_hessian_material(form, dim)
+    trial = [sp.Symbol("trial_grad[%d]" % j) for j in range(len(material))]
+    check_tangent_symmetry(material, trial)
+    tangent, formed = {}, {}
+    for (c, e), (d, f) in tangent_entries(plan, dim):
+        row, column = sorted((c * dim + e, d * dim + f))
+        expression = sp.diff(material[row], trial[column])
+        symbol = sp.Symbol("tangent%d_%d" % (row, column))
+        tangent[(c, e), (d, f)] = symbol if expression != 0 else expression
+        formed.update(((symbol, expression),) if expression != 0 else ())
+    lines = []
+    _append_cse_array_assignments(
+        lines, tuple(formed.values()), ["const s_t %s =" % symbol for symbol in formed], "tangent_tmp"
+    )
+    return ["      %s" % line.strip() for line in lines], tangent
+
+
+def _nodal_diagonal_plans_of(forms, block_diagonal):
+    return [
+        plan
+        for form in forms
+        for plan in nodal_diagonal_plans(form, ("block_diag_sym",) if block_diagonal else ())
+    ]
+
+
+def _nodal_diagonal_block_name(local_prefix, plan):
+    return "%s_%s_block" % (local_prefix, plan.operation)
+
+
+def _nodal_diagonal_affine_block_name(local_prefix, plan, element_type):
+    return "%s_%s_affine_%s_block" % (local_prefix, element_type.lower(), plan.operation)
+
+
+def _nodal_diagonal_constant_p1_block_lines(plan, form, dim, name, rule, source_builder):
+    """The block of the simplex whose basis has constant gradients."""
+    streams = quadrature_fields.quadrature_field_streams(form)
+    components = form_n_field_components(form, dim)
+    gradients = constant_p1_simplex_reference_gradients(rule)
+    item = current_target().work_item_index()
+    states = range(int(form_reads_current(form, default=True)))
+    tangent_lines, tangent = _nodal_diagonal_tangent(plan, form, dim)
+    return constant_p1_diagonal_block_lines(
+        plan,
+        dim,
+        functools.partial(_sfem_soa_block_signature_lines, name, source_builder=source_builder, expanded=True),
+        [
+            *_count_params(),
+            *("const s_t *const RSTR adj%d" % k for k in range(dim * dim)),
+            "const s_t *const RSTR det0",
+            *_form_material_parameter_declarations(form),
+            *quadrature_fields.block_parameters(streams),
+            *("const s_t *const RSTR u_streams[NS * %d]" % components for _state in states),
+            "s_t *const RSTR out_streams[NS * %d]" % len(plan.entries),
+        ],
+        streams,
+        constant_p1_simplex_weight(rule),
+        [
+            _constant_p1_field_gradient_expr(
+                gradients, dim, lambda shape, c=c: "u_streams[%d][%s]" % (shape * components + c, item), axis
+            )
+            for _state in states
+            for c in range(components)
+            for axis in range(dim)
+        ],
+        [[_constant_reference_gradient_expr(gradients, shape, axis) for axis in range(dim)] for shape in range(dim + 1)],
+        _sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, "      "),
+        tangent_lines,
+        tangent,
+        lambda i, e: sp.Symbol(current_target().work_item_name("adj", i * dim + e)),
+        current_target().work_item_name("det", 0),
+        _sfem_ccode,
+    )
+
+
+def _nodal_diagonal_block_lines(
+    form, local_prefix, dim, block_diagonal, quadrature_rule, use_tensor_product_reference, source_builder
+):
+    """The blocks `_nodal_diagonal_operator_lines` calls, in the header of the element's family:
+    the closed forms of its elements in affine geometry, that of its element with constant gradients
+    where it has no closed form, and the one that integrates."""
+    lines = []
+    closed = {
+        str(affine.element.element_type).upper()
+        for element_type in affine_mode_family_elements(local_prefix, dim)
+        for affine in _affine_mode_plans(form, local_prefix, element_type)
+    }
+    constant_p1 = [
+        (name, rule)
+        for name, rule in filter(None, [_constant_p1_specialized_local(local_prefix, quadrature_rule)])
+        if str(rule.element_type).upper() not in closed
+    ]
+    plans = _nodal_diagonal_plans_of((form,), block_diagonal)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    components = form_n_field_components(form, dim)
+    uses_current = form_reads_current(form, default=True)
+    for plan in plans:
+        for affine_plan in (
+            affine
+            for element_type in affine_mode_family_elements(local_prefix, dim)
+            for affine in _affine_mode_plans(form, local_prefix, element_type)
+        ):
+            geometry = [
+                stream
+                for array_input in _packed_affine_geometry_inputs(dim, affine_plan.metric_scale)
+                for stream in _soa_array_stream_names(array_input)
+            ]
+            item = current_target().work_item_index()
+            bound = {sp.Symbol(stream): sp.Symbol("%s[%s]" % (stream, item)) for stream in geometry}
+            lines.extend(
+                affine_diagonal_block_lines(
+                    plan,
+                    affine_plan.diagonal(plan.entries),
+                    lambda expression, bound=bound: sp.sympify(expression).xreplace(bound),
+                    functools.partial(
+                        _sfem_soa_block_signature_lines,
+                        _nodal_diagonal_affine_block_name(local_prefix, plan, affine_plan.element.element_type),
+                        source_builder=source_builder,
+                        expanded=True,
+                    ),
+                    [*_count_params(), *("const s_t *const RSTR %s" % stream for stream in geometry)],
+                    _form_material_parameter_declarations(form),
+                    len(affine_plan.element.nodes),
+                    _sfem_ccode,
+                )
+            )
+        for p1_prefix, rule in constant_p1:
+            lines.extend(
+                _nodal_diagonal_constant_p1_block_lines(
+                    plan, form, dim, _nodal_diagonal_block_name(p1_prefix, plan), rule, source_builder
+                )
+            )
+        tangent_lines, tangent = _nodal_diagonal_tangent(plan, form, dim)
+        lines.extend(
+            quadrature_diagonal_block_lines(
+                plan,
+                dim,
+                components,
+                use_tensor_product_reference,
+                uses_current,
+                functools.partial(
+                    _sfem_soa_block_signature_lines,
+                    _nodal_diagonal_block_name(local_prefix, plan),
+                    source_builder=source_builder,
+                ),
+                [
+                    *_count_params(),
+                    "const ptrdiff_t geometry_stride",
+                    *("const s_t *const RSTR adj%d" % k for k in range(dim * dim)),
+                    "const s_t *const RSTR det0",
+                    *_NODAL_DIAGONAL_TABLES[bool(use_tensor_product_reference)](dim),
+                    _QUADRATURE_WEIGHT_PARAMETER[bool(use_tensor_product_reference)],
+                    *_form_material_parameter_declarations(form),
+                    *quadrature_fields.block_parameters(streams),
+                    *("const s_t *const RSTR u_streams[NS * %d]" % components for _state in range(int(uses_current))),
+                    "s_t *const RSTR out_streams[NS * %d]" % len(plan.entries),
+                ],
+                streams,
+                _NODAL_DIAGONAL_WEIGHT[bool(use_tensor_product_reference)](dim),
+                _sfem_soa_direct_hessian_push_forward_lines(form.weak_form, dim, "      "),
+                tangent_lines,
+                tangent,
+                lambda i, e: sp.Symbol(current_target().work_item_name("adj", i * dim + e)),
+                current_target().work_item_name("det", 0),
+                _sfem_ccode,
+            )
+        )
+    return lines
+
+
+#: The tables of the basis the integrating block reads, and a point's weight, by family.
+_NODAL_DIAGONAL_TABLES = {
+    True: lambda dim: _line_table_params(),
+    False: lambda dim: [
+        "const s_t *const RSTR %s" % _sfem_reference_gradient_vector_name(component) for component in range(dim)
+    ],
+}
+_NODAL_DIAGONAL_WEIGHT = {
+    True: lambda dim: [
+        *(line.strip() for line in tensor_product_q_index_lines(dim, "")),
+        "const s_t qw = %s;" % tensor_product_quadrature_weight_expr(dim),
+    ],
+    False: lambda dim: ["const s_t qw = q_weight[q];"],
+}
+
+
+def _affine_assembly_plans(form, local_prefix, element_type):
+    """The closed form of this element's matrix in affine geometry, one plan or none: the host assembles it
+    macro element by macro element (`emitters/macro_assembly.py`), a device by pairs of nodes
+    (`emitters/device_assembly.py`)."""
+    if form.name != "apply" or form.weak_form is None:
+        return ()
+    return _affine_mode_plans(form, local_prefix, element_type)
+
+
+def _affine_element_matrix_block_name(local_prefix, element_type):
+    return "%s_%s_affine_element_matrix" % (local_prefix, str(element_type).lower())
+
+
+def _affine_plan_geometry_streams(plan, dim):
+    return tuple(
+        stream
+        for array_input in _packed_affine_geometry_inputs(dim, plan.metric_scale)
+        for stream in _soa_array_stream_names(array_input)
+    )
+
+
+def _no_element_matrix_lines(_form, _local_prefix, _dim, _source_builder):
+    """A device assembles by pairs of nodes: it has no element matrix."""
+    return []
+
+
+def _affine_element_matrix_block_lines(form, local_prefix, dim, source_builder):
+    """The closed-form element matrices of the family's elements."""
+    lines = []
+    for element_type in affine_mode_family_elements(local_prefix, dim):
+        for plan in _affine_assembly_plans(form, local_prefix, element_type):
+            geometry = _affine_plan_geometry_streams(plan, dim)
+            lines.extend(
+                element_matrix_block_lines(
+                    plan,
+                    lambda params, name=_affine_element_matrix_block_name(local_prefix, plan.element.element_type): [
+                        "template <typename s_t, int NS>",
+                        "static %s void %s(" % (_inline_qualifier(source_builder), name),
+                        *parameter_list_lines(params),
+                        ") {",
+                    ],
+                    ["const s_t %s" % stream for stream in geometry],
+                    _form_material_parameter_declarations(form),
+                    sp.sympify,
+                    _sfem_ccode,
+                )
+            )
+    return lines
+
+
+_AFFINE_ELEMENT_MATRIX_BY_DEVICE = {False: _affine_element_matrix_block_lines, True: _no_element_matrix_lines}
+
+
+def _host_affine_assembly_lines(form, function_name, params, plan, geometry, local_prefix, shape_order, element_type, dim):
+    return affine_assembly_mesh_lines(
+        function_name.replace("_hessian_", "_hessian_bsr_"),
+        function_name.replace("_hessian_", "_hessian_bsr_macro_"),
+        [*params, "const count_t *const RSTR n2e_ptr", "const element_idx_t *const RSTR n2e_idx"],
+        walk_plan(form, "hessian_bsr", element_type, len(shape_order), "affine", False),
+        form_n_field_components(form, dim),
+        geometry,
+        _MACRO_GEOMETRY_PARAMETER[True](plan.metric_scale),
+        form_material_parameter_names(form),
+        _affine_element_matrix_block_name(local_prefix, plan.element.element_type),
+        shape_order,
+    )
+
+
+def _device_affine_assembly_lines(form, function_name, params, plan, geometry, _local_prefix, shape_order, element_type, dim):
+    return pair_assembly_lines(
+        plan,
+        function_name.replace("_hessian_", "_hessian_bsr_"),
+        function_name.replace("_hessian_", "_hessian_bsr_macro_"),
+        params,
+        walk_plan(form, "hessian_bsr", element_type, len(shape_order), "affine", False),
+        form_n_field_components(form, dim),
+        geometry,
+        _MACRO_GEOMETRY_PARAMETER[True](plan.metric_scale),
+        form_material_parameter_names(form),
+        shape_order,
+    )
+
+
+_AFFINE_ASSEMBLY_BY_DEVICE = {False: _host_affine_assembly_lines, True: _device_affine_assembly_lines}
+
+
+def _affine_assembly_operator_lines(form, prefix, local_prefix, dim, n_nodes, quadrature_rule, basis_family, array_inputs, matrix_formats):
+    """BSR in affine geometry, where the element matrix has a closed form."""
+    lines = []
+    for plan in _affine_assembly_plans(form, local_prefix, quadrature_rule.element_type):
+        for _bsr in (matrix_format for matrix_format in matrix_formats if matrix_format == "bsr"):
+            geometry = _affine_plan_geometry_streams(plan, dim)
+            use_tensor_product_reference = _use_tensor_product_reference(
+                quadrature_rule, _sfem_soa_reference_inputs(array_inputs), basis_family
+            )
+            lines.append("")
+            lines.extend(
+                _AFFINE_ASSEMBLY_BY_DEVICE[current_target().supports_device_kernels](
+                    form,
+                    _sfem_soa_hessian_matrix_public_function_base(prefix, quadrature_rule, "affine"),
+                    [
+                        "const ptrdiff_t nelements",
+                        "const ptrdiff_t nnodes",
+                        "idx_t **const RSTR elements",
+                        *("const geom_t *const RSTR %s" % abi_geometry_name(stream) for stream in geometry),
+                        *_form_material_parameter_declarations(form),
+                        "const count_t *const RSTR rowptr",
+                        "const idx_t *const RSTR colidx",
+                        "v_t *const RSTR values",
+                    ],
+                    plan,
+                    geometry,
+                    local_prefix,
+                    _tensor_product_stream_shape_order(quadrature_rule, dim, n_nodes)
+                    if use_tensor_product_reference
+                    else tuple(range(n_nodes)),
+                    quadrature_rule.element_type,
+                    dim,
+                )
+            )
+    return lines
+
+
+def _nodal_diagonal_operator_lines(
+    form,
+    prefix,
+    local_prefix,
+    dim,
+    n_nodes,
+    vector_size,
+    array_inputs,
+    quadrature_rule,
+    basis_family,
+    geometry_family,
+    matrix_formats,
+    geometry_mode,
+    source_builder,
+):
+    """The kernels of the nodes' own blocks (`plans/nodal_diagonal.py`) on this element."""
+    reference_inputs = _sfem_soa_reference_inputs(array_inputs)
+    use_tensor_product_reference = _use_tensor_product_reference(quadrature_rule, reference_inputs, basis_family)
+    use_reference_gradient_vectors = (
+        not use_tensor_product_reference and len(reference_inputs) == 1 and reference_inputs[0].name == "grad_ref"
+    )
+    is_affine = geometry_mode == "affine"
+    reference_prefix = "%s_" % geometry_mode
+    material_parameter_names = form_material_parameter_names(form)
+    streams = quadrature_fields.quadrature_field_streams(form)
+    uses_current = form_reads_current(form, default=True)
+    components = tuple(_component_name(d) for d in range(form_n_field_components(form, dim)))
+    # The closed form, where the element and the form have one, or constant gradients: neither tables
+    # nor weights.
+    affine_plans = _mesh_affine_mode_plans(form, local_prefix, quadrature_rule, geometry_mode)
+    p1_prefix = _constant_p1_specialized_local_prefix(local_prefix, quadrature_rule)
+    closed_form = bool(affine_plans) or p1_prefix is not None
+    metric = next((plan.metric_scale for plan in affine_plans), None)
+    geometry_streams = tuple(
+        stream
+        for array_input in _packed_affine_geometry_inputs(dim, metric)
+        for stream in _soa_array_stream_names(array_input)
+    )
+    lines = []
+    by_points = forms_blocks_by_points(
+        block_diagonal_admits(
+            form,
+            dim,
+            quadrature_rule.n_qp,
+            matrix_formats,
+            on_device=current_target().supports_device_kernels,
+            tensor_product=use_tensor_product_reference,
+            tensor_product_geometry=is_tensor_product_family(geometry_family),
+            reference_gradient_vectors=use_reference_gradient_vectors,
+            affine=is_affine,
+        ),
+        quadrature_rule.element_type,
+        closed_form,
+    )
+    for plan in nodal_diagonal_plans(form, matrix_formats, by_points=by_points):
+        block_name = next(
+            (
+                _nodal_diagonal_affine_block_name(local_prefix, plan, affine_plan.element.element_type)
+                for affine_plan in affine_plans
+            ),
+            _nodal_diagonal_block_name(p1_prefix or local_prefix, plan),
+        )
+        function_name = _sfem_soa_hessian_matrix_public_function_base(prefix, quadrature_rule, geometry_mode)
+        call_args = _staged_block_call_arguments(
+            dim,
+            metric,
+            is_affine,
+            reference_inputs,
+            use_tensor_product_reference,
+            use_reference_gradient_vectors,
+            closed_form,
+            reference_prefix,
+            material_parameter_names,
+            streams,
+        )
+        lines.append("")
+        lines.extend(
+            nodal_diagonal_mesh_lines(
+                plan,
+                walk_plan(
+                    form,
+                    plan.operation,
+                    quadrature_rule.element_type,
+                    n_nodes,
+                    geometry_mode,
+                    uses_current,
+                    on_device=current_target().supports_device_kernels,
+                    line_table_points=quadrature_rule.n_qp * bool(use_tensor_product_reference and not closed_form),
+                ),
+                function_name.replace("_hessian_", "_%s_macro_" % plan.operation),
+                function_name.replace("_hessian_", "_%s_" % plan.operation),
+                _nodal_diagonal_public_params(
+                    form, geometry_mode, geometry_streams, streams, uses_current, components
+                ),
+                components,
+                dim,
+                n_nodes,
+                quadrature_rule.n_qp,
+                geometry_streams,
+                _MACRO_GEOMETRY_PARAMETER[is_affine](metric),
+                material_parameter_names,
+                streams,
+                _sfem_soa_mesh_reference_alias_lines(
+                    prefix,
+                    quadrature_rule,
+                    reference_inputs,
+                    use_tensor_product_reference,
+                    use_reference_gradient_vectors,
+                    geometry_mode,
+                    emit_reference_basis=not closed_form,
+                    reads_point_tables=True,
+                ),
+                _staged_block_geometry_lines(
+                    dim,
+                    n_nodes,
+                    quadrature_rule,
+                    local_prefix,
+                    reference_inputs,
+                    use_tensor_product_reference,
+                    is_tensor_product_family(geometry_family),
+                    use_reference_gradient_vectors,
+                    reference_prefix,
+                    source_builder,
+                )
+                if not is_affine
+                else [],
+                lambda outputs: "%s%s(%s);"
+                % (
+                    block_name,
+                    _block_template_arguments(closed_form, _width_factors()),
+                    ", ".join(call_args + list(outputs)),
+                ),
+                _tensor_product_stream_shape_order(quadrature_rule, dim, n_nodes)
+                if use_tensor_product_reference
+                else tuple(range(n_nodes)),
+                source_builder,
+                tuple(weight for affine_plan in affine_plans for weight in affine_plan.lattice_weights()),
+            )
+        )
+    return lines
+
+
+def _nodal_diagonal_public_params(form, geometry_mode, geometry_streams, streams, uses_current, components):
+    """The mesh kernel's parameters: an assembly's, in the geometry of the product's kernels."""
+    geometry = {
+        "affine": ["const geom_t *const RSTR %s" % abi_geometry_name(stream) for stream in geometry_streams],
+        "isoparametric": ["const geom_t *const *const RSTR points"],
+    }[geometry_mode]
+    state = ["const ptrdiff_t u_stride", *("const s_t *const RSTR u%s" % component for component in components)]
+    return [
+        "const ptrdiff_t nelements",
+        "const ptrdiff_t nnodes",
+        "idx_t **const RSTR elements",
+        *geometry,
+        *_form_material_parameter_declarations(form),
+        *quadrature_fields.mesh_parameters(streams),
+        *(state if uses_current else ()),
+        "s_t *const RSTR values",
+    ]
+
+
 def _sfem_soa_hessian_matrix_assembly_function(*arguments, **keywords):
     """The assembly, emitted for a target whose work item is one element.
 
@@ -9751,7 +10114,6 @@ def _holding_one_element_hessian_matrix_assembly_function(
     quadrature_rule,
     basis_family=None,
     geometry_family=None,
-    use_shared_weak_local=False,
     matrix_format_plan=None,
     geometry_mode="isoparametric",
     source_builder=None,
@@ -9837,9 +10199,9 @@ def _holding_one_element_hessian_matrix_assembly_function(
         and "bsr" in formats
     )
     is_affine_assembly = geometry_mode == "affine"
-    # A device forms the symmetric diagonal blocks from the points' tangents, in a kernel of their
+    # A device may form the symmetric diagonal blocks from the points' tangents, in a kernel of their
     # own: the formats below are the others', assembled as they are without it.
-    diagonal_kernel = block_diagonal_admits(
+    points_kernel = block_diagonal_admits(
         form,
         dim,
         n_qp,
@@ -9850,8 +10212,31 @@ def _holding_one_element_hessian_matrix_assembly_function(
         reference_gradient_vectors=use_reference_gradient_vectors,
         affine=is_affine_assembly,
     )
-    if diagonal_kernel:
-        formats = tuple(matrix_format for matrix_format in formats if matrix_format != "block_diag_sym")
+    # Elsewhere they have kernels of their own too, beside this function (`_nodal_diagonal_operator_lines`);
+    # this one keeps those of the projected tangent.
+    by_points = forms_blocks_by_points(
+        points_kernel,
+        quadrature_rule.element_type,
+        _constant_p1_specialized_local_prefix(local_prefix, quadrature_rule) is not None
+        or bool(_mesh_affine_mode_plans(form, local_prefix, quadrature_rule, geometry_mode)),
+    )
+    walked = any(
+        plan.operation == "hessian_block_diag_sym" for plan in nodal_diagonal_plans(form, formats, by_points=by_points)
+    )
+    # The tangents the points' kernel is for: the exact one unless the walk has it, and the projected one.
+    diagonal_kernel = tuple(
+        project
+        for project, used in ((False, points_kernel and not walked), (True, points_kernel and projected))
+        if used
+    )
+    others = tuple(matrix_format for matrix_format in formats if matrix_format != "block_diag_sym")
+    exact_formats = others if walked else formats
+    if points_kernel or (walked and not projected):
+        formats = exact_formats = others
+    # So is the BSR of an affine element whose matrix has a closed form (`_affine_assembly_operator_lines`).
+    if is_affine_assembly and _affine_assembly_plans(form, local_prefix, quadrature_rule.element_type):
+        exact_formats = tuple(matrix_format for matrix_format in exact_formats if matrix_format != "bsr")
+        formats = formats if projected else exact_formats
     # A device assembles a higher-order simplex's BSR a thread per element and point
     # (`COOPERATIVE_ASSEMBLY_HEADER`): a thread per element held the element matrix in local memory,
     # 5.5 times slower on TET10. The same element's other formats keep the element-matrix kernel.
@@ -9903,7 +10288,7 @@ def _holding_one_element_hessian_matrix_assembly_function(
             function_base,
             _sfem_soa_direct_hessian_point_tangent_name(local_prefix),
             geometry_mode,
-            projected,
+            diagonal_kernel,
             tensor_product_launch,
         )
         if diagonal_kernel
@@ -10104,7 +10489,7 @@ def _holding_one_element_hessian_matrix_assembly_function(
                 *(
                     # One element's assembly, run by the owner walk for BSR and by the element loop
                     # for the other formats (below).
-                    ["  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {"]
+                    ["  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const auto &owned) {"]
                     if owner
                     else source_builder.element_loop_lines()
                 ),
@@ -10326,10 +10711,10 @@ def _holding_one_element_hessian_matrix_assembly_function(
                 [
                     "  };",
                     "  if constexpr (FORMAT == %d) {" % dict(_MATRIX_FORMAT_IDS)["bsr"],
-                    "    sfem::codegen::owner_computes<NS>(nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);",
+                    "    sfem::codegen::owner_computes(NS, nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);",
                     "  } else {",
                     *source_builder.element_loop_lines(),
-                    "    assemble_element(element, ~uint64_t(0));",
+                    "    assemble_element(element, [](const ptrdiff_t) { return true; });",
                     "  }",
                     "  }",
                 ]
@@ -10387,13 +10772,13 @@ def _holding_one_element_hessian_matrix_assembly_function(
             function_base,
             implementation_name,
             dim,
-            formats,
+            exact_formats,
             material_parameter_names,
             uses_current,
             crs_passes,
             geometry_mode=geometry_mode,
             quadrature_streams=quadrature_fields.quadrature_field_streams(form),
-                        projected=projected,
+            projected_formats=projected_matrix_formats(formats) if projected else (),
             cooperative_points=n_qp if cooperative else None,
             owner=owner,
         )
@@ -10413,7 +10798,7 @@ def _sfem_soa_block_diagonal_lines(
     function_base,
     point_tangent_name,
     geometry_mode,
-    projected,
+    projections,
     tensor_product_launch,
 ):
     """The device's symmetric diagonal blocks (`plans.direct_assembly.block_diagonal_admits`): the
@@ -10423,6 +10808,7 @@ def _sfem_soa_block_diagonal_lines(
     parameters = form_material_parameter_names(form)
     uses_current = form_reads_current(form, default=True)
     streams = quadrature_fields.quadrature_field_streams(form)
+    projected = True in projections
     implementation_name = "%s_block_diag_sym_impl" % function_base
     lines = []
     if tensor_product_launch is None:
@@ -10489,7 +10875,7 @@ def _sfem_soa_block_diagonal_lines(
                 "",
             ]
         )
-    for project in (False, True) if projected else (False,):
+    for project in projections:
         verb = "block_diag_sym_psd" if project else "block_diag_sym"
         params = _hessian_matrix_public_params(
             "block_diag_sym",
@@ -10941,7 +11327,7 @@ def _sfem_soa_hessian_scatter_bsr_lines(function_base, dim, n_nodes, assembly=No
     is skipped.
 
     With ``owner`` (the host, `owner_computes.hpp`) the scatter adds the rows the calling thread
-    owns -- the bits of ``owned`` -- and no other thread writes them, so it adds without atomics.
+    owns -- those ``owned`` says -- and no other thread writes them, so it adds without atomics.
     """
     # The block is the field's components, not the spatial dimension.
     n_field_components = dim if n_field_components is None else n_field_components
@@ -11000,7 +11386,7 @@ def _sfem_soa_hessian_scatter_bsr_lines(function_base, dim, n_nodes, assembly=No
                 ),
                 AssignmentNode(
                     expr_ref("has_row[i]"),
-                    expr_ref("lenrow > 0 && ((owned >> i) & 1u)" if owner else "lenrow > 0"),
+                    expr_ref("lenrow > 0 && owned(dof_i)" if owner else "lenrow > 0"),
                 ),
                 CallNode(
                     "%s_find_cols" % function_base, ("ev", "cols", "lenrow", "ks")
@@ -11051,14 +11437,14 @@ def _sfem_soa_hessian_scatter_bsr_lines(function_base, dim, n_nodes, assembly=No
             params=(
                 "const idx_t *const RSTR ev",
                 "const s_t *const RSTR element_matrix",
-                *(("const uint64_t owned",) if owner else ()),
+                *(("const Owned &owned",) if owner else ()),
                 "const count_t *const RSTR rowptr",
                 "const idx_t *const RSTR colidx",
                 "v_t *const RSTR values",
             ),
             body=tuple(body),
             qualifier=current_target().function_qualifier(),
-            template_params=("typename s_t", "typename v_t"),
+            template_params=("typename s_t", "typename v_t", *(("typename Owned",) if owner else ())),
         )
     )
 
@@ -11273,7 +11659,7 @@ def _sfem_soa_hessian_matrix_public_wrappers(
     packed_crs_passes=(),
     geometry_mode="isoparametric",
     quadrature_streams=(),
-    projected=False,
+    projected_formats=(),
     cooperative_points=None,
         tensor_product_launch=None,
     owner=False,
@@ -11306,30 +11692,29 @@ def _sfem_soa_hessian_matrix_public_wrappers(
                     owner=owner,
                 )
             )
-    if projected:
-        # The same BSR assembly on the projected tangent, under a verb of its
-        # own (`hessian_bsr_psd`), so the exact entry point keeps its name and
-        # its code.  The block diagonal follows when the plan carries it
-        # (`hessian_block_diag_sym_psd`): a block-Jacobi preconditioner of a
-        # projected Newton, or of an exact one whose diagonal blocks need not be
-        # definite, reads it.
-        for projected_format in projected_matrix_formats(formats):
-            lines.extend(
-                _sfem_soa_hessian_matrix_public_wrapper(
-                    function_base.replace("_hessian_", "_hessian_%s_psd_" % projected_format),
-                    implementation_name,
-                    dim,
-                    projected_format,
-                    format_tags[projected_format],
-                    material_parameter_names,
-                    uses_current,
-                    geometry_mode=geometry_mode,
-                    quadrature_streams=quadrature_streams,
-                                    projected=True,
-                    cooperative_points=cooperative_points,
-                    owner=owner,
-                )
+    # The same BSR assembly on the projected tangent, under a verb of its
+    # own (`hessian_bsr_psd`), so the exact entry point keeps its name and
+    # its code.  The block diagonal follows when the plan carries it
+    # (`hessian_block_diag_sym_psd`): a block-Jacobi preconditioner of a
+    # projected Newton, or of an exact one whose diagonal blocks need not be
+    # definite, reads it.
+    for projected_format in projected_formats:
+        lines.extend(
+            _sfem_soa_hessian_matrix_public_wrapper(
+                function_base.replace("_hessian_", "_hessian_%s_psd_" % projected_format),
+                implementation_name,
+                dim,
+                projected_format,
+                format_tags[projected_format],
+                material_parameter_names,
+                uses_current,
+                geometry_mode=geometry_mode,
+                quadrature_streams=quadrature_streams,
+                projected=True,
+                cooperative_points=cooperative_points,
+                owner=owner,
             )
+        )
     if "crs" in formats:
         if "one_pass" in packed_crs_passes:
             lines.extend(
@@ -12308,7 +12693,6 @@ def _sfem_soa_element_api_header(
     array_inputs,
     quadrature_rule,
     basis_family=None,
-    use_shared_weak_local=False,
     source_builder=None,
     n_field_components=None,
 ):
@@ -12396,7 +12780,6 @@ def _sfem_soa_element_api_header(
                 reference_inputs,
                 use_tensor_product_reference,
                 use_reference_gradient_vectors,
-                use_shared_weak_local,
                 source_builder,
             )
         )
@@ -12416,7 +12799,6 @@ def _sfem_soa_element_api_header(
                 reference_inputs,
                 use_tensor_product_reference,
                 use_reference_gradient_vectors,
-                use_shared_weak_local,
                 source_builder,
             )
         )
@@ -12787,7 +13169,6 @@ def _sfem_soa_element_api_block_call(
     use_tensor_product_reference,
     use_reference_gradient_vectors,
     output_arg,
-    use_shared_weak_local,
 ):
     # A lowest-order simplex has a kernel of its own: the basis gradients are
     # constant over the cell, so they are folded into the body and there is no
@@ -13104,7 +13485,6 @@ def _sfem_soa_element_api_operation_lines(
     reference_inputs,
     use_tensor_product_reference,
     use_reference_gradient_vectors,
-    use_shared_weak_local,
     source_builder,
 ):
     n_field_components = form_n_field_components(form, dim)
@@ -13163,7 +13543,6 @@ def _sfem_soa_element_api_operation_lines(
                 use_tensor_product_reference,
                 use_reference_gradient_vectors,
                 "bvalue" if public == "energy" else "bout_streams",
-                use_shared_weak_local,
             )
         )
         lines.extend(["  }", "  return SFEM_SUCCESS;", "}", ""])
@@ -13182,7 +13561,6 @@ def _sfem_soa_element_api_hessian_lines(
     reference_inputs,
     use_tensor_product_reference,
     use_reference_gradient_vectors,
-    use_shared_weak_local,
     source_builder,
 ):
     n_field_components = form_n_field_components(form, dim)
@@ -13266,7 +13644,6 @@ def _sfem_soa_element_api_hessian_lines(
                     use_tensor_product_reference,
                     use_reference_gradient_vectors,
                     "bout_streams",
-                    use_shared_weak_local,
                 ),
                 "      for (int row = 0; row < NDOFS; ++row) {",
                 "        s_t *const matrix_stream = matrix_streams[row * NDOFS + col] + evb;",
@@ -13322,15 +13699,7 @@ def _quadrature_mesh_reference_alias_lines(
     # kernel takes no weights (`form_is_integrated`) and the operator names none.
     weights = ("q_weight",) if integrated else ()
     if not emit_reference_basis:
-        for name in weights:
-            lines.append(
-                "  const s_t *const %s%s = %s;"
-                % (
-                    reference_prefix,
-                    name,
-                    quadrature_reference_accessor(quadrature_rule, name),
-                )
-            )
+        # A kernel without a rule: neither the basis nor the weights.
         return lines
     if use_tensor_product_reference:
         for name in ("shape_1d", "grad_1d") + tuple("%s_1d" % weight for weight in weights):

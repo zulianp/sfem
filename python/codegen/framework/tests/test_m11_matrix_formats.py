@@ -174,7 +174,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
         # FORMAT names a scatter it does not have.  No runtime flag, and above
         # all no reduction clause on the element loop.
         self.assertIn(
-            'static_assert(FORMAT == 1 || FORMAT == 6,\n'
+            'static_assert(FORMAT == 1,\n'
             '                "this kernel has no scatter for the requested matrix format");',
             source,
         )
@@ -197,22 +197,22 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
             source,
         )
         self.assertIn(
-            "GeneratedNeoHookeanOgden::hessian_bsr",
+            "NeoHookeanOgden::hessian_bsr",
             (
                 generated_root
                 / "op"
-                / "sfem_GeneratedNeoHookeanOgden.cpp"
+                / "sfem_NeoHookeanOgden.cpp"
             ).read_text(),
         )
         wrapper_source = (
             generated_root
             / "op"
-            / "sfem_GeneratedNeoHookeanOgden.cpp"
+            / "sfem_NeoHookeanOgden.cpp"
         ).read_text()
         wrapper_header = (
             generated_root
             / "op"
-            / "sfem_GeneratedNeoHookeanOgden.hpp"
+            / "sfem_NeoHookeanOgden.hpp"
         ).read_text()
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(
@@ -225,7 +225,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
             c_abi_header = (
                 Path(out_dir)
                 / "op"
-                / "sfem_GeneratedNeoHookeanOgden_c_abi.hpp"
+                / "sfem_NeoHookeanOgden_c_abi.hpp"
             ).read_text()
             self.assertIn("neohookean_ogden_hessian_crs_3d_i_msoa", c_abi_header)
             self.assertIn("const smesh::ElemType element_type", c_abi_header)
@@ -237,8 +237,8 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
         if not (shutil.which("mpic++") or shutil.which("mpicxx") or shutil.which("c++")):
             self.skipTest("C++ compiler is not available")
         for material_name, material, op_name in (
-            ("neohookean_ogden", neohookean_ogden, "GeneratedNeoHookeanOgden"),
-            ("linear_elasticity", linear_elasticity, "GeneratedLinearElasticity"),
+            ("neohookean_ogden", neohookean_ogden, "NeoHookeanOgden"),
+            ("linear_elasticity", linear_elasticity, "LinearElasticity"),
         ):
             with self.subTest(material=material_name):
                 with tempfile.TemporaryDirectory() as out_dir:
@@ -275,14 +275,11 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
                     # no isoparametric one: its Jacobian is constant and the
                     # affine kernel computes the same numbers from the cached
                     # adjugate instead of rebuilding it from the coordinates.
-                    assembly_base = "%s_tet4_hessian_a_msoa" % material_name
+                    # The nodes' blocks are a nodal output of their own kernel: no element matrix.
                     public_name = "%s_hessian_block_diag_sym_3d_a_msoa" % material_name
-                    self.assertIn("%s_scatter_block_diag_sym" % assembly_base, source)
-                    self.assertIn("static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;", source)
-                    self.assertIn("values[(ptrdiff_t)ev[i] * SYM_DIM]", source)
-                    self.assertIn("for (int bj = bi; bj < NC; ++bj)", source)
-                    self.assertIn("block[sym++] += element_matrix[row * NDOFS + col];", source)
-                    self.assertNotIn("%s_scatter_bsr" % assembly_base, source)
+                    self.assertIn("%s_tet4_hessian_block_diag_sym_macro_a_msoa_impl(" % material_name, source)
+                    self.assertIn("static constexpr int NO = 6;", source)
+                    self.assertNotIn("element_matrix", source)
                     self.assertIn(public_name, c_abi_header)
                     self.assertIn("real_t *const values) override", wrapper_header)
                     self.assertIn("%s::hessian_block_diag_sym" % op_name, wrapper_source)
@@ -454,7 +451,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
             / "tests"
             / "sfem_MatrixFormatsTest.cpp"
         ).read_text()
-        self.assertIn('sfem::create_op(space, "GeneratedNeoHookeanOgden"', matrix_test_source)
+        self.assertIn('sfem::create_op(space, "NeoHookeanOgden"', matrix_test_source)
         self.assertIn("neohookean_ogden_apply_packed_3d_i_msoa", matrix_test_source)
         self.assertIn('assert_close_action("generated NeoHookean packed hessian action"', matrix_test_source)
         frontend_api_source = (
@@ -476,12 +473,12 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
             )
 
             manifest = json.loads(
-                (Path(out_dir) / "op/sfem_GeneratedTwoPhaseFlow_manifest.json").read_text()
+                (Path(out_dir) / "op/sfem_TwoPhaseFlow_manifest.json").read_text()
             )
             self.assertEqual(len(_manifest_runtime_variants(manifest, "hessian_crs")), 5)
             self.assertEqual(len(_manifest_runtime_variants(manifest, "hessian_bsr")), 5)
 
-            c_abi_header = (Path(out_dir) / "op/sfem_GeneratedTwoPhaseFlow_c_abi.hpp").read_text()
+            c_abi_header = (Path(out_dir) / "op/sfem_TwoPhaseFlow_c_abi.hpp").read_text()
             self.assertIn(
                 "two_phase_flow_form_2_p_w_p_w_hessian_bsr_2d_a_msoa",
                 c_abi_header,
@@ -497,7 +494,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
                 Path(out_dir)
                 / "d2/tri3/two_phase_flow_form_2_p_w_p_w_tri3_operator.cpp"
             ).read_text()
-            wrapper = (Path(out_dir) / "op/sfem_GeneratedTwoPhaseFlow.cpp").read_text()
+            wrapper = (Path(out_dir) / "op/sfem_TwoPhaseFlow.cpp").read_text()
             self.assertIn("static constexpr int NC = 2;", source)
             # The column extent is the row stride and is read; the row extent is
             # not, because a row is reached as `bi * NS + row_shape` and never
@@ -599,7 +596,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
             self.assertIn("matrix_formats.hpp", names)
             self.assertIn("d2/tri3/laplace_tri3_matrix_format_operator.cpp", names)
 
-            c_abi_header = (Path(out_dir) / "op/sfem_GeneratedLaplace_c_abi.hpp").read_text()
+            c_abi_header = (Path(out_dir) / "op/sfem_Laplace_c_abi.hpp").read_text()
             for matrix_format in ("crs", "bsr", "block_diag_sym"):
                 with self.subTest(matrix_format=matrix_format):
                     # TRI3 is a constant-P1 simplex, so 2D assembly is affine
@@ -631,10 +628,10 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
                 matrix_packed_passes=("one_pass", "two_pass"),
             )
 
-            manifest_path = Path(out_dir) / "op/sfem_GeneratedNeoHookeanOgden_manifest.json"
+            manifest_path = Path(out_dir) / "op/sfem_NeoHookeanOgden_manifest.json"
             manifest = json.loads(manifest_path.read_text())
             files = gen.generate_op_registration_files([manifest])
-            self.assertIn("register_GeneratedNeoHookeanOgden_generated_op();", files["sfem_generated_ops_registration.cpp"])
+            self.assertIn("register_NeoHookeanOgden_generated_op();", files["sfem_generated_ops_registration.cpp"])
 
             expected_operations = (
                 "hessian_crs",

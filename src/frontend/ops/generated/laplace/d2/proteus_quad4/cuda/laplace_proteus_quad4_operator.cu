@@ -8,6 +8,9 @@
 #include "kernel_diagnostics.cuh"
 #include <cstdint>
 #include <cstdlib>
+#include "macro_walk.cuh"
+#include "pair_assembly.cuh"
+#include "trilinear_point.cuh"
 
 namespace sfem {
 namespace codegen {
@@ -65,110 +68,203 @@ extern "C" const sfem::codegen::KernelDiagnostics *cu_laplace_proteus_quad4_obje
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
-__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_proteus_quad4_objective_steps_i_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const *const RSTR points,
-        const s_t kappa,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const int nsteps,
-        const s_t *const RSTR steps,
-        s_t *const RSTR value
-) {
+template <typename Lattice, typename s_t, bool ALONG = true>
+struct laplace_proteus_quad4_objective_steps_macro_i_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
   static constexpr int NC = 1;
   static constexpr int ND = 2;
   static constexpr int NQ = 4;
   static constexpr int NS = 4;
-  const g_t *const RSTR x = points[0];
-  const g_t *const RSTR y = points[1];
-  const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
-  const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
-  const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+  static constexpr int NI = ALONG ? 4 : 3;
+  static constexpr int NO = 0;
+  static constexpr int NE = ALONG ? 0 : 1;
+  static constexpr int NG = 0;
+  static constexpr int SINGLE_LEVEL = ALONG ? 0 : 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
 
-  for (ptrdiff_t evb = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; evb < nelements; evb += (ptrdiff_t)blockDim.x * gridDim.x) {
-    idx_t ev[NS];
-    s_t bu_data[NS * NC];
-    s_t bh_data[NS * NC];
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *const *points;
+  s_t kappa;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t h_stride;
+  const s_t *h[NC];
+  int nsteps;
+  const s_t *steps;
+  s_t *value;
+  s_t *sums;
+
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
+
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+  }
+
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < ND; ++d) in[d] = s_t(points[d][node]);
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[2 + d] = u[d][node * u_stride];
+    if constexpr (ALONG) {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[(ALONG ? 3 : 2) + d] = h[d][node * h_stride];
+    }
+  }
+
+  template <int S>
+  __device__ __forceinline__ void energies(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const to) const {
+    const s_t at_the_state[2] = {s_t(0), s_t(0)};
+    const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
+    const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
+    const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+    const s_t *bu_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bu_streams[shape * 1 + d] = &in[shape][2 + d];
+    }
+    const s_t *bh_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bh_streams[shape * 1 + d] = &in[shape][(ALONG ? 3 : 2) + d];
+    }
     s_t bcoordinate_data[NS * ND];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < ND; ++d) bcoordinate_data[shape * ND + d] = in[shape][d];
+    }
     s_t badj0[NQ];
     s_t badj1[NQ];
     s_t badj2[NQ];
     s_t badj3[NQ];
     s_t bdet0[NQ];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node];
-      {
-        ev_node[0] = element_shape[0];
-      }
-    }
-    const g_t *const coordinate_components[ND] = {x, y};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < ND; ++d) {
-        {
-          bcoordinate_data[shape * ND + d] = coordinate_components[d][ev_shape[0]];
-        }
-      }
-    }
-
-    const s_t *const u_components[NC] = {ux};
-    const s_t *const h_components[NC] = {hx};
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = &bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = &bh_data[stream];
-    }
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        {
-          const idx_t node = ev_shape[0];
-          bu_data[shape * NC + d] = u_components[d][node * u_stride];
-          bh_data[shape * NC + d] = h_components[d][node * h_stride];
-        }
-      }
-    }
-
     s_t coordinate_grad_ref[ND * NQ * ND];
     tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
-        isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
-        coordinate_grad_ref + 0);
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
+    coordinate_grad_ref + 0);
     tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
-        isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
-        coordinate_grad_ref + NQ * ND);
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
+    coordinate_grad_ref + NQ * ND);
 
     s_t *coordinate_grad_ref_adjugate_streams[ND * ND] = {badj0, badj1, badj2, badj3};
     geometry_jacobian_adjugate_and_determinant_scalar<s_t, ND, NQ>(
-        coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
-
-    for (int step = 0; step < nsteps; ++step) {
-      {
-        value[(ptrdiff_t)step * nelements + evb + 0] = s_t(0);
-      }
-    }
-
-    laplace_d2_tensor_product_objective_block<s_t, NQ, NS>(1, badj0, badj1, badj2, badj3, bdet0, isoparametric_shape_1d, isoparametric_grad_1d, isoparametric_q_weight_1d, kappa, bu_streams, bh_streams, nsteps, steps, nelements, &value[evb]);
+    coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
+    laplace_d2_tensor_product_objective_block<s_t, NQ, NS>(1, badj0, badj1, badj2, badj3, bdet0, isoparametric_shape_1d, isoparametric_grad_1d, isoparametric_q_weight_1d, kappa, bu_streams, bh_streams, ALONG ? nsteps : 1, ALONG ? steps : at_the_state, ALONG ? (ptrdiff_t)blockDim.x : (ptrdiff_t)1, to);
   }
+};
 
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa_in_order(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
+        const int *const RSTR order,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        if (!steps) {  // the state alone
+          sfem::codegen::laplace_proteus_quad4_objective_steps_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, double, false> kernel{};
+          kernel.nelements = nelements;
+          kernel.elements = elements;
+          kernel.points = points;
+          for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+          kernel.kappa = kappa;
+          kernel.u_stride = u_stride;
+          kernel.u[0] = (const double *)ux;
+          kernel.h_stride = h_stride;
+          kernel.h[0] = (const double *)hx;
+          kernel.nsteps = nsteps;
+          kernel.steps = (const double *)steps;
+          kernel.value = (double *)value;
+          kernel.sums = (double *)sums;
+          sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+          return sfem::codegen::launch_status("laplace_proteus_quad4_objective_steps_i_msoa");
+        }
+        sfem::codegen::laplace_proteus_quad4_objective_steps_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const double *)hx;
+        kernel.nsteps = nsteps;
+        kernel.steps = (const double *)steps;
+        kernel.value = (double *)value;
+        kernel.sums = (double *)sums;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_objective_steps_i_msoa");
+    }
+    case (int)sizeof(float): {
+        if (!steps) {  // the state alone
+          sfem::codegen::laplace_proteus_quad4_objective_steps_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, float, false> kernel{};
+          kernel.nelements = nelements;
+          kernel.elements = elements;
+          kernel.points = points;
+          for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+          kernel.kappa = kappa;
+          kernel.u_stride = u_stride;
+          kernel.u[0] = (const float *)ux;
+          kernel.h_stride = h_stride;
+          kernel.h[0] = (const float *)hx;
+          kernel.nsteps = nsteps;
+          kernel.steps = (const float *)steps;
+          kernel.value = (float *)value;
+          kernel.sums = (float *)sums;
+          sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+          return sfem::codegen::launch_status("laplace_proteus_quad4_objective_steps_i_msoa");
+        }
+        sfem::codegen::laplace_proteus_quad4_objective_steps_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const float *)hx;
+        kernel.nsteps = nsteps;
+        kernel.steps = (const float *)steps;
+        kernel.value = (float *)value;
+        kernel.sums = (float *)sums;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_objective_steps_i_msoa");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_objective_steps_i_msoa_in_order", -1, (int)scalar_bytes);
 }
 
-} // namespace codegen
-} // namespace sfem
 
 extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa(
         const int scalar_bytes,
@@ -184,29 +280,11 @@ extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_objective_steps_i_msoa_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, u_stride, (const double *)ux, h_stride, (const double *)hx, nsteps, (const double *)steps, (double *)value);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_objective_steps_i_msoa_impl");
-    }
-    case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_objective_steps_i_msoa_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, u_stride, (const float *)ux, h_stride, (const float *)hx, nsteps, (const float *)steps, (float *)value);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_objective_steps_i_msoa_impl");
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_objective_steps_i_msoa", -1, (int)scalar_bytes);
+  return cu_laplace_proteus_quad4_objective_steps_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, nullptr, stream);
 }
-
 
 namespace sfem {
 namespace codegen {
@@ -229,8 +307,8 @@ static const KernelDiagnostics laplace_proteus_quad4_gradient_soa_diagnostics_da
   0,
   4,
   4,
-  {156, 196, 4, 0, 0, 0, 0, 0},
-  {156, 196, 4, 0, 0, 0, 0, 0}
+  {152, 196, 4, 0, 0, 0, 0, 0},
+  {152, 196, 4, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -241,113 +319,150 @@ extern "C" const sfem::codegen::KernelDiagnostics *cu_laplace_proteus_quad4_grad
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
-__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_proteus_quad4_gradient_i_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const *const RSTR points,
-        const s_t kappa,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx
-) {
+template <typename Lattice, typename s_t>
+struct laplace_proteus_quad4_gradient_macro_i_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
   static constexpr int NC = 1;
   static constexpr int ND = 2;
   static constexpr int NQ = 4;
   static constexpr int NS = 4;
-  const g_t *const RSTR x = points[0];
-  const g_t *const RSTR y = points[1];
-  const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
-  const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
-  const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+  static constexpr int NI = 3;
+  static constexpr int NO = 1;
+  static constexpr int NG = 0;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
 
-  for (ptrdiff_t evb = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; evb < nelements; evb += (ptrdiff_t)blockDim.x * gridDim.x) {
-    idx_t ev[NS];
-    s_t bu_data[NS * NC];
-    s_t bout_data[NS * NC];
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *const *points;
+  s_t kappa;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
+
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
+
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+  }
+
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < ND; ++d) in[d] = s_t(points[d][node]);
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[2 + d] = u[d][node * u_stride];
+  }
+
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
+    const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
+    const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+    const s_t *bu_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bu_streams[shape * 1 + d] = &in[shape][2 + d];
+    }
+    s_t *bout_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bout_streams[shape * 1 + d] = &out[shape][d];
+    }
     s_t bcoordinate_data[NS * ND];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < ND; ++d) bcoordinate_data[shape * ND + d] = in[shape][d];
+    }
     s_t badj0[NQ];
     s_t badj1[NQ];
     s_t badj2[NQ];
     s_t badj3[NQ];
     s_t bdet0[NQ];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node];
-      {
-        ev_node[0] = element_shape[0];
-      }
-    }
-    const g_t *const coordinate_components[ND] = {x, y};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < ND; ++d) {
-        {
-          bcoordinate_data[shape * ND + d] = coordinate_components[d][ev_shape[0]];
-        }
-      }
-    }
-    const s_t *const u_components[NC] = {ux};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        {
-          const idx_t node = ev_shape[0];
-          bu_data[shape * NC + d] = u_components[d][node * u_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      {
-        bout_data[stream] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = &bu_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = &bout_data[stream];
-    }
-
     s_t coordinate_grad_ref[ND * NQ * ND];
     tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
-        isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
-        coordinate_grad_ref + 0);
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
+    coordinate_grad_ref + 0);
     tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
-        isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
-        coordinate_grad_ref + NQ * ND);
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
+    coordinate_grad_ref + NQ * ND);
 
     s_t *coordinate_grad_ref_adjugate_streams[ND * ND] = {badj0, badj1, badj2, badj3};
     geometry_jacobian_adjugate_and_determinant_scalar<s_t, ND, NQ>(
-        coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
-
+    coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
     laplace_d2_tensor_product_gradient_block<s_t, NQ, NS>(1, badj0, badj1, badj2, badj3, bdet0, isoparametric_shape_1d, isoparametric_grad_1d, isoparametric_q_weight_1d, kappa, bu_streams, bout_streams);
-
-    s_t *const out_components[NC] = {outx};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        atomicAdd(&(out_components[d][ev_shape[0] * out_stride]), bout_data[shape * NC + d]);
-      }
-    }
   }
 
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa_in_order(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        const int *const RSTR order,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        sfem::codegen::laplace_proteus_quad4_gradient_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (double *)outx;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_gradient_i_msoa");
+    }
+    case (int)sizeof(float): {
+        sfem::codegen::laplace_proteus_quad4_gradient_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (float *)outx;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_gradient_i_msoa");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_gradient_i_msoa_in_order", -1, (int)scalar_bytes);
 }
 
-} // namespace codegen
-} // namespace sfem
 
 extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa(
         const int scalar_bytes,
@@ -362,27 +477,8 @@ extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_gradient_i_msoa_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, u_stride, (const double *)ux, out_stride, (double *)outx);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_gradient_i_msoa_impl");
-    }
-    case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_gradient_i_msoa_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, u_stride, (const float *)ux, out_stride, (float *)outx);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_gradient_i_msoa_impl");
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_gradient_i_msoa", -1, (int)scalar_bytes);
+  return cu_laplace_proteus_quad4_gradient_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, u_stride, ux, out_stride, outx, nullptr, stream);
 }
-
 
 namespace sfem {
 namespace codegen {
@@ -405,8 +501,8 @@ static const KernelDiagnostics laplace_proteus_quad4_apply_soa_diagnostics_data 
   0,
   4,
   4,
-  {156, 196, 4, 0, 0, 0, 0, 0},
-  {156, 196, 4, 0, 0, 0, 0, 0}
+  {152, 196, 4, 0, 0, 0, 0, 0},
+  {152, 196, 4, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -417,113 +513,150 @@ extern "C" const sfem::codegen::KernelDiagnostics *cu_laplace_proteus_quad4_appl
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
-__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_proteus_quad4_apply_i_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const *const RSTR points,
-        const s_t kappa,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx
-) {
+template <typename Lattice, typename s_t>
+struct laplace_proteus_quad4_apply_macro_i_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
   static constexpr int NC = 1;
   static constexpr int ND = 2;
   static constexpr int NQ = 4;
   static constexpr int NS = 4;
-  const g_t *const RSTR x = points[0];
-  const g_t *const RSTR y = points[1];
-  const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
-  const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
-  const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+  static constexpr int NI = 3;
+  static constexpr int NO = 1;
+  static constexpr int NG = 0;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
 
-  for (ptrdiff_t evb = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; evb < nelements; evb += (ptrdiff_t)blockDim.x * gridDim.x) {
-    idx_t ev[NS];
-    s_t bh_data[NS * NC];
-    s_t bout_data[NS * NC];
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *const *points;
+  s_t kappa;
+  ptrdiff_t h_stride;
+  const s_t *h[NC];
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
+
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
+
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+  }
+
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < ND; ++d) in[d] = s_t(points[d][node]);
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[2 + d] = h[d][node * h_stride];
+  }
+
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
+    const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
+    const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+    const s_t *bh_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bh_streams[shape * 1 + d] = &in[shape][2 + d];
+    }
+    s_t *bout_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bout_streams[shape * 1 + d] = &out[shape][d];
+    }
     s_t bcoordinate_data[NS * ND];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < ND; ++d) bcoordinate_data[shape * ND + d] = in[shape][d];
+    }
     s_t badj0[NQ];
     s_t badj1[NQ];
     s_t badj2[NQ];
     s_t badj3[NQ];
     s_t bdet0[NQ];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node];
-      {
-        ev_node[0] = element_shape[0];
-      }
-    }
-    const g_t *const coordinate_components[ND] = {x, y};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < ND; ++d) {
-        {
-          bcoordinate_data[shape * ND + d] = coordinate_components[d][ev_shape[0]];
-        }
-      }
-    }
-    const s_t *const h_components[NC] = {hx};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        {
-          const idx_t node = ev_shape[0];
-          bh_data[shape * NC + d] = h_components[d][node * h_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      {
-        bout_data[stream] = s_t(0);
-      }
-    }
-
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = &bh_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = &bout_data[stream];
-    }
-
     s_t coordinate_grad_ref[ND * NQ * ND];
     tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
-        isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
-        coordinate_grad_ref + 0);
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
+    coordinate_grad_ref + 0);
     tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
-        isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
-        coordinate_grad_ref + NQ * ND);
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
+    coordinate_grad_ref + NQ * ND);
 
     s_t *coordinate_grad_ref_adjugate_streams[ND * ND] = {badj0, badj1, badj2, badj3};
     geometry_jacobian_adjugate_and_determinant_scalar<s_t, ND, NQ>(
-        coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
-
+    coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
     laplace_d2_tensor_product_apply_block<s_t, NQ, NS>(1, badj0, badj1, badj2, badj3, bdet0, isoparametric_shape_1d, isoparametric_grad_1d, isoparametric_q_weight_1d, kappa, bh_streams, bout_streams);
-
-    s_t *const out_components[NC] = {outx};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        atomicAdd(&(out_components[d][ev_shape[0] * out_stride]), bout_data[shape * NC + d]);
-      }
-    }
   }
 
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int cu_laplace_proteus_quad4_apply_i_msoa_in_order(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        const int *const RSTR order,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        sfem::codegen::laplace_proteus_quad4_apply_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const double *)hx;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (double *)outx;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_apply_i_msoa");
+    }
+    case (int)sizeof(float): {
+        sfem::codegen::laplace_proteus_quad4_apply_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const float *)hx;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (float *)outx;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_apply_i_msoa");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_apply_i_msoa_in_order", -1, (int)scalar_bytes);
 }
 
-} // namespace codegen
-} // namespace sfem
 
 extern "C" int cu_laplace_proteus_quad4_apply_i_msoa(
         const int scalar_bytes,
@@ -538,27 +671,148 @@ extern "C" int cu_laplace_proteus_quad4_apply_i_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
+  return cu_laplace_proteus_quad4_apply_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, h_stride, hx, out_stride, outx, nullptr, stream);
+}
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+struct laplace_proteus_quad4_hessian_block_diag_sym_macro_i_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
+  static constexpr int ND = 2;
+  static constexpr int NQ = 4;
+  static constexpr int NS = 4;
+  static constexpr int NI = 2;
+  static constexpr int NO = 1;
+  static constexpr int NG = 0;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
+
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *const *points;
+  s_t kappa;
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
+
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
+
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+  }
+
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < ND; ++d) in[d] = s_t(points[d][node]);
+  }
+
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    const s_t *const isoparametric_shape_1d = sfem::codegen::ref_line_p1_q2<s_t>::shape_1d();
+    const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
+    const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
+    s_t *bout_streams[4];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 1; ++d) bout_streams[shape * 1 + d] = &out[shape][d];
+    }
+    s_t bcoordinate_data[NS * ND];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < ND; ++d) bcoordinate_data[shape * ND + d] = in[shape][d];
+    }
+    s_t badj0[NQ];
+    s_t badj1[NQ];
+    s_t badj2[NQ];
+    s_t badj3[NQ];
+    s_t bdet0[NQ];
+    s_t coordinate_grad_ref[ND * NQ * ND];
+    tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 0,
+    coordinate_grad_ref + 0);
+    tensor_gradient_contiguous_scalar<s_t, NQ, NS, 2>(
+    isoparametric_shape_1d, isoparametric_grad_1d, bcoordinate_data, 1,
+    coordinate_grad_ref + NQ * ND);
+
+    s_t *coordinate_grad_ref_adjugate_streams[ND * ND] = {badj0, badj1, badj2, badj3};
+    geometry_jacobian_adjugate_and_determinant_scalar<s_t, ND, NQ>(
+    coordinate_grad_ref, coordinate_grad_ref_adjugate_streams, bdet0);
+    laplace_d2_tensor_product_hessian_block_diag_sym_block<s_t, NQ, NS>(1, badj0, badj1, badj2, badj3, bdet0, isoparametric_shape_1d, isoparametric_grad_1d, isoparametric_q_weight_1d, kappa, bout_streams);
+  }
+
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa_in_order(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        void *const RSTR values,
+        const int *const RSTR order,
+        void *const stream
+) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_apply_i_msoa_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, h_stride, (const double *)hx, out_stride, (double *)outx);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_apply_i_msoa_impl");
+        sfem::codegen::laplace_proteus_quad4_hessian_block_diag_sym_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.out_stride = 1;
+        kernel.out_components[0] = (double *)values + 0;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_hessian_block_diag_sym_i_msoa");
     }
     case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_apply_i_msoa_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, h_stride, (const float *)hx, out_stride, (float *)outx);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_apply_i_msoa_impl");
+        sfem::codegen::laplace_proteus_quad4_hessian_block_diag_sym_macro_i_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.points = points;
+        for (int k = 0; order && k < 4; ++k) kernel.place[k] = order[k];
+        kernel.kappa = kappa;
+        kernel.out_stride = 1;
+        kernel.out_components[0] = (float *)values + 0;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("laplace_proteus_quad4_hessian_block_diag_sym_i_msoa");
     }
     default:
       break;
   }
-  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_apply_i_msoa", -1, (int)scalar_bytes);
+  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_hessian_block_diag_sym_i_msoa_in_order", -1, (int)scalar_bytes);
 }
 
+
+extern "C" int cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+) {
+  return cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, values, nullptr, stream);
+}
 
 namespace sfem {
 namespace codegen {
@@ -619,28 +873,6 @@ __host__ __device__ __forceinline__ void laplace_proteus_quad4_hessian_i_msoa_sc
   }
 }
 
-template <typename s_t>
-__host__ __device__ __forceinline__ void laplace_proteus_quad4_hessian_i_msoa_scatter_block_diag_sym(
-    const idx_t *const RSTR ev,
-    const s_t *const RSTR element_matrix,
-    s_t *const RSTR values) {
-  static constexpr int NC = 1;
-  static constexpr int NS = 4;
-  static constexpr int NDOFS = NC * NS;
-  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
-  for (int i = 0; i < NS; ++i) {
-    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
-    int sym = 0;
-    for (int bi = 0; bi < NC; ++bi) {
-      const int row = bi * NS + i;
-      for (int bj = bi; bj < NC; ++bj) {
-        const int col = bj * NS + i;
-        atomicAdd(&(block[sym++]), element_matrix[row * NDOFS + col]);
-      }
-    }
-  }
-}
-
 template <typename s_t, typename v_t, typename g_t, int FORMAT>
 __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_proteus_quad4_hessian_i_msoa_assemble_impl(
     const ptrdiff_t nelements,
@@ -668,7 +900,7 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_proteus_quad4_hessian_
   const s_t *const isoparametric_grad_1d = sfem::codegen::ref_line_p1_q2<s_t>::grad_1d();
   const s_t *const isoparametric_q_weight_1d = sfem::codegen::quad_line_q2<s_t>::q_weight_1d();
 
-  static_assert(FORMAT == 1 || FORMAT == 6,
+  static_assert(FORMAT == 1,
                 "this kernel has no scatter for the requested matrix format");
   for (ptrdiff_t element = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; element < nelements; element += (ptrdiff_t)blockDim.x * gridDim.x) {
     idx_t ev[NS];
@@ -710,8 +942,6 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) laplace_proteus_quad4_hessian_
 
     if constexpr (FORMAT == 1) {
       laplace_proteus_quad4_hessian_i_msoa_scatter_bsr(ev, element_matrix, rowptr, colidx, values);
-    } else if constexpr (FORMAT == 6) {
-      laplace_proteus_quad4_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   }
 
@@ -773,35 +1003,4 @@ extern "C" int cu_laplace_proteus_quad4_hessian_bsr_i_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("laplace_proteus_quad4_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
-}
-
-extern "C" int cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa(
-        const int scalar_bytes,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const *const RSTR points,
-        const real_t kappa,
-        void *const RSTR values,
-        void *const stream
-) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_hessian_i_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_hessian_i_msoa_assemble_impl");
-    }
-    case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::laplace_proteus_quad4_hessian_i_msoa_assemble_impl<float, float, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, kappa, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("laplace_proteus_quad4_hessian_i_msoa_assemble_impl");
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("laplace_proteus_quad4_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
 }

@@ -2,6 +2,8 @@
 #include <type_traits>
 #include "neohookean_kelvin_voigt_d2_simplex_local.hpp"
 #include "neohookean_kelvin_voigt_d2_simplex_hessian.hpp"
+#include "quad_tri_q1.hpp"
+#include "tri3_q1.hpp"
 #include "geometry_kernels.hpp"
 #include "kernel_diagnostics.hpp"
 #ifdef _OPENMP
@@ -10,7 +12,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include "packed_thread_scratch.hpp"
+#include "element_share.hpp"
+#include "macro_lattice.hpp"
 #include "owner_computes.hpp"
+#include "macro_assembly.hpp"
 
 namespace sfem {
 namespace codegen {
@@ -61,8 +66,8 @@ static const KernelDiagnostics neohookean_kelvin_voigt_tri3_objective_soa_diagno
   3,
   1,
   1,
-  {45, 67, 2, 0, 0, 0, 1, 0},
-  {45, 67, 2, 0, 0, 0, 1, 0}
+  {46, 67, 2, 0, 0, 0, 1, 0},
+  {46, 67, 2, 0, 0, 0, 1, 0}
 };
 
 } // namespace codegen
@@ -73,109 +78,105 @@ extern "C" const sfem::codegen::KernelDiagnostics *neohookean_kelvin_voigt_tri3_
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int neohookean_kelvin_voigt_tri3_objective_steps_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_det0,
-        const s_t eta_b,
-        const s_t eta_s,
-        const s_t kv_shift,
-        const s_t lmbda,
-        const s_t mu,
-        const s_t *const RSTR kv_rate_offset,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const int nsteps,
-        const s_t *const RSTR steps,
-        s_t *const RSTR value
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_kelvin_voigt_tri3_objective_steps_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t eta_b,
+    const s_t eta_s,
+    const s_t kv_shift,
+    const s_t lmbda,
+    const s_t mu,
+    const s_t *const RSTR kv_rate_offset,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t h_stride,
+    const s_t *const RSTR hx,
+    const s_t *const RSTR hy,
+    const int nsteps,
+    const s_t *const RSTR steps,
+    s_t *const RSTR value
 ) {
   static constexpr int NC = 2;
   static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
 
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, nelements - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bh_data[NS * NC][VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
-
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
+    const int n_along = nsteps == 1 && steps[0] == s_t(0) ? 0 : VS;
+    s_t *const RSTR pk_h = n_along ? sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)n_macro_nodes * VS) : pk_u;
     const s_t *const h_components[NC] = {hx, hy};
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = bh_data[stream];
-    }
+    s_t *const RSTR pk_value = sfem::codegen::thread_scratch<s_t>(3, (size_t)nsteps * (size_t)1 * VS);
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        s_t *const RSTR bh_row = bh_data[shape * NC + d];
+    const sfem::codegen::ElementShare share(0, nelements);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int lane = 0; lane < n_along; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * h_stride;
+          for (int d = 0; d < NC; ++d) pk_h[(k * NC + d) * VS + lane] = h_components[d][at];
+        }
+      }
+      for (int k = 0; k < nsteps * VS; ++k) pk_value[k] = s_t(0);
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
         #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-          bh_row[lane] = h_components[d][node * h_stride];
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
+        }
+      }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = n_filled;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          const s_t *bh_streams[NS * NC] = {pk_h + (at[0] * NC + 0) * VS, pk_h + (at[0] * NC + 1) * VS, pk_h + (at[1] * NC + 0) * VS, pk_h + (at[1] * NC + 1) * VS, pk_h + (at[2] * NC + 0) * VS, pk_h + (at[2] * NC + 1) * VS};
+          neohookean_kelvin_voigt_d2_simplex_tri3_objective_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bh_streams, nsteps, steps, VS, pk_value);
+        });
+      });
+
+      static constexpr int GRAIN = (int)sfem::codegen::ElementShare::GRAIN;
+      for (int step = 0; step < nsteps; ++step) {
+        s_t *const RSTR of_step = value + (ptrdiff_t)step * sfem::codegen::ElementShare::n_grains(nelements);
+        for (int first = 0; first < n_filled; first += GRAIN) {
+          s_t sum = 0;
+          for (int lane = first; lane < MIN(first + GRAIN, n_filled); ++lane) sum += pk_value[step * VS + lane];
+          of_step[(evb + first) / GRAIN] = sum;
         }
       }
     }
-    s_t badj0_data[VS];
-    const s_t *const badj0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data[VS];
-    const s_t *const badj1 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj1 + evb, badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data[VS];
-    const s_t *const badj2 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj2 + evb, badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data[VS];
-    const s_t *const badj3 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj3 + evb, badj3_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data[VS];
-    const s_t *const bdet0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_det0 + evb, bdet0_data, std::is_same<g_t, s_t>());
-
-    for (int step = 0; step < nsteps; ++step) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        value[(ptrdiff_t)step * nelements + evb + lane] = s_t(0);
-      }
-    }
-
-    neohookean_kelvin_voigt_d2_simplex_tri3_objective_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bh_streams, nsteps, steps, nelements, &value[evb]);
   }
-
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int neohookean_kelvin_voigt_tri3_objective_steps_a_msoa(
         const int scalar_bytes,
@@ -205,10 +206,12 @@ extern "C" int neohookean_kelvin_voigt_tri3_objective_steps_a_msoa(
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_objective_steps_a_msoa_impl<double, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, nsteps, (const double *)steps, (double *)value);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_objective_steps_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, nsteps, (const double *)steps, (double *)value);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_objective_steps_a_msoa_impl<float, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, nsteps, (const float *)steps, (float *)value);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_objective_steps_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, nsteps, (const float *)steps, (float *)value);
     }
     default:
       break;
@@ -250,117 +253,104 @@ extern "C" const sfem::codegen::KernelDiagnostics *neohookean_kelvin_voigt_tri3_
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int neohookean_kelvin_voigt_tri3_gradient_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_det0,
-        const s_t eta_b,
-        const s_t eta_s,
-        const s_t kv_shift,
-        const s_t lmbda,
-        const s_t mu,
-        const s_t *const RSTR kv_rate_offset,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_kelvin_voigt_tri3_gradient_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t eta_b,
+    const s_t eta_s,
+    const s_t kv_shift,
+    const s_t lmbda,
+    const s_t mu,
+    const s_t *const RSTR kv_rate_offset,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR outx,
+    s_t *const RSTR outy,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
 ) {
   static constexpr int NC = 2;
   static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
 
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, nelements - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bout_data[NS * NC][VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        bout_data[stream][lane] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = bout_data[stream];
-    }
-    s_t badj0_data[VS];
-    const s_t *const badj0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data[VS];
-    const s_t *const badj1 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj1 + evb, badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data[VS];
-    const s_t *const badj2 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj2 + evb, badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data[VS];
-    const s_t *const badj3 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj3 + evb, badj3_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data[VS];
-    const s_t *const bdet0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_det0 + evb, bdet0_data, std::is_same<g_t, s_t>());
-
-    neohookean_kelvin_voigt_d2_simplex_tri3_gradient_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bout_streams);
-
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NC * (size_t)n_macro_nodes * VS);
     s_t *const out_components[NC] = {outx, outy};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        const s_t *const RSTR bout_row = bout_data[shape * NC + d];
-        {
-          for (int scatter = 0; scatter < ne; ++scatter) {
-            #pragma omp atomic update
-            out_components[d][ev_shape[scatter] * out_stride] += bout_row[scatter];
-          }
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NC * VS; ++i) pk_out[k * NC * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
         }
       }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = n_filled;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          s_t *bout_streams[NS * NC] = {pk_out + (at[0] * NC + 0) * VS, pk_out + (at[0] * NC + 1) * VS, pk_out + (at[1] * NC + 0) * VS, pk_out + (at[1] * NC + 1) * VS, pk_out + (at[2] * NC + 0) * VS, pk_out + (at[2] * NC + 1) * VS};
+          neohookean_kelvin_voigt_d2_simplex_tri3_gradient_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NC * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NC; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NC; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
     }
   }
-
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int neohookean_kelvin_voigt_tri3_gradient_a_msoa(
         const int scalar_bytes,
@@ -383,14 +373,18 @@ extern "C" int neohookean_kelvin_voigt_tri3_gradient_a_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_gradient_a_msoa_impl<double, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, out_stride, (double *)outx, (double *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_gradient_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, out_stride, (double *)outx, (double *)outy, sharing_threads, shared_nodes);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_gradient_a_msoa_impl<float, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, out_stride, (float *)outx, (float *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_gradient_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, out_stride, (float *)outx, (float *)outy, sharing_threads, shared_nodes);
     }
     default:
       break;
@@ -432,130 +426,116 @@ extern "C" const sfem::codegen::KernelDiagnostics *neohookean_kelvin_voigt_tri3_
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int neohookean_kelvin_voigt_tri3_apply_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t element_begin,
-        const ptrdiff_t element_end,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_det0,
-        const s_t eta_b,
-        const s_t eta_s,
-        const s_t kv_shift,
-        const s_t lmbda,
-        const s_t mu,
-        const s_t *const RSTR kv_rate_offset,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_kelvin_voigt_tri3_apply_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t element_begin,
+    const ptrdiff_t element_end,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t eta_b,
+    const s_t eta_s,
+    const s_t kv_shift,
+    const s_t lmbda,
+    const s_t mu,
+    const s_t *const RSTR kv_rate_offset,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t h_stride,
+    const s_t *const RSTR hx,
+    const s_t *const RSTR hy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR outx,
+    s_t *const RSTR outy,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
 ) {
   static constexpr int NC = 2;
   static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
 
-#pragma omp for schedule(static)
-  for (ptrdiff_t evb = element_begin; evb < element_end; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, element_end - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bh_data[NS * NC][VS];
-    s_t bout_data[NS * NC][VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
+    s_t *const RSTR pk_h = sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const h_components[NC] = {hx, hy};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        s_t *const RSTR bh_row = bh_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-          bh_row[lane] = h_components[d][node * h_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        bout_data[stream][lane] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = bh_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = bout_data[stream];
-    }
-    s_t badj0_data[VS];
-    const s_t *const badj0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data[VS];
-    const s_t *const badj1 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj1 + evb, badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data[VS];
-    const s_t *const badj2 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj2 + evb, badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data[VS];
-    const s_t *const badj3 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj3 + evb, badj3_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data[VS];
-    const s_t *const bdet0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_det0 + evb, bdet0_data, std::is_same<g_t, s_t>());
-
-    neohookean_kelvin_voigt_d2_simplex_tri3_apply_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bh_streams, bout_streams);
-
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NC * (size_t)n_macro_nodes * VS);
     s_t *const out_components[NC] = {outx, outy};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        const s_t *const RSTR bout_row = bout_data[shape * NC + d];
-        {
-          for (int scatter = 0; scatter < ne; ++scatter) {
-            #pragma omp atomic update
-            out_components[d][ev_shape[scatter] * out_stride] += bout_row[scatter];
-          }
+    const sfem::codegen::ElementShare share(element_begin, element_end, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * h_stride;
+          for (int d = 0; d < NC; ++d) pk_h[(k * NC + d) * VS + lane] = h_components[d][at];
+        }
+        for (int i = 0; i < NC * VS; ++i) pk_out[k * NC * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
         }
       }
-    }
-  }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = n_filled;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          const s_t *bh_streams[NS * NC] = {pk_h + (at[0] * NC + 0) * VS, pk_h + (at[0] * NC + 1) * VS, pk_h + (at[1] * NC + 0) * VS, pk_h + (at[1] * NC + 1) * VS, pk_h + (at[2] * NC + 0) * VS, pk_h + (at[2] * NC + 1) * VS};
+          s_t *bout_streams[NS * NC] = {pk_out + (at[0] * NC + 0) * VS, pk_out + (at[0] * NC + 1) * VS, pk_out + (at[1] * NC + 0) * VS, pk_out + (at[1] * NC + 1) * VS, pk_out + (at[2] * NC + 0) * VS, pk_out + (at[2] * NC + 1) * VS};
+          neohookean_kelvin_voigt_d2_simplex_tri3_apply_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bh_streams, bout_streams);
+        });
+      });
 
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NC * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NC; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NC; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+#pragma omp barrier
+  }
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int neohookean_kelvin_voigt_tri3_apply_a_msoa_team(
         const int scalar_bytes,
@@ -583,14 +563,18 @@ extern "C" int neohookean_kelvin_voigt_tri3_apply_a_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_apply_a_msoa_impl<double, geom_t, 16>(nelements, element_begin, element_end, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, out_stride, (double *)outx, (double *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_apply_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, element_begin, element_end, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, out_stride, (double *)outx, (double *)outy, sharing_threads, shared_nodes);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_apply_a_msoa_impl<float, geom_t, 16>(nelements, element_begin, element_end, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, out_stride, (float *)outx, (float *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_apply_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, element_begin, element_end, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, out_stride, (float *)outx, (float *)outy, sharing_threads, shared_nodes);
     }
     default:
       break;
@@ -622,7 +606,9 @@ extern "C" int neohookean_kelvin_voigt_tri3_apply_a_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double):
@@ -634,13 +620,292 @@ extern "C" int neohookean_kelvin_voigt_tri3_apply_a_msoa(
   int ret = SFEM_SUCCESS;
 #pragma omp parallel
   {
-    const int err = neohookean_kelvin_voigt_tri3_apply_a_msoa_team(scalar_bytes, nelements, 0, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+    const int err = neohookean_kelvin_voigt_tri3_apply_a_msoa_team(scalar_bytes, nelements, 0, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     if (err != SFEM_SUCCESS) {
 #pragma omp atomic write
       ret = err;
     }
   }
   return ret;
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_kelvin_voigt_tri3_hessian_diag_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t eta_b,
+    const s_t eta_s,
+    const s_t kv_shift,
+    const s_t lmbda,
+    const s_t mu,
+    const s_t *const RSTR kv_rate_offset,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR out0,
+    s_t *const RSTR out1,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
+) {
+  static constexpr int NC = 2;
+  static constexpr int NO = 2;
+  static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
+
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
+    const s_t *const u_components[NC] = {ux, uy};
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NO * (size_t)n_macro_nodes * VS);
+    s_t *const out_components[NO] = {out0, out1};
+
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NO * VS; ++i) pk_out[k * NO * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
+        }
+      }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = n_filled;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          s_t *bout_streams[NS * NO] = {pk_out + (at[0] * NO + 0) * VS, pk_out + (at[0] * NO + 1) * VS, pk_out + (at[1] * NO + 0) * VS, pk_out + (at[1] * NO + 1) * VS, pk_out + (at[2] * NO + 0) * VS, pk_out + (at[2] * NO + 1) * VS};
+          neohookean_kelvin_voigt_d2_simplex_tri3_hessian_diag_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NO * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NO; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NO; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+  }
+  return SFEM_SUCCESS;
+}
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int neohookean_kelvin_voigt_tri3_hessian_diag_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t eta_b,
+        const real_t eta_s,
+        const real_t kv_shift,
+        const real_t lmbda,
+        const real_t mu,
+        const void *const RSTR kv_rate_offset,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_hessian_diag_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, 2, (double *)values + 0, (double *)values + 1, sharing_threads, shared_nodes);
+    }
+    case (int)sizeof(float): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_hessian_diag_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, 2, (float *)values + 0, (float *)values + 1, sharing_threads, shared_nodes);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("neohookean_kelvin_voigt_tri3_hessian_diag_a_msoa", -1, (int)scalar_bytes);
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t eta_b,
+    const s_t eta_s,
+    const s_t kv_shift,
+    const s_t lmbda,
+    const s_t mu,
+    const s_t *const RSTR kv_rate_offset,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR out0,
+    s_t *const RSTR out1,
+    s_t *const RSTR out2,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
+) {
+  static constexpr int NC = 2;
+  static constexpr int NO = 3;
+  static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
+
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
+    const s_t *const u_components[NC] = {ux, uy};
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NO * (size_t)n_macro_nodes * VS);
+    s_t *const out_components[NO] = {out0, out1, out2};
+
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NO * VS; ++i) pk_out[k * NO * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
+        }
+      }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = n_filled;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          s_t *bout_streams[NS * NO] = {pk_out + (at[0] * NO + 0) * VS, pk_out + (at[0] * NO + 1) * VS, pk_out + (at[0] * NO + 2) * VS, pk_out + (at[1] * NO + 0) * VS, pk_out + (at[1] * NO + 1) * VS, pk_out + (at[1] * NO + 2) * VS, pk_out + (at[2] * NO + 0) * VS, pk_out + (at[2] * NO + 1) * VS, pk_out + (at[2] * NO + 2) * VS};
+          neohookean_kelvin_voigt_d2_simplex_tri3_hessian_block_diag_sym_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset + evb, nelements, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NO * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NO; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NO; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+  }
+  return SFEM_SUCCESS;
+}
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t eta_b,
+        const real_t eta_s,
+        const real_t kv_shift,
+        const real_t lmbda,
+        const real_t mu,
+        const void *const RSTR kv_rate_offset,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, 3, (double *)values + 0, (double *)values + 1, (double *)values + 2, sharing_threads, shared_nodes);
+    }
+    case (int)sizeof(float): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, 3, (float *)values + 0, (float *)values + 1, (float *)values + 2, sharing_threads, shared_nodes);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }
 
 
@@ -664,11 +929,11 @@ static SFEM_INLINE void neohookean_kelvin_voigt_tri3_hessian_a_msoa_find_cols(
   }
 }
 
-template <typename s_t, typename v_t>
+template <typename s_t, typename v_t, typename Owned>
 static SFEM_INLINE void neohookean_kelvin_voigt_tri3_hessian_a_msoa_scatter_bsr(
     const idx_t *const RSTR ev,
     const s_t *const RSTR element_matrix,
-    const uint64_t owned,
+    const Owned &owned,
     const count_t *const RSTR rowptr,
     const idx_t *const RSTR colidx,
     v_t *const RSTR values) {
@@ -682,7 +947,7 @@ static SFEM_INLINE void neohookean_kelvin_voigt_tri3_hessian_a_msoa_scatter_bsr(
     const count_t row_begin = rowptr[dof_i];
     const int lenrow = (int)(rowptr[dof_i + 1] - row_begin);
     const idx_t *const RSTR cols = &colidx[row_begin];
-    has_row[i] = lenrow > 0 && ((owned >> i) & 1u);
+    has_row[i] = lenrow > 0 && owned(dof_i);
     neohookean_kelvin_voigt_tri3_hessian_a_msoa_find_cols(ev, cols, lenrow, ks);
     for (int j = 0; j < NS; ++j) {
       entries[i * NS + j] = row_begin + ks[j];
@@ -767,7 +1032,7 @@ static int neohookean_kelvin_voigt_tri3_hessian_a_msoa_assemble_impl(
 
   static_assert(FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
-  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
+  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const auto &owned) {
     idx_t ev[NS];
     s_t element_matrix[NDOFS * NDOFS];
     s_t bu_data[NS * NC];
@@ -808,11 +1073,11 @@ static int neohookean_kelvin_voigt_tri3_hessian_a_msoa_assemble_impl(
     }
   };
   if constexpr (FORMAT == 1) {
-    sfem::codegen::owner_computes<NS>(nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);
+    sfem::codegen::owner_computes(NS, nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);
   } else {
 #pragma omp parallel for schedule(static)
   for (ptrdiff_t element = 0; element < nelements; ++element) {
-    assemble_element(element, ~uint64_t(0));
+    assemble_element(element, [](const ptrdiff_t) { return true; });
   }
   }
 
@@ -876,40 +1141,6 @@ extern "C" int neohookean_kelvin_voigt_tri3_hessian_bsr_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("neohookean_kelvin_voigt_tri3_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
-}
-
-extern "C" int neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_a_msoa(
-        const int scalar_bytes,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_det0,
-        const real_t eta_b,
-        const real_t eta_s,
-        const real_t kv_shift,
-        const real_t lmbda,
-        const real_t mu,
-        const void *const RSTR kv_rate_offset,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        void *const RSTR values
-) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_hessian_a_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const double *)kv_rate_offset, u_stride, (const double *)ux, (const double *)uy, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-    }
-    case (int)sizeof(float): {
-        return sfem::codegen::neohookean_kelvin_voigt_tri3_hessian_a_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, eta_b, eta_s, kv_shift, lmbda, mu, (const float *)kv_rate_offset, u_stride, (const float *)ux, (const float *)uy, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("neohookean_kelvin_voigt_tri3_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }
 
 extern "C" int neohookean_kelvin_voigt_tri3_hessian_bsr_psd_a_msoa(

@@ -616,7 +616,7 @@ int test_flat_sheet_has_no_crossings() {
                               : smesh::Mesh::create_tet4_cube(comm, 1, 20, 20, -0.008, -0.5, -0.5, 0.008, 0.5, 0.5);
         auto       fs   = sfem::FunctionSpace::create(mesh, 3);
         auto       f    = sfem::Function::create(fs);
-        auto       op   = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+        auto       op   = sfem::create_op(fs, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr && op->initialize() == SFEM_SUCCESS);
         f->add_operator(op);
         ALSelfContactOptions options;
@@ -709,7 +709,7 @@ namespace {
     // A thin TET4 sheet, its edges y = -1/2 and y = +1/2 turned about y in opposite senses: it folds
     // onto itself from a total twist of about 3 rad.
     const char *const TWIST = R"(
-material: {type: GeneratedNeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
+material: {type: NeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
 constraints:
   - {type: rotation, sideset: pos, axis: y, center: [0, 0, 0], angle: -2.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}
   - {type: rotation, sideset: neg, axis: y, center: [0, 0, 0], angle: 2.2, hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}
@@ -873,7 +873,7 @@ int test_faces_starting_within_the_witness_do_not_stall() {
     SFEM_TEST_ASSERT(!mesh.empty());
     const std::string csv  = dir + "/history.csv";
     const std::string yaml = R"(
-material: {type: GeneratedNeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
+material: {type: NeoHookeanKelvinVoigt, mu: 38461.53846153846, lmbda: 57692.30769230769, eta_s: 1, eta_b: 1.6666666666666667}
 dirichlet_conditions:
   - {type: sideset, format: name, name: bottom, component: [0, 1, 2], value: [0, 0, 0]}
 regime: dynamic
@@ -924,7 +924,7 @@ int test_material_without_projection_cuts_the_step() {
     const auto mesh = write_sheet(dir);
     SFEM_TEST_ASSERT(!mesh.empty());
     const std::string csv = dir + "/history.csv";
-    auto pg = assemble_twist(mesh, {"material={type: GeneratedNeoHookeanOgden, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
+    auto pg = assemble_twist(mesh, {"material={type: NeoHookeanOgden, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
     SFEM_TEST_ASSERT(pg != nullptr);
     const int run  = pg->run();
     double    cuts = 0, steps = 0;
@@ -1131,7 +1131,7 @@ int test_quantized_cg_preconditions_as_double() {
     const auto dir  = temp_dir("sfem_al_self_qbsr_");
     const auto mesh = write_sheet(dir);
     SFEM_TEST_ASSERT(!mesh.empty());
-    const std::string soft = "material={type: GeneratedNeoHookeanKelvinVoigt, mu: 0.0384615, lmbda: 0.0576923, eta_s: 1e-6, eta_b: 1.6e-6}";
+    const std::string soft = "material={type: NeoHookeanKelvinVoigt, mu: 0.0384615, lmbda: 0.0576923, eta_s: 1e-6, eta_b: 1.6e-6}";
     double            linear[2];
     const char *const storage[2] = {"f64", "qbsr32"};
     for (int k = 0; k < 2; ++k) {

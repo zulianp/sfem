@@ -130,8 +130,8 @@ class TangentProjectionGenerationTest(unittest.TestCase):
         self.assertIn("direct_hessian_reference_element_matrix<s_t, NQ, NS, PROJECT>(", body)
         exact = body[body.index("} else {") :]
         self.assertIn("tet4_direct_hessian_element_matrix<s_t, NS>(", exact)
-        self.assertIn("tangent_projection_supported", files["op/sfem_GeneratedNeoHookeanOgden.hpp"])
-        op = files["op/sfem_GeneratedNeoHookeanOgden.cpp"]
+        self.assertIn("tangent_projection_supported", files["op/sfem_NeoHookeanOgden.hpp"])
+        op = files["op/sfem_NeoHookeanOgden.cpp"]
         self.assertIn("return neohookean_ogden_hessian_bsr_psd_3d_a_msoa(", op)
 
     def test_the_tensor_product_point_tangent_is_projected(self):
@@ -147,8 +147,8 @@ class TangentProjectionGenerationTest(unittest.TestCase):
 
     def test_the_op_switches_to_the_projected_assembly(self):
         files = self.files("TET10", True)
-        header = files["op/sfem_GeneratedNeoHookeanOgden.hpp"]
-        source = files["op/sfem_GeneratedNeoHookeanOgden.cpp"]
+        header = files["op/sfem_NeoHookeanOgden.hpp"]
+        source = files["op/sfem_NeoHookeanOgden.cpp"]
         self.assertIn("bool tangent_projection_supported() const override;", header)
         self.assertIn("void set_tangent_projection(const bool on) override;", header)
         self.assertIn("bool project_tangent{false};", source)
@@ -169,14 +169,14 @@ class TangentProjectionGenerationTest(unittest.TestCase):
         self.assertNotIn("project_abs_symmetric_lanes", hessian)
         operator = files["d3/tet10/cuda/neohookean_ogden_tet10_operator.cu"]
         self.assertIn('extern "C" int cu_neohookean_ogden_tet10_hessian_bsr_psd_i_msoa(', operator)
-        source = files["op/cuda/sfem_GeneratedNeoHookeanOgden_cuda.cpp"]
+        source = files["op/cuda/sfem_NeoHookeanOgden_cuda.cpp"]
         self.assertIn("::set_tangent_projection(const bool on)", source)
         self.assertIn("return cu_neohookean_ogden_hessian_bsr_psd_3d_i_msoa(", source)
 
     def test_an_op_without_it_declares_nothing(self):
         files = self.files("TET10", False)
-        self.assertNotIn("tangent_projection", files["op/sfem_GeneratedNeoHookeanOgden.hpp"])
-        self.assertNotIn("project_tangent", files["op/sfem_GeneratedNeoHookeanOgden.cpp"])
+        self.assertNotIn("tangent_projection", files["op/sfem_NeoHookeanOgden.hpp"])
+        self.assertNotIn("project_tangent", files["op/sfem_NeoHookeanOgden.cpp"])
 
 
 if __name__ == "__main__":

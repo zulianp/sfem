@@ -206,6 +206,20 @@ def _entry_point_head(name, declared, parameter_lines):
     return lines
 
 
+def forwarding_entry_point_lines(public_name, target_name, params, more, parameter_lines=None):
+    """The entry point `public_name(params)` as a call of `target_name(params, more)`."""
+    suffix = current_target().entry_point_suffix_parameters()
+    declared = runtime_typed_parameters(params) + suffix
+    names = [parameter_name(param) for param in declared]
+    at = len(names) - len(suffix)
+    return [
+        "",
+        *_entry_point_head(public_name, declared, parameter_lines),
+        "  return %s(%s);" % (entry_point_name(target_name), ", ".join([*names[:at], *more, *names[at:]])),
+        "}",
+    ]
+
+
 def _team_region_entry_point_lines(public_name, declared, indent, parameter_lines):
     """The plain entry point of a team kernel: its scalar checked, then one region
     in which every thread calls the `_team` twin.  The check comes first so a bad

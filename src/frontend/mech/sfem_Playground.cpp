@@ -172,7 +172,7 @@ namespace sfem {
             auto loads = child(root, "loads");
             if (has(loads, "body_force")) {
                 auto bf = loads["body_force"];
-                auto op = create_op(fs, "GeneratedBodyForce", es);
+                auto op = create_op(fs, "BodyForce", es);
                 if (!op || op->initialize() != SFEM_SUCCESS) return SFEM_FAILURE;
                 const real_t                  density = read<real_t>(bf, "density", 1);
                 std::map<std::string, real_t> block_density;

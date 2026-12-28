@@ -31,6 +31,136 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS, int VS>
+static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_objective_at_state_block(
+        const int ne,
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR grad_ref_z,
+        const s_t *const RSTR q_weight,
+        const s_t C01,
+        const s_t C10,
+        const s_t K,
+        const s_t iso_relaxation_gamma,
+        const s_t *const RSTR iso_history,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static_assert(VS > 0, "VS must be positive");
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      const s_t *const RSTR iso_history_q = iso_history + q * qp_stride;
+      s_t gu_ref0_values[VS];
+      s_t gu_ref1_values[VS];
+      s_t gu_ref2_values[VS];
+      s_t gu_ref3_values[VS];
+      s_t gu_ref4_values[VS];
+      s_t gu_ref5_values[VS];
+      s_t gu_ref6_values[VS];
+      s_t gu_ref7_values[VS];
+      s_t gu_ref8_values[VS];
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+        gu_ref0_values[lane] = s_t(0);
+        gu_ref1_values[lane] = s_t(0);
+        gu_ref2_values[lane] = s_t(0);
+        gu_ref3_values[lane] = s_t(0);
+        gu_ref4_values[lane] = s_t(0);
+        gu_ref5_values[lane] = s_t(0);
+        gu_ref6_values[lane] = s_t(0);
+        gu_ref7_values[lane] = s_t(0);
+        gu_ref8_values[lane] = s_t(0);
+      }
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t gref0 = grad_ref_x[q * NS + shape];
+        const s_t gref1 = grad_ref_y[q * NS + shape];
+        const s_t gref2 = grad_ref_z[q * NS + shape];
+        const s_t *const RSTR u_shape0 = u_streams[3 * shape];
+        const s_t *const RSTR u_shape1 = u_streams[3 * shape + 1];
+        const s_t *const RSTR u_shape2 = u_streams[3 * shape + 2];
+        #pragma omp simd
+        for (int lane = 0; lane < ne; ++lane) {
+          gu_ref0_values[lane] += u_shape0[lane] * gref0;
+          gu_ref1_values[lane] += u_shape0[lane] * gref1;
+          gu_ref2_values[lane] += u_shape0[lane] * gref2;
+          gu_ref3_values[lane] += u_shape1[lane] * gref0;
+          gu_ref4_values[lane] += u_shape1[lane] * gref1;
+          gu_ref5_values[lane] += u_shape1[lane] * gref2;
+          gu_ref6_values[lane] += u_shape2[lane] * gref0;
+          gu_ref7_values[lane] += u_shape2[lane] * gref1;
+          gu_ref8_values[lane] += u_shape2[lane] * gref2;
+        }
+      }
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = q * geometry_stride + lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t adj_lane4 = adj4[goff];
+      const s_t adj_lane5 = adj5[goff];
+      const s_t adj_lane6 = adj6[goff];
+      const s_t adj_lane7 = adj7[goff];
+      const s_t adj_lane8 = adj8[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t iso_history_qp[6] = {iso_history_q[lane], iso_history_q[1 * NQ * qp_stride + lane], iso_history_q[2 * NQ * qp_stride + lane], iso_history_q[3 * NQ * qp_stride + lane], iso_history_q[4 * NQ * qp_stride + lane], iso_history_q[5 * NQ * qp_stride + lane]};
+      const s_t gu_ref0 = gu_ref0_values[lane];
+      const s_t gu_ref1 = gu_ref1_values[lane];
+      const s_t gu_ref2 = gu_ref2_values[lane];
+      const s_t gu_ref3 = gu_ref3_values[lane];
+      const s_t gu_ref4 = gu_ref4_values[lane];
+      const s_t gu_ref5 = gu_ref5_values[lane];
+      const s_t gu_ref6 = gu_ref6_values[lane];
+      const s_t gu_ref7 = gu_ref7_values[lane];
+      const s_t gu_ref8 = gu_ref8_values[lane];
+    const s_t idet = s_t(1) / det_lane0;
+    const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane3 + gu_ref2 * adj_lane6) * idet;
+    const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane4 + gu_ref2 * adj_lane7) * idet;
+    const s_t gu2 = (gu_ref0 * adj_lane2 + gu_ref1 * adj_lane5 + gu_ref2 * adj_lane8) * idet;
+    const s_t gu3 = (gu_ref3 * adj_lane0 + gu_ref4 * adj_lane3 + gu_ref5 * adj_lane6) * idet;
+    const s_t gu4 = (gu_ref3 * adj_lane1 + gu_ref4 * adj_lane4 + gu_ref5 * adj_lane7) * idet;
+    const s_t gu5 = (gu_ref3 * adj_lane2 + gu_ref4 * adj_lane5 + gu_ref5 * adj_lane8) * idet;
+    const s_t gu6 = (gu_ref6 * adj_lane0 + gu_ref7 * adj_lane3 + gu_ref8 * adj_lane6) * idet;
+    const s_t gu7 = (gu_ref6 * adj_lane1 + gu_ref7 * adj_lane4 + gu_ref8 * adj_lane7) * idet;
+    const s_t gu8 = (gu_ref6 * adj_lane2 + gu_ref7 * adj_lane5 + gu_ref8 * adj_lane8) * idet;
+    const s_t weak_obj_tmp0 = pow_2(gu3) + pow_2(gu6);
+    const s_t weak_obj_tmp1 = pow_2(gu1) + pow_2(gu7);
+    const s_t weak_obj_tmp2 = pow_2(gu2) + pow_2(gu5);
+    const s_t weak_obj_tmp3 = gu0 + s_t(1);
+    const s_t weak_obj_tmp4 = gu4 + s_t(1);
+    const s_t weak_obj_tmp5 = gu1*weak_obj_tmp3 + gu3*weak_obj_tmp4 + gu6*gu7;
+    const s_t weak_obj_tmp6 = gu8 + s_t(1);
+    const s_t weak_obj_tmp7 = gu2*weak_obj_tmp3 + gu3*gu5 + gu6*weak_obj_tmp6;
+    const s_t weak_obj_tmp8 = gu1*gu2 + gu5*weak_obj_tmp4 + gu7*weak_obj_tmp6;
+    const s_t weak_obj_tmp9 = gu0*gu4;
+    const s_t weak_obj_tmp10 = gu1*gu3;
+    const s_t weak_obj_tmp11 = gu2*gu6;
+    const s_t weak_obj_tmp12 = gu5*gu7;
+    const s_t weak_obj_tmp13 = weak_obj_tmp1 + pow_2(weak_obj_tmp4);
+    const s_t weak_obj_tmp14 = weak_obj_tmp2 + pow_2(weak_obj_tmp6);
+    const s_t weak_obj_tmp15 = weak_obj_tmp0 + pow_2(weak_obj_tmp3);
+    const s_t weak_obj_tmp16 = weak_obj_tmp13 + weak_obj_tmp14 + weak_obj_tmp15;
+    const s_t weak_obj_tmp17 = gu1*gu5*gu6 + gu2*gu3*gu7 - weak_obj_tmp10*weak_obj_tmp6 - weak_obj_tmp11*weak_obj_tmp4 - weak_obj_tmp12*weak_obj_tmp3 + weak_obj_tmp3*weak_obj_tmp4*weak_obj_tmp6;
+    const s_t weak_obj_tmp18 = sfem_rcbrt(weak_obj_tmp17);
+    value[lane] += qw * det_lane0 * (((s_t(1) / s_t(2)))*K*pow_2(gu0*gu8 - gu0*weak_obj_tmp12 + gu0 + gu1*gu5*gu6 + gu2*gu3*gu7 + gu4*gu8 - gu4*weak_obj_tmp11 + gu4 - gu8*weak_obj_tmp10 + gu8*weak_obj_tmp9 + gu8 - weak_obj_tmp10 - weak_obj_tmp11 - weak_obj_tmp12 + weak_obj_tmp9) + ((s_t(1) / s_t(2)))*iso_history_qp[0]*(pow_2(gu0) + s_t(2)*gu0 + weak_obj_tmp0) + ((s_t(1) / s_t(2)))*iso_history_qp[1]*(pow_2(gu4) + s_t(2)*gu4 + weak_obj_tmp1) + ((s_t(1) / s_t(2)))*iso_history_qp[2]*(pow_2(gu8) + s_t(2)*gu8 + weak_obj_tmp2) + iso_history_qp[3]*weak_obj_tmp5 + iso_history_qp[4]*weak_obj_tmp7 + iso_history_qp[5]*weak_obj_tmp8 + iso_relaxation_gamma*(C01*(s_t(-3) + weak_obj_tmp18*(-(s_t(1) / s_t(2))*pow_2(weak_obj_tmp13) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp14) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp15) + ((s_t(1) / s_t(2)))*pow_2(weak_obj_tmp16) - pow_2(weak_obj_tmp5) - pow_2(weak_obj_tmp7) - pow_2(weak_obj_tmp8))/weak_obj_tmp17) + C10*(weak_obj_tmp16*pow_2(weak_obj_tmp18) + s_t(-3))));
+      }
+    }
+}
+
+template <typename s_t, int NQ, int NS, int VS>
 static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_objective_block(
         const int ne,
         const ptrdiff_t geometry_stride,
@@ -63,6 +193,10 @@ static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_objective_block(
 ) {
   static_assert(NQ > 0, "NQ must be positive");
   static_assert(VS > 0, "VS must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    mooney_rivlin_prony_d3_simplex_objective_at_state_block<s_t, NQ, NS, VS>(ne, geometry_stride, adj0, adj1, adj2, adj3, adj4, adj5, adj6, adj7, adj8, det0, grad_ref_x, grad_ref_y, grad_ref_z, q_weight, C01, C10, K, iso_relaxation_gamma, iso_history, qp_stride, u_streams, value);
+    return;
+  }
     for (int q = 0; q < NQ; ++q) {
       const s_t qw = q_weight[q];
       const s_t *const RSTR iso_history_q = iso_history + q * qp_stride;
@@ -232,6 +366,89 @@ static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_objective_block(
 }
 
 template <typename s_t, int NS, int VS>
+static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_tet4_objective_at_state_block(
+        const int ne,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t C01,
+        const s_t C10,
+        const s_t K,
+        const s_t iso_relaxation_gamma,
+        const s_t *const RSTR iso_history,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR value
+) {
+  static_assert(VS > 0, "VS must be positive");
+    {
+      const s_t qw = (s_t(1) / s_t(6));
+      const s_t *const RSTR iso_history_q = iso_history;
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t adj_lane4 = adj4[goff];
+      const s_t adj_lane5 = adj5[goff];
+      const s_t adj_lane6 = adj6[goff];
+      const s_t adj_lane7 = adj7[goff];
+      const s_t adj_lane8 = adj8[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t iso_history_qp[6] = {iso_history_q[lane], iso_history_q[1 * qp_stride + lane], iso_history_q[2 * qp_stride + lane], iso_history_q[3 * qp_stride + lane], iso_history_q[4 * qp_stride + lane], iso_history_q[5 * qp_stride + lane]};
+      const s_t gu_ref0 = -(u_streams[0][lane]) + u_streams[3][lane];
+      const s_t gu_ref1 = -(u_streams[0][lane]) + u_streams[6][lane];
+      const s_t gu_ref2 = -(u_streams[0][lane]) + u_streams[9][lane];
+      const s_t gu_ref3 = -(u_streams[1][lane]) + u_streams[4][lane];
+      const s_t gu_ref4 = -(u_streams[1][lane]) + u_streams[7][lane];
+      const s_t gu_ref5 = -(u_streams[1][lane]) + u_streams[10][lane];
+      const s_t gu_ref6 = -(u_streams[2][lane]) + u_streams[5][lane];
+      const s_t gu_ref7 = -(u_streams[2][lane]) + u_streams[8][lane];
+      const s_t gu_ref8 = -(u_streams[2][lane]) + u_streams[11][lane];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane3 + gu_ref2 * adj_lane6) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane4 + gu_ref2 * adj_lane7) * idet;
+      const s_t gu2 = (gu_ref0 * adj_lane2 + gu_ref1 * adj_lane5 + gu_ref2 * adj_lane8) * idet;
+      const s_t gu3 = (gu_ref3 * adj_lane0 + gu_ref4 * adj_lane3 + gu_ref5 * adj_lane6) * idet;
+      const s_t gu4 = (gu_ref3 * adj_lane1 + gu_ref4 * adj_lane4 + gu_ref5 * adj_lane7) * idet;
+      const s_t gu5 = (gu_ref3 * adj_lane2 + gu_ref4 * adj_lane5 + gu_ref5 * adj_lane8) * idet;
+      const s_t gu6 = (gu_ref6 * adj_lane0 + gu_ref7 * adj_lane3 + gu_ref8 * adj_lane6) * idet;
+      const s_t gu7 = (gu_ref6 * adj_lane1 + gu_ref7 * adj_lane4 + gu_ref8 * adj_lane7) * idet;
+      const s_t gu8 = (gu_ref6 * adj_lane2 + gu_ref7 * adj_lane5 + gu_ref8 * adj_lane8) * idet;
+    const s_t weak_obj_tmp0 = pow_2(gu3) + pow_2(gu6);
+    const s_t weak_obj_tmp1 = pow_2(gu1) + pow_2(gu7);
+    const s_t weak_obj_tmp2 = pow_2(gu2) + pow_2(gu5);
+    const s_t weak_obj_tmp3 = gu0 + s_t(1);
+    const s_t weak_obj_tmp4 = gu4 + s_t(1);
+    const s_t weak_obj_tmp5 = gu1*weak_obj_tmp3 + gu3*weak_obj_tmp4 + gu6*gu7;
+    const s_t weak_obj_tmp6 = gu8 + s_t(1);
+    const s_t weak_obj_tmp7 = gu2*weak_obj_tmp3 + gu3*gu5 + gu6*weak_obj_tmp6;
+    const s_t weak_obj_tmp8 = gu1*gu2 + gu5*weak_obj_tmp4 + gu7*weak_obj_tmp6;
+    const s_t weak_obj_tmp9 = gu0*gu4;
+    const s_t weak_obj_tmp10 = gu1*gu3;
+    const s_t weak_obj_tmp11 = gu2*gu6;
+    const s_t weak_obj_tmp12 = gu5*gu7;
+    const s_t weak_obj_tmp13 = weak_obj_tmp1 + pow_2(weak_obj_tmp4);
+    const s_t weak_obj_tmp14 = weak_obj_tmp2 + pow_2(weak_obj_tmp6);
+    const s_t weak_obj_tmp15 = weak_obj_tmp0 + pow_2(weak_obj_tmp3);
+    const s_t weak_obj_tmp16 = weak_obj_tmp13 + weak_obj_tmp14 + weak_obj_tmp15;
+    const s_t weak_obj_tmp17 = gu1*gu5*gu6 + gu2*gu3*gu7 - weak_obj_tmp10*weak_obj_tmp6 - weak_obj_tmp11*weak_obj_tmp4 - weak_obj_tmp12*weak_obj_tmp3 + weak_obj_tmp3*weak_obj_tmp4*weak_obj_tmp6;
+    const s_t weak_obj_tmp18 = sfem_rcbrt(weak_obj_tmp17);
+    value[lane] += qw * det_lane0 * (((s_t(1) / s_t(2)))*K*pow_2(gu0*gu8 - gu0*weak_obj_tmp12 + gu0 + gu1*gu5*gu6 + gu2*gu3*gu7 + gu4*gu8 - gu4*weak_obj_tmp11 + gu4 - gu8*weak_obj_tmp10 + gu8*weak_obj_tmp9 + gu8 - weak_obj_tmp10 - weak_obj_tmp11 - weak_obj_tmp12 + weak_obj_tmp9) + ((s_t(1) / s_t(2)))*iso_history_qp[0]*(pow_2(gu0) + s_t(2)*gu0 + weak_obj_tmp0) + ((s_t(1) / s_t(2)))*iso_history_qp[1]*(pow_2(gu4) + s_t(2)*gu4 + weak_obj_tmp1) + ((s_t(1) / s_t(2)))*iso_history_qp[2]*(pow_2(gu8) + s_t(2)*gu8 + weak_obj_tmp2) + iso_history_qp[3]*weak_obj_tmp5 + iso_history_qp[4]*weak_obj_tmp7 + iso_history_qp[5]*weak_obj_tmp8 + iso_relaxation_gamma*(C01*(s_t(-3) + weak_obj_tmp18*(-(s_t(1) / s_t(2))*pow_2(weak_obj_tmp13) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp14) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp15) + ((s_t(1) / s_t(2)))*pow_2(weak_obj_tmp16) - pow_2(weak_obj_tmp5) - pow_2(weak_obj_tmp7) - pow_2(weak_obj_tmp8))/weak_obj_tmp17) + C10*(weak_obj_tmp16*pow_2(weak_obj_tmp18) + s_t(-3))));
+      }
+    }
+}
+
+template <typename s_t, int NS, int VS>
 static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_tet4_objective_block(
         const int ne,
         const s_t *const RSTR adj0,
@@ -258,6 +475,10 @@ static SFEM_INLINE void mooney_rivlin_prony_d3_simplex_tet4_objective_block(
         s_t *const RSTR value
 ) {
   static_assert(VS > 0, "VS must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    mooney_rivlin_prony_d3_simplex_tet4_objective_at_state_block<s_t, NS, VS>(ne, adj0, adj1, adj2, adj3, adj4, adj5, adj6, adj7, adj8, det0, C01, C10, K, iso_relaxation_gamma, iso_history, qp_stride, u_streams, value);
+    return;
+  }
     {
       const s_t qw = (s_t(1) / s_t(6));
       const s_t *const RSTR iso_history_q = iso_history;

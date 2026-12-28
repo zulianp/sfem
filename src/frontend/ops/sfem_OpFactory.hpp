@@ -33,7 +33,7 @@ namespace sfem {
      *
      * Usage example:
      * @code
-     * auto op = OpFactory::create(space, "Laplacian", EXECUTION_SPACE_HOST);
+     * auto op = OpFactory::create(space, "Laplace", EXECUTION_SPACE_HOST);
      * auto boundary_op = OpFactory::create_boundary(space, boundary_elements, "BoundaryMass", EXECUTION_SPACE_HOST);
      * @endcode
      */

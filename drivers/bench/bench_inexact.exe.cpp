@@ -176,7 +176,7 @@ int main(int argc, char *argv[]) {
     const std::string element  = argv[1];
     const std::string size     = argv[2];
     const int         repeats  = argc > 3 ? atoi(argv[3]) : 50;
-    const std::string material = argc > 4 ? argv[4] : "GeneratedNeoHookeanOgden";
+    const std::string material = argc > 4 ? argv[4] : "NeoHookeanOgden";
     const char *const es_name  = getenv("SFEM_EXECUTION_SPACE");
     const auto        es       = sfem::execution_space_from_string(es_name ? es_name : "host");
 

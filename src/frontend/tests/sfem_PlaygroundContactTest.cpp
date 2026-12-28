@@ -21,7 +21,7 @@ mesh:
   box: {n: [4, 4, 4], min: [0, 0, 0.05], max: [2, 1, 1]}
   packed: false
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 4000
   C01: 2000
   K: 160000
@@ -123,7 +123,8 @@ int test_device_matches_host() {
     printf("  host: contact at %g, impulse %.12g, %d Newton; device: contact at %g, impulse %.12g, %d Newton\n",
            first[0], impulse[0], newton[0], first[1], impulse[1], newton[1]);
     SFEM_TEST_ASSERT(first[0] == first[1]);
-    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-6, 1e-5) * std::abs(impulse[0]));
+    // Host and device round differently, and in float32 each is 1e-5 to 1e-4 from the impulse in double.
+    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-6, 7e-5) * std::abs(impulse[0]));
     return SFEM_TEST_SUCCESS;
 }
 #endif
@@ -316,7 +317,7 @@ int test_composed_tangent_fallback() {
 // The ssmgc back-end on the same drop, linear and refined: in flight (t < 0.1) the body falls as it
 // does with node_sdf, the two obstacle steps solving the same unconstrained problem.
 int test_ssmgc_free_flight_matches_node_sdf() {
-    const std::vector<std::string> linear = {"material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
+    const std::vector<std::string> linear = {"material={type: LinearElasticity, mu: 12000, lmbda: 152000}",
                                              "mesh.semistructured_level=2",
                                              "time.t_end=0.05",
                                              "output.probes=[{type: control_point, at: [1, 0.5, 0.05]}]"};
@@ -343,7 +344,7 @@ int test_ssmgc_free_flight_matches_node_sdf() {
 // hierarchy, SSMGC and the step's contact loops there, every step's Newton count and the impulse
 // the host's.
 int test_ssmgc_device_matches_host() {
-    const std::vector<std::string> linear = {"material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
+    const std::vector<std::string> linear = {"material={type: LinearElasticity, mu: 12000, lmbda: 152000}",
                                              "mesh.semistructured_level=2",
                                              "contact.backend=ssmgc",
                                              "time.t_end=0.15"};
@@ -368,7 +369,7 @@ int test_ssmgc_device_matches_host() {
     SFEM_TEST_ASSERT(impulse[0] > 0);
     // In float32 the last iterations are at the residual's rounding, which the two do not share.
     SFEM_TEST_ASSERT(newton[0].size() == newton[1].size() && (sizeof(real_t) == 4 || newton[0] == newton[1]));
-    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-6, 1e-5) * std::abs(impulse[0]));
+    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-6, 5e-5) * std::abs(impulse[0]));
     return SFEM_TEST_SUCCESS;
 }
 #endif
@@ -377,9 +378,9 @@ int test_ssmgc_device_matches_host() {
 // the high-order basis is refused.
 int test_ssmgc_refusals() {
     SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "mesh.semistructured_level=2",
-                                     "material={type: GeneratedNeoHookeanOgden, mu: 12000, lmbda: 152000}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}"}) == nullptr);
-    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: GeneratedLinearElasticity}", "mesh.semistructured_level=2",
+                                     "material={type: NeoHookeanOgden, mu: 12000, lmbda: 152000}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: LinearElasticity}"}) == nullptr);
+    SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: LinearElasticity}", "mesh.semistructured_level=2",
                                      "mesh.basis=high_order"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
@@ -394,7 +395,7 @@ mesh:
   sidesets:
     - {name: top, plane: {axis: z, at: max}}
     - {name: disc, plane: {axis: z, at: max, center: [0.5, 0.5, 1], radius: 0.3}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1], value: [0, 0]}
 loads:
@@ -429,7 +430,7 @@ int test_gap_tol() {
 mesh:
   box: {n: [4, 4, 4]}
   sidesets: [{name: top, plane: {axis: z, at: max}}]
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
 contact: {backend: node_sdf, obstacle: {direction: z, shape: {type: plane, plane: 0.1}}}
@@ -461,7 +462,7 @@ int test_static_reaction_balances_load() {
 mesh:
   box: {n: [4, 4, 4]}
   sidesets: [{name: top, plane: {axis: z, at: max}}]
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1], value: [0, 0]}
 loads:
@@ -485,14 +486,11 @@ output:
         std::remove(csv.c_str());
     }
     // The same with the QP's tangent applied term by term, its constrained rows the identity: the
-    // material through its stored tangent, and matrix-free where it has a diagonal for the QP's
-    // scaling (the hand-written neo-Hookean; the generated materials have none).
+    // material matrix-free, and through its stored tangent.
     for (const std::string format : {"MF", "INEXACT"}) {
-        const std::string        csv       = "test_static_reaction_" + format + ".csv";
-        std::vector<std::string> overrides = {"regime=steady", "solver.linear.format=" + format,
-                                              "solver.linear.inexact={store: points, encoding: f64}", "output.history_csv=" + csv};
-        if (format == "MF") overrides.push_back("material={type: NeoHookeanOgden, mu: 1, lambda: 2}");
-        auto pg = assemble(yaml, overrides);
+        const std::string csv = "test_static_reaction_" + format + ".csv";
+        auto              pg  = assemble(yaml, {"regime=steady", "solver.linear.format=" + format,
+                                               "solver.linear.inexact={store: points, encoding: f64}", "output.history_csv=" + csv});
         SFEM_TEST_ASSERT(pg != nullptr);
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         auto rows = sfem::test::read_history(csv);
@@ -529,7 +527,7 @@ int test_release_from_penetration() {
 mesh:
   box: {n: [4, 4, 4]}
   sidesets: [{name: top, plane: {axis: z, at: max}}]
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
 contact:
@@ -567,7 +565,7 @@ int test_utopia_scheme() {
 mesh:
   box: {n: [4, 4, 4]}
   sidesets: [{name: top, plane: {axis: z, at: max}}]
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
 contact:
@@ -618,7 +616,7 @@ int test_capped_qp_projects() {
 mesh:
   box: {n: [4, 4, 4]}
   sidesets: [{name: top, plane: {axis: z, at: max}}]
-material: {type: GeneratedMooneyRivlinProny, C10: 1, C01: 0.5, K: 20}
+material: {type: MooneyRivlinProny, C10: 1, C01: 0.5, K: 20}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
 contact:
@@ -678,7 +676,7 @@ int test_tet10_contact() {
     std::filesystem::create_directories(dir);
     SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
     const std::string yaml = "mesh: {path: " + dir + "/cube, promote_to_p2: true, sidesets: [{name: top, plane: {axis: z, at: max}}]}\n" + R"(
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1], value: [0, 0]}
 loads:
@@ -715,10 +713,10 @@ int test_obstacle_needs_newmark() {
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2"}) != nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=backward_euler"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"dynamics.scheme=bdf2", "contact.backend=ssmgc", "mesh.semistructured_level=2",
-                                     "material={type: GeneratedLinearElasticity}"}) == nullptr);
+                                     "material={type: LinearElasticity}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static"}) != nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"regime=quasi_static", "contact.backend=ssmgc", "mesh.semistructured_level=2",
-                                     "material={type: GeneratedLinearElasticity}"}) == nullptr);
+                                     "material={type: LinearElasticity}"}) == nullptr);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -750,7 +748,7 @@ int test_contact_force_field_is_the_reaction() {
     for (const char *fields : {"[contact_force]", "[gap, contact_force]"}) {
         auto pg = assemble(DROP,
                            {"mesh={box: {n: [4, 4, 4], min: [0, 0, 0.005], max: [2, 1, 1]}, semistructured_level: 2, packed: false}",
-                            "material={type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}",
+                            "material={type: LinearElasticity, mu: 12000, lmbda: 152000}",
                             "loads.body_force.g=[6, 0, -9.81]",
                             "contact.backend=ssmgc",
                             "time.t_end=0.1",

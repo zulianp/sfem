@@ -2,6 +2,7 @@
 
 #include <type_traits>
 
+#include "macro_lattice.hpp"
 #include "sfem_base.hpp"
 
 namespace sfem {
@@ -86,6 +87,35 @@ namespace sfem {
                 }
             }
         };
+
+        /// The lattice a macro element's micro elements stand on, for the elements a semi-structured mesh has.
+        template <class El>
+        struct LatticeOf {
+            static constexpr bool exists = El::DIM == 3 && (El::N == 8 || El::N == 4);
+            using type = std::conditional_t<El::N == 8, codegen::MacroHexahedron, codegen::MacroTetrahedron>;
+        };
+
+        /// The elements of a block, by its lattice's shapes: `of_shape(shape, elements)`, a
+        /// std::integral_constant and `elements(visit)`, which calls visit(at) for each micro element of it,
+        /// staged node s reading the block's node row at[s].
+        /// Level 0 is a block of the element itself: one shape, one element, its nodes in the mesh's order.
+        template <class El, class OfShape>
+        SFEM_INLINE void each_shape(const int level, OfShape &&of_shape) {
+            if (level == 0) {
+                of_shape(std::integral_constant<int, 0>{}, [](auto &&visit) {
+                    int at[El::N];
+                    for (int s = 0; s < El::N; ++s) at[s] = ElementTables<El>::shape_node(s);
+                    visit(at);
+                });
+                return;
+            }
+            if constexpr (LatticeOf<El>::exists) {
+                using Lattice = typename LatticeOf<El>::type;
+                Lattice::shapes(level, [&](const auto shape) {
+                    of_shape(shape, [&](auto &&visit) { Lattice::elements(level, shape, visit); });
+                });
+            }
+        }
 
         /// The folded store of a tensor-product element for a tangent of one packing: the
         /// generated tables (`El::fold_symmetric` or `El::fold_full`: the slot directions, the

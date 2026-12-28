@@ -64,7 +64,7 @@ material = gen.CodeGenerator(
     # The default set plus the level-2 semi-structured hex (with its HEX27) that the damped-mode
     # V&V case runs on, as `linear_elasticity` carries.
     elements=gen.sfem_default_element_types() + ("HEX27", "PROTEUS_HEX27"),
-    op_name="GeneratedLinearKelvinVoigt",
+    op_name="LinearKelvinVoigt",
     # A vector-valued problem uses BSR and nothing else.
     matrix_formats=("bsr",),
     parameter_defaults=(

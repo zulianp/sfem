@@ -16,7 +16,7 @@ this is the measurement that says which formats are safe for a given spectrum
 and step count.  Nothing here asserts: it is a characterisation, read beside the
 bound `sfem_PronyRelaxationTest` holds the codecs to.
 
-    sweep_storage.py --variant-dir <run_all output>/prony_relaxation_3d/generated_multi_term_reference \
+    sweep_storage.py --variant-dir <run_all output>/prony_relaxation_3d/multi_term_reference \
                      --driver <build>/playground --out <dir>
 """
 

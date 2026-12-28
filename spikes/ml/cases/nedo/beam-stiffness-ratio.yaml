@@ -8,7 +8,7 @@ mesh:
   sidesets:
     - {name: clamped, plane: {axis: x, at: min}}
 material:
-  type: GeneratedStableNeoHookean
+  type: StableNeoHookean
   blocks:
     - {name: band0, mu: 3846.153846153846, lmbda: 5769.230769230769}
     - {name: band1, mu: 384615.3846153846, lmbda: 576923.0769230769}

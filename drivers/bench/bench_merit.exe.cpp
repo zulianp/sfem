@@ -1,6 +1,6 @@
 // The merit -- `Function::value` -- measured where it actually runs.
 //
-// `bench_linear_elasticity.exe` times the merit on the host across the standard
+// `bench_operators.exe` times the merit on the host across the standard
 // and packed layouts.  This one exists for the axis that one cannot express:
 // the device.  There is no packed device kernel to compare against -- the
 // generated device tree carries no packed variant, because the thread-local
@@ -21,7 +21,7 @@
 #include "smesh_base.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_OpFactory.hpp"
-#include "sfem_GeneratedMooneyRivlinKelvinVoigt_c_abi.hpp"
+#include "sfem_MooneyRivlinKelvinVoigt_c_abi.hpp"
 #include "sfem_PatchIncidence.hpp"
 #include "reference/tet4_q1.hpp"
 #include "reference/quad_tet_q1.hpp"
@@ -163,7 +163,7 @@ int main(int argc, char *argv[]) {
     const int   warmup     = smesh::Env::read("SFEM_WARMUP", 2);
     const int   repeat     = smesh::Env::read("SFEM_REPEAT", 5);
     const auto  element    = smesh::type_from_string(smesh::Env::read_string("SFEM_ELEM_TYPE", "HEX8").c_str());
-    const std::string op_name = smesh::Env::read_string("SFEM_OPERATOR", "GeneratedLinearElasticity");
+    const std::string op_name = smesh::Env::read_string("SFEM_OPERATOR", "LinearElasticity");
     const int         block   = smesh::Env::read("SFEM_BLOCK_SIZE", 3);
 
     auto mesh = sfem::Mesh::create_cube(sfem::Communicator::self(),
@@ -303,7 +303,7 @@ int main(int argc, char *argv[]) {
             // kernel exists: it needs an even permutation fronting a node,
             // which only the affine simplices have, and it is published by the
             // unit carrying the material's whole residual.
-            if (op_name == "GeneratedMooneyRivlinKelvinVoigt" &&
+            if (op_name == "MooneyRivlinKelvinVoigt" &&
                 static_cast<smesh::ElemType>(element) == smesh::TET4 && block == 3) {
                 auto patch = sfem::build_patch_incidence(mesh);
                 std::vector<real_t> accumulator((size_t)ndofs, 0);

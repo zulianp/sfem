@@ -553,6 +553,8 @@ ABI_TRAVERSAL_SPELLING = (
     # and not a store, so it occupies this slot for the same reason the packed
     # ones do: it says how the kernel walks the mesh.
     ("patch", "patch"),
+    # A semi-structured mesh, macro element by macro element (`plans/macro_traversal.py`).
+    ("macro", "macro"),
 )
 
 #: Which dispatch translation unit each traversal belongs in.
@@ -563,6 +565,7 @@ ABI_TRAVERSAL_SPELLING = (
 #: file names are outside the abbreviation.
 ABI_TRAVERSAL_UNIT = {
     "patch": "patch",
+    "macro": "macro",
     "packed_one_pass": "packed",
     "packed_two_pass": "packed",
     "packed": "packed",
@@ -580,6 +583,8 @@ ABI_VERBS = (
     # The block diagonal on the projected tangent, the twin of `hessian_bsr_psd`.
     "hessian_block_diag_sym_psd",
     "hessian_block_diag_sym",
+    # A vector field's diagonal; a scalar field's is its `hessian_block_diag_sym`.
+    "hessian_diag",
     "objective_steps",
     "merit",
     "jacobian_action",
@@ -847,3 +852,9 @@ def check_tables():
                 )
             seen[spelling] = (label, concept)
     return True
+
+
+#: The twin of a device's mesh kernel that is told the order of the elements' nodes, and that argument: a mesh
+#: of HEX8 is the kernel of PROTEUS_HEX8 in the order of its own.
+ABI_ORDER_TAIL = "_in_order"
+NODE_ORDER_PARAMETER = "const int *const RSTR order"

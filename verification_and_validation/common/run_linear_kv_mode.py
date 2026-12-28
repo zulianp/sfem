@@ -37,7 +37,7 @@ def generated_material(material):
     k = float(material["shear_stiffness"])
     K = float(material["bulk_modulus"])
     return {
-        "type": "GeneratedLinearKelvinVoigt",
+        "type": "LinearKelvinVoigt",
         "mu": k / 2,
         "lmbda": K - k / 3,
         "eta_s": float(material["damping"]) / 2,

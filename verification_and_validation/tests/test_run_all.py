@@ -46,8 +46,8 @@ def valid_v2_case():
         },
         "variants": [
             {
-                "id": "generated_quad4",
-                "operator": "GeneratedLinearElasticity",
+                "id": "quad4",
+                "operator": "LinearElasticity",
                 "element": "QUAD4",
                 "resolution": {"nx": 8, "ny": 8},
                 "driver": {
@@ -78,7 +78,7 @@ class ManifestTests(unittest.TestCase):
         self.assertEqual("default", variants[0]["id"])
         self.assertEqual("hyperelastic", variants[0]["family"])
         self.assertEqual(2, variants[0]["dimension"])
-        self.assertEqual("GeneratedModifiedMooneyRivlin", variants[0]["operator"])
+        self.assertEqual("ModifiedMooneyRivlin", variants[0]["operator"])
         self.assertEqual("QUAD4", variants[0]["element"])
 
     def test_v2_tolerance_override_and_resolution_variables(self):
@@ -182,8 +182,8 @@ class SelectionTests(unittest.TestCase):
         second = copy.deepcopy(self.case["variants"][0])
         second.update(
             {
-                "id": "legacy_tri3",
-                "operator": "LinearElasticity",
+                "id": "tri3",
+                "operator": "NeoHookeanOgden",
                 "element": "TRI3",
                 "tier": "medium",
             }
@@ -205,17 +205,17 @@ class SelectionTests(unittest.TestCase):
                 "families": {"elastic"},
                 "dimensions": {2},
                 "tiers": {"fast", "medium"},
-                "operators": {"GeneratedLinearElasticity"},
+                "operators": {"LinearElasticity"},
             },
         )
-        self.assertEqual(["generated_quad4"], [item["id"] for item in selected[0]["variants"]])
+        self.assertEqual(["quad4"], [item["id"] for item in selected[0]["variants"]])
 
     def test_qualified_variant_selector(self):
         selected = run_all.select_cases(
             self.discovered,
-            {"variants": {"linear_patch_2d/legacy_tri3"}},
+            {"variants": {"linear_patch_2d/tri3"}},
         )
-        self.assertEqual(["legacy_tri3"], [item["id"] for item in selected[0]["variants"]])
+        self.assertEqual(["tri3"], [item["id"] for item in selected[0]["variants"]])
 
     def test_unknown_variant_selector_is_rejected(self):
         with self.assertRaisesRegex(run_all.ManifestError, "unknown variant selector"):
@@ -450,7 +450,7 @@ class ResultTests(unittest.TestCase):
 
             self.assertEqual("PASS", result["status"])
             resolved = yaml.safe_load((output / "resolved_case.yaml").read_text(encoding="utf-8"))
-            self.assertEqual("generated_quad4", resolved["selected_variant"]["id"])
+            self.assertEqual("quad4", resolved["selected_variant"]["id"])
             self.assertEqual(1.0e-11, resolved["verification"]["tolerances"]["displacement_relative_l2"])
             rendered_operator = yaml.safe_load((output / "operator.yaml").read_text(encoding="utf-8"))
             self.assertEqual(3.0, rendered_operator["operator"]["lmbda"])

@@ -63,11 +63,11 @@ verification:
     displacement_rate_deficit: 0.0
 
 variants:
-  - id: legacy_tri3
+  - id: tri3
     operator: LinearElasticity
     element: TRI3
     resolution: {levels: 3, finest_cells: 64}
-    material_parameter_map: {mu: mu, lambda: lambda}
+    material_parameter_map: {mu: mu, lambda: lmbda}
     driver: &driver
       executable: "{python}"
       arguments:
@@ -105,17 +105,8 @@ variants:
     tolerances: &variant_tolerances
       finest_displacement_relative_l2: 0.01
 
-  - id: generated_tri3
-    operator: GeneratedLinearElasticity
-    element: TRI3
-    resolution: {levels: 3, finest_cells: 64}
-    material_parameter_map: {mu: mu, lambda: lmbda}
-    driver: *driver
-    expected_output: *expected_output
-    tolerances: *variant_tolerances
-
-  - id: generated_quad4
-    operator: GeneratedLinearElasticity
+  - id: quad4
+    operator: LinearElasticity
     element: QUAD4
     resolution: {levels: 3, finest_cells: 64}
     material_parameter_map: {mu: mu, lambda: lmbda}

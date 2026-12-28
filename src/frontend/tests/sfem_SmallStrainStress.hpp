@@ -107,20 +107,20 @@ namespace sfem {
                 return s.stress(combine(2 * mu, s.E, lambda * std::log1p(s.j), identity()));
             };
             const Material materials[] = {
-                    {"GeneratedNeoHookeanOgden", lame, neo_hookean},
-                    {"GeneratedNeoHookeanKelvinVoigt",
+                    {"NeoHookeanOgden", lame, neo_hookean},
+                    {"NeoHookeanKelvinVoigt",
                      [=](Op &op) {
                          lame(op);
                          op.set_value_in_block("default", "eta_s", 0);
                          op.set_value_in_block("default", "eta_b", 0);
                      },
                      neo_hookean},
-                    {"GeneratedStableNeoHookean",
+                    {"StableNeoHookean",
                      lame,
                      [=](const Strain &s) {
                          return s.stress(combine(2 * mu, s.E, lambda * s.j * (1 + s.j) - mu * s.j, identity()));
                      }},
-                    {"GeneratedSaintVenantKirchhoff",
+                    {"SaintVenantKirchhoff",
                      lame,
                      [=](const Strain &s) {
                          const Tensor S = combine(2 * mu, s.E, lambda * trace(s.E), identity());
@@ -130,7 +130,7 @@ namespace sfem {
                                  for (int l = 0; l < 3; ++l) P.v[i][k] += s.F.v[i][l] * S.v[l][k];
                          return P;
                      }},
-                    {"GeneratedModifiedMooneyRivlin",
+                    {"ModifiedMooneyRivlin",
                      [=](Op &op) {
                          op.set_value_in_block("default", "c1", c1);
                          op.set_value_in_block("default", "c2", c2);
@@ -139,7 +139,7 @@ namespace sfem {
                      [=](const Strain &s) {
                          return s.stress(combine(1, s.isochoric(c1, c2), bulk * std::log1p(s.j), identity()));
                      }},
-                    {"GeneratedMooneyRivlinProny",
+                    {"MooneyRivlinProny",
                      [=](Op &op) {
                          op.set_value_in_block("default", "C10", c1);
                          op.set_value_in_block("default", "C01", c2);

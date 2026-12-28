@@ -77,7 +77,7 @@ material = gen.CodeGenerator(
     "two_phase_flow",
     systems,
     elements=gen.sfem_default_element_types(),
-    op_name="GeneratedTwoPhaseFlow",
+    op_name="TwoPhaseFlow",
     parameter_defaults=(
         ("porosity", 0.1),
         ("S_res", 0.39),

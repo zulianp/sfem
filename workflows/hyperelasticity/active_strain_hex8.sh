@@ -43,9 +43,7 @@ echo "OMP_PROC_BIND=$OMP_PROC_BIND"
 
 
 rm -rf output_hex8
-export SFEM_NEOHOOKEAN_OGDEN_USE_AOS=1
 export SFEM_ELEMENTS_PER_PACK=4096 
-# export SFEM_OPERATOR=NeoHookeanOgdenPacked
 export SMESH_TRACE_FILE=output_hex8/active.trace.csv
 
 $LAUNCH playground active_strain_hex8.yaml

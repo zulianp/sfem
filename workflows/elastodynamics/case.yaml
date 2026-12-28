@@ -13,7 +13,7 @@ mesh:
   box: {n: [8, 4, 4], min: [0, 0, 0.05], max: [2, 1, 1]}
   semistructured_level: 4
   packed: false
-material: {type: GeneratedLinearElasticity, mu: 12000, lmbda: 152000}
+material: {type: LinearElasticity, mu: 12000, lmbda: 152000}
 loads:
   body_force: {density: 10, g: [0, 0, -9.81]}
 contact:

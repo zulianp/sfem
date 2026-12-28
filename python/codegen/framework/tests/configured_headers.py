@@ -56,3 +56,11 @@ def configured_include_dirs(test_case):
         *_smesh_source_include_dirs(root),
         *_compile_config_include_dirs(root),
     ]
+
+
+def standalone_include_dirs(test_case):
+    """smesh's inline formulas without SFEM's headers: a generated source then has its own types, all double."""
+    formulas = os.path.join(_repo_root(), "external", "smesh", "src", "mesh", "geometry")
+    if not os.path.isdir(formulas):
+        test_case.skipTest("external/smesh is not checked out")
+    return [os.path.join(_DATA_DIR, "standalone"), formulas]

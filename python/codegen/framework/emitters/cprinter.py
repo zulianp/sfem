@@ -34,6 +34,8 @@ class _SfemCCodePrinter(C99CodePrinter):
         self.known_functions["sfem_log1p_scalar"] = "sfem_log1p_scalar"
         # `x^(-1/3)`, the root every power in thirds is made from (`cube_roots_once`).
         self.known_functions["sfem_rcbrt"] = "sfem_rcbrt"
+        # A field's value before a kernel adds it to others (`plans.affine_modes`).
+        self.known_functions["sfem_less_first"] = "sfem_less_first"
 
     def _print_Function(self, expr):
         # The continued powers take the scalar type explicitly: their arguments
@@ -341,7 +343,19 @@ def _sfem_math_function_lines(inline_qualifier="SFEM_INLINE"):
     for number in _FLOAT_FORMATS:
         lines.extend(_sfem_rcbrt_lines(inline_qualifier, number))
         lines.append("")
-    lines[-1:] = ["SFEM_PRECISE_FP_END", ""]
+    lines.extend([
+        "// A value of a field on an element, before a kernel adds it to others and takes differences of the sums: in",
+        "// single precision less the first value.  A sum of the values themselves is rounded to their size, and the",
+        "// gradient loses as many digits as they are larger than their differences: three at a displacement of 1",
+        "// that varies by 1/1000 over the element.  Double has those digits to spare.",
+        "template <typename T>",
+        "static %s T sfem_less_first(const T value, const T first) {" % inline_qualifier,
+        "  return sizeof(T) < sizeof(double) ? SFEM_AS_WRITTEN(value - first) : value;",
+        "}",
+        "",
+        "SFEM_PRECISE_FP_END",
+        "",
+    ])
     lines.extend(_sfem_continued_power_lines(inline_qualifier))
     for exponent in range(2, _SFEM_SPECIALIZED_POW_MAX_EXPONENT + 1):
         lines.extend(

@@ -20,7 +20,7 @@
 # Note also that the inertia term adds alpha*M to the tangent diagonal, which regularises it
 # -- that is exactly how the three tangent defects this spike found stayed hidden in SFEM's
 # own dynamic tests. Do not gate the operator on this case; the operator's gate is
-# frontend/tests/sfem_GeneratedMooneyRivlinPronyTest.cpp.
+# frontend/tests/sfem_MooneyRivlinPronyTest.cpp.
 
 mesh:
   path: mesh
@@ -30,7 +30,7 @@ mesh:
     - {name: right, file: mesh/surface/sidesets/right}
 
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 0.3
   C01: 0.05
   K: 50.0

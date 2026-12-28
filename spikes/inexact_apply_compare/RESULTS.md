@@ -818,7 +818,7 @@ These benchmarks built their mesh lexicographically and nothing reordered it,
 which is a gap against the rest of the repository: SFEM has space-filling-curve
 ordering in `external/smesh/src/mesh/ordering/`, `smesh::SFC::create_from_env()`
 defaults to `morton3`, and SFEM's own benchmark drivers reorder with it before
-they measure (`drivers/bench/bench_hyperelasticity.exe.cpp:240`).  These did not,
+they measure (`drivers/bench/bench_operators.exe.cpp`).  These did not,
 so they were measuring a mesh the library does not run.
 
 `element_mesh.inc` now takes `-DMESH_ORDER` and **defaults to `morton3`**,

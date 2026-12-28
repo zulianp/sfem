@@ -7,7 +7,7 @@ mesh:
   renumber: false
   sidesets:
     - {name: clamped, plane: {axis: y, at: max}}
-material: {type: GeneratedStableNeoHookean, mu: 38461.53846153846, lmbda: 57692.30769230769}
+material: {type: StableNeoHookean, mu: 38461.53846153846, lmbda: 57692.30769230769}
 loads:
   body_force: {density: 10, blocks: [{name: band1, density: 1000}], g: [0, -9.81, 0]}
 dirichlet_conditions:

@@ -13,9 +13,9 @@
 
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
-#include "sfem_GeneratedModifiedMooneyRivlin_c_abi.hpp"
-#include "sfem_GeneratedMooneyRivlinKelvinVoigt_c_abi.hpp"
-#include "sfem_GeneratedNeoHookeanOgden_c_abi.hpp"
+#include "sfem_ModifiedMooneyRivlin_c_abi.hpp"
+#include "sfem_MooneyRivlinKelvinVoigt_c_abi.hpp"
+#include "sfem_NeoHookeanOgden_c_abi.hpp"
 #include "sfem_OpFactory.hpp"
 #include "sfem_PatchIncidence.hpp"
 
@@ -74,7 +74,7 @@ namespace {
         fx.space = sfem::FunctionSpace::create(fx.mesh, kBlock);
         fx.ndofs = fx.space->n_dofs();
 
-        fx.op = sfem::OpFactory::create(fx.space, "GeneratedMooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
+        fx.op = sfem::OpFactory::create(fx.space, "MooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
         if (!fx.op) { fprintf(stderr, "no MooneyRivlinKelvinVoigt op\n"); std::abort(); }
         // Affine by construction for a P1 simplex, and the kernel reads the
         // cached adjugate, so it has to be built.
@@ -244,7 +244,7 @@ namespace {
 
         for (const bool mooney : {false, true}) {
             auto op = sfem::OpFactory::create(
-                    space, mooney ? "GeneratedModifiedMooneyRivlin" : "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+                    space, mooney ? "ModifiedMooneyRivlin" : "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
             SFEM_TEST_ASSERT(op != nullptr);
             op->set_option("ASSUME_AFFINE", true);
             SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);

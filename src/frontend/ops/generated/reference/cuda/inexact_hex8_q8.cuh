@@ -1,6 +1,13 @@
 #ifndef SFEM_CODEGEN_INEXACT_HEX8_Q8_CUH
 #define SFEM_CODEGEN_INEXACT_HEX8_Q8_CUH
 
+#ifndef SFEM_RESTRICT
+#define SFEM_RESTRICT __restrict__
+#endif
+#ifndef RSTR
+#define RSTR SFEM_RESTRICT
+#endif
+
 namespace sfem {
 namespace codegen {
 

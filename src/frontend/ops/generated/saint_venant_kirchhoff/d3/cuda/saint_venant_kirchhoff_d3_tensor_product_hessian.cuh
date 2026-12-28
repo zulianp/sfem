@@ -13,6 +13,7 @@
 #include "sfem_cuda_CooperativeAssembly.cuh"
 #include "sfem_cuda_TensorProductBSRHessian.cuh"
 #include "sfem_cuda_TensorProductBlockDiagonal.cuh"
+#include "tensor_product_diagonal.cuh"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -634,6 +635,453 @@ struct saint_venant_kirchhoff_d3_tensor_product_point_tangent {
     sfem::cooperative::pullback_symmetric<s_t, 3, 3>(adj, w * idet, D, T);
   }
 };
+
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d3_tensor_product_hessian_diag_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NC = 3;
+  static constexpr int ND = 3;
+  static constexpr int NQ1 = integer_root(NQ, 3);
+  static constexpr int NO = 3;
+  static constexpr int NP = 6;
+  s_t gu_ref_q[NC * NQ * ND];
+  for (int c = 0; c < NC; ++c) {
+    tensor_gradient_scalar<s_t, NQ, NS, 3, 3>(shape_1d, grad_1d, u_streams, c, reinterpret_cast<s_t *>(gu_ref_q + c * NQ * ND));
+  }
+  s_t pulled_back[NQ * NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = (q / NQ1) % NQ1;
+    const int qz = q / (NQ1 * NQ1);
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy] * q_weight_1d[qz];
+    const int gu_at0 = ND * (0 * NQ + q) + 0;
+    const int gu_at1 = ND * (0 * NQ + q) + 1;
+    const int gu_at2 = ND * (0 * NQ + q) + 2;
+    const int gu_at3 = ND * (1 * NQ + q) + 0;
+    const int gu_at4 = ND * (1 * NQ + q) + 1;
+    const int gu_at5 = ND * (1 * NQ + q) + 2;
+    const int gu_at6 = ND * (2 * NQ + q) + 0;
+    const int gu_at7 = ND * (2 * NQ + q) + 1;
+    const int gu_at8 = ND * (2 * NQ + q) + 2;
+    s_t (*const RSTR to) = &pulled_back[q * NO * NP];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t gu_ref0 = gu_ref_q[gu_at0];
+      const s_t gu_ref1 = gu_ref_q[gu_at1];
+      const s_t gu_ref2 = gu_ref_q[gu_at2];
+      const s_t gu_ref3 = gu_ref_q[gu_at3];
+      const s_t gu_ref4 = gu_ref_q[gu_at4];
+      const s_t gu_ref5 = gu_ref_q[gu_at5];
+      const s_t gu_ref6 = gu_ref_q[gu_at6];
+      const s_t gu_ref7 = gu_ref_q[gu_at7];
+      const s_t gu_ref8 = gu_ref_q[gu_at8];
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
+      const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
+      const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
+      const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
+      const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
+      const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
+      const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
+      const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
+      const s_t tangent_tmp0 = gu0 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = pow_2(gu1);
+      const s_t tangent_tmp3 = pow_2(gu3);
+      const s_t tangent_tmp4 = tangent_tmp2 + tangent_tmp3;
+      const s_t tangent_tmp5 = pow_2(gu6);
+      const s_t tangent_tmp6 = pow_2(gu2);
+      const s_t tangent_tmp7 = tangent_tmp6 + s_t(-1);
+      const s_t tangent_tmp8 = tangent_tmp5 + tangent_tmp7;
+      const s_t tangent_tmp9 = pow_2(gu5);
+      const s_t tangent_tmp10 = pow_2(gu7);
+      const s_t tangent_tmp11 = lmbda*(((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu4) + gu4 + ((s_t(1) / s_t(2)))*pow_2(gu8) + gu8 + ((s_t(1) / s_t(2)))*tangent_tmp10 + ((s_t(1) / s_t(2)))*tangent_tmp2 + ((s_t(1) / s_t(2)))*tangent_tmp3 + ((s_t(1) / s_t(2)))*tangent_tmp5 + ((s_t(1) / s_t(2)))*tangent_tmp6 + ((s_t(1) / s_t(2)))*tangent_tmp9);
+      const s_t tangent_tmp12 = gu1*tangent_tmp0;
+      const s_t tangent_tmp13 = gu6*gu7;
+      const s_t tangent_tmp14 = gu4 + s_t(1);
+      const s_t tangent_tmp15 = gu3*tangent_tmp14;
+      const s_t tangent_tmp16 = gu2*tangent_tmp0;
+      const s_t tangent_tmp17 = gu3*gu5;
+      const s_t tangent_tmp18 = gu8 + s_t(1);
+      const s_t tangent_tmp19 = gu6*tangent_tmp18;
+      const s_t tangent_tmp20 = pow_2(tangent_tmp14);
+      const s_t tangent_tmp21 = tangent_tmp1 + tangent_tmp20;
+      const s_t tangent_tmp22 = gu1*gu2;
+      const s_t tangent_tmp23 = gu5*tangent_tmp14;
+      const s_t tangent_tmp24 = gu7*tangent_tmp18;
+      const s_t tangent_tmp25 = tangent_tmp9 + s_t(-1);
+      const s_t tangent_tmp26 = pow_2(tangent_tmp18);
+      const s_t tangent_tmp27 = tangent_tmp1 + tangent_tmp26;
+      const s_t tangent_tmp28 = tangent_tmp20 + tangent_tmp26;
+      const s_t tangent0_0 = lmbda*tangent_tmp1 + mu*(s_t(3)*tangent_tmp1 + tangent_tmp4 + tangent_tmp8) + tangent_tmp11;
+      const s_t tangent0_1 = lmbda*tangent_tmp12 + mu*(s_t(2)*tangent_tmp12 + tangent_tmp13 + tangent_tmp15);
+      const s_t tangent0_2 = lmbda*tangent_tmp16 + mu*(s_t(2)*tangent_tmp16 + tangent_tmp17 + tangent_tmp19);
+      const s_t tangent1_1 = lmbda*tangent_tmp2 + mu*(tangent_tmp10 + s_t(3)*tangent_tmp2 + tangent_tmp21 + tangent_tmp7) + tangent_tmp11;
+      const s_t tangent1_2 = lmbda*tangent_tmp22 + mu*(s_t(2)*tangent_tmp22 + tangent_tmp23 + tangent_tmp24);
+      const s_t tangent2_2 = lmbda*tangent_tmp6 + mu*(tangent_tmp2 + tangent_tmp25 + tangent_tmp27 + s_t(3)*tangent_tmp6) + tangent_tmp11;
+      const s_t tangent3_3 = lmbda*tangent_tmp3 + mu*(tangent_tmp21 + tangent_tmp25 + s_t(3)*tangent_tmp3 + tangent_tmp5) + tangent_tmp11;
+      const s_t tangent3_4 = lmbda*tangent_tmp15 + mu*(tangent_tmp12 + tangent_tmp13 + s_t(2)*tangent_tmp15);
+      const s_t tangent3_5 = lmbda*tangent_tmp17 + mu*(tangent_tmp16 + s_t(2)*tangent_tmp17 + tangent_tmp19);
+      const s_t tangent4_4 = lmbda*tangent_tmp20 + mu*(tangent_tmp10 + s_t(3)*tangent_tmp20 + tangent_tmp25 + tangent_tmp4) + tangent_tmp11;
+      const s_t tangent4_5 = lmbda*tangent_tmp23 + mu*(tangent_tmp22 + s_t(2)*tangent_tmp23 + tangent_tmp24);
+      const s_t tangent5_5 = lmbda*tangent_tmp9 + mu*(tangent_tmp28 + tangent_tmp3 + tangent_tmp7 + s_t(3)*tangent_tmp9) + tangent_tmp11;
+      const s_t tangent6_6 = lmbda*tangent_tmp5 + mu*(tangent_tmp10 + tangent_tmp27 + tangent_tmp3 + s_t(3)*tangent_tmp5 + s_t(-1)) + tangent_tmp11;
+      const s_t tangent6_7 = lmbda*tangent_tmp13 + mu*(tangent_tmp12 + s_t(2)*tangent_tmp13 + tangent_tmp15);
+      const s_t tangent6_8 = lmbda*tangent_tmp19 + mu*(tangent_tmp16 + tangent_tmp17 + s_t(2)*tangent_tmp19);
+      const s_t tangent7_7 = lmbda*tangent_tmp10 + mu*(s_t(3)*tangent_tmp10 + tangent_tmp2 + tangent_tmp28 + tangent_tmp5 + s_t(-1)) + tangent_tmp11;
+      const s_t tangent7_8 = lmbda*tangent_tmp24 + mu*(tangent_tmp22 + tangent_tmp23 + s_t(2)*tangent_tmp24);
+      const s_t tangent8_8 = lmbda*tangent_tmp26 + mu*(tangent_tmp10 + s_t(3)*tangent_tmp26 + tangent_tmp8 + tangent_tmp9) + tangent_tmp11;
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0 + adj_value1*tangent0_1 + adj_value2*tangent0_2;
+      const s_t half_00_01 = adj_value0*tangent0_1 + adj_value1*tangent1_1 + adj_value2*tangent1_2;
+      const s_t half_00_02 = adj_value0*tangent0_2 + adj_value1*tangent1_2 + adj_value2*tangent2_2;
+      const s_t half_00_10 = adj_value3*tangent0_0 + adj_value4*tangent0_1 + adj_value5*tangent0_2;
+      const s_t half_00_11 = adj_value3*tangent0_1 + adj_value4*tangent1_1 + adj_value5*tangent1_2;
+      const s_t half_00_12 = adj_value3*tangent0_2 + adj_value4*tangent1_2 + adj_value5*tangent2_2;
+      const s_t half_00_20 = adj_value6*tangent0_0 + adj_value7*tangent0_1 + adj_value8*tangent0_2;
+      const s_t half_00_21 = adj_value6*tangent0_1 + adj_value7*tangent1_1 + adj_value8*tangent1_2;
+      const s_t half_00_22 = adj_value6*tangent0_2 + adj_value7*tangent1_2 + adj_value8*tangent2_2;
+      const s_t half_11_00 = adj_value0*tangent3_3 + adj_value1*tangent3_4 + adj_value2*tangent3_5;
+      const s_t half_11_01 = adj_value0*tangent3_4 + adj_value1*tangent4_4 + adj_value2*tangent4_5;
+      const s_t half_11_02 = adj_value0*tangent3_5 + adj_value1*tangent4_5 + adj_value2*tangent5_5;
+      const s_t half_11_10 = adj_value3*tangent3_3 + adj_value4*tangent3_4 + adj_value5*tangent3_5;
+      const s_t half_11_11 = adj_value3*tangent3_4 + adj_value4*tangent4_4 + adj_value5*tangent4_5;
+      const s_t half_11_12 = adj_value3*tangent3_5 + adj_value4*tangent4_5 + adj_value5*tangent5_5;
+      const s_t half_11_20 = adj_value6*tangent3_3 + adj_value7*tangent3_4 + adj_value8*tangent3_5;
+      const s_t half_11_21 = adj_value6*tangent3_4 + adj_value7*tangent4_4 + adj_value8*tangent4_5;
+      const s_t half_11_22 = adj_value6*tangent3_5 + adj_value7*tangent4_5 + adj_value8*tangent5_5;
+      const s_t half_22_00 = adj_value0*tangent6_6 + adj_value1*tangent6_7 + adj_value2*tangent6_8;
+      const s_t half_22_01 = adj_value0*tangent6_7 + adj_value1*tangent7_7 + adj_value2*tangent7_8;
+      const s_t half_22_02 = adj_value0*tangent6_8 + adj_value1*tangent7_8 + adj_value2*tangent8_8;
+      const s_t half_22_10 = adj_value3*tangent6_6 + adj_value4*tangent6_7 + adj_value5*tangent6_8;
+      const s_t half_22_11 = adj_value3*tangent6_7 + adj_value4*tangent7_7 + adj_value5*tangent7_8;
+      const s_t half_22_12 = adj_value3*tangent6_8 + adj_value4*tangent7_8 + adj_value5*tangent8_8;
+      const s_t half_22_20 = adj_value6*tangent6_6 + adj_value7*tangent6_7 + adj_value8*tangent6_8;
+      const s_t half_22_21 = adj_value6*tangent6_7 + adj_value7*tangent7_7 + adj_value8*tangent7_8;
+      const s_t half_22_22 = adj_value6*tangent6_8 + adj_value7*tangent7_8 + adj_value8*tangent8_8;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01 + adj_value2*half_00_02);
+      to[1] = weight2 * (adj_value3*half_00_00 + adj_value4*half_00_01 + adj_value5*half_00_02);
+      to[2] = weight2 * (adj_value6*half_00_00 + adj_value7*half_00_01 + adj_value8*half_00_02);
+      to[3] = weight1 * (adj_value3*half_00_10 + adj_value4*half_00_11 + adj_value5*half_00_12);
+      to[4] = weight2 * (adj_value6*half_00_10 + adj_value7*half_00_11 + adj_value8*half_00_12);
+      to[5] = weight1 * (adj_value6*half_00_20 + adj_value7*half_00_21 + adj_value8*half_00_22);
+      to[6] = weight1 * (adj_value0*half_11_00 + adj_value1*half_11_01 + adj_value2*half_11_02);
+      to[7] = weight2 * (adj_value3*half_11_00 + adj_value4*half_11_01 + adj_value5*half_11_02);
+      to[8] = weight2 * (adj_value6*half_11_00 + adj_value7*half_11_01 + adj_value8*half_11_02);
+      to[9] = weight1 * (adj_value3*half_11_10 + adj_value4*half_11_11 + adj_value5*half_11_12);
+      to[10] = weight2 * (adj_value6*half_11_10 + adj_value7*half_11_11 + adj_value8*half_11_12);
+      to[11] = weight1 * (adj_value6*half_11_20 + adj_value7*half_11_21 + adj_value8*half_11_22);
+      to[12] = weight1 * (adj_value0*half_22_00 + adj_value1*half_22_01 + adj_value2*half_22_02);
+      to[13] = weight2 * (adj_value3*half_22_00 + adj_value4*half_22_01 + adj_value5*half_22_02);
+      to[14] = weight2 * (adj_value6*half_22_00 + adj_value7*half_22_01 + adj_value8*half_22_02);
+      to[15] = weight1 * (adj_value3*half_22_10 + adj_value4*half_22_11 + adj_value5*half_22_12);
+      to[16] = weight2 * (adj_value6*half_22_10 + adj_value7*half_22_11 + adj_value8*half_22_12);
+      to[17] = weight1 * (adj_value6*half_22_20 + adj_value7*half_22_21 + adj_value8*half_22_22);
+    }
+  }
+  tensor_diagonal_3d<s_t, NQ, NS, NO>(shape_1d, grad_1d, pulled_back, out_streams);
+}
+
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d3_tensor_product_hessian_block_diag_sym_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR out_streams[NS * 6]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NC = 3;
+  static constexpr int ND = 3;
+  static constexpr int NQ1 = integer_root(NQ, 3);
+  static constexpr int NO = 6;
+  static constexpr int NP = 6;
+  s_t gu_ref_q[NC * NQ * ND];
+  for (int c = 0; c < NC; ++c) {
+    tensor_gradient_scalar<s_t, NQ, NS, 3, 3>(shape_1d, grad_1d, u_streams, c, reinterpret_cast<s_t *>(gu_ref_q + c * NQ * ND));
+  }
+  s_t pulled_back[NQ * NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = (q / NQ1) % NQ1;
+    const int qz = q / (NQ1 * NQ1);
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy] * q_weight_1d[qz];
+    const int gu_at0 = ND * (0 * NQ + q) + 0;
+    const int gu_at1 = ND * (0 * NQ + q) + 1;
+    const int gu_at2 = ND * (0 * NQ + q) + 2;
+    const int gu_at3 = ND * (1 * NQ + q) + 0;
+    const int gu_at4 = ND * (1 * NQ + q) + 1;
+    const int gu_at5 = ND * (1 * NQ + q) + 2;
+    const int gu_at6 = ND * (2 * NQ + q) + 0;
+    const int gu_at7 = ND * (2 * NQ + q) + 1;
+    const int gu_at8 = ND * (2 * NQ + q) + 2;
+    s_t (*const RSTR to) = &pulled_back[q * NO * NP];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t gu_ref0 = gu_ref_q[gu_at0];
+      const s_t gu_ref1 = gu_ref_q[gu_at1];
+      const s_t gu_ref2 = gu_ref_q[gu_at2];
+      const s_t gu_ref3 = gu_ref_q[gu_at3];
+      const s_t gu_ref4 = gu_ref_q[gu_at4];
+      const s_t gu_ref5 = gu_ref_q[gu_at5];
+      const s_t gu_ref6 = gu_ref_q[gu_at6];
+      const s_t gu_ref7 = gu_ref_q[gu_at7];
+      const s_t gu_ref8 = gu_ref_q[gu_at8];
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value3 + gu_ref2 * adj_value6) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value4 + gu_ref2 * adj_value7) * idet;
+      const s_t gu2 = (gu_ref0 * adj_value2 + gu_ref1 * adj_value5 + gu_ref2 * adj_value8) * idet;
+      const s_t gu3 = (gu_ref3 * adj_value0 + gu_ref4 * adj_value3 + gu_ref5 * adj_value6) * idet;
+      const s_t gu4 = (gu_ref3 * adj_value1 + gu_ref4 * adj_value4 + gu_ref5 * adj_value7) * idet;
+      const s_t gu5 = (gu_ref3 * adj_value2 + gu_ref4 * adj_value5 + gu_ref5 * adj_value8) * idet;
+      const s_t gu6 = (gu_ref6 * adj_value0 + gu_ref7 * adj_value3 + gu_ref8 * adj_value6) * idet;
+      const s_t gu7 = (gu_ref6 * adj_value1 + gu_ref7 * adj_value4 + gu_ref8 * adj_value7) * idet;
+      const s_t gu8 = (gu_ref6 * adj_value2 + gu_ref7 * adj_value5 + gu_ref8 * adj_value8) * idet;
+      const s_t tangent_tmp0 = gu0 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = pow_2(gu1);
+      const s_t tangent_tmp3 = pow_2(gu3);
+      const s_t tangent_tmp4 = tangent_tmp2 + tangent_tmp3;
+      const s_t tangent_tmp5 = pow_2(gu6);
+      const s_t tangent_tmp6 = pow_2(gu2);
+      const s_t tangent_tmp7 = tangent_tmp6 + s_t(-1);
+      const s_t tangent_tmp8 = tangent_tmp5 + tangent_tmp7;
+      const s_t tangent_tmp9 = pow_2(gu5);
+      const s_t tangent_tmp10 = pow_2(gu7);
+      const s_t tangent_tmp11 = lmbda*(((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu4) + gu4 + ((s_t(1) / s_t(2)))*pow_2(gu8) + gu8 + ((s_t(1) / s_t(2)))*tangent_tmp10 + ((s_t(1) / s_t(2)))*tangent_tmp2 + ((s_t(1) / s_t(2)))*tangent_tmp3 + ((s_t(1) / s_t(2)))*tangent_tmp5 + ((s_t(1) / s_t(2)))*tangent_tmp6 + ((s_t(1) / s_t(2)))*tangent_tmp9);
+      const s_t tangent_tmp12 = gu1*tangent_tmp0;
+      const s_t tangent_tmp13 = gu6*gu7;
+      const s_t tangent_tmp14 = gu4 + s_t(1);
+      const s_t tangent_tmp15 = gu3*tangent_tmp14;
+      const s_t tangent_tmp16 = gu2*tangent_tmp0;
+      const s_t tangent_tmp17 = gu3*gu5;
+      const s_t tangent_tmp18 = gu8 + s_t(1);
+      const s_t tangent_tmp19 = gu6*tangent_tmp18;
+      const s_t tangent_tmp20 = pow_2(tangent_tmp14);
+      const s_t tangent_tmp21 = tangent_tmp1 + tangent_tmp20;
+      const s_t tangent_tmp22 = gu1*gu2;
+      const s_t tangent_tmp23 = gu5*tangent_tmp14;
+      const s_t tangent_tmp24 = gu7*tangent_tmp18;
+      const s_t tangent_tmp25 = tangent_tmp9 + s_t(-1);
+      const s_t tangent_tmp26 = pow_2(tangent_tmp18);
+      const s_t tangent_tmp27 = tangent_tmp1 + tangent_tmp26;
+      const s_t tangent_tmp28 = gu3*tangent_tmp0;
+      const s_t tangent_tmp29 = gu2*gu5;
+      const s_t tangent_tmp30 = gu1*tangent_tmp14;
+      const s_t tangent_tmp31 = gu3*mu;
+      const s_t tangent_tmp32 = lmbda*tangent_tmp0;
+      const s_t tangent_tmp33 = gu1*lmbda;
+      const s_t tangent_tmp34 = mu*tangent_tmp14;
+      const s_t tangent_tmp35 = gu2*lmbda;
+      const s_t tangent_tmp36 = gu5*mu;
+      const s_t tangent_tmp37 = gu6*tangent_tmp0;
+      const s_t tangent_tmp38 = gu1*gu7;
+      const s_t tangent_tmp39 = gu2*tangent_tmp18;
+      const s_t tangent_tmp40 = gu6*mu;
+      const s_t tangent_tmp41 = gu7*mu;
+      const s_t tangent_tmp42 = mu*tangent_tmp18;
+      const s_t tangent_tmp43 = tangent_tmp20 + tangent_tmp26;
+      const s_t tangent_tmp44 = gu3*gu6;
+      const s_t tangent_tmp45 = gu5*tangent_tmp18;
+      const s_t tangent_tmp46 = gu7*tangent_tmp14;
+      const s_t tangent_tmp47 = gu3*lmbda;
+      const s_t tangent_tmp48 = lmbda*tangent_tmp14;
+      const s_t tangent_tmp49 = gu5*lmbda;
+      const s_t tangent0_0 = lmbda*tangent_tmp1 + mu*(s_t(3)*tangent_tmp1 + tangent_tmp4 + tangent_tmp8) + tangent_tmp11;
+      const s_t tangent0_1 = lmbda*tangent_tmp12 + mu*(s_t(2)*tangent_tmp12 + tangent_tmp13 + tangent_tmp15);
+      const s_t tangent0_2 = lmbda*tangent_tmp16 + mu*(s_t(2)*tangent_tmp16 + tangent_tmp17 + tangent_tmp19);
+      const s_t tangent1_1 = lmbda*tangent_tmp2 + mu*(tangent_tmp10 + s_t(3)*tangent_tmp2 + tangent_tmp21 + tangent_tmp7) + tangent_tmp11;
+      const s_t tangent1_2 = lmbda*tangent_tmp22 + mu*(s_t(2)*tangent_tmp22 + tangent_tmp23 + tangent_tmp24);
+      const s_t tangent2_2 = lmbda*tangent_tmp6 + mu*(tangent_tmp2 + tangent_tmp25 + tangent_tmp27 + s_t(3)*tangent_tmp6) + tangent_tmp11;
+      const s_t tangent0_3 = lmbda*tangent_tmp28 + mu*(s_t(2)*tangent_tmp28 + tangent_tmp29 + tangent_tmp30);
+      const s_t tangent0_4 = gu1*tangent_tmp31 + tangent_tmp14*tangent_tmp32;
+      const s_t tangent0_5 = gu2*tangent_tmp31 + gu5*tangent_tmp32;
+      const s_t tangent1_3 = gu3*tangent_tmp33 + tangent_tmp0*tangent_tmp34;
+      const s_t tangent1_4 = lmbda*tangent_tmp30 + mu*(tangent_tmp28 + tangent_tmp29 + s_t(2)*tangent_tmp30);
+      const s_t tangent1_5 = gu2*tangent_tmp34 + gu5*tangent_tmp33;
+      const s_t tangent2_3 = gu3*tangent_tmp35 + tangent_tmp0*tangent_tmp36;
+      const s_t tangent2_4 = gu1*tangent_tmp36 + tangent_tmp14*tangent_tmp35;
+      const s_t tangent2_5 = lmbda*tangent_tmp29 + mu*(tangent_tmp28 + s_t(2)*tangent_tmp29 + tangent_tmp30);
+      const s_t tangent0_6 = lmbda*tangent_tmp37 + mu*(s_t(2)*tangent_tmp37 + tangent_tmp38 + tangent_tmp39);
+      const s_t tangent0_7 = gu1*tangent_tmp40 + gu7*tangent_tmp32;
+      const s_t tangent0_8 = gu2*tangent_tmp40 + tangent_tmp18*tangent_tmp32;
+      const s_t tangent1_6 = gu6*tangent_tmp33 + tangent_tmp0*tangent_tmp41;
+      const s_t tangent1_7 = lmbda*tangent_tmp38 + mu*(tangent_tmp37 + s_t(2)*tangent_tmp38 + tangent_tmp39);
+      const s_t tangent1_8 = gu2*tangent_tmp41 + tangent_tmp18*tangent_tmp33;
+      const s_t tangent2_6 = gu6*tangent_tmp35 + tangent_tmp0*tangent_tmp42;
+      const s_t tangent2_7 = gu1*tangent_tmp42 + gu7*tangent_tmp35;
+      const s_t tangent2_8 = lmbda*tangent_tmp39 + mu*(tangent_tmp37 + tangent_tmp38 + s_t(2)*tangent_tmp39);
+      const s_t tangent3_3 = lmbda*tangent_tmp3 + mu*(tangent_tmp21 + tangent_tmp25 + s_t(3)*tangent_tmp3 + tangent_tmp5) + tangent_tmp11;
+      const s_t tangent3_4 = lmbda*tangent_tmp15 + mu*(tangent_tmp12 + tangent_tmp13 + s_t(2)*tangent_tmp15);
+      const s_t tangent3_5 = lmbda*tangent_tmp17 + mu*(tangent_tmp16 + s_t(2)*tangent_tmp17 + tangent_tmp19);
+      const s_t tangent4_4 = lmbda*tangent_tmp20 + mu*(tangent_tmp10 + s_t(3)*tangent_tmp20 + tangent_tmp25 + tangent_tmp4) + tangent_tmp11;
+      const s_t tangent4_5 = lmbda*tangent_tmp23 + mu*(tangent_tmp22 + s_t(2)*tangent_tmp23 + tangent_tmp24);
+      const s_t tangent5_5 = lmbda*tangent_tmp9 + mu*(tangent_tmp3 + tangent_tmp43 + tangent_tmp7 + s_t(3)*tangent_tmp9) + tangent_tmp11;
+      const s_t tangent3_6 = lmbda*tangent_tmp44 + mu*(s_t(2)*tangent_tmp44 + tangent_tmp45 + tangent_tmp46);
+      const s_t tangent3_7 = gu6*tangent_tmp34 + gu7*tangent_tmp47;
+      const s_t tangent3_8 = gu6*tangent_tmp36 + tangent_tmp18*tangent_tmp47;
+      const s_t tangent4_6 = gu6*tangent_tmp48 + gu7*tangent_tmp31;
+      const s_t tangent4_7 = lmbda*tangent_tmp46 + mu*(tangent_tmp44 + tangent_tmp45 + s_t(2)*tangent_tmp46);
+      const s_t tangent4_8 = gu7*tangent_tmp36 + tangent_tmp18*tangent_tmp48;
+      const s_t tangent5_6 = gu6*tangent_tmp49 + tangent_tmp18*tangent_tmp31;
+      const s_t tangent5_7 = gu7*tangent_tmp49 + tangent_tmp18*tangent_tmp34;
+      const s_t tangent5_8 = lmbda*tangent_tmp45 + mu*(tangent_tmp44 + s_t(2)*tangent_tmp45 + tangent_tmp46);
+      const s_t tangent6_6 = lmbda*tangent_tmp5 + mu*(tangent_tmp10 + tangent_tmp27 + tangent_tmp3 + s_t(3)*tangent_tmp5 + s_t(-1)) + tangent_tmp11;
+      const s_t tangent6_7 = lmbda*tangent_tmp13 + mu*(tangent_tmp12 + s_t(2)*tangent_tmp13 + tangent_tmp15);
+      const s_t tangent6_8 = lmbda*tangent_tmp19 + mu*(tangent_tmp16 + tangent_tmp17 + s_t(2)*tangent_tmp19);
+      const s_t tangent7_7 = lmbda*tangent_tmp10 + mu*(s_t(3)*tangent_tmp10 + tangent_tmp2 + tangent_tmp43 + tangent_tmp5 + s_t(-1)) + tangent_tmp11;
+      const s_t tangent7_8 = lmbda*tangent_tmp24 + mu*(tangent_tmp22 + tangent_tmp23 + s_t(2)*tangent_tmp24);
+      const s_t tangent8_8 = lmbda*tangent_tmp26 + mu*(tangent_tmp10 + s_t(3)*tangent_tmp26 + tangent_tmp8 + tangent_tmp9) + tangent_tmp11;
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0 + adj_value1*tangent0_1 + adj_value2*tangent0_2;
+      const s_t half_00_01 = adj_value0*tangent0_1 + adj_value1*tangent1_1 + adj_value2*tangent1_2;
+      const s_t half_00_02 = adj_value0*tangent0_2 + adj_value1*tangent1_2 + adj_value2*tangent2_2;
+      const s_t half_00_10 = adj_value3*tangent0_0 + adj_value4*tangent0_1 + adj_value5*tangent0_2;
+      const s_t half_00_11 = adj_value3*tangent0_1 + adj_value4*tangent1_1 + adj_value5*tangent1_2;
+      const s_t half_00_12 = adj_value3*tangent0_2 + adj_value4*tangent1_2 + adj_value5*tangent2_2;
+      const s_t half_00_20 = adj_value6*tangent0_0 + adj_value7*tangent0_1 + adj_value8*tangent0_2;
+      const s_t half_00_21 = adj_value6*tangent0_1 + adj_value7*tangent1_1 + adj_value8*tangent1_2;
+      const s_t half_00_22 = adj_value6*tangent0_2 + adj_value7*tangent1_2 + adj_value8*tangent2_2;
+      const s_t half_01_00 = adj_value0*tangent0_3 + adj_value1*tangent1_3 + adj_value2*tangent2_3;
+      const s_t half_01_01 = adj_value0*tangent0_4 + adj_value1*tangent1_4 + adj_value2*tangent2_4;
+      const s_t half_01_02 = adj_value0*tangent0_5 + adj_value1*tangent1_5 + adj_value2*tangent2_5;
+      const s_t half_01_10 = adj_value3*tangent0_3 + adj_value4*tangent1_3 + adj_value5*tangent2_3;
+      const s_t half_01_11 = adj_value3*tangent0_4 + adj_value4*tangent1_4 + adj_value5*tangent2_4;
+      const s_t half_01_12 = adj_value3*tangent0_5 + adj_value4*tangent1_5 + adj_value5*tangent2_5;
+      const s_t half_01_20 = adj_value6*tangent0_3 + adj_value7*tangent1_3 + adj_value8*tangent2_3;
+      const s_t half_01_21 = adj_value6*tangent0_4 + adj_value7*tangent1_4 + adj_value8*tangent2_4;
+      const s_t half_01_22 = adj_value6*tangent0_5 + adj_value7*tangent1_5 + adj_value8*tangent2_5;
+      const s_t half_02_00 = adj_value0*tangent0_6 + adj_value1*tangent1_6 + adj_value2*tangent2_6;
+      const s_t half_02_01 = adj_value0*tangent0_7 + adj_value1*tangent1_7 + adj_value2*tangent2_7;
+      const s_t half_02_02 = adj_value0*tangent0_8 + adj_value1*tangent1_8 + adj_value2*tangent2_8;
+      const s_t half_02_10 = adj_value3*tangent0_6 + adj_value4*tangent1_6 + adj_value5*tangent2_6;
+      const s_t half_02_11 = adj_value3*tangent0_7 + adj_value4*tangent1_7 + adj_value5*tangent2_7;
+      const s_t half_02_12 = adj_value3*tangent0_8 + adj_value4*tangent1_8 + adj_value5*tangent2_8;
+      const s_t half_02_20 = adj_value6*tangent0_6 + adj_value7*tangent1_6 + adj_value8*tangent2_6;
+      const s_t half_02_21 = adj_value6*tangent0_7 + adj_value7*tangent1_7 + adj_value8*tangent2_7;
+      const s_t half_02_22 = adj_value6*tangent0_8 + adj_value7*tangent1_8 + adj_value8*tangent2_8;
+      const s_t half_11_00 = adj_value0*tangent3_3 + adj_value1*tangent3_4 + adj_value2*tangent3_5;
+      const s_t half_11_01 = adj_value0*tangent3_4 + adj_value1*tangent4_4 + adj_value2*tangent4_5;
+      const s_t half_11_02 = adj_value0*tangent3_5 + adj_value1*tangent4_5 + adj_value2*tangent5_5;
+      const s_t half_11_10 = adj_value3*tangent3_3 + adj_value4*tangent3_4 + adj_value5*tangent3_5;
+      const s_t half_11_11 = adj_value3*tangent3_4 + adj_value4*tangent4_4 + adj_value5*tangent4_5;
+      const s_t half_11_12 = adj_value3*tangent3_5 + adj_value4*tangent4_5 + adj_value5*tangent5_5;
+      const s_t half_11_20 = adj_value6*tangent3_3 + adj_value7*tangent3_4 + adj_value8*tangent3_5;
+      const s_t half_11_21 = adj_value6*tangent3_4 + adj_value7*tangent4_4 + adj_value8*tangent4_5;
+      const s_t half_11_22 = adj_value6*tangent3_5 + adj_value7*tangent4_5 + adj_value8*tangent5_5;
+      const s_t half_12_00 = adj_value0*tangent3_6 + adj_value1*tangent4_6 + adj_value2*tangent5_6;
+      const s_t half_12_01 = adj_value0*tangent3_7 + adj_value1*tangent4_7 + adj_value2*tangent5_7;
+      const s_t half_12_02 = adj_value0*tangent3_8 + adj_value1*tangent4_8 + adj_value2*tangent5_8;
+      const s_t half_12_10 = adj_value3*tangent3_6 + adj_value4*tangent4_6 + adj_value5*tangent5_6;
+      const s_t half_12_11 = adj_value3*tangent3_7 + adj_value4*tangent4_7 + adj_value5*tangent5_7;
+      const s_t half_12_12 = adj_value3*tangent3_8 + adj_value4*tangent4_8 + adj_value5*tangent5_8;
+      const s_t half_12_20 = adj_value6*tangent3_6 + adj_value7*tangent4_6 + adj_value8*tangent5_6;
+      const s_t half_12_21 = adj_value6*tangent3_7 + adj_value7*tangent4_7 + adj_value8*tangent5_7;
+      const s_t half_12_22 = adj_value6*tangent3_8 + adj_value7*tangent4_8 + adj_value8*tangent5_8;
+      const s_t half_22_00 = adj_value0*tangent6_6 + adj_value1*tangent6_7 + adj_value2*tangent6_8;
+      const s_t half_22_01 = adj_value0*tangent6_7 + adj_value1*tangent7_7 + adj_value2*tangent7_8;
+      const s_t half_22_02 = adj_value0*tangent6_8 + adj_value1*tangent7_8 + adj_value2*tangent8_8;
+      const s_t half_22_10 = adj_value3*tangent6_6 + adj_value4*tangent6_7 + adj_value5*tangent6_8;
+      const s_t half_22_11 = adj_value3*tangent6_7 + adj_value4*tangent7_7 + adj_value5*tangent7_8;
+      const s_t half_22_12 = adj_value3*tangent6_8 + adj_value4*tangent7_8 + adj_value5*tangent8_8;
+      const s_t half_22_20 = adj_value6*tangent6_6 + adj_value7*tangent6_7 + adj_value8*tangent6_8;
+      const s_t half_22_21 = adj_value6*tangent6_7 + adj_value7*tangent7_7 + adj_value8*tangent7_8;
+      const s_t half_22_22 = adj_value6*tangent6_8 + adj_value7*tangent7_8 + adj_value8*tangent8_8;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01 + adj_value2*half_00_02);
+      to[1] = weight2 * (adj_value3*half_00_00 + adj_value4*half_00_01 + adj_value5*half_00_02);
+      to[2] = weight2 * (adj_value6*half_00_00 + adj_value7*half_00_01 + adj_value8*half_00_02);
+      to[3] = weight1 * (adj_value3*half_00_10 + adj_value4*half_00_11 + adj_value5*half_00_12);
+      to[4] = weight2 * (adj_value6*half_00_10 + adj_value7*half_00_11 + adj_value8*half_00_12);
+      to[5] = weight1 * (adj_value6*half_00_20 + adj_value7*half_00_21 + adj_value8*half_00_22);
+      to[6] = weight1 * (adj_value0*half_01_00 + adj_value1*half_01_01 + adj_value2*half_01_02);
+      to[7] = weight1 * (adj_value0*half_01_10 + adj_value1*half_01_11 + adj_value2*half_01_12 + adj_value3*half_01_00 + adj_value4*half_01_01 + adj_value5*half_01_02);
+      to[8] = weight1 * (adj_value0*half_01_20 + adj_value1*half_01_21 + adj_value2*half_01_22 + adj_value6*half_01_00 + adj_value7*half_01_01 + adj_value8*half_01_02);
+      to[9] = weight1 * (adj_value3*half_01_10 + adj_value4*half_01_11 + adj_value5*half_01_12);
+      to[10] = weight1 * (adj_value3*half_01_20 + adj_value4*half_01_21 + adj_value5*half_01_22 + adj_value6*half_01_10 + adj_value7*half_01_11 + adj_value8*half_01_12);
+      to[11] = weight1 * (adj_value6*half_01_20 + adj_value7*half_01_21 + adj_value8*half_01_22);
+      to[12] = weight1 * (adj_value0*half_02_00 + adj_value1*half_02_01 + adj_value2*half_02_02);
+      to[13] = weight1 * (adj_value0*half_02_10 + adj_value1*half_02_11 + adj_value2*half_02_12 + adj_value3*half_02_00 + adj_value4*half_02_01 + adj_value5*half_02_02);
+      to[14] = weight1 * (adj_value0*half_02_20 + adj_value1*half_02_21 + adj_value2*half_02_22 + adj_value6*half_02_00 + adj_value7*half_02_01 + adj_value8*half_02_02);
+      to[15] = weight1 * (adj_value3*half_02_10 + adj_value4*half_02_11 + adj_value5*half_02_12);
+      to[16] = weight1 * (adj_value3*half_02_20 + adj_value4*half_02_21 + adj_value5*half_02_22 + adj_value6*half_02_10 + adj_value7*half_02_11 + adj_value8*half_02_12);
+      to[17] = weight1 * (adj_value6*half_02_20 + adj_value7*half_02_21 + adj_value8*half_02_22);
+      to[18] = weight1 * (adj_value0*half_11_00 + adj_value1*half_11_01 + adj_value2*half_11_02);
+      to[19] = weight2 * (adj_value3*half_11_00 + adj_value4*half_11_01 + adj_value5*half_11_02);
+      to[20] = weight2 * (adj_value6*half_11_00 + adj_value7*half_11_01 + adj_value8*half_11_02);
+      to[21] = weight1 * (adj_value3*half_11_10 + adj_value4*half_11_11 + adj_value5*half_11_12);
+      to[22] = weight2 * (adj_value6*half_11_10 + adj_value7*half_11_11 + adj_value8*half_11_12);
+      to[23] = weight1 * (adj_value6*half_11_20 + adj_value7*half_11_21 + adj_value8*half_11_22);
+      to[24] = weight1 * (adj_value0*half_12_00 + adj_value1*half_12_01 + adj_value2*half_12_02);
+      to[25] = weight1 * (adj_value0*half_12_10 + adj_value1*half_12_11 + adj_value2*half_12_12 + adj_value3*half_12_00 + adj_value4*half_12_01 + adj_value5*half_12_02);
+      to[26] = weight1 * (adj_value0*half_12_20 + adj_value1*half_12_21 + adj_value2*half_12_22 + adj_value6*half_12_00 + adj_value7*half_12_01 + adj_value8*half_12_02);
+      to[27] = weight1 * (adj_value3*half_12_10 + adj_value4*half_12_11 + adj_value5*half_12_12);
+      to[28] = weight1 * (adj_value3*half_12_20 + adj_value4*half_12_21 + adj_value5*half_12_22 + adj_value6*half_12_10 + adj_value7*half_12_11 + adj_value8*half_12_12);
+      to[29] = weight1 * (adj_value6*half_12_20 + adj_value7*half_12_21 + adj_value8*half_12_22);
+      to[30] = weight1 * (adj_value0*half_22_00 + adj_value1*half_22_01 + adj_value2*half_22_02);
+      to[31] = weight2 * (adj_value3*half_22_00 + adj_value4*half_22_01 + adj_value5*half_22_02);
+      to[32] = weight2 * (adj_value6*half_22_00 + adj_value7*half_22_01 + adj_value8*half_22_02);
+      to[33] = weight1 * (adj_value3*half_22_10 + adj_value4*half_22_11 + adj_value5*half_22_12);
+      to[34] = weight2 * (adj_value6*half_22_10 + adj_value7*half_22_11 + adj_value8*half_22_12);
+      to[35] = weight1 * (adj_value6*half_22_20 + adj_value7*half_22_21 + adj_value8*half_22_22);
+    }
+  }
+  tensor_diagonal_3d<s_t, NQ, NS, NO>(shape_1d, grad_1d, pulled_back, out_streams);
+}
 
 } // namespace codegen
 } // namespace sfem

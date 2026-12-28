@@ -253,6 +253,9 @@ def _assert_lane_loops_request_simd(test_case, path):
             re.search(r"\w\[[^\];]*\w\[[^\];]*\blane\][^;]*\]\s*\+=", text)
             for text in extent
         )
+        # The node read once, for all of its components.
+        for index_name in re.findall(r"const \w+ (\w+) = \w+\[[^\]]*\blane\];", "\n".join(extent)):
+            is_scatter |= any(re.search(r"\w\[[^\]]*\b%s\] \+=" % index_name, text) for text in extent)
         if is_scatter:
             test_case.assertNotEqual(
                 lines[previous].strip(),
@@ -1075,18 +1078,18 @@ class GenApiTest(unittest.TestCase):
             )
             self.assertIn("d2/neohookean_ogden_d2_simplex_local.hpp", names)
             self.assertIn("kernel_diagnostics.hpp", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden.cpp", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden_c_abi.hpp", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden_affine_dispatch.cpp", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden_isoparametric_dispatch.cpp", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden_diagnostics_dispatch.cpp", names)
-            self.assertNotIn("op/sfem_GeneratedNeoHookeanOgden_dispatch.cpp", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden_manifest.json", names)
-            self.assertIn("op/sfem_GeneratedNeoHookeanOgden_registration.cpp", names)
+            self.assertIn("op/sfem_NeoHookeanOgden.cpp", names)
+            self.assertIn("op/sfem_NeoHookeanOgden_c_abi.hpp", names)
+            self.assertIn("op/sfem_NeoHookeanOgden_affine_dispatch.cpp", names)
+            self.assertIn("op/sfem_NeoHookeanOgden_isoparametric_dispatch.cpp", names)
+            self.assertIn("op/sfem_NeoHookeanOgden_diagnostics_dispatch.cpp", names)
+            self.assertNotIn("op/sfem_NeoHookeanOgden_dispatch.cpp", names)
+            self.assertIn("op/sfem_NeoHookeanOgden_manifest.json", names)
+            self.assertIn("op/sfem_NeoHookeanOgden_registration.cpp", names)
             wrapper = os.path.join(
                 out_dir,
                 "op",
-                "sfem_GeneratedNeoHookeanOgden.cpp",
+                "sfem_NeoHookeanOgden.cpp",
             )
             with open(wrapper, encoding="utf-8") as stream:
                 source = stream.read()
@@ -1101,7 +1104,7 @@ class GenApiTest(unittest.TestCase):
             header = os.path.join(
                 out_dir,
                 "op",
-                "sfem_GeneratedNeoHookeanOgden.hpp",
+                "sfem_NeoHookeanOgden.hpp",
             )
             with open(header, encoding="utf-8") as stream:
                 header_source = stream.read()
@@ -1116,6 +1119,9 @@ class GenApiTest(unittest.TestCase):
                 "neohookean_ogden_objective_steps_2d_a_msoa",
                 source,
             )
+            # Its semi-structured quadrilaterals are walked whole, without an operator of three dimensions.
+            for operation in ("gradient", "apply", "objective_steps", "hessian_diag"):
+                self.assertIn("neohookean_ogden_%s_macro_2d_i_msoa" % operation, source)
             for private_function in (
                 "neohookean_ogden_tri3_objective_a_msoa",
                 "neohookean_ogden_tri3_objective_i_msoa",
@@ -1128,7 +1134,7 @@ class GenApiTest(unittest.TestCase):
             for form in ("objective_steps", "gradient", "apply"):
                 self.assertIn("neohookean_ogden_tri3_%s_a_msoa(" % form, operator_source)
             self.assertNotIn("_i_msoa", operator_source)
-            self.assertIn("double GeneratedNeoHookeanOgden::flops_gradient() const", source)
+            self.assertIn("double NeoHookeanOgden::flops_gradient() const", source)
             self.assertIn(
                 "neohookean_ogden_gradient_2d_soa_diagnostics(domain.element_type)",
                 source,
@@ -1162,19 +1168,13 @@ class GenApiTest(unittest.TestCase):
                 source.index("read_affine_options(node"),
                 source.index("if (ret->initialize(block_names)"),
             )
-            self.assertIn(
-                "template <typename s_t, typename g_t, int VS>",
-                operator_source,
-            )
-            self.assertIn(
-                "ageom_stream<s_t, g_t, VS>",
-                operator_source,
-            )
+            self.assertIn("template <typename Lattice, typename s_t>", operator_source)
+            self.assertIn("whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);", operator_source)
             self.assertNotIn("generated_neohookean_ogden", source)
             c_abi = os.path.join(
                 out_dir,
                 "op",
-                "sfem_GeneratedNeoHookeanOgden_c_abi.hpp",
+                "sfem_NeoHookeanOgden_c_abi.hpp",
             )
             with open(c_abi, encoding="utf-8") as stream:
                 declarations = stream.read()
@@ -1206,25 +1206,25 @@ class GenApiTest(unittest.TestCase):
             manifest = os.path.join(
                 out_dir,
                 "op",
-                "sfem_GeneratedNeoHookeanOgden_manifest.json",
+                "sfem_NeoHookeanOgden_manifest.json",
             )
             with open(manifest, encoding="utf-8") as stream:
                 metadata = json.load(stream)
             self.assertEqual(metadata["schema"], "sfem.generated_op_manifest.v1")
             self.assertEqual(metadata["material"], "neohookean_ogden")
-            self.assertEqual(metadata["op_name"], "GeneratedNeoHookeanOgden")
-            self.assertEqual(metadata["wrapper"]["header"], "op/sfem_GeneratedNeoHookeanOgden.hpp")
-            self.assertEqual(metadata["wrapper"]["source"], "op/sfem_GeneratedNeoHookeanOgden.cpp")
-            self.assertEqual(metadata["wrapper"]["c_abi_header"], "op/sfem_GeneratedNeoHookeanOgden_c_abi.hpp")
+            self.assertEqual(metadata["op_name"], "NeoHookeanOgden")
+            self.assertEqual(metadata["wrapper"]["header"], "op/sfem_NeoHookeanOgden.hpp")
+            self.assertEqual(metadata["wrapper"]["source"], "op/sfem_NeoHookeanOgden.cpp")
+            self.assertEqual(metadata["wrapper"]["c_abi_header"], "op/sfem_NeoHookeanOgden_c_abi.hpp")
             self.assertEqual(
                 metadata["registration"]["source"],
-                "op/sfem_GeneratedNeoHookeanOgden_registration.cpp",
+                "op/sfem_NeoHookeanOgden_registration.cpp",
             )
             self.assertEqual(
                 metadata["registration"]["function"],
-                "sfem::register_GeneratedNeoHookeanOgden_generated_op",
+                "sfem::register_NeoHookeanOgden_generated_op",
             )
-            self.assertEqual(metadata["factory"]["create"], "sfem::GeneratedNeoHookeanOgden::create")
+            self.assertEqual(metadata["factory"]["create"], "sfem::NeoHookeanOgden::create")
             self.assertIn(".", metadata["generated_include_paths"])
             self.assertIn("d2", metadata["generated_include_paths"])
             self.assertIn("d2/tri3", metadata["generated_include_paths"])
@@ -1246,11 +1246,11 @@ class GenApiTest(unittest.TestCase):
                 {"affine", "isoparametric"},
             )
             with open(
-                os.path.join(out_dir, "op", "sfem_GeneratedNeoHookeanOgden_registration.cpp"),
+                os.path.join(out_dir, "op", "sfem_NeoHookeanOgden_registration.cpp"),
                 encoding="utf-8",
             ) as stream:
                 registration = stream.read()
-            self.assertIn('OpFactory::register_op("GeneratedNeoHookeanOgden"', registration)
+            self.assertIn('OpFactory::register_op("NeoHookeanOgden"', registration)
 
     def test_generated_op_dispatch_sources_split_by_geometry_layout(self):
         class Material:
@@ -1359,7 +1359,7 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
             self.assertNotIn("gu", apply_block)
             self.assertNotIn("u_streams", apply_block)
 
-            c_abi = read_generated("sfem_GeneratedLinearElasticity_c_abi.hpp")
+            c_abi = read_generated("sfem_LinearElasticity_c_abi.hpp")
             apply_declarations = re.findall(
                 r'extern "C" int linear_elasticity_apply_[^;]+;',
                 c_abi,
@@ -1370,8 +1370,8 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
                 self.assertNotIn("u_stride", declaration)
                 self.assertNotIn("ux", declaration)
 
-            wrapper = read_generated("sfem_GeneratedLinearElasticity.cpp")
-            self.assertIn("double GeneratedLinearElasticity::flops_apply() const", wrapper)
+            wrapper = read_generated("sfem_LinearElasticity.cpp")
+            self.assertIn("double LinearElasticity::flops_apply() const", wrapper)
             self.assertIn(
                 "linear_elasticity_apply_3d_soa_diagnostics(domain.element_type)",
                 wrapper,
@@ -1417,14 +1417,14 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
                 os.path.join("d3", "proteus_hex8", "linear_elasticity_proteus_hex8_element.hpp"),
                 le_names,
             )
-            self.assertIn(os.path.join("op", "sfem_GeneratedLinearElasticity_element_api.hpp"), le_names)
+            self.assertIn(os.path.join("op", "sfem_LinearElasticity_element_api.hpp"), le_names)
             self.assertIn(os.path.join("d3", "tet4", "neohookean_ogden_tet4_element.hpp"), nh_names)
             self.assertIn(os.path.join("d3", "hex8", "neohookean_ogden_hex8_element.hpp"), nh_names)
             self.assertIn(
                 os.path.join("d3", "proteus_hex8", "neohookean_ogden_proteus_hex8_element.hpp"),
                 nh_names,
             )
-            self.assertIn(os.path.join("op", "sfem_GeneratedNeoHookeanOgden_element_api.hpp"), nh_names)
+            self.assertIn(os.path.join("op", "sfem_NeoHookeanOgden_element_api.hpp"), nh_names)
 
             le_header = read(
                 os.path.join(le_dir, "d3", "tet4", "linear_elasticity_tet4_element.hpp")
@@ -1439,7 +1439,7 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
                 os.path.join(nh_dir, "d3", "hex8", "neohookean_ogden_hex8_element.hpp")
             )
             le_dispatch = read(
-                os.path.join(le_dir, "op", "sfem_GeneratedLinearElasticity_element_api.hpp")
+                os.path.join(le_dir, "op", "sfem_LinearElasticity_element_api.hpp")
             )
 
             for operation in ("energy", "gradient", "hessian"):
@@ -1497,7 +1497,7 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
             self.assertNotIn("smesh_elem_type.hpp", le_dispatch)
 
             with open(
-                os.path.join(le_dir, "op", "sfem_GeneratedLinearElasticity_manifest.json"),
+                os.path.join(le_dir, "op", "sfem_LinearElasticity_manifest.json"),
                 encoding="utf-8",
             ) as input_file:
                 le_manifest = json.load(input_file)
@@ -1507,7 +1507,7 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
                 "dense_element",
             )
             self.assertEqual(
-                header_api["op/sfem_GeneratedLinearElasticity_element_api.hpp"]["kind"],
+                header_api["op/sfem_LinearElasticity_element_api.hpp"]["kind"],
                 "dense_element_dispatch",
             )
             self.assertEqual(
@@ -1519,7 +1519,7 @@ extern "C" int demo_tri3_apply_packed_a_msoa(ptrdiff_t n, idx_t **elements) { re
                 self.skipTest("c++ compiler is not available")
 
             le_include_only = r'''
-#include "op/sfem_GeneratedLinearElasticity_element_api.hpp"
+#include "op/sfem_LinearElasticity_element_api.hpp"
 int main() {
   constexpr int N = 1;
   double data[144][N] = {};
@@ -1544,7 +1544,7 @@ int main() {
 }
 '''
             nh_include_only = r'''
-#include "op/sfem_GeneratedNeoHookeanOgden_element_api.hpp"
+#include "op/sfem_NeoHookeanOgden_element_api.hpp"
 int main() {
   constexpr int N = 1;
   double data[144][N] = {};
@@ -1564,7 +1564,7 @@ int main() {
 }
 '''
             nh_hex8_include_only = r'''
-#include "op/sfem_GeneratedNeoHookeanOgden_element_api.hpp"
+#include "op/sfem_NeoHookeanOgden_element_api.hpp"
 int main() {
   constexpr int N = 1;
   double data[576][N] = {};
@@ -1584,7 +1584,7 @@ int main() {
 }
 '''
             le_hex8_include_only = r'''
-#include "op/sfem_GeneratedLinearElasticity_element_api.hpp"
+#include "op/sfem_LinearElasticity_element_api.hpp"
 int main() {
   constexpr int N = 1;
   double data[576][N] = {};
@@ -1676,11 +1676,12 @@ int main() {
             self.assertNotIn("grad_ref_x[q * NS + shape]", block)
             self.assertNotIn("_ref0_values", block)
             self.assertNotIn("loperand0_values", block)
-        self.assertIn("linear_elasticity_d3_simplex_tet4_objective_block<", operator)
-        self.assertIn("linear_elasticity_d3_simplex_tet4_gradient_block<", operator)
-        self.assertIn("linear_elasticity_d3_simplex_tet4_apply_block<", operator)
+        # A linear material's own kernels are the closed form of the affine element.
+        self.assertIn("linear_elasticity_d3_simplex_tet4_affine_objective_block<", operator)
+        self.assertIn("linear_elasticity_d3_simplex_tet4_affine_gradient_block<", operator)
+        self.assertIn("linear_elasticity_d3_simplex_tet4_affine_apply_block<", operator)
         for call in re.findall(
-            r"linear_elasticity_d3_simplex_tet4_(?:objective|gradient|apply)_block<[^;]+;",
+            r"linear_elasticity_d3_simplex_tet4_(?:affine_)?(?:objective|gradient|apply)_block<[^;]+;",
             operator,
             flags=re.DOTALL,
         ):
@@ -1703,10 +1704,8 @@ int main() {
         self.assertIn("linear_elasticity_d3_simplex_tet4_gradient_block", local)
         self.assertIn("linear_elasticity_d3_simplex_apply_block", tet10_operator)
         self.assertNotIn("linear_elasticity_d3_simplex_tet4_apply_block", tet10_operator)
-        # The connectivity slice for this node is named above the lane loop;
-        # `ev` is still laid out node-major, which the two checks below pin.
-        self.assertIn("idx_t *const RSTR ev_node = &ev[element_node * VS];", tet10_operator)
-        self.assertIn("ev_node[lane] = element_shape[lane];", tet10_operator)
+        # A node at a time, the elements side by side.
+        self.assertIn("whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);", tet10_operator)
         self.assertNotIn("ev[lane * NS", tet10_operator)
         self.assertNotIn("ev[scatter * NS", tet10_operator)
 
@@ -1740,16 +1739,16 @@ int main() {
             header = files["sfem_generated_ops_registration.hpp"]
             source = files["sfem_generated_ops_registration.cpp"]
             self.assertIn("void register_generated_ops();", header)
-            self.assertIn("void register_GeneratedLinearElasticity_generated_op();", source)
-            self.assertIn("void register_GeneratedNeoHookeanOgden_generated_op();", source)
-            self.assertIn("void register_GeneratedTwoPhaseFlow_generated_op();", source)
+            self.assertIn("void register_LinearElasticity_generated_op();", source)
+            self.assertIn("void register_NeoHookeanOgden_generated_op();", source)
+            self.assertIn("void register_TwoPhaseFlow_generated_op();", source)
             self.assertLess(
-                source.index("register_GeneratedLinearElasticity_generated_op();"),
-                source.index("register_GeneratedNeoHookeanOgden_generated_op();"),
+                source.index("register_LinearElasticity_generated_op();"),
+                source.index("register_NeoHookeanOgden_generated_op();"),
             )
             self.assertLess(
-                source.index("register_GeneratedNeoHookeanOgden_generated_op();"),
-                source.index("register_GeneratedTwoPhaseFlow_generated_op();"),
+                source.index("register_NeoHookeanOgden_generated_op();"),
+                source.index("register_TwoPhaseFlow_generated_op();"),
             )
 
             from ..generators.op_registration import main as generate_registration_main
@@ -1762,9 +1761,9 @@ int main() {
                 encoding="utf-8",
             ) as input_file:
                 generated_source = input_file.read()
-            self.assertIn("register_GeneratedLinearElasticity_generated_op();", generated_source)
-            self.assertIn("register_GeneratedNeoHookeanOgden_generated_op();", generated_source)
-            self.assertIn("register_GeneratedTwoPhaseFlow_generated_op();", generated_source)
+            self.assertIn("register_LinearElasticity_generated_op();", generated_source)
+            self.assertIn("register_NeoHookeanOgden_generated_op();", generated_source)
+            self.assertIn("register_TwoPhaseFlow_generated_op();", generated_source)
 
             broken_registration = dict(manifests[0])
             broken_registration["registration"] = dict(broken_registration["registration"])
@@ -1777,7 +1776,7 @@ int main() {
             with self.assertRaisesRegex(ValueError, "not declared in c_abi"):
                 gen.generate_op_registration_files([broken_runtime])
 
-            with self.assertRaisesRegex(ValueError, "operator 'GeneratedLinearElasticity' is duplicated"):
+            with self.assertRaisesRegex(ValueError, "operator 'LinearElasticity' is duplicated"):
                 gen.generate_op_registration_files([manifests[0], manifests[0]])
 
     def test_frontend_factory_consumes_generated_op_registration_aggregate(self):
@@ -1788,34 +1787,34 @@ int main() {
 
         self.assertIn('#include "generated/sfem_generated_ops_registration.hpp"', factory_source)
         self.assertIn("register_generated_ops();", factory_source)
-        self.assertNotIn('#include "generated/linear_elasticity/op/sfem_GeneratedLinearElasticity.hpp"', factory_source)
-        self.assertNotIn('#include "sfem_GeneratedNeoHookeanOgden.hpp"', factory_source)
-        self.assertNotIn('#include "sfem_GeneratedTwoPhaseFlow.hpp"', factory_source)
+        self.assertNotIn('#include "generated/linear_elasticity/op/sfem_LinearElasticity.hpp"', factory_source)
+        self.assertNotIn('#include "sfem_NeoHookeanOgden.hpp"', factory_source)
+        self.assertNotIn('#include "sfem_TwoPhaseFlow.hpp"', factory_source)
         self.assertNotIn(
-            '#include "generated/poro_hyperelasticity/op/sfem_GeneratedPoroHyperelasticity.hpp"',
+            '#include "generated/poro_hyperelasticity/op/sfem_PoroHyperelasticity.hpp"',
             factory_source,
         )
         self.assertNotIn(
-            '#include "generated/stokes/op/sfem_GeneratedStokes.hpp"',
+            '#include "generated/stokes/op/sfem_Stokes.hpp"',
             factory_source,
         )
         self.assertNotIn(
-            'private_register_op("GeneratedNeoHookeanOgden"',
+            'private_register_op("NeoHookeanOgden"',
             factory_source,
         )
         self.assertNotIn(
-            'private_register_op("GeneratedLinearElasticity"',
+            'private_register_op("LinearElasticity"',
             factory_source,
         )
         self.assertNotIn(
-            'private_register_op("GeneratedTwoPhaseFlow"',
+            'private_register_op("TwoPhaseFlow"',
             factory_source,
         )
         self.assertNotIn(
-            'private_register_op("GeneratedPoroHyperelasticity"',
+            'private_register_op("PoroHyperelasticity"',
             factory_source,
         )
-        self.assertNotIn('private_register_op("GeneratedStokes"', factory_source)
+        self.assertNotIn('private_register_op("Stokes"', factory_source)
 
     def test_material_runner_writes_generation_plan_dump(self):
         with tempfile.TemporaryDirectory() as out_dir:
@@ -1861,9 +1860,9 @@ int main() {
                 "d2/two_phase_flow_d2_simplex_local.hpp",
                 names,
             )
-            self.assertIn("op/sfem_GeneratedTwoPhaseFlow.cpp", names)
-            self.assertIn("op/sfem_GeneratedTwoPhaseFlow_c_abi.hpp", names)
-            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedTwoPhaseFlow.cpp")
+            self.assertIn("op/sfem_TwoPhaseFlow.cpp", names)
+            self.assertIn("op/sfem_TwoPhaseFlow_c_abi.hpp", names)
+            wrapper = os.path.join(out_dir, "op", "sfem_TwoPhaseFlow.cpp")
             with open(wrapper, encoding="utf-8") as stream:
                 source = stream.read()
             operator = os.path.join(out_dir, "d2", "tri3", "two_phase_flow_tri3_operator.cpp")
@@ -1899,7 +1898,7 @@ int main() {
             self.assertIn("p_w_data = state + 0", source)
             self.assertNotIn("generated_two_phase_flow", source)
             self.assertNotIn('parameters.require_real_value("K_" + std::to_string(i))', source)
-            c_abi = os.path.join(out_dir, "op", "sfem_GeneratedTwoPhaseFlow_c_abi.hpp")
+            c_abi = os.path.join(out_dir, "op", "sfem_TwoPhaseFlow_c_abi.hpp")
             with open(c_abi, encoding="utf-8") as stream:
                 declarations = stream.read()
             self.assertIn(
@@ -1923,7 +1922,7 @@ int main() {
                 "extern \"C\" int two_phase_flow_jacobian_action_2d_i_maos",
                 declarations,
             )
-            manifest = os.path.join(out_dir, "op", "sfem_GeneratedTwoPhaseFlow_manifest.json")
+            manifest = os.path.join(out_dir, "op", "sfem_TwoPhaseFlow_manifest.json")
             with open(manifest, encoding="utf-8") as stream:
                 metadata = json.load(stream)
             self.assertEqual(
@@ -2187,10 +2186,10 @@ int main() {
                 contents = stream.read()
 
         affine = contents.index(
-            "neohookean_ogden_tet10_gradient_a_msoa_impl"
+            "neohookean_ogden_tet10_gradient_macro_a_msoa_impl"
         )
         isoparametric = contents.index(
-            "neohookean_ogden_tet10_gradient_i_msoa_impl"
+            "neohookean_ogden_tet10_gradient_macro_i_msoa_impl"
         )
         # TET10: four points affine, eleven isoparametric.  The numbers are the
         # element's, not the point -- what is pinned is that the two modes do
@@ -2693,10 +2692,8 @@ int main() {
             # exactly.  Two spellings of one computation, split by target, and
             # the `Op`'s `value` calls the stepped dispatch on both: on the
             # device it found nothing to call.
-            self.assertIn(
-                "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
-                operator_source,
-            )
+            self.assertIn("struct neohookean_ogden_proteus_quad4_objective_steps_macro_i_msoa_kernel {", operator_source)
+            self.assertIn("cu_neohookean_ogden_proteus_quad4_objective_steps_i_msoa(", operator_source)
             self.assertIn("blockIdx.x * blockDim.x + threadIdx.x", operator_source)
             self.assertIn("atomicAdd", operator_source)
             self.assertNotIn("#pragma omp", operator_source)
@@ -2743,8 +2740,9 @@ int main() {
     def test_cuda_backend_assembles_the_symmetric_block_diagonal(self):
         # The block-Jacobi smoothers of SSMGC read the symmetric block diagonal, so a
         # material that plans it assembles it on the device too, on the caller's stream: a
-        # hexahedron by the tensor-product kernel of the diagonal blocks alone, a constant-P1
-        # tetrahedron by its element-matrix kernel, whose scatter adds with `atomicAdd`.
+        # walk of the micro elements (`macro_walk.cuh`) with the kernel of the diagonal blocks
+        # alone, by quadrature points on a hexahedron, in closed form on a constant-P1
+        # tetrahedron.
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(linear_elasticity, out_dir, elements=("HEX8", "TET4"), target="cuda")
 
@@ -2755,18 +2753,24 @@ int main() {
                 with open(path, encoding="utf-8") as input_file:
                     return input_file.read()
 
-            hexahedron = operator_source("proteus_hex8")
-            self.assertIn("sfem::tensor_product::cuda::block_diag_sym<", hexahedron)
-            self.assertIn('extern "C" int cu_linear_elasticity_proteus_hex8_hessian_block_diag_sym_i_msoa(', hexahedron)
-            simplex = operator_source("tet4")
-            self.assertIn(
-                "__host__ __device__ __forceinline__ void linear_elasticity_tet4_hessian_a_msoa_scatter_block_diag_sym(",
-                simplex,
-            )
-            self.assertIn("atomicAdd(&(block[sym++])", simplex)
-            self.assertIn('extern "C" int cu_linear_elasticity_tet4_hessian_block_diag_sym_a_msoa(', simplex)
-            self.assertIn("hessian_a_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>", simplex)
-            for source in (hexahedron, simplex):
+            for element, name, block in (
+                (
+                    "proteus_hex8",
+                    "linear_elasticity_proteus_hex8_hessian_block_diag_sym%s_i_msoa",
+                    "linear_elasticity_d3_tensor_product_hessian_block_diag_sym_block<s_t, NQ, NS>(",
+                ),
+                (
+                    "tet4",
+                    "linear_elasticity_tet4_hessian_block_diag_sym%s_a_msoa",
+                    "linear_elasticity_d3_simplex_tet4_affine_hessian_block_diag_sym_block<s_t, NS>(",
+                ),
+            ):
+                source = operator_source(element)
+                self.assertIn('extern "C" int cu_%s(' % (name % ""), source)
+                self.assertIn('extern "C" int cu_%s(' % (name % "_macro"), source)
+                kernel = source[source.index("struct %s_kernel {" % (name % "_macro")) :]
+                kernel = kernel[: kernel.index("\n};\n")]
+                self.assertIn(block, kernel)
                 self.assertNotIn("#pragma omp", source)
                 self.assertNotIn("SFEM_INLINE", source)
 
@@ -2819,10 +2823,8 @@ int main() {
             # exactly.  Two spellings of one computation, split by target, and
             # the `Op`'s `value` calls the stepped dispatch on both: on the
             # device it found nothing to call.
-            self.assertIn(
-                "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
-                operator_source,
-            )
+            self.assertIn("struct neohookean_ogden_proteus_quad4_objective_steps_macro_i_msoa_kernel {", operator_source)
+            self.assertIn("cu_neohookean_ogden_proteus_quad4_objective_steps_i_msoa(", operator_source)
             self.assertIn("blockIdx.x * blockDim.x + threadIdx.x", operator_source)
             self.assertIn("atomicAdd", operator_source)
             self.assertNotIn("#pragma omp", operator_source)
@@ -2896,8 +2898,10 @@ int main() {
                         # the device now as it always did on the host; the
                         # contract below is about the sources that have a mesh
                         # loop to get wrong.
+                        # A walk's loop is the shared one of `macro_walk.cuh`: the
+                        # source holds the element it is called with.
                         if "proteus_elements" not in source:
-                            self.assertIn("__global__ void", source)
+                            self.assertRegex(source, r"__global__ void|\w+_macro_\w+_kernel \{")
                         self.assertNotIn(
                             "for (ptrdiff_t element = 0; element < nelements;",
                             source,
@@ -3041,7 +3045,8 @@ int main() {
                 )
 
     def test_element_matrices_call_the_scalar_logarithm(self):
-        """The vectorizable one is for the loops over lanes: a TET4 assembly took 15 % longer with it."""
+        """The vectorizable one is for the loops over lanes, the diagonals' too: a TET4 assembly took
+        15 % longer with it."""
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(neohookean_ogden, out_dir, elements=("TRI3", "QUAD4"))
             for family in ("simplex", "tensor_product"):
@@ -3051,8 +3056,11 @@ int main() {
                         matrices = source.read()
                     with open(header % (family, "local")) as source:
                         lanes = source.read()
+                    matrices, diagonals = matrices[: matrices.index("_hessian_diag_")], matrices[matrices.index("_hessian_diag_") :]
                     self.assertIn("sfem_log1p_scalar(", matrices)
                     self.assertNotIn("sfem_log1p(", matrices)
+                    self.assertIn("sfem_log1p(", diagonals)
+                    self.assertNotIn("sfem_log1p_scalar(", diagonals)
                     self.assertIn("sfem_log1p(", lanes)
                     self.assertNotIn("sfem_log1p_scalar(", lanes)
 
@@ -3109,8 +3117,8 @@ int main() {
             self.assertGreater(_assert_lane_loops_request_simd(self, source), 0)
         self.assertIn(
             "#pragma omp simd\n"
-            "      for (int lane = 0; lane < ne; ++lane) {\n"
-            "        value[(ptrdiff_t)step * nelements + evb + lane] = s_t(0);",
+            "          for (int lane = 0; lane < VS; ++lane) {\n"
+            "            to[lane] = s_t(points[d][node[lane]]);",
             contents,
         )
 
@@ -3156,7 +3164,7 @@ int main() {
             )
             with open(operator_source, encoding="utf-8") as input_file:
                 operator_contents = input_file.read()
-            self.assertIn('#include "sfem_GeneratedNeoHookeanOgden_c_abi.hpp"', operator_contents)
+            self.assertIn('#include "sfem_NeoHookeanOgden_c_abi.hpp"', operator_contents)
             self.assertIn(
                 "neohookean_ogden_proteus_hex8_apply_soa_diagnostics",
                 operator_contents,
@@ -3869,16 +3877,16 @@ int main() {
                 "d3/tet10_tet4/poro_hyperelasticity_poro_tet10_tet4_operator.cpp",
                 names,
             )
-            self.assertIn("op/sfem_GeneratedPoroHyperelasticity.cpp", names)
-            self.assertIn("op/sfem_GeneratedPoroHyperelasticity.hpp", names)
-            self.assertIn("op/sfem_GeneratedPoroHyperelasticity_c_abi.hpp", names)
-            self.assertIn("op/sfem_GeneratedPoroHyperelasticity_diagnostics_dispatch.cpp", names)
-            self.assertIn("op/sfem_GeneratedPoroHyperelasticity_manifest.json", names)
-            self.assertIn("op/sfem_GeneratedPoroHyperelasticity_registration.cpp", names)
-            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedPoroHyperelasticity.cpp")
+            self.assertIn("op/sfem_PoroHyperelasticity.cpp", names)
+            self.assertIn("op/sfem_PoroHyperelasticity.hpp", names)
+            self.assertIn("op/sfem_PoroHyperelasticity_c_abi.hpp", names)
+            self.assertIn("op/sfem_PoroHyperelasticity_diagnostics_dispatch.cpp", names)
+            self.assertIn("op/sfem_PoroHyperelasticity_manifest.json", names)
+            self.assertIn("op/sfem_PoroHyperelasticity_registration.cpp", names)
+            wrapper = os.path.join(out_dir, "op", "sfem_PoroHyperelasticity.cpp")
             with open(wrapper, encoding="utf-8") as input_file:
                 wrapper_contents = input_file.read()
-            self.assertIn("class GeneratedPoroHyperelasticity::Impl", wrapper_contents)
+            self.assertIn("class PoroHyperelasticity::Impl", wrapper_contents)
             self.assertIn(
                 "poro_hyperelasticity_solid_gradient_3d_i_msoa",
                 wrapper_contents,
@@ -3909,7 +3917,7 @@ int main() {
                 "poro_hyperelasticity_poro_residual_3d_esoa_diagnostics(domain.element_type)",
                 wrapper_contents,
             )
-            c_abi = os.path.join(out_dir, "op", "sfem_GeneratedPoroHyperelasticity_c_abi.hpp")
+            c_abi = os.path.join(out_dir, "op", "sfem_PoroHyperelasticity_c_abi.hpp")
             with open(c_abi, encoding="utf-8") as input_file:
                 declarations = input_file.read()
             self.assertIn(
@@ -3924,13 +3932,13 @@ int main() {
                 "extern \"C\" int poro_hyperelasticity_poro_residual_3d_a_msoa",
                 declarations,
             )
-            manifest = os.path.join(out_dir, "op", "sfem_GeneratedPoroHyperelasticity_manifest.json")
+            manifest = os.path.join(out_dir, "op", "sfem_PoroHyperelasticity_manifest.json")
             with open(manifest, encoding="utf-8") as input_file:
                 metadata = json.load(input_file)
-            self.assertEqual(metadata["factory"]["class"], "sfem::GeneratedPoroHyperelasticity")
+            self.assertEqual(metadata["factory"]["class"], "sfem::PoroHyperelasticity")
             self.assertEqual(
                 metadata["registration"]["function"],
-                "sfem::register_GeneratedPoroHyperelasticity_generated_op",
+                "sfem::register_PoroHyperelasticity_generated_op",
             )
             self.assertIn("d3/tet10_tet4", metadata["generated_include_paths"])
             self.assertIn(
@@ -3957,7 +3965,7 @@ int main() {
                 out_dir,
                 elements=("HEX27_HEX8",),
             )
-            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedPoroHyperelasticity.cpp")
+            wrapper = os.path.join(out_dir, "op", "sfem_PoroHyperelasticity.cpp")
             with open(wrapper, encoding="utf-8") as input_file:
                 wrapper_contents = input_file.read()
             self.assertNotIn(
@@ -4012,11 +4020,11 @@ int main() {
             self.assertIn("d2/tri6_tri3/stokes_tri6_tri3_operator.cpp", names)
             self.assertIn("d2/stokes_d2_simplex_mixed_local.hpp", names)
             self.assertIn("kernel_diagnostics.hpp", names)
-            self.assertIn("op/sfem_GeneratedStokes.cpp", names)
-            self.assertIn("op/sfem_GeneratedStokes.hpp", names)
-            self.assertIn("op/sfem_GeneratedStokes_c_abi.hpp", names)
-            self.assertIn("op/sfem_GeneratedStokes_manifest.json", names)
-            self.assertIn("op/sfem_GeneratedStokes_registration.cpp", names)
+            self.assertIn("op/sfem_Stokes.cpp", names)
+            self.assertIn("op/sfem_Stokes.hpp", names)
+            self.assertIn("op/sfem_Stokes_c_abi.hpp", names)
+            self.assertIn("op/sfem_Stokes_manifest.json", names)
+            self.assertIn("op/sfem_Stokes_registration.cpp", names)
             self.assertIsInstance(result.plan, GenerationPlan)
             self.assertEqual(result.plan.units[0].name, "stokes")
             self.assertTrue(result.plan.units[0].is_complete_system)
@@ -4050,10 +4058,10 @@ int main() {
             self.assertNotIn("u0_out", contents)
             self.assertNotIn("u1_out", contents)
             self.assertIn("static constexpr int NC = 2;", contents)
-            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedStokes.cpp")
+            wrapper = os.path.join(out_dir, "op", "sfem_Stokes.cpp")
             with open(wrapper, encoding="utf-8") as input_file:
                 wrapper_contents = input_file.read()
-            self.assertIn("class GeneratedStokes::Impl", wrapper_contents)
+            self.assertIn("class Stokes::Impl", wrapper_contents)
             self.assertIn("stokes_residual_2d_i_msoa", wrapper_contents)
             self.assertIn("stokes_residual_2d_a_msoa", wrapper_contents)
             self.assertIn("stokes_jacobian_action_2d_a_msoa", wrapper_contents)
@@ -4075,7 +4083,7 @@ int main() {
             self.assertIn("static constexpr ptrdiff_t FIELD_STRIDE = 3;", wrapper_contents)
             self.assertIn("const real_t *const RSTR u_data[2]", wrapper_contents)
             self.assertIn("real_t *const RSTR u_out[2]", wrapper_contents)
-            c_abi = os.path.join(out_dir, "op", "sfem_GeneratedStokes_c_abi.hpp")
+            c_abi = os.path.join(out_dir, "op", "sfem_Stokes_c_abi.hpp")
             with open(c_abi, encoding="utf-8") as input_file:
                 declarations = input_file.read()
             self.assertIn(
@@ -4094,13 +4102,13 @@ int main() {
                 "extern \"C\" int stokes_form_2_u_p_jacobian_action_2d_i_msoa",
                 declarations,
             )
-            manifest = os.path.join(out_dir, "op", "sfem_GeneratedStokes_manifest.json")
+            manifest = os.path.join(out_dir, "op", "sfem_Stokes_manifest.json")
             with open(manifest, encoding="utf-8") as input_file:
                 metadata = json.load(input_file)
-            self.assertEqual(metadata["wrapper"]["source"], "op/sfem_GeneratedStokes.cpp")
+            self.assertEqual(metadata["wrapper"]["source"], "op/sfem_Stokes.cpp")
             self.assertEqual(
                 metadata["registration"]["source"],
-                "op/sfem_GeneratedStokes_registration.cpp",
+                "op/sfem_Stokes_registration.cpp",
             )
             self.assertIn("d2/tri6_tri3", metadata["generated_include_paths"])
             self.assertIn(
@@ -4572,7 +4580,7 @@ int main() {
                 self.assertIn("laplace_residual_reference_tet4_jacobian_action_%s" % name, operator_source)
             self.assertIn("for (ptrdiff_t i = element_begin; i < element_end; ++i)", operator_source)
 
-            wrapper = os.path.join(out_dir, "op", "sfem_GeneratedLaplaceResidualReference.cpp")
+            wrapper = os.path.join(out_dir, "op", "sfem_LaplaceResidualReference.cpp")
             with open(wrapper) as source:
                 wrapper_source = source.read()
             self.assertIn("metric_aos = smesh::FFF::create_AoS", wrapper_source)
@@ -4874,41 +4882,15 @@ int main() {
             )
             with open(operator) as source:
                 operator_source = source.read()
-            affine_begin = operator_source.index(
-                "linear_elasticity_tet4_apply_a_msoa_impl"
-            )
-            affine_end = operator_source.index(
-                "linear_elasticity_tet4_apply_a_msoa("
-            )
-            affine_source = operator_source[affine_begin:affine_end]
             for name in ("objective", "gradient", "apply"):
                 self.assertIn(
-                    "linear_elasticity_d3_simplex_tet4_%s_block<" % name,
+                    "linear_elasticity_d3_simplex_tet4_affine_%s_block<" % name,
                     operator_source,
                 )
-            self.assertIn(
-                "linear_elasticity_tet4_gradient_a_msoa_aos_unit",
-                operator_source,
-            )
-            self.assertIn(
-                "linear_elasticity_tet4_apply_a_msoa_aos_unit",
-                operator_source,
-            )
-            fast_apply = _source_between(
-                operator_source,
-                "linear_elasticity_tet4_apply_a_msoa_aos_unit_impl",
-                'extern "C" int linear_elasticity_tet4_apply_a_msoa_aos_unit',
-            )
-            self.assertIn("g_adj_aos + element * 9", fast_apply)
-            self.assertIn("const s_t q0 = a0 * m5 + a1 * m1 + a2 * m2;", fast_apply)
-            self.assertNotIn("bh_data", fast_apply)
-            self.assertNotIn("linear_elasticity_d3_simplex_tet4_apply_block<", fast_apply)
-            self.assertIn(
-                "linear_elasticity_d3_simplex_tet4_apply_block<",
-                affine_source,
-            )
+            # One kernel, of the walk: none for a layout of its own.
+            self.assertNotIn("aos_unit", operator_source)
             for call in re.findall(
-                r"linear_elasticity_d3_simplex_tet4_(?:objective|gradient|apply)_block<[^;]+;",
+                r"linear_elasticity_d3_simplex_tet4_(?:affine_)?(?:objective|gradient|apply)_block<[^;]+;",
                 operator_source,
                 flags=re.DOTALL,
             ):
@@ -4918,20 +4900,14 @@ int main() {
             wrapper = os.path.join(
                 out_dir,
                 "op",
-                "sfem_GeneratedLinearElasticity.cpp",
+                "sfem_LinearElasticity.cpp",
             )
             with open(wrapper) as source:
                 wrapper_source = source.read()
-            self.assertIn("jacobian_aos", wrapper_source)
-            self.assertIn("jacobian_adjugate_AoS", wrapper_source)
-            self.assertIn(
-                "linear_elasticity_apply_3d_a_msoa",
-                wrapper_source,
-            )
-            self.assertIn(
-                'linear_elasticity_gradient_3d_a_msoa_aos_unit(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate_aos, determinant, domain.parameters->require_real_value("mu"), domain.parameters->require_real_value("lmbda"), 3, x + 0',
-                wrapper_source,
-            )
+            self.assertNotIn("jacobian_aos", wrapper_source)
+            self.assertIn("linear_elasticity_gradient_3d_a_msoa(", wrapper_source)
+            self.assertIn("linear_elasticity_apply_3d_a_msoa_team(", wrapper_source)
+            self.assertIn("domain.sharing->of(", wrapper_source)
             self.assertIn("domain.element_type", wrapper_source)
 
             subprocess.run(
@@ -4943,7 +4919,10 @@ int main() {
                     "-Werror",
                     "-c",
                     operator,
-                    *("-I%s" % include_dir for include_dir in result.include_dirs),
+                    *(
+                        "-I%s" % include_dir
+                        for include_dir in (*result.include_dirs, *configured_include_dirs(self))
+                    ),
                     "-o",
                     os.path.join(out_dir, "linear_elasticity_tet4.o"),
                 ],
@@ -5015,11 +4994,11 @@ int main() {
                 operator_source = source.read()
             for name in ("objective", "gradient", "apply"):
                 self.assertIn(
-                    "linear_elasticity_d2_simplex_tri3_%s_block<" % name,
+                    "linear_elasticity_d2_simplex_tri3_affine_%s_block<" % name,
                     operator_source,
                 )
             for call in re.findall(
-                r"linear_elasticity_d2_simplex_tri3_(?:objective|gradient|apply)_block<[^;]+;",
+                r"linear_elasticity_d2_simplex_tri3_(?:affine_)?(?:objective|gradient|apply)_block<[^;]+;",
                 operator_source,
                 flags=re.DOTALL,
             ):
@@ -5273,30 +5252,30 @@ int main() {
             self.assertIn("const s_t coeff2 = -t2;", source)
             self.assertIn("return sqrt(c0 * c0 + c1 * c1 + c2 * c2);", source)
             self.assertIn(
-                os.path.join("op", "sfem_GeneratedNeumann.cpp"),
+                os.path.join("op", "sfem_Neumann.cpp"),
                 names,
             )
             self.assertIn(
-                os.path.join("op", "sfem_GeneratedNeumann_manifest.json"),
+                os.path.join("op", "sfem_Neumann_manifest.json"),
                 names,
             )
             self.assertIn(
-                os.path.join("op", "sfem_GeneratedNeumann_registration.cpp"),
+                os.path.join("op", "sfem_Neumann_registration.cpp"),
                 names,
             )
             with open(
-                os.path.join(out_dir, "op", "sfem_GeneratedNeumann.cpp"),
+                os.path.join(out_dir, "op", "sfem_Neumann.cpp"),
                 encoding="utf-8",
             ) as input_file:
                 op_source = input_file.read()
-            self.assertIn("class GeneratedNeumann::Impl", op_source)
+            self.assertIn("class Neumann::Impl", op_source)
             self.assertIn('#include "sfem_NeumannConditions.hpp"', op_source)
             self.assertIn("std::vector<NeumannConditions::Condition> conditions;", op_source)
-            self.assertIn("void GeneratedNeumann::add_condition", op_source)
+            self.assertIn("void Neumann::add_condition", op_source)
             self.assertIn("condition.values = create_host_buffer<real_t>(MAX_PARAMETERS);", op_source)
             self.assertIn("const auto sideset = condition.sidesets.empty() ? nullptr : condition.sidesets[0];", op_source)
             self.assertIn("condition.values->data()[0]", op_source)
-            self.assertIn("void GeneratedNeumann::add_sideset", op_source)
+            self.assertIn("void Neumann::add_sideset", op_source)
             ryaml_idx = op_source.index("#ifdef SFEM_ENABLE_RYAML")
             material_defaults_idx = op_source.index("void material_defaults")
             self.assertLess(
@@ -5312,7 +5291,7 @@ int main() {
             self.assertIn("neumann_conditions", op_source)
             self.assertNotIn("boundary_conditions", op_source)
             with open(
-                os.path.join(out_dir, "op", "sfem_GeneratedNeumann_c_abi.hpp"),
+                os.path.join(out_dir, "op", "sfem_Neumann_c_abi.hpp"),
                 encoding="utf-8",
             ) as input_file:
                 c_abi = input_file.read()
@@ -5322,14 +5301,14 @@ int main() {
             )
             self.assertIn("const smesh::ElemType element_type", c_abi)
             with open(
-                os.path.join(out_dir, "op", "sfem_GeneratedNeumann_manifest.json"),
+                os.path.join(out_dir, "op", "sfem_Neumann_manifest.json"),
                 encoding="utf-8",
             ) as input_file:
                 metadata = json.load(input_file)
-            self.assertEqual(metadata["factory"]["class"], "sfem::GeneratedNeumann")
+            self.assertEqual(metadata["factory"]["class"], "sfem::Neumann")
             self.assertEqual(
                 metadata["registration"]["function"],
-                "sfem::register_GeneratedNeumann_generated_op",
+                "sfem::register_Neumann_generated_op",
             )
             self.assertIn("d3/hex8", metadata["generated_include_paths"])
             self.assertIn(

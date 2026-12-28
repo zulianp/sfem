@@ -37,8 +37,8 @@ verification:
     reaction_relative_l2: 1.0e-9
 
 variants:
-  - id: generated_hex8_matrix_free
-    operator: GeneratedLinearElasticity
+  - id: hex8_matrix_free
+    operator: LinearElasticity
     element: HEX8
     resolution: {nx: 4, ny: 4, nz: 4, backend: matrix_free}
     driver: &driver
@@ -75,8 +75,8 @@ variants:
     tolerances: &variant_tolerances
       displacement_relative_l2: 1.0e-10
 
-  - id: generated_hex8_bsr
-    operator: GeneratedLinearElasticity
+  - id: hex8_bsr
+    operator: LinearElasticity
     element: HEX8
     resolution: {nx: 4, ny: 4, nz: 4, backend: bsr}
     driver:

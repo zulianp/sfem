@@ -1,7 +1,7 @@
 # Three-Dimensional Prony-Viscoelastic Bar Mode
 
 The bar of `linear_kv_damped_mode_3d` (lateral displacements held, both ends fixed axially)
-with `GeneratedMooneyRivlinProny`, started at rest with the velocity `v0 sin(pi x/L)` and left
+with `MooneyRivlinProny`, started at rest with the velocity `v0 sin(pi x/L)` and left
 to ring under Newmark (`beta = 1/4`, `gamma = 1/2`, consistent mass). The strains stay near
 `1e-5`, so the linearized law applies:
 `sigma = K eps + M0 (g_inf eps + sum_i h_i)`, `h_i' = -h_i/tau_i + g_i eps'`, `M0 = 8/3 (C10 + C01)`.

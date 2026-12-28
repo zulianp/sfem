@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 """Mooney-Rivlin with a Prony-series relaxation of its isochoric part.
 
-The law of SFEM's hand-written `MooneyRivlinVisco`, which stays as the
-reference this one is measured against:
+The law:
 
     psi = C10 (I1bar - 3) + C01 (I2bar - 3) + K/2 (J - 1)^2,
 
@@ -90,7 +89,7 @@ def code_generator(name, op_name, power=power, parameter_defaults=PARAMETER_DEFA
     )
 
 
-material = code_generator("mooney_rivlin_prony", "GeneratedMooneyRivlinProny")
+material = code_generator("mooney_rivlin_prony", "MooneyRivlinProny")
 
 
 if __name__ == "__main__":

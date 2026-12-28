@@ -73,10 +73,10 @@ def modified_mooney_rivlin(deformation, material):
 
 
 RESPONSES = {
-    "GeneratedNeoHookeanOgden": neohookean_ogden,
     "NeoHookeanOgden": neohookean_ogden,
-    "GeneratedModifiedMooneyRivlin": modified_mooney_rivlin,
-    "GeneratedSaintVenantKirchhoff": saint_venant_kirchhoff,
+    "NeoHookeanOgden": neohookean_ogden,
+    "ModifiedMooneyRivlin": modified_mooney_rivlin,
+    "SaintVenantKirchhoff": saint_venant_kirchhoff,
 }
 
 

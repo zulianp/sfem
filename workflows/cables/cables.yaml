@@ -11,5 +11,5 @@ dirichlet_conditions:
   - {type: sideset, format: name, name: ex2, value: [0, 0, 2], component: [0, 1, 2]}
 regime: steady
 solver:
-  linear: {format: MF, preconditioner: none}
+  linear: {format: INEXACT, preconditioner: none, inexact: {store: points, encoding: f16}}
 output: {path: output}

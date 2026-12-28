@@ -33,7 +33,7 @@ verification:
 variants:
   - &base
     id: one_term_reference
-    operator: GeneratedMooneyRivlinProny
+    operator: MooneyRivlinProny
     element: HEX8
     resolution: {nx: 4, ny: 1, nz: 1, prony_g: "0.4", prony_tau: "0.4", temperatures: "20", use_wlf: 0}
     driver: &driver
@@ -41,7 +41,7 @@ variants:
       arguments: ["{suite_dir}/common/run_prony_relaxation.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet.yaml", --output, "{output}/solution", --set, "solver.newton.atol=1.0e-11", --set, "solver.newton.rtol=0", --set, "solver.newton.max_it=20", --set, "solver.linear.format=BSR", --set, "solver.linear.preconditioner=none", --set, "solver.linear.rtol=1.0e-12", --set, "solver.linear.atol=1.0e-11", --set, "solver.linear.max_it=20000", --set, "solver.newton.verbose=false", --set, "mesh.packed=false"]
       environment: &environment
         OMP_NUM_THREADS: 1
-        SFEM_OPERATOR: GeneratedMooneyRivlinProny
+        SFEM_OPERATOR: MooneyRivlinProny
         SFEM_MOONEY_RIVLIN_C10: "{material_c10}"
         SFEM_MOONEY_RIVLIN_C01: "{material_c01}"
         SFEM_MOONEY_RIVLIN_K: "{material_bulk_modulus}"

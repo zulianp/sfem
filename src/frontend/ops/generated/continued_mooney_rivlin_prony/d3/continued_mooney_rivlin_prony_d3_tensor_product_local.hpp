@@ -31,6 +31,116 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS, int VS>
+static SFEM_INLINE void continued_mooney_rivlin_prony_d3_tensor_product_objective_at_state_block(
+        const int ne,
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR shape_1d,
+        const s_t *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t C01,
+        const s_t C10,
+        const s_t Jc,
+        const s_t Jmin,
+        const s_t K,
+        const s_t iso_relaxation_gamma,
+        const s_t *const RSTR iso_history,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 3],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static_assert(VS > 0, "VS must be positive");
+  static constexpr int NQ1 = integer_root(NQ, 3);
+  static constexpr int NS1 = integer_root(NS, 3);
+  static_assert(ipow(NQ1, 3) == NQ, "NQ must be tensor-product compatible");
+  static_assert(ipow(NS1, 3) == NS, "NS must be tensor-product compatible");
+  s_t gu_ref_q[9 * NQ * VS];
+  tensor_gradient<s_t, NQ, NS, VS, 3, 3>(ne, shape_1d, grad_1d, u_streams, 0, &gu_ref_q[0]);
+  tensor_gradient<s_t, NQ, NS, VS, 3, 3>(ne, shape_1d, grad_1d, u_streams, 1, &gu_ref_q[3 * NQ * VS]);
+  tensor_gradient<s_t, NQ, NS, VS, 3, 3>(ne, shape_1d, grad_1d, u_streams, 2, &gu_ref_q[6 * NQ * VS]);
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = (q / NQ1) % NQ1;
+    const int qz = q / (NQ1 * NQ1);
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy] * q_weight_1d[qz];
+    const s_t *const RSTR gu_ref0 = &gu_ref_q[(3 * q) * VS];
+    const s_t *const RSTR gu_ref1 = &gu_ref_q[(3 * q + 1) * VS];
+    const s_t *const RSTR gu_ref2 = &gu_ref_q[(3 * q + 2) * VS];
+    const s_t *const RSTR gu_ref3 = &gu_ref_q[(3 * (NQ + q)) * VS];
+    const s_t *const RSTR gu_ref4 = &gu_ref_q[(3 * (NQ + q) + 1) * VS];
+    const s_t *const RSTR gu_ref5 = &gu_ref_q[(3 * (NQ + q) + 2) * VS];
+    const s_t *const RSTR gu_ref6 = &gu_ref_q[(3 * (2 * NQ + q)) * VS];
+    const s_t *const RSTR gu_ref7 = &gu_ref_q[(3 * (2 * NQ + q) + 1) * VS];
+    const s_t *const RSTR gu_ref8 = &gu_ref_q[(3 * (2 * NQ + q) + 2) * VS];
+    const s_t *const RSTR adj_q0 = adj0 + q * geometry_stride;
+    const s_t *const RSTR adj_q1 = adj1 + q * geometry_stride;
+    const s_t *const RSTR adj_q2 = adj2 + q * geometry_stride;
+    const s_t *const RSTR adj_q3 = adj3 + q * geometry_stride;
+    const s_t *const RSTR adj_q4 = adj4 + q * geometry_stride;
+    const s_t *const RSTR adj_q5 = adj5 + q * geometry_stride;
+    const s_t *const RSTR adj_q6 = adj6 + q * geometry_stride;
+    const s_t *const RSTR adj_q7 = adj7 + q * geometry_stride;
+    const s_t *const RSTR adj_q8 = adj8 + q * geometry_stride;
+    const s_t *const RSTR det_q0 = det0 + q * geometry_stride;
+    const s_t *const RSTR iso_history_q = iso_history + q * qp_stride;
+    #pragma omp simd
+    for (int lane = 0; lane < ne; ++lane) {
+      const s_t adj_lane0 = adj_q0[lane];
+      const s_t adj_lane1 = adj_q1[lane];
+      const s_t adj_lane2 = adj_q2[lane];
+      const s_t adj_lane3 = adj_q3[lane];
+      const s_t adj_lane4 = adj_q4[lane];
+      const s_t adj_lane5 = adj_q5[lane];
+      const s_t adj_lane6 = adj_q6[lane];
+      const s_t adj_lane7 = adj_q7[lane];
+      const s_t adj_lane8 = adj_q8[lane];
+      const s_t det_lane0 = det_q0[lane];
+      const s_t iso_history_qp[6] = {iso_history_q[lane], iso_history_q[1 * NQ * qp_stride + lane], iso_history_q[2 * NQ * qp_stride + lane], iso_history_q[3 * NQ * qp_stride + lane], iso_history_q[4 * NQ * qp_stride + lane], iso_history_q[5 * NQ * qp_stride + lane]};
+      s_t gu[9];
+      const s_t idet = s_t(1) / det_lane0;
+      gu[0] = (gu_ref0[lane] * adj_lane0 + gu_ref1[lane] * adj_lane3 + gu_ref2[lane] * adj_lane6) * idet;
+      gu[1] = (gu_ref0[lane] * adj_lane1 + gu_ref1[lane] * adj_lane4 + gu_ref2[lane] * adj_lane7) * idet;
+      gu[2] = (gu_ref0[lane] * adj_lane2 + gu_ref1[lane] * adj_lane5 + gu_ref2[lane] * adj_lane8) * idet;
+      gu[3] = (gu_ref3[lane] * adj_lane0 + gu_ref4[lane] * adj_lane3 + gu_ref5[lane] * adj_lane6) * idet;
+      gu[4] = (gu_ref3[lane] * adj_lane1 + gu_ref4[lane] * adj_lane4 + gu_ref5[lane] * adj_lane7) * idet;
+      gu[5] = (gu_ref3[lane] * adj_lane2 + gu_ref4[lane] * adj_lane5 + gu_ref5[lane] * adj_lane8) * idet;
+      gu[6] = (gu_ref6[lane] * adj_lane0 + gu_ref7[lane] * adj_lane3 + gu_ref8[lane] * adj_lane6) * idet;
+      gu[7] = (gu_ref6[lane] * adj_lane1 + gu_ref7[lane] * adj_lane4 + gu_ref8[lane] * adj_lane7) * idet;
+      gu[8] = (gu_ref6[lane] * adj_lane2 + gu_ref7[lane] * adj_lane5 + gu_ref8[lane] * adj_lane8) * idet;
+    const s_t weak_obj_tmp0 = pow_2(gu[3]) + pow_2(gu[6]);
+    const s_t weak_obj_tmp1 = pow_2(gu[1]) + pow_2(gu[7]);
+    const s_t weak_obj_tmp2 = pow_2(gu[2]) + pow_2(gu[5]);
+    const s_t weak_obj_tmp3 = gu[0] + s_t(1);
+    const s_t weak_obj_tmp4 = gu[4] + s_t(1);
+    const s_t weak_obj_tmp5 = gu[1]*weak_obj_tmp3 + gu[3]*weak_obj_tmp4 + gu[6]*gu[7];
+    const s_t weak_obj_tmp6 = gu[8] + s_t(1);
+    const s_t weak_obj_tmp7 = gu[2]*weak_obj_tmp3 + gu[3]*gu[5] + gu[6]*weak_obj_tmp6;
+    const s_t weak_obj_tmp8 = gu[1]*gu[2] + gu[5]*weak_obj_tmp4 + gu[7]*weak_obj_tmp6;
+    const s_t weak_obj_tmp9 = gu[0]*gu[4];
+    const s_t weak_obj_tmp10 = gu[1]*gu[3];
+    const s_t weak_obj_tmp11 = gu[2]*gu[6];
+    const s_t weak_obj_tmp12 = gu[5]*gu[7];
+    const s_t weak_obj_tmp13 = weak_obj_tmp1 + pow_2(weak_obj_tmp4);
+    const s_t weak_obj_tmp14 = weak_obj_tmp2 + pow_2(weak_obj_tmp6);
+    const s_t weak_obj_tmp15 = weak_obj_tmp0 + pow_2(weak_obj_tmp3);
+    const s_t weak_obj_tmp16 = weak_obj_tmp13 + weak_obj_tmp14 + weak_obj_tmp15;
+    const s_t weak_obj_tmp17 = gu[1]*gu[5]*gu[6] + gu[2]*gu[3]*gu[7] - weak_obj_tmp10*weak_obj_tmp6 - weak_obj_tmp11*weak_obj_tmp4 - weak_obj_tmp12*weak_obj_tmp3 + weak_obj_tmp3*weak_obj_tmp4*weak_obj_tmp6;
+    value[lane] += qw * det_lane0 * (((s_t(1) / s_t(2)))*K*pow_2(gu[0]*gu[8] - gu[0]*weak_obj_tmp12 + gu[0] + gu[1]*gu[5]*gu[6] + gu[2]*gu[3]*gu[7] + gu[4]*gu[8] - gu[4]*weak_obj_tmp11 + gu[4] - gu[8]*weak_obj_tmp10 + gu[8]*weak_obj_tmp9 + gu[8] - weak_obj_tmp10 - weak_obj_tmp11 - weak_obj_tmp12 + weak_obj_tmp9) + ((s_t(1) / s_t(2)))*iso_history_qp[0]*(pow_2(gu[0]) + s_t(2)*gu[0] + weak_obj_tmp0) + ((s_t(1) / s_t(2)))*iso_history_qp[1]*(pow_2(gu[4]) + s_t(2)*gu[4] + weak_obj_tmp1) + ((s_t(1) / s_t(2)))*iso_history_qp[2]*(pow_2(gu[8]) + s_t(2)*gu[8] + weak_obj_tmp2) + iso_history_qp[3]*weak_obj_tmp5 + iso_history_qp[4]*weak_obj_tmp7 + iso_history_qp[5]*weak_obj_tmp8 + iso_relaxation_gamma*(C01*((-(s_t(1) / s_t(2))*pow_2(weak_obj_tmp13) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp14) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp15) + ((s_t(1) / s_t(2)))*pow_2(weak_obj_tmp16) - pow_2(weak_obj_tmp5) - pow_2(weak_obj_tmp7) - pow_2(weak_obj_tmp8))*sfem_continued_power<s_t>(weak_obj_tmp17, (s_t(4) / s_t(3)), Jc, Jmin) + s_t(-3)) + C10*(weak_obj_tmp16*sfem_continued_power<s_t>(weak_obj_tmp17, (s_t(2) / s_t(3)), Jc, Jmin) + s_t(-3))));
+    }
+  }
+}
+
+template <typename s_t, int NQ, int NS, int VS>
 static SFEM_INLINE void continued_mooney_rivlin_prony_d3_tensor_product_objective_block(
         const int ne,
         const ptrdiff_t geometry_stride,
@@ -64,6 +174,10 @@ static SFEM_INLINE void continued_mooney_rivlin_prony_d3_tensor_product_objectiv
 ) {
   static_assert(NQ > 0, "NQ must be positive");
   static_assert(VS > 0, "VS must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    continued_mooney_rivlin_prony_d3_tensor_product_objective_at_state_block<s_t, NQ, NS, VS>(ne, geometry_stride, adj0, adj1, adj2, adj3, adj4, adj5, adj6, adj7, adj8, det0, shape_1d, grad_1d, q_weight_1d, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history, qp_stride, u_streams, value);
+    return;
+  }
   static constexpr int NQ1 = integer_root(NQ, 3);
   static constexpr int NS1 = integer_root(NS, 3);
   static_assert(ipow(NQ1, 3) == NQ, "NQ must be tensor-product compatible");

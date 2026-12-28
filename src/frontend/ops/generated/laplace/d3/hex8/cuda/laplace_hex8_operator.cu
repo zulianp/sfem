@@ -1,6 +1,6 @@
-#include "sfem_GeneratedLaplace_cuda_c_abi.hpp"
+#include "sfem_Laplace_cuda_c_abi.hpp"
 
-extern "C" int cu_laplace_proteus_hex8_apply_i_msoa(
+extern "C" int cu_laplace_proteus_hex8_apply_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -11,9 +11,10 @@ extern "C" int cu_laplace_proteus_hex8_apply_i_msoa(
         const void *const RSTR hx,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_hex8_gradient_i_msoa(
+extern "C" int cu_laplace_proteus_hex8_gradient_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -24,9 +25,10 @@ extern "C" int cu_laplace_proteus_hex8_gradient_i_msoa(
         const void *const RSTR ux,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_i_msoa(
+extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -34,6 +36,7 @@ extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_i_msoa(
         const geom_t *const *const RSTR points,
         const real_t kappa,
         void *const RSTR values,
+        const int *const RSTR order,
         void *const stream
 );
 extern "C" int cu_laplace_proteus_hex8_hessian_bsr_i_msoa(
@@ -49,7 +52,7 @@ extern "C" int cu_laplace_proteus_hex8_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_hex8_objective_steps_i_msoa(
+extern "C" int cu_laplace_proteus_hex8_objective_steps_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -63,67 +66,93 @@ extern "C" int cu_laplace_proteus_hex8_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_hex8_apply_a_msoa(
+extern "C" int cu_laplace_proteus_hex8_apply_a_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t h_stride,
         const void *const RSTR hx,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_hex8_gradient_a_msoa(
+extern "C" int cu_laplace_proteus_hex8_gradient_a_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_hex8_objective_steps_a_msoa(
+extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_a_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        void *const RSTR values,
+        const int *const RSTR order,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_hessian_bsr_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_objective_steps_a_msoa_in_order(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -132,6 +161,138 @@ extern "C" int cu_laplace_proteus_hex8_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
+        const int *const RSTR order,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_apply_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_gradient_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_objective_steps_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_apply_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_gradient_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_hessian_bsr_macro_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_objective_steps_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" const sfem::codegen::KernelDiagnostics * cu_laplace_proteus_hex8_apply_soa_diagnostics(
@@ -218,11 +379,8 @@ extern "C" int cu_laplace_hex8_apply_i_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
-    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_apply_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, h_stride, hx, out_stride, outx, stream);
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_apply_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, h_stride, hx, out_stride, outx, order, stream);
 }
 
 extern "C" int cu_laplace_hex8_gradient_i_msoa(
@@ -238,11 +396,8 @@ extern "C" int cu_laplace_hex8_gradient_i_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
-    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, u_stride, ux, out_stride, outx, stream);
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_gradient_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, u_stride, ux, out_stride, outx, order, stream);
 }
 
 extern "C" int cu_laplace_hex8_hessian_block_diag_sym_i_msoa(
@@ -255,11 +410,8 @@ extern "C" int cu_laplace_hex8_hessian_block_diag_sym_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
-    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, values, stream);
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_hessian_block_diag_sym_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, values, order, stream);
 }
 
 extern "C" int cu_laplace_hex8_hessian_bsr_i_msoa(
@@ -296,13 +448,11 @@ extern "C" int cu_laplace_hex8_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
-    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_objective_steps_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_objective_steps_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, order, stream);
 }
 
 extern "C" int cu_laplace_hex8_apply_a_msoa(
@@ -310,16 +460,12 @@ extern "C" int cu_laplace_hex8_apply_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t h_stride,
         const void *const RSTR hx,
@@ -327,11 +473,8 @@ extern "C" int cu_laplace_hex8_apply_a_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
-    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_apply_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, h_stride, hx, out_stride, outx, stream);
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_apply_a_msoa_in_order(scalar_bytes, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, h_stride, hx, out_stride, outx, order, stream);
 }
 
 extern "C" int cu_laplace_hex8_gradient_a_msoa(
@@ -339,16 +482,12 @@ extern "C" int cu_laplace_hex8_gradient_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -356,11 +495,52 @@ extern "C" int cu_laplace_hex8_gradient_a_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_gradient_a_msoa_in_order(scalar_bytes, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, out_stride, outx, order, stream);
+}
+
+extern "C" int cu_laplace_hex8_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+) {
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_hessian_block_diag_sym_a_msoa_in_order(scalar_bytes, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, values, order, stream);
+}
+
+extern "C" int cu_laplace_hex8_hessian_bsr_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+) {
     idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
     if (!proteus_elements) return SFEM_FAILURE;
     const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
     permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_gradient_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, out_stride, outx, stream);
+    return cu_laplace_proteus_hex8_hessian_bsr_a_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, rowptr, colidx, values, stream);
 }
 
 extern "C" int cu_laplace_hex8_objective_steps_a_msoa(
@@ -368,16 +548,12 @@ extern "C" int cu_laplace_hex8_objective_steps_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -386,13 +562,168 @@ extern "C" int cu_laplace_hex8_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 8>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<8> proteus_elements_order{{0, 1, 3, 2, 4, 5, 7, 6}};
-    permute_connectivity<idx_t, 8><<<1, 8, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_hex8_objective_steps_a_msoa(scalar_bytes, nelements, nnodes, proteus_elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+    static constexpr int order[8] = {0, 1, 3, 2, 4, 5, 7, 6};
+    return cu_laplace_proteus_hex8_objective_steps_a_msoa_in_order(scalar_bytes, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, order, stream);
+}
+
+extern "C" int cu_laplace_hex8_apply_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_apply_macro_i_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, points, kappa, h_stride, hx, out_stride, outx, stream);
+}
+
+extern "C" int cu_laplace_hex8_gradient_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_gradient_macro_i_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, points, kappa, u_stride, ux, out_stride, outx, stream);
+}
+
+extern "C" int cu_laplace_hex8_hessian_block_diag_sym_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_hessian_block_diag_sym_macro_i_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, points, kappa, out_stride, out0, stream);
+}
+
+extern "C" int cu_laplace_hex8_objective_steps_macro_i_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_objective_steps_macro_i_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
+}
+
+extern "C" int cu_laplace_hex8_apply_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_apply_macro_a_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, g_mets, kappa, h_stride, hx, out_stride, outx, stream);
+}
+
+extern "C" int cu_laplace_hex8_gradient_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_gradient_macro_a_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, g_mets, kappa, u_stride, ux, out_stride, outx, stream);
+}
+
+extern "C" int cu_laplace_hex8_hessian_block_diag_sym_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_hessian_block_diag_sym_macro_a_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, g_mets, kappa, out_stride, out0, stream);
+}
+
+extern "C" int cu_laplace_hex8_hessian_bsr_macro_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_hessian_bsr_macro_a_msoa(scalar_bytes, values_bytes, level, nelements, nnodes, macro_elements, g_mets, kappa, rowptr, colidx, values, stream);
+}
+
+extern "C" int cu_laplace_hex8_objective_steps_macro_a_msoa(
+        const int scalar_bytes,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_mets,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
+        void *const stream
+) {
+    return cu_laplace_proteus_hex8_objective_steps_macro_a_msoa(scalar_bytes, level, nelements, nnodes, macro_elements, g_mets, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_laplace_hex8_apply_soa_diagnostics(

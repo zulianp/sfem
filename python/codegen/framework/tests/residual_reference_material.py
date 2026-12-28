@@ -41,6 +41,6 @@ material = gen.CodeGenerator(
     "laplace_residual_reference",
     systems,
     elements=("TRI3", "TET4"),
-    op_name="GeneratedLaplaceResidualReference",
+    op_name="LaplaceResidualReference",
     parameter_defaults=(("kappa", 1.0),),
 )

@@ -10,12 +10,12 @@ def nominal_stresses(operator, radial_stretch, tangential_stretch, material):
     t = np.asarray(tangential_stretch)
     jacobian = v * t ** 2
     log_j = np.log(jacobian)
-    if operator == "GeneratedNeoHookeanOgden":
+    if operator == "NeoHookeanOgden":
         mu = float(material["mu"])
         lmbda = float(material["lambda"])
         radial = mu * v + (lmbda * log_j - mu) / v
         tangential = mu * t + (lmbda * log_j - mu) / t
-    elif operator == "GeneratedModifiedMooneyRivlin":
+    elif operator == "ModifiedMooneyRivlin":
         c1 = float(material["c1"])
         c2 = float(material["c2"])
         kappa = float(material["kappa"])
@@ -39,10 +39,10 @@ def nominal_stresses(operator, radial_stretch, tangential_stretch, material):
 
 
 def linear_moduli(operator, material):
-    if operator == "GeneratedNeoHookeanOgden":
+    if operator == "NeoHookeanOgden":
         mu = float(material["mu"])
         bulk = float(material["lambda"]) + 2.0 * mu / 3.0
-    elif operator == "GeneratedModifiedMooneyRivlin":
+    elif operator == "ModifiedMooneyRivlin":
         mu = 2.0 * (float(material["c1"]) + float(material["c2"]))
         bulk = float(material["kappa"])
     else:

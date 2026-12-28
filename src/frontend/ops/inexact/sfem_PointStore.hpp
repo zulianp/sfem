@@ -76,69 +76,79 @@ namespace sfem {
 
             // ---------------------------------------------------------------- set-up side
 
+            /// The block's tensors, which are overwritten on their way.
             template <typename s_t>
-            void encode_block(const ptrdiff_t evb, const int ne, const s_t bT[NV][NC][VS]) {
-                code_t *const RSTR codes  = codes_p_;
-                float *const RSTR  scales = scales_p_;
-                float *const RSTR  means  = means_p_;
-                for (int lane = 0; lane < ne; ++lane) {
-                    double T[NV][NC];
-                    for (int j = 0; j < NV; ++j)
-                        for (int c = 0; c < NC; ++c) T[j][c] = (double)bT[j][c][lane];
+            void encode_block(const ptrdiff_t evb, const int ne, s_t bT[NV][NC][VS]) {
+                code_t *const RSTR codes = codes_p_;
 
-                    if constexpr (has_mean) {
-                        for (int c = 0; c < NC; ++c) {
-                            double acc = 0;
-                            for (int j = 0; j < NV; ++j) acc += Tables::mult(j) * T[j][c];
-                            const float mean = (float)(acc / Element::KVOL);
-                            means[mean_index(evb, lane, c)] = mean;
-                            for (int j = 0; j < NV; ++j) T[j][c] -= Element::X[j] * (double)mean;
+                if constexpr (has_mean) {
+                    for (int c = 0; c < NC; ++c) {
+                        s_t acc[VS] = {0};
+                        for (int j = 0; j < NV; ++j) {
+                            const s_t weight = s_t(Tables::mult(j) / Element::KVOL);
+#pragma omp simd
+                            for (int lane = 0; lane < ne; ++lane) acc[lane] += weight * bT[j][c][lane];
+                        }
+                        float *const RSTR means = means_p_ + mean_index(evb, 0, c);
+#pragma omp simd
+                        for (int lane = 0; lane < ne; ++lane) means[lane] = (float)acc[lane];
+                        for (int j = 0; j < NV; ++j) {
+                            const s_t share = s_t(Element::X[j]);
+#pragma omp simd
+                            for (int lane = 0; lane < ne; ++lane) bT[j][c][lane] -= share * (s_t)means[lane];
                         }
                     }
+                }
+                if constexpr (FOLD) fold(ne, bT);
 
+                s_t inv[VS];
+#pragma omp simd
+                for (int lane = 0; lane < VS; ++lane) inv[lane] = 1;
+                if constexpr (scaled) {
+                    s_t top[VS] = {0};
+                    each_number([&](const int j, const int c, const int) {
+#pragma omp simd
+                        for (int lane = 0; lane < ne; ++lane) top[lane] = std::max(top[lane], std::abs(bT[j][c][lane]));
+                    });
+                    for (int lane = 0; lane < ne; ++lane) {
+                        const float s                = (float)CodeTraits<code_t>::scale_for(top[lane]);
+                        scales_p_[(size_t)evb + lane] = s;
+                        inv[lane]                    = s_t(1.0 / (double)s);
+                    }
+                }
+                each_number([&](const int j, const int c, const int k) {
+                    code_t *const RSTR to = codes + number_index(evb, j, c, k);
+#pragma omp simd
+                    for (int lane = 0; lane < ne; ++lane) to[lane] = CodeTraits<code_t>::encode(bT[j][c][lane], inv[lane]);
+                });
+            }
+
+            /// f(j, c, k) for the stored components c of every tensor j, the k-th of those it keeps.
+            template <class F>
+            static SFEM_INLINE void each_number(const F &f) {
+                for (int j = 0; j < NV; ++j) {
                     if constexpr (FOLD) {
-                        fold(T);
-                        double top = 0;
-                        for (int j = 0; j < NV; ++j)
-                            for (int k = 0; k < Fold::NKEEP[Fold::mask(j)]; ++k)
-                                top = std::max(top, std::fabs(T[j][Fold::KEEP[Fold::mask(j)][k]]));
-                        double inv = 1;
-                        if constexpr (scaled) {
-                            const double s           = CodeTraits<code_t>::scale_for(top);
-                            scales[(size_t)evb + lane] = (float)s;
-                            inv                        = 1.0 / (double)(float)s;
-                        }
-                        for (int j = 0; j < NV; ++j)
-                            for (int k = 0; k < Fold::NKEEP[Fold::mask(j)]; ++k)
-                                codes[fold_index(evb, lane, j, k)] =
-                                        CodeTraits<code_t>::encode(T[j][Fold::KEEP[Fold::mask(j)][k]], inv);
-                        continue;
+                        const int mask = Fold::mask(j);
+                        for (int k = 0; k < Fold::NKEEP[mask]; ++k) f(j, Fold::KEEP[mask][k], k);
+                    } else {
+                        for (int c = 0; c < NC; ++c) f(j, c, c);
                     }
-
-                    double inv = 1;
-                    if constexpr (scaled) {
-                        double top = 0;
-                        for (int j = 0; j < NV; ++j)
-                            for (int c = 0; c < NC; ++c) top = std::max(top, std::fabs(T[j][c]));
-                        const double s           = CodeTraits<code_t>::scale_for(top);
-                        scales[(size_t)evb + lane] = (float)s;
-                        inv                        = 1.0 / (double)(float)s;
-                    }
-                    for (int j = 0; j < NV; ++j)
-                        for (int c = 0; c < NC; ++c) codes[code_index(evb, lane, j, c)] = CodeTraits<code_t>::encode(T[j][c], inv);
                 }
             }
 
             /// The fold: along each line in direction d, the dropped point's m = n = d components
             /// move to the line's kept points.  Linear, so it commutes with removing the mean.
-            static void fold(double T[NV][NC]) {
-                if constexpr (FOLD) {
-                    for (int j = 0; j < NV; ++j)
-                        for (int c = 0; c < NC; ++c) {
-                            const int d = Fold::DIR[c];
-                            if (d >= 0 && !((Fold::mask(j) >> d) & 1)) T[j][c] += Fold::coefficient(j, d) * T[Fold::source(j, d)][c];
-                        }
-                }
+            template <typename s_t>
+            static void fold(const int ne, s_t bT[NV][NC][VS]) {
+                for (int j = 0; j < NV; ++j)
+                    for (int c = 0; c < NC; ++c) {
+                        const int d = Fold::DIR[c];
+                        if (d < 0 || ((Fold::mask(j) >> d) & 1)) continue;
+                        const s_t          part = s_t(Fold::coefficient(j, d));
+                        const s_t *const   from = bT[Fold::source(j, d)][c];
+#pragma omp simd
+                        for (int lane = 0; lane < ne; ++lane) bT[j][c][lane] += part * from[lane];
+                    }
             }
 
             // ------------------------------------------------------------ application side
@@ -302,6 +312,15 @@ namespace sfem {
                 const ptrdiff_t e = e0 + lane;
                 return ((size_t)(e / VS) * NSE + Fold::OFF[j] + k) * VS + (size_t)(e % VS);
             }
+            /// The place of each_number's number for the block's first element.
+            SFEM_INLINE std::size_t number_index(const ptrdiff_t evb, const int j, const int c, const int k) const {
+                if constexpr (FOLD) {
+                    return fold_index(evb, 0, j, k);
+                } else {
+                    return code_index(evb, 0, j, c);
+                }
+            }
+
             SFEM_INLINE std::size_t mean_index(const ptrdiff_t e0, const int lane, const int c) const {
                 const ptrdiff_t e = e0 + lane;
                 return ((size_t)(e / VS) * NC + c) * VS + (size_t)(e % VS);

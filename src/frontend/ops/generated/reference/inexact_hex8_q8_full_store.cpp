@@ -10,6 +10,6 @@ namespace sfem {
 using layout = inexact::TangentLayout<codegen::inexact_hex8_q8, codegen::inexact_contract_d3<false>, false>;
 
 template std::unique_ptr<InexactStore> inexact::create_tangent_store<layout>(
-    const ptrdiff_t, const InexactOptions &, const inexact::TangentSetup<layout>);
+    const ptrdiff_t, const int, const InexactOptions &, const inexact::TangentSetup<layout>);
 
 }  // namespace sfem

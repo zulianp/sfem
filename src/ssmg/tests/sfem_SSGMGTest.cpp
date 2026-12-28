@@ -61,8 +61,7 @@ static int test_ssgmg_poisson(const geom_t Ly, const char *const name) {
         es = sfem::execution_space_from_string(SFEM_EXECUTION_SPACE);
     }
 
-    const char *SFEM_OPERATOR = "Laplacian";
-    // const char *SFEM_OPERATOR       = "em:Laplacian";
+    const char *SFEM_OPERATOR = "Laplace";
 
     int SFEM_ELEMENT_REFINE_LEVEL = 4;
     SFEM_READ_ENV(SFEM_ELEMENT_REFINE_LEVEL, atoi);
@@ -113,7 +112,7 @@ int test_ssgmg_poisson_cube() { return test_ssgmg_poisson(1, "test_ssgmg_poisson
 // error, and the cycles do not converge.
 int test_ssgmg_poisson_flat_elements() { return test_ssgmg_poisson(geom_t(1) / 3, "test_ssgmg_poisson_flat_elements"); }
 
-static int linear_elasticity_cube(const char *const SFEM_OPERATOR) {
+int test_ssgmg_linear_elasticity_cube() {
     auto     es   = sfem::EXECUTION_SPACE_HOST;
 
     const char *SFEM_EXECUTION_SPACE{nullptr};
@@ -147,7 +146,7 @@ static int linear_elasticity_cube(const char *const SFEM_OPERATOR) {
     auto fs         = sfem::FunctionSpace::create(m, block_size);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, SFEM_OPERATOR, es);
+    auto op = sfem::create_op(fs, "LinearElasticity", es);
     op->initialize();
     f->add_operator(op);
 
@@ -168,12 +167,7 @@ static int linear_elasticity_cube(const char *const SFEM_OPERATOR) {
     return test_linear_problem(f, smesh::Path("test_ssgmg_linear_elasticity_cube"));
 }
 
-int test_ssgmg_linear_elasticity_cube() { return linear_elasticity_cube("LinearElasticity"); }
-
-// Block diagonals, no point diagonal: every level, the coarse solver's included, is preconditioned by blocks.
-int test_ssgmg_generated_linear_elasticity_cube() { return linear_elasticity_cube("GeneratedLinearElasticity"); }
-
-int test_ssgmg_sstet4_em_linear_elasticity_cube() {
+int test_ssgmg_sstet4_linear_elasticity_cube() {
     auto es = sfem::EXECUTION_SPACE_HOST;
 
     const char *SFEM_EXECUTION_SPACE{nullptr};
@@ -182,15 +176,6 @@ int test_ssgmg_sstet4_em_linear_elasticity_cube() {
     if (SFEM_EXECUTION_SPACE) {
         es = sfem::execution_space_from_string(SFEM_EXECUTION_SPACE);
     }
-
-    if (es == sfem::EXECUTION_SPACE_DEVICE) {
-        fprintf(stderr,
-                "warning: skipping test_ssgmg_sstet4_em_linear_elasticity_cube on DEVICE: "
-                "gpu:em:LinearElasticity supports HEX8 / SSHEX8 blocks only\n");
-        return SFEM_TEST_SKIPPED;
-    }
-
-    const char *SFEM_OPERATOR = "em:LinearElasticity";
 
     int SFEM_ELEMENT_REFINE_LEVEL = 4;
     SFEM_READ_ENV(SFEM_ELEMENT_REFINE_LEVEL, atoi);
@@ -222,7 +207,7 @@ int test_ssgmg_sstet4_em_linear_elasticity_cube() {
     auto fs         = sfem::FunctionSpace::create(m, block_size);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, SFEM_OPERATOR, es);
+    auto op = sfem::create_op(fs, "LinearElasticity", es);
     op->initialize();
     f->add_operator(op);
 
@@ -234,7 +219,7 @@ int test_ssgmg_sstet4_em_linear_elasticity_cube() {
     auto conds = sfem::create_dirichlet_conditions(fs, {left, right0, right1, right2}, es);
     f->add_constraint(conds);
 
-    return test_linear_problem(f, smesh::Path("test_ssgmg_sstet4_em_linear_elasticity_cube"));
+    return test_linear_problem(f, smesh::Path("test_ssgmg_sstet4_linear_elasticity_cube"));
 }
 
 int main(int argc, char *argv[]) {
@@ -243,8 +228,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_ssgmg_poisson_cube);
     SFEM_RUN_TEST(test_ssgmg_poisson_flat_elements);
     SFEM_RUN_TEST(test_ssgmg_linear_elasticity_cube);
-    SFEM_RUN_TEST(test_ssgmg_generated_linear_elasticity_cube);
-    SFEM_RUN_TEST(test_ssgmg_sstet4_em_linear_elasticity_cube);
+    SFEM_RUN_TEST(test_ssgmg_sstet4_linear_elasticity_cube);
 
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

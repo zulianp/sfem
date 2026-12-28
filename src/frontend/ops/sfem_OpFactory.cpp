@@ -3,23 +3,14 @@
 #include <map>
 #include "sfem_BoundaryMass.hpp"
 #include "generated/sfem_generated_ops_registration.hpp"
-#include "generated/neumann/op/sfem_GeneratedNeumann.hpp"
-#include "generated/neumann_general/op/sfem_GeneratedNeumannGeneral.hpp"
+#include "generated/neumann/op/sfem_Neumann.hpp"
+#include "generated/neumann_general/op/sfem_NeumannGeneral.hpp"
 #include "sfem_Gradient.hpp"
-#include "sfem_Hyperelasticity.hpp"
-#include "sfem_Laplacian.hpp"
-#include "sfem_LinearElasticity.hpp"
 #include "sfem_LumpedMass.hpp"
 #include "sfem_Mass.hpp"
 #include "sfem_MooneyRivlinActiveStrainPacked.hpp"
 #include "sfem_InertiaPotential.hpp"
-#include "sfem_NeoHookeanOgden.hpp"
 #include "sfem_NeoHookeanOgdenActiveStrainPacked.hpp"
-#include "sfem_NeoHookeanOgdenPacked.hpp"
-#include "sfem_PackedLaplacian.hpp"
-#include "sfem_SemiStructuredEMLaplacian.hpp"
-#include "sfem_SemiStructuredEMLinearElasticity.hpp"
-#include "sfem_SemiStructuredHyTeGLinearElasticity.hpp"
 #include "sfem_SpectralElementLaplacian.hpp"
 #include "sfem_VectorLaplacian.hpp"
 
@@ -33,6 +24,33 @@
 #endif
 
 namespace sfem {
+
+    namespace {
+        // The name now of an operator that went by another one; empty when there is none.
+        std::string renamed_op(const std::string &name) {
+            static const std::map<std::string, const char *> renamed = {{"Laplacian", "Laplace"},
+                                                                        {"PackedLaplacian", "Laplace"},
+                                                                        {"em:Laplacian", "Laplace"},
+                                                                        {"em:LinearElasticity", "LinearElasticity"},
+                                                                        {"LinearElasticityHyTeG", "LinearElasticity"},
+                                                                        {"NeoHookeanOgdenPacked", "NeoHookeanOgden"},
+                                                                        {"Hyperelasticity", "NeoHookeanOgden"}};
+
+            const std::string prefix = "Generated";
+            if (name.compare(0, prefix.size(), prefix) == 0) return name.substr(prefix.size());
+            const auto it = renamed.find(name);
+            return it == renamed.end() ? "" : it->second;
+        }
+
+        void report_unknown_op(const std::string &name) {
+            const std::string device = "gpu:";
+            const bool        on_device = name.compare(0, device.size(), device) == 0;
+            const auto        now       = renamed_op(on_device ? name.substr(device.size()) : name);
+            std::cerr << "Unable to find op " << name;
+            if (!now.empty()) std::cerr << ": its name is " << (on_device ? device : "") << now << " now";
+            std::cerr << "\n";
+        }
+    }  // namespace
 
     class OpFactory::Impl {
     public:
@@ -56,24 +74,15 @@ namespace sfem {
             // operators by string.
             instance_.private_register_op("BDF2InertiaPotential", InertiaPotential::create);
             instance_.private_register_op("NewmarkInertiaPotential", InertiaPotential::create);
-            instance_.private_register_op("LinearElasticity", LinearElasticity::create);
-            instance_.private_register_op("Laplacian", Laplacian::create);
             instance_.private_register_op("VectorLaplacian", VectorLaplacian::create);
-            instance_.private_register_op("em:Laplacian", SemiStructuredEMLaplacian::create);
-            instance_.private_register_op("em:LinearElasticity", SemiStructuredEMLinearElasticity::create);
-            instance_.private_register_op("LinearElasticityHyTeG", SemiStructuredHyTeGLinearElasticity::create);
             instance_.private_register_op("SpectralElementLaplacian", SpectralElementLaplacian::create);
             instance_.private_register_op("Mass", Mass::create);
             instance_.private_register_op("LumpedMass", LumpedMass::create);
-            instance_.private_register_op("NeoHookeanOgden", NeoHookeanOgden::create);
-            instance_.private_register_op("NeoHookeanOgdenPacked", NeoHookeanOgdenPacked::create);
-            instance_.private_register_op("GeneratedNeumann", GeneratedNeumann::create);
-            instance_.private_register_op("GeneratedNeumannGeneral", GeneratedNeumannGeneral::create);
+            instance_.private_register_op("Neumann", Neumann::create);
+            instance_.private_register_op("NeumannGeneral", NeumannGeneral::create);
             instance_.private_register_op("NeoHookeanOgdenActiveStrainPacked", NeoHookeanOgdenActiveStrainPacked::create);
             instance_.private_register_op("MooneyRivlin", MooneyRivlinActiveStrainPacked::create);
             instance_.private_register_op("MooneyRivlinActiveStrainPacked", MooneyRivlinActiveStrainPacked::create);
-            instance_.private_register_op("Hyperelasticity", Hyperelasticity::create);
-            instance_.private_register_op("PackedLaplacian", PackedLaplacian::create);
             instance_.private_register_op("Gradient", Gradient::create);
             register_generated_ops();
             instance_.impl_->name_to_create_boundary["BoundaryMass"] = BoundaryMass::create;
@@ -112,7 +121,7 @@ namespace sfem {
             auto &ntc = instance().impl_->name_to_create;
             auto  it  = ntc.find(m_name);
             if (it == ntc.end()) {
-                std::cerr << "Unable to find op " << m_name << "\n";
+                report_unknown_op(m_name);
                 return nullptr;
             }
 
@@ -126,7 +135,7 @@ namespace sfem {
         auto  it  = ntc.find(name);
 
         if (it == ntc.end()) {
-            std::cerr << "Unable to find op " << name << "\n";
+            report_unknown_op(name);
             return nullptr;
         }
 
@@ -148,7 +157,7 @@ namespace sfem {
         auto  it  = ntc.find(name);
 
         if (it == ntc.end()) {
-            std::cerr << "Unable to find op " << name << "\n";
+            report_unknown_op(name);
             return nullptr;
         }
 

@@ -118,6 +118,11 @@ def mesh_parameters(streams, scalar_type="s_t"):
     )
 
 
+def stride_lines(streams, n_elements, indent):
+    """The stride a block takes as an argument, in a mesh kernel whose body needs it by name."""
+    return tuple("%sconst ptrdiff_t %s = %s;" % (indent, QUADRATURE_STRIDE, n_elements) for _ in streams[:1])
+
+
 def block_call_arguments(streams, element_offset, n_elements):
     """What a mesh kernel hands its block: each stream at the block's first element."""
     return tuple("%s + %s" % (stream.name, element_offset) for stream in streams) + tuple(
@@ -125,15 +130,16 @@ def block_call_arguments(streams, element_offset, n_elements):
     )
 
 
-def point_base_lines(streams, indent, point="q", scalar_type="s_t"):
+def point_base_lines(streams, indent, point="q", scalar_type="s_t", first_element=""):
     """Each stream advanced to quadrature point `point`, once per point.
 
     `SINGLE_POINT`, a rule of one point, leaves the stream where it is: its
-    point is the first.
+    point is the first.  `first_element` is what is added to reach the first lane's element
+    in a kernel that is handed the streams of the whole mesh.
     """
     return [
-        "%s%s%s *const RSTR %s = %s;"
-        % (indent, stream.qualifier, scalar_type, stream.point_base, _point_base(stream.name, point))
+        "%s%s%s *const RSTR %s = %s%s;"
+        % (indent, stream.qualifier, scalar_type, stream.point_base, _point_base(stream.name, point), first_element)
         for stream in streams
     ]
 

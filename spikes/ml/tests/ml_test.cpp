@@ -43,7 +43,7 @@ namespace {
 mesh:
   box: {n: [%d, 2, 2], min: [0, 0, 0], max: [1, 0.5, 0.5]}
   sidesets: [{name: left, plane: {axis: x, at: min}}]
-material: {type: GeneratedNeoHookeanOgden, young_modulus: 1.0e5, poisson_ratio: 0.3}
+material: {type: NeoHookeanOgden, young_modulus: 1.0e5, poisson_ratio: 0.3}
 loads: {body_force: {density: 1000, g: [0, 0, -9.81]}}
 dirichlet_conditions: [{type: sideset, format: name, name: left, component: [0, 2], value: [0, 0]}]
 regime: dynamic
@@ -92,7 +92,7 @@ time: {dt: 0.01, steps: 2, max_cutbacks: 0}
                 printf("skip  the engineering parameters on the device: no CUDA device\n");
                 return;
             }
-            for (const std::string type : {"GeneratedNeoHookeanOgden", "GeneratedStableNeoHookean"}) {
+            for (const std::string type : {"NeoHookeanOgden", "StableNeoHookean"}) {
                 const auto gradient = [&](const char *const young, const char *const poisson, const bool set) {
                     std::vector<std::string> overrides = {"material.type=" + type,
                                                           std::string("material.young_modulus=") + young,

@@ -235,26 +235,6 @@ namespace sfem {
                                 real_t *const        values) = 0;
 
         /**
-         * @brief Assemble the symmetric Hessian matrix in CRS format
-         * @param x Current solution vector
-         * @param rowptr Row pointer array for CRS format
-         * @param colidx Column index array for CRS format
-         * @param diag_values Diagonal values array (output)
-         * @param off_diag_values Off-diagonal values array (output)
-         * @return SFEM_SUCCESS on success, SFEM_FAILURE on error
-         *
-         * This method assembles the symmetric Hessian matrix, separating diagonal and off-diagonal entries.
-         */
-        virtual int hessian_crs_sym(const real_t *const  /*x*/,
-                                    const count_t *const /*rowptr*/,
-                                    const idx_t *const   /*colidx*/,
-                                    real_t *const        /*diag_values*/,
-                                    real_t *const        /*off_diag_values*/) {
-            SFEM_ERROR("hessian_crs_sym not implemented for this operator");
-            return SFEM_FAILURE;
-        }
-
-        /**
          * @brief Assemble the block diagonal symmetric Hessian matrix
          * @param x Current solution vector
          * @param values Block diagonal values array (output)
@@ -382,13 +362,8 @@ namespace sfem {
             return SFEM_FAILURE;
         }
 
-        virtual int apply(const real_t *const x, const real_t *const h, real_t *const out, const ElementScope scope) {
-            if (scope == ElementScope::ALL) {
-                return apply(x, h, out);
-            }
-            SFEM_ERROR("%s does not support ElementScope other than ALL\n", name());
-            return SFEM_FAILURE;
-        }
+        /// Over the elements of `scope`: by `team_apply` where there is one.
+        virtual int apply(const real_t *const x, const real_t *const h, real_t *const out, const ElementScope scope);
 
         virtual int value(const real_t *x, real_t *const out, const ElementScope scope) {
             if (scope == ElementScope::ALL) {

@@ -27,7 +27,7 @@ mesh:
   sidesets:
     - {name: x0, plane: {axis: x, at: min}}
     - {name: x1, plane: {axis: x, at: max}}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 regime: dynamic
 dynamics: {density: 2}
 log: {level: quiet}
@@ -115,7 +115,7 @@ int test_load_at_the_start() {
 
 // The rate-dependent stress reads the velocity of the prescribed nodes too.
 int test_prescribed_motion() {
-    const std::string viscous = "material={type: GeneratedLinearKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.2, eta_b: 0.1}";
+    const std::string viscous = "material={type: LinearKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.2, eta_b: 0.1}";
     const std::string moved =
             "dirichlet_conditions=[{type: sideset, format: name, name: x0, component: [0, 1, 2], value: [0, 0.1, 0], "
             "profile: {type: sine, period: 5}}]";
@@ -127,7 +127,7 @@ int test_prescribed_motion() {
     SFEM_TEST_ASSERT(second_order("viscous, consistent mass", {viscous, moved, GRAVITY, "dynamics.mass=consistent"}) ==
                      SFEM_TEST_SUCCESS);
     SFEM_TEST_ASSERT(second_order("Neo-Hookean, a rotation",
-                                  {"material={type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}",
+                                  {"material={type: NeoHookeanOgden, mu: 1, lmbda: 2}",
                                    CLAMP,
                                    "constraints=[{type: rotation, sideset: x1, axis: x, center: [0, 0.5, 0.5], angle: 0.4, "
                                    "profile: {type: linear_ramp, start_time: 0, end_time: 2}}]"},
@@ -194,9 +194,9 @@ int test_strained_at_the_start() {
     {
         std::vector<real_t> reaction[2];
         const char *const   materials[2] = {
-                "material={type: GeneratedMooneyRivlinProny, C10: 0.5, C01: 0.1, K: 3, relaxation: {iso: {prony: [{g: 0.3, tau: "
+                "material={type: MooneyRivlinProny, C10: 0.5, C01: 0.1, K: 3, relaxation: {iso: {prony: [{g: 0.3, tau: "
                 "0.5}]}}}",
-                "material={type: GeneratedMooneyRivlinProny, C10: 0.35, C01: 0.07, K: 3}"};
+                "material={type: MooneyRivlinProny, C10: 0.35, C01: 0.07, K: 3}"};
         for (int k = 0; k < 2; ++k) {
             const auto path = dir / std::to_string(k);
             auto       c    = sfem::ElasticityCase::parse(BODY,
@@ -233,9 +233,9 @@ int test_strained_at_the_start() {
     }
 
     const int neohookean = second_order(
-            "Neo-Hookean, stretched", {"material={type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}", CLAMP, strained}, 32);
+            "Neo-Hookean, stretched", {"material={type: NeoHookeanOgden, mu: 1, lmbda: 2}", CLAMP, strained}, 32);
     const int prony = second_order("Mooney-Rivlin with a Prony series, stretched",
-                                   {"material={type: GeneratedMooneyRivlinProny, C10: 0.5, C01: 0.1, K: 3, relaxation: {iso: "
+                                   {"material={type: MooneyRivlinProny, C10: 0.5, C01: 0.1, K: 3, relaxation: {iso: "
                                     "{prony: [{g: 0.3, tau: 0.5}]}}}",
                                     CLAMP,
                                     strained,

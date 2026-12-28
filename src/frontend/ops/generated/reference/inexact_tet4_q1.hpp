@@ -1,6 +1,13 @@
 #ifndef SFEM_CODEGEN_INEXACT_TET4_Q1_HPP
 #define SFEM_CODEGEN_INEXACT_TET4_Q1_HPP
 
+#ifndef SFEM_RESTRICT
+#define SFEM_RESTRICT
+#endif
+#ifndef RSTR
+#define RSTR SFEM_RESTRICT
+#endif
+
 namespace sfem {
 namespace codegen {
 

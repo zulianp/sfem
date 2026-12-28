@@ -19,7 +19,7 @@ mesh:
     - {name: right, file: mesh/surface/sidesets/right}
 
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   # Mooney-Rivlin backbone: C10 (I1), C01 (I2), K (bulk).
   C10: 0.3
   C01: 0.05

@@ -26,7 +26,7 @@ mesh:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 0.3
   C01: 0.05
   K: 5
@@ -47,7 +47,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedMooneyRivlinKelvinVoigt, mu: 1000, lmbda: 1000, eta_s: 0.00005, eta_b: 0}
+material: {type: MooneyRivlinKelvinVoigt, mu: 1000, lmbda: 1000, eta_s: 0.00005, eta_b: 0}
 loads:
   neumann:
     - {type: sideset, format: name, name: right, component: [1], value: [-20]}

@@ -111,7 +111,7 @@ namespace {
 
 // Conditions, scheme, history, start, solve, observers, commit, history, scheme: in that order.
 int test_sequence() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  log;
 
     sfem::StepperOptions options;
@@ -156,7 +156,7 @@ int test_sequence() {
 
 // A solver set in place of the first takes all the steps, and the first none.
 int test_set_solver() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  first, second;
 
     sfem::StepperOptions options;
@@ -173,7 +173,7 @@ int test_set_solver() {
 // A failed attempt is retried with half the step, which opens the step again; the rest of the
 // interval follows, so the run is back at t = 1, and the next step is again of full length.
 int test_cutback() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  log;
 
     sfem::StepperOptions options;
@@ -222,7 +222,7 @@ int test_cutback() {
 // Two cuts under a growth bound (BDF2's 2): the rest of each interval in equal steps of at most twice
 // the last, ending on the grid: t = 0.25, then 0.625, 1 (two of 0.375), then 1.5, 2 (two of 0.5).
 int test_cutback_returns_to_the_grid() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  log;
 
     sfem::StepperOptions options;
@@ -249,7 +249,7 @@ int test_cutback_returns_to_the_grid() {
 // every halving of it). Now the rest is split into equal steps: no step is shorter than the cut-backs
 // make one (dt / 2^max_cutbacks), every interval ends on t0 + k dt, and the run completes.
 int test_cutbacks_leave_no_sliver() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  log;
 
     sfem::StepperOptions options;
@@ -298,7 +298,7 @@ int test_cutbacks_leave_no_sliver() {
 // on most steps (85,591 changes in 132,414 steps), and NodeObstacleStep assembled the tangent again
 // for its scale at each change: about 20% of the run.
 int test_steps_on_the_grid_are_dt() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  log;
 
     sfem::StepperOptions options;
@@ -342,7 +342,7 @@ int test_steps_on_the_grid_are_dt() {
 // After a cut the run is back on steps of dt to the bit, whichever way the rest of the cut interval
 // (a difference of times) rounds: max_growth times it may fall an ulp short of dt.
 int test_steps_after_a_cut_are_dt() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     int  off_bit = 0;
     for (int k = 0; k < 64; ++k) {
         Log                  log;
@@ -380,7 +380,7 @@ int test_steps_after_a_cut_are_dt() {
 // that interval, not a whole dt: being on the grid is read from where the run is, not assumed at
 // the start of run().
 int test_restart_within_an_interval_takes_its_rest() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
 
     sfem::StepperOptions options;
     options.t0           = real_t(0.0123);
@@ -444,7 +444,7 @@ int test_restart_within_an_interval_takes_its_rest() {
 // long), and the last is whole: t = 0.25, 0.5, 1, 1.5, 2, 3. More failures than max_cutbacks end
 // the run.
 int test_grow_after() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
     Log  log;
 
     sfem::StepperOptions options;
@@ -492,7 +492,7 @@ int test_grow_after() {
 // Every accepted step is dt / 2^j to the bit and at most twice the last; every retry is at most half
 // the failed attempt, from the same start; the run ends on t0 + steps dt.
 int test_grow_after_bounds() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 1, 0);
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 1, 0);
 
     struct Solve {
         real_t t, dt;
@@ -551,7 +551,7 @@ int test_grow_after_bounds() {
 }
 
 int test_release() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 2, real_t(0.1));
 
     // A shear of the pulled face, as its own constraint so it can be released (the pull along x
     // is the problem's own).
@@ -598,7 +598,7 @@ int test_release() {
 // allows) gives the same velocity.
 template <class Scheme>
 int carried_matches_reconstruct() {
-    auto            p     = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, 0);
+    auto            p     = sfem::test::make_cube_problem("LinearElasticity", 2, 0);
     const ptrdiff_t n     = p.fs->n_dofs();
     auto            sch   = std::make_shared<Scheme>(p.fs);
     sch->set_density(2);

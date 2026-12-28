@@ -49,6 +49,15 @@ namespace sfem {
         return acc;
     }
 
+    int Op::apply(const real_t *const x, const real_t *const h, real_t *const out, const ElementScope scope) {
+        if (scope == ElementScope::ALL) return apply(x, h, out);
+        if (team_supported()) {
+            return op_team_region(*this, n_dofs_image(), [&](const Team &team) { return team_apply(team, x, h, out, scope); });
+        }
+        SFEM_ERROR("%s does not support ElementScope other than ALL\n", name());
+        return SFEM_FAILURE;
+    }
+
     int Op::residual_merit_steps(const real_t *const x,
                                  const real_t *const h,
                                  const int           nsteps,

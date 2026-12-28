@@ -53,16 +53,6 @@ namespace sfem {
             return true;
         }
 
-        /// The operator of a material without a type. A semi-structured mesh has one of its own, over the macro
-        /// elements, each with one metric: it needs them affine. GeneratedLaplace takes the others by their micro
-        /// elements, and assembles, as an assembled matrix is that of the micro elements.
-        const char *default_operator(const PoissonCase &config) const {
-            const auto linear   = child(child(config.root(), "solver"), "linear");
-            const bool assembled = read_string(linear, "format", op_type::MATRIX_FREE) != op_type::MATRIX_FREE;
-            const bool macro    = fs->has_semi_structured_mesh() && fs->micro_elements() && affine_macro_elements(*mesh);
-            return macro && !assembled ? "Laplacian" : "GeneratedLaplace";
-        }
-
         int build_function(const PoissonCase &config) {
             auto root = config.root();
 
@@ -75,16 +65,20 @@ namespace sfem {
                 ryml::Tree completed;
                 const auto every_block = material_of_every_block(root["material"], completed);
                 if (!every_block.readable()) return SFEM_FAILURE;
-                const auto name = read_string(root["material"], "type", default_operator(config));
+                const auto name = read_string(root["material"], "type", "Laplace");
                 op              = create_op(fs, name.c_str(), es);
                 if (op) op = op->create_from_yaml(fs, every_block);
             } else {
-                op = create_op(fs, default_operator(config), es);
+                op = create_op(fs, "Laplace", es);
                 if (op && op->initialize() != SFEM_SUCCESS) op = nullptr;
             }
             if (!op) {
                 fprintf(stderr, "Poisson: unable to create the material\n");
                 return SFEM_FAILURE;
+            }
+            // Affine macro elements take the kernels with one metric for each.
+            if (fs->has_semi_structured_mesh() && fs->micro_elements() && affine_macro_elements(*mesh)) {
+                op->set_option("ASSUME_AFFINE", true);
             }
             material = op;
             f->add_operator(op);

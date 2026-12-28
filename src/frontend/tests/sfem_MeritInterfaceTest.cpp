@@ -17,7 +17,7 @@
 
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
-#include "generated/neumann/op/sfem_GeneratedNeumann.hpp"
+#include "generated/neumann/op/sfem_Neumann.hpp"
 #include "sfem_NeumannConditions.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_elasticity_test_problem.hpp"
@@ -57,7 +57,7 @@ namespace {
     /// traction, which has one and does not move with the state.
     std::shared_ptr<sfem::Function> make_residual_system(const Fixture &fixture,
                                                          const bool     material_first) {
-        auto material = sfem::OpFactory::create(fixture.space, "GeneratedMooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
+        auto material = sfem::OpFactory::create(fixture.space, "MooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
         if (!material) { fprintf(stderr, "no MooneyRivlinKelvinVoigt op\n"); std::abort(); }
         for (const auto &block : fixture.mesh->blocks()) {
             material->set_value_in_block(block->name(), "mu", real_t(3));
@@ -70,9 +70,9 @@ namespace {
         seed(fixture.ndofs, 9, previous->data());
         material->set_field("previous", previous, 0);
 
-        auto forcing = std::dynamic_pointer_cast<sfem::GeneratedNeumann>(
-                sfem::OpFactory::create(fixture.space, "GeneratedNeumann", sfem::EXECUTION_SPACE_HOST));
-        if (!forcing) { fprintf(stderr, "no GeneratedNeumann op\n"); std::abort(); }
+        auto forcing = std::dynamic_pointer_cast<sfem::Neumann>(
+                sfem::OpFactory::create(fixture.space, "Neumann", sfem::EXECUTION_SPACE_HOST));
+        if (!forcing) { fprintf(stderr, "no Neumann op\n"); std::abort(); }
         auto sidesets = sfem::Sideset::create_from_selector(
                 fixture.mesh, [](const geom_t x, const geom_t, const geom_t) { return x < 1e-8; });
         if (sidesets.empty()) { fprintf(stderr, "no sideset selected\n"); std::abort(); }
@@ -158,7 +158,7 @@ namespace {
         std::vector<real_t> merits(4, 0);
         SFEM_TEST_ASSERT(with->residual_merit(x->data(), h->data(), 4, kSteps, merits.data()) == SFEM_SUCCESS);
 
-        auto material = sfem::OpFactory::create(fixture.space, "GeneratedMooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
+        auto material = sfem::OpFactory::create(fixture.space, "MooneyRivlinKelvinVoigt", sfem::EXECUTION_SPACE_HOST);
         auto previous = sfem::create_host_buffer<real_t>(fixture.ndofs);
         seed(fixture.ndofs, 9, previous->data());
         material->set_field("previous", previous, 0);
@@ -257,7 +257,7 @@ namespace {
     /// system has.
     int test_an_energy_system_offers_both_merits() {
         auto fixture = make_fixture();
-        auto op      = sfem::OpFactory::create(fixture.space, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+        auto op      = sfem::OpFactory::create(fixture.space, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         for (const auto &block : fixture.mesh->blocks()) {
             op->set_value_in_block(block->name(), "mu", real_t(3));
@@ -286,7 +286,7 @@ namespace {
     /// The energy at one point sums the operators' `value`, the cheaper kernel; it must be the
     /// stepped energy at a step of length zero, for an elastic and a viscous material.
     int test_the_energy_at_a_point_is_the_step_of_length_zero() {
-        for (const char *material : {"GeneratedNeoHookeanOgden", "GeneratedNeoHookeanKelvinVoigt"}) {
+        for (const char *material : {"NeoHookeanOgden", "NeoHookeanKelvinVoigt"}) {
             auto fixture = make_fixture();
             auto op      = sfem::OpFactory::create(fixture.space, material, sfem::EXECUTION_SPACE_HOST);
             SFEM_TEST_ASSERT(op != nullptr);
@@ -322,7 +322,7 @@ namespace {
     /// test holds both that it runs and that the identity is exact.
     int test_a_body_force_can_be_line_searched() {
         auto fixture = make_fixture();
-        auto op      = sfem::OpFactory::create(fixture.space, "GeneratedBodyForce", sfem::EXECUTION_SPACE_HOST);
+        auto op      = sfem::OpFactory::create(fixture.space, "BodyForce", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         for (auto &block : fixture.mesh->blocks()) {
             op->set_value_in_block(block->name(), "density", real_t(1300));
@@ -409,13 +409,13 @@ namespace {
         };
         const int n_loads = sizeof(loads) / sizeof(loads[0]);
 
-        auto kept = sfem::OpFactory::create(fixture.space, "GeneratedBodyForce", es);
+        auto kept = sfem::OpFactory::create(fixture.space, "BodyForce", es);
         SFEM_TEST_ASSERT(kept != nullptr);
 
         // The last round is `initialize`, which puts the parameters back to their defaults and
         // leaves the options.
         for (int k = 0; k <= n_loads; ++k) {
-            auto fresh = sfem::OpFactory::create(fixture.space, "GeneratedBodyForce", es);
+            auto fresh = sfem::OpFactory::create(fixture.space, "BodyForce", es);
             if (k < n_loads) {
                 set_body_force(fixture, loads[k], k ? &loads[k - 1] : nullptr, *kept);
                 set_body_force(fixture, loads[k], nullptr, *fresh);
@@ -563,7 +563,7 @@ namespace {
     /// With Dirichlet conditions the merit is still the norm of what `Function::gradient`
     /// assembles, where a constrained row is x - value and not the material's reaction there.
     int test_constrained_rows_are_the_constraints() {
-        auto            p     = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+        auto            p     = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
         const ptrdiff_t ndofs = p.fs->n_dofs();
         auto            h     = sfem::create_host_buffer<real_t>(ndofs);
         seed(ndofs, 1, p.x->data());

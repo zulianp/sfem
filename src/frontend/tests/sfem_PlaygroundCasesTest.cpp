@@ -176,7 +176,7 @@ mesh:
     - {name: y1, plane: {axis: y, at: max}}
     - {name: z0, plane: {axis: z, at: min}}
     - {name: z1, plane: {axis: z, at: max}}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 regime: steady
 solver: {newton: {verbose: false, rtol: 1e-12}}
 )";
@@ -226,7 +226,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
   - type: sideset
@@ -278,7 +278,7 @@ int test_mesh_blocks() {
 
     std::string yaml = std::string("mesh: {path: ") + dir + R"(/bar, blocks: [near],
   sidesets: [{name: left, plane: {axis: x, at: min}}, {name: right, plane: {axis: x, at: max}}]}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
   - {type: sideset, format: name, name: right, component: 0, value: 0.1}
@@ -307,7 +307,7 @@ solver: {newton: {verbose: false}}
     SFEM_TEST_EQ(on_right, 16);
 
     // Read whole, the packed mesh still maps its nodes to the file's.
-    auto whole = assemble((std::string("mesh: {path: ") + dir + "/bar}\nmaterial: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}\n").c_str());
+    auto whole = assemble((std::string("mesh: {path: ") + dir + "/bar}\nmaterial: {type: NeoHookeanOgden, mu: 1, lmbda: 2}\n").c_str());
     SFEM_TEST_ASSERT(whole != nullptr);
     auto wm   = whole->function()->space()->mesh();
     auto wmap = wm->node_mapping();
@@ -332,7 +332,7 @@ solver: {newton: {verbose: false}}
                            "/u2.float64]}\n";
     for (const std::string blocks : {", blocks: [near]", ""}) {
         auto read = assemble(
-                (std::string("mesh: {path: ") + dir + "/bar" + blocks + "}\nmaterial: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}\n" + ic)
+                (std::string("mesh: {path: ") + dir + "/bar" + blocks + "}\nmaterial: {type: NeoHookeanOgden, mu: 1, lmbda: 2}\n" + ic)
                         .c_str());
         SFEM_TEST_ASSERT(read != nullptr);
         auto       rm  = read->function()->space()->mesh();
@@ -359,7 +359,7 @@ int test_density_per_block() {
     std::filesystem::create_directories(dir);
     SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
     const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube}
-material: {type: GeneratedLinearElasticity, mu: 1000, lmbda: 1000}
+material: {type: LinearElasticity, mu: 1000, lmbda: 1000}
 loads: {body_force: {density: 10, blocks: [{name: near, density: 1000}], g: [0, 0, -9.81]}}
 regime: dynamic
 dynamics: {scheme: bdf2, max_order: 1, density: 10, blocks: [{name: near, density: 1000}]}
@@ -410,14 +410,14 @@ int test_material_of_every_block() {
     SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
     const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube,
   sidesets: [{name: bottom, plane: {axis: z, at: min}}, {name: top, plane: {axis: z, at: max}}]}
-material: {type: GeneratedLinearElasticity}
+material: {type: LinearElasticity}
 dirichlet_conditions:
   - {type: sideset, format: name, name: bottom, component: [0, 1, 2], value: [0, 0, 0]}
   - {type: sideset, format: name, name: top, component: 2, value: 0.1}
 regime: steady
 solver: {newton: {verbose: false}, linear: {rtol: 1.0e-12, max_it: 2000}}
 )";
-    const std::string type = "material={type: GeneratedLinearElasticity, ", near = "{name: near, mu: 10, lmbda: 20}";
+    const std::string type = "material={type: LinearElasticity, ", near = "{name: near, mu: 10, lmbda: 20}";
     const auto        solve = [&](const std::string &material) -> sfem::SharedBuffer<real_t> {
         auto pg = assemble(yaml.c_str(), {type + material});
         return pg && pg->run() == SFEM_SUCCESS ? pg->solution() : nullptr;
@@ -458,7 +458,7 @@ int test_plane_within_block() {
     auto case_for = [&](const std::string &block) {
         return std::string("mesh: {path: ") + dir + "/cube, packed: false,\n" +
                "  sidesets: [{name: top, plane: {axis: y, at: max}}, {name: bottom, plane: {axis: y, at: min, block: " + block + "}}]}\n" +
-               R"(material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+               R"(material: {type: LinearElasticity, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
   - {type: sideset, format: name, name: bottom, component: 1, value: 0.1}
@@ -505,7 +505,7 @@ mesh:
   sidesets:
     - {name: x0, plane: {axis: x, at: min}}
     - {name: x1, plane: {axis: x, at: max}}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: x0, component: [0, 1, 2], value: [0, 0, 0]}
 loads:
@@ -535,7 +535,7 @@ mesh:
   sidesets:
     - {name: x0, plane: {axis: x, at: min}}
     - {name: x1, plane: {axis: x, at: max}}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: x0, component: [0, 1, 2], value: [0, 0, 0]}
 loads:
@@ -570,7 +570,7 @@ int test_device_traction_matches_host() {
     SFEM_TEST_ASSERT(cube->write(smesh::Path(dir) / "cube") == SFEM_SUCCESS);
     const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube, packed: false,
   sidesets: [{name: x0, plane: {axis: x, at: min}}, {name: x1, plane: {axis: x, at: max}}]}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: x0, component: [0, 1, 2], value: [0, 0, 0]}
 loads:
@@ -623,7 +623,7 @@ int tet4_packed_matches_plain(const bool split) {
 
     const std::string yaml = std::string("mesh: {path: ") + dir + R"(/cube,
   sidesets: [{name: left, plane: {axis: x, at: min}}, {name: right, plane: {axis: x, at: max}}]}
-material: {type: GeneratedNeoHookeanOgden, young_modulus: 2.4, poisson_ratio: 0.2}
+material: {type: NeoHookeanOgden, young_modulus: 2.4, poisson_ratio: 0.2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
   - {type: sideset, format: name, name: right, component: 0, value: 0.2}
@@ -675,7 +675,7 @@ mesh:
   box: {n: [6, 2, 2], min: [0, 0, 0], max: [3, 1, 1]}
   sidesets:
     - {name: clamp, plane: {axis: x, at: min}}
-material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+material: {type: NeoHookeanOgden, mu: 50, lmbda: 100}
 loads:
   body_force: {density: 1, g: [0, -1, 0]}
 dirichlet_conditions:
@@ -711,7 +711,7 @@ mesh:
   box: {n: [6, 2, 2], min: [0, 0, 0], max: [3, 1, 1]}
   sidesets:
     - {name: clamp, plane: {axis: x, at: min}}
-material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+material: {type: NeoHookeanOgden, mu: 50, lmbda: 100}
 loads:
   body_force: {density: 1, g: [0, -1, 0]}
 dirichlet_conditions:
@@ -753,7 +753,7 @@ mesh:
   semistructured_level: 4
   packed: false
   sidesets: [{name: left, plane: {axis: x, at: min}}]
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 1}
+material: {type: LinearElasticity, mu: 1, lmbda: 1}
 loads: {body_force: {density: 1, g: [0, 0, -1]}}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
@@ -786,7 +786,7 @@ mesh:
   packed: false
   sidesets:
     - {name: clamp, plane: {axis: x, at: min}}
-material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+material: {type: NeoHookeanOgden, mu: 50, lmbda: 100}
 loads:
   body_force: {density: 1, g: [0, -1, 0]}
 dirichlet_conditions:
@@ -838,7 +838,7 @@ mesh:
   packed: false
   sidesets:
     - {name: clamp, plane: {axis: x, at: min}}
-material: {type: GeneratedNeoHookeanOgden, mu: 50, lmbda: 100}
+material: {type: NeoHookeanOgden, mu: 50, lmbda: 100}
 loads:
   body_force: {density: 1, g: [0, -1, 0]}
 dirichlet_conditions:
@@ -879,7 +879,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -923,7 +923,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -958,7 +958,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -996,7 +996,7 @@ mesh:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 0.3
   C01: 0.05
   K: 5
@@ -1367,7 +1367,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50}
+material: {type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -1406,7 +1406,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 0.6, lmbda: 50}
+material: {type: NeoHookeanOgden, mu: 0.6, lmbda: 50}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -1443,7 +1443,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -1498,7 +1498,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 constraints:
   - {type: rotation, sideset: left, axis: x, center: [0, 0, 0], angle: -0.2, hold_axial: true,
      profile: {type: linear_ramp, start_time: 0, end_time: 4, start_value: 0, end_value: 1}}
@@ -1598,7 +1598,7 @@ int test_first_material_reaction() {
         const std::string out = folder + "/" + scheme;
         auto              pg  = assemble(
                 "mesh: {box: {n: [2, 2, 2]}, packed: false}\n"
-                "material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}\n"
+                "material: {type: LinearElasticity, mu: 1, lmbda: 2}\n"
                 "regime: dynamic\ntime: {dt: 0.1, steps: 1}\ndynamics: {density: 3}\n"
                 "solver: {newton: {verbose: false}}\n",
                 {std::string("dynamics.scheme=") + scheme,
@@ -1646,7 +1646,7 @@ int test_initial_conditions_of_a_reordered_mesh() {
     for (const std::string reorder : {"none", "hilbert3"}) {
         for (const std::string packed : {"false", "true"}) {
             auto pg = assemble(
-                    "material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}\n"
+                    "material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}\n"
                     "regime: dynamic\ntime: {dt: 0.1, steps: 1}\ndynamics: {scheme: bdf2, density: 1}\n"
                     "solver: {newton: {verbose: false}}\n",
                     {"mesh={path: " + folder + "/cube, reorder: " + reorder + ", packed: " + packed + "}",

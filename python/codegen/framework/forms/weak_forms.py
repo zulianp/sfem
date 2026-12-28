@@ -29,6 +29,8 @@ class SfemSoAKernelForm:
     output_mode: str = "accumulate"
     weak_form: Optional["SfemSoAWeakForm"] = None
     dependencies: object = None
+    #: Of an energy: whether it is asked for along a direction, at every step, or at the state alone.
+    stepped: bool = True
 
     def __post_init__(self):
         if self.output_mode not in ("assign", "accumulate"):

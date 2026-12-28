@@ -34,7 +34,7 @@ def continued(J, m):
 
 material = original.code_generator(
     "continued_mooney_rivlin_prony",
-    "GeneratedContinuedMooneyRivlinProny",
+    "ContinuedMooneyRivlinProny",
     power=continued,
     parameter_defaults=original.PARAMETER_DEFAULTS + (("Jc", 0.2), ("Jmin", -1.0)),
 )

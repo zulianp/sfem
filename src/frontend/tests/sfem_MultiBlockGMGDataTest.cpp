@@ -218,7 +218,7 @@ namespace {
                         const real_t *const                         x,
                         real_t *const                               y) {
         auto f  = sfem::Function::create(fs);
-        auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+        auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
         op->set_value_in_block("white", "k", k_w);
@@ -306,7 +306,7 @@ int test_checkerboard_create_gmg_data() {
     auto fs  = sfem::FunctionSpace::create(ss, 1);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     set_checkerboard_diffusion(op);
@@ -367,7 +367,7 @@ std::shared_ptr<sfem::Function> make_ss_poisson(const std::shared_ptr<sfem::Mesh
     auto fs = sfem::FunctionSpace::create(ss, 1);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
     if (!op || op->initialize() != SFEM_SUCCESS) {
         return nullptr;
     }
@@ -563,7 +563,7 @@ int test_hex8_tet4_create_gmg_data() {
     auto fs    = sfem::FunctionSpace::create(ss, 1);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     f->add_operator(op);
@@ -681,7 +681,7 @@ int test_checkerboard_ss_sideset_dirichlet() {
     }
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     f->add_operator(op);

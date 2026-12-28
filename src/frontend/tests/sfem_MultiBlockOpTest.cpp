@@ -2,8 +2,6 @@
 
 #include "sfem_API.hpp"
 #include "sfem_FunctionSpace.hpp"
-#include "laplacian.hpp"
-#include "linear_elasticity.hpp"
 #include "smesh_mesh.hpp"
 #include "smesh_semistructured.hpp"
 
@@ -98,7 +96,7 @@ int test_multi_block_op() {
     auto space = sfem::FunctionSpace::create(mesh, 1);
 
     auto f  = sfem::Function::create(space);
-    auto op = sfem::OpFactory::create(space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op = sfem::OpFactory::create(space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     op->initialize();
     f->add_operator(op);
 
@@ -114,42 +112,6 @@ int test_multi_block_op() {
     SFEM_TEST_ASSERT(mesh->write(smesh::Path("test_multi_block_op")) == SFEM_SUCCESS);
 
     return SFEM_TEST_SUCCESS;
-}
-
-int test_checkerboard_sshex_em_laplacian_apply() {
-    auto cb_hex   = sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), 4, 4, 4);
-    auto cube_hex = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 4, 4);
-    auto cb_ss    = smesh::to_semistructured(2, cb_hex, true, false);
-    auto cube_ss  = smesh::to_semistructured(2, cube_hex, true, false);
-    SFEM_TEST_ASSERT(cb_ss != nullptr);
-    SFEM_TEST_ASSERT(cube_ss != nullptr);
-    SFEM_TEST_EQ(cb_ss->n_blocks(), static_cast<size_t>(2));
-
-    std::vector<ptrdiff_t> cb_to_cube;
-    SFEM_TEST_ASSERT(map_nodes_by_xyz(*cb_ss, *cube_ss, cb_to_cube) == SFEM_TEST_SUCCESS);
-
-    auto cb_space   = sfem::FunctionSpace::create(cb_ss, 1);
-    auto cube_space = sfem::FunctionSpace::create(cube_ss, 1);
-    auto x_cb       = sfem::create_host_buffer<real_t>(cb_space->n_dofs());
-    auto x_cube     = sfem::create_host_buffer<real_t>(cube_space->n_dofs());
-    auto y_cb       = sfem::create_host_buffer<real_t>(cb_space->n_dofs());
-    auto y_cube     = sfem::create_host_buffer<real_t>(cube_space->n_dofs());
-    fill_scalar_field(*cb_ss, x_cb->data());
-    fill_scalar_field(*cube_ss, x_cube->data());
-    std::fill(y_cb->data(), y_cb->data() + y_cb->size(), real_t(0));
-    std::fill(y_cube->data(), y_cube->data() + y_cube->size(), real_t(0));
-
-    auto cb_em   = sfem::create_op(cb_space, "em:Laplacian", sfem::EXECUTION_SPACE_HOST);
-    auto cube_em = sfem::create_op(cube_space, "em:Laplacian", sfem::EXECUTION_SPACE_HOST);
-    SFEM_TEST_ASSERT(cb_em != nullptr);
-    SFEM_TEST_ASSERT(cube_em != nullptr);
-    SFEM_TEST_ASSERT(cb_em->initialize() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(cube_em->initialize() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(cb_em->apply(nullptr, x_cb->data(), y_cb->data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(cube_em->apply(nullptr, x_cube->data(), y_cube->data()) == SFEM_SUCCESS);
-
-    const real_t tol = sizeof(real_t) == sizeof(double) ? real_t(1e-10) : real_t(1e-5);
-    return compare_mapped_dofs(y_cb, y_cube, cb_to_cube, 1, tol);
 }
 
 int test_checkerboard_ss_laplacian_apply() {
@@ -175,8 +137,8 @@ int test_checkerboard_ss_laplacian_apply() {
     std::fill(y_cb->data(), y_cb->data() + y_cb->size(), real_t(0));
     std::fill(y_cube->data(), y_cube->data() + y_cube->size(), real_t(0));
 
-    auto cb_op   = sfem::create_op(cb_space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
-    auto cube_op = sfem::create_op(cube_space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto cb_op   = sfem::create_op(cb_space, "Laplace", sfem::EXECUTION_SPACE_HOST);
+    auto cube_op = sfem::create_op(cube_space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(cb_op != nullptr);
     SFEM_TEST_ASSERT(cube_op != nullptr);
     SFEM_TEST_ASSERT(cb_op->initialize() == SFEM_SUCCESS);
@@ -188,7 +150,7 @@ int test_checkerboard_ss_laplacian_apply() {
     return compare_mapped_dofs(y_cb, y_cube, cb_to_cube, 1, tol);
 }
 
-int test_checkerboard_sshex_em_linear_elasticity_apply() {
+int test_checkerboard_ss_linear_elasticity_apply() {
     auto cb_hex   = sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), 4, 4, 4);
     auto cube_hex = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 4, 4);
     auto cb_ss    = smesh::to_semistructured(2, cb_hex, true, false);
@@ -211,14 +173,14 @@ int test_checkerboard_sshex_em_linear_elasticity_apply() {
     std::fill(y_cb->data(), y_cb->data() + y_cb->size(), real_t(0));
     std::fill(y_cube->data(), y_cube->data() + y_cube->size(), real_t(0));
 
-    auto cb_em   = sfem::create_op(cb_space, "em:LinearElasticity", sfem::EXECUTION_SPACE_HOST);
-    auto cube_em = sfem::create_op(cube_space, "em:LinearElasticity", sfem::EXECUTION_SPACE_HOST);
-    SFEM_TEST_ASSERT(cb_em != nullptr);
-    SFEM_TEST_ASSERT(cube_em != nullptr);
-    SFEM_TEST_ASSERT(cb_em->initialize() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(cube_em->initialize() == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(cb_em->apply(nullptr, x_cb->data(), y_cb->data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(cube_em->apply(nullptr, x_cube->data(), y_cube->data()) == SFEM_SUCCESS);
+    auto cb_op   = sfem::create_op(cb_space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
+    auto cube_op = sfem::create_op(cube_space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
+    SFEM_TEST_ASSERT(cb_op != nullptr);
+    SFEM_TEST_ASSERT(cube_op != nullptr);
+    SFEM_TEST_ASSERT(cb_op->initialize() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(cube_op->initialize() == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(cb_op->apply(nullptr, x_cb->data(), y_cb->data()) == SFEM_SUCCESS);
+    SFEM_TEST_ASSERT(cube_op->apply(nullptr, x_cube->data(), y_cube->data()) == SFEM_SUCCESS);
 
     const real_t tol = sizeof(real_t) == sizeof(double) ? real_t(1e-10) : real_t(1e-5);
     return compare_mapped_dofs(y_cb, y_cube, cb_to_cube, 3, tol);
@@ -234,7 +196,7 @@ int test_hex8_tet4_laplacian_apply() {
 
     auto space = sfem::FunctionSpace::create(mesh, 1);
     auto f     = sfem::Function::create(space);
-    auto op    = sfem::OpFactory::create(space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op    = sfem::OpFactory::create(space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     f->add_operator(op);
@@ -329,7 +291,7 @@ int test_hex8_tet4_ss_laplacian_apply() {
     auto y_all = sfem::create_host_buffer<real_t>(space->n_dofs());
     auto y_sum = sfem::create_host_buffer<real_t>(space->n_dofs());
     fill_scalar_field(*ss, x->data());
-    return apply_mixed_ss_split(space, "Laplacian", x->data(), y_all->data(), y_sum->data(), space->n_dofs());
+    return apply_mixed_ss_split(space, "Laplace", x->data(), y_all->data(), y_sum->data(), space->n_dofs());
 }
 
 int test_hex8_tet4_ss_linear_elasticity_apply() {
@@ -417,23 +379,6 @@ int test_checkerboard_ss_derefine_vector_laplacian() {
     return checkerboard_ss_to_hex8_derefine_compare("VectorLaplacian", 3, false);
 }
 
-int test_laplacian_has_kernel_wedge_pyramid() {
-    SFEM_TEST_ASSERT(laplacian_has_kernel(smesh::HEX8));
-    SFEM_TEST_ASSERT(laplacian_has_kernel(smesh::TET4));
-    SFEM_TEST_ASSERT(laplacian_has_kernel(smesh::QUAD4));
-    SFEM_TEST_ASSERT(laplacian_has_kernel(smesh::semistructured_type(smesh::HEX8, 2)));
-    SFEM_TEST_ASSERT(laplacian_has_kernel(smesh::semistructured_type(smesh::TET4, 2)));
-    SFEM_TEST_ASSERT(!laplacian_has_kernel(smesh::WEDGE6));
-    SFEM_TEST_ASSERT(!laplacian_has_kernel(smesh::PYRAMID5));
-    SFEM_TEST_ASSERT(!laplacian_has_kernel(smesh::semistructured_type(smesh::WEDGE6, 2)));
-    SFEM_TEST_ASSERT(!laplacian_has_kernel(smesh::semistructured_type(smesh::PYRAMID5, 2)));
-    SFEM_TEST_ASSERT(!linear_elasticity_has_kernel(smesh::WEDGE6));
-    SFEM_TEST_ASSERT(!linear_elasticity_has_kernel(smesh::PYRAMID5));
-    SFEM_TEST_ASSERT(linear_elasticity_has_kernel(smesh::HEX8));
-    SFEM_TEST_ASSERT(linear_elasticity_has_kernel(smesh::TET4));
-    return SFEM_TEST_SUCCESS;
-}
-
 int test_hex_dominant_laplacian_hex_tet_only() {
     auto mesh = smesh::Mesh::create_hex_dominant_serial(sfem::Communicator::self());
     SFEM_TEST_ASSERT(mesh != nullptr);
@@ -444,7 +389,7 @@ int test_hex_dominant_laplacian_hex_tet_only() {
     SFEM_TEST_EQ(mesh->element_type(3), smesh::WEDGE6);
 
     auto space = sfem::FunctionSpace::create(mesh, 1);
-    auto op    = sfem::create_op(space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op    = sfem::create_op(space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     // Named: GCC 13 at -O3 misreads the inlined initializer-list temporary (-Wfree-nonheap-object).
     const std::vector<std::string> blocks = {"hex", "tet"};
@@ -472,7 +417,7 @@ int test_hex_dominant_ss_laplacian_hex_tet_only() {
     SFEM_TEST_ASSERT(smesh::is_wedge_ss_family(ss->element_type(3)));
 
     auto space = sfem::FunctionSpace::create(ss, 1);
-    auto op    = sfem::create_op(space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+    auto op    = sfem::create_op(space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op != nullptr);
     // Named: GCC 13 at -O3 misreads the inlined initializer-list temporary (-Wfree-nonheap-object).
     const std::vector<std::string> blocks = {"hex", "tet"};
@@ -494,14 +439,12 @@ int main(int argc, char *argv[]) {
 
     SFEM_RUN_TEST(test_multi_block_op);
     SFEM_RUN_TEST(test_checkerboard_ss_laplacian_apply);
-    SFEM_RUN_TEST(test_checkerboard_sshex_em_laplacian_apply);
-    SFEM_RUN_TEST(test_checkerboard_sshex_em_linear_elasticity_apply);
+    SFEM_RUN_TEST(test_checkerboard_ss_linear_elasticity_apply);
     SFEM_RUN_TEST(test_hex8_tet4_laplacian_apply);
     SFEM_RUN_TEST(test_hex8_tet4_ss_laplacian_apply);
     SFEM_RUN_TEST(test_hex8_tet4_ss_linear_elasticity_apply);
     SFEM_RUN_TEST(test_checkerboard_ss_derefine_lumped_mass);
     SFEM_RUN_TEST(test_checkerboard_ss_derefine_vector_laplacian);
-    SFEM_RUN_TEST(test_laplacian_has_kernel_wedge_pyramid);
     SFEM_RUN_TEST(test_hex_dominant_laplacian_hex_tet_only);
     SFEM_RUN_TEST(test_hex_dominant_ss_laplacian_hex_tet_only);
 

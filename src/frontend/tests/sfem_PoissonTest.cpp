@@ -1,5 +1,6 @@
 #include <stdio.h>
 
+#include "sshex8_laplacian.hpp"
 #include "sfem_test.hpp"
 
 #include "sfem_API.hpp"
@@ -8,7 +9,6 @@
 
 // FIXME
 #include "hex8_fff.hpp"
-#include "sshex8_laplacian.hpp"
 
 int test_linear_function_0(const std::shared_ptr<sfem::Function> &f, const smesh::Path &output_dir) {
     auto es        = f->execution_space();
@@ -316,7 +316,7 @@ int test_poisson_and_boundary_selector_aux(const char                        *te
 
 int test_poisson_and_boundary_selector() {
     auto     es            = smesh::Env::read("SFEM_EXECUTION_SPACE", sfem::EXECUTION_SPACE_HOST);
-    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplacian");
+    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplace");
 
     int SFEM_BLOCK_SIZE = 1;
     if (SFEM_OPERATOR == "VectorLaplacian") {
@@ -346,7 +346,7 @@ int test_poisson_and_boundary_selector() {
 
 int test_poisson_and_boundary_selector_checkerboard() {
     auto     es            = smesh::Env::read("SFEM_EXECUTION_SPACE", sfem::EXECUTION_SPACE_HOST);
-    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplacian");
+    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplace");
 
     int SFEM_ELEMENT_REFINE_LEVEL = smesh::Env::read<int>("SFEM_ELEMENT_REFINE_LEVEL", 1);
     if (SFEM_ELEMENT_REFINE_LEVEL > 1) {
@@ -370,7 +370,7 @@ int test_poisson_and_boundary_selector_checkerboard() {
 
 int test_poisson_and_boundary_selector_bidomain() {
     auto     es            = smesh::Env::read("SFEM_EXECUTION_SPACE", sfem::EXECUTION_SPACE_HOST);
-    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplacian");
+    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplace");
 
     int SFEM_ELEMENT_REFINE_LEVEL = smesh::Env::read<int>("SFEM_ELEMENT_REFINE_LEVEL", 1);
     if (SFEM_ELEMENT_REFINE_LEVEL > 1) {
@@ -477,7 +477,7 @@ int test_poisson_simple() {
     auto fs = sfem::FunctionSpace::create(m, 1);
 
     // Create and initialize operator
-    auto op = sfem::create_op(fs, "Laplacian", es);
+    auto op = sfem::create_op(fs, "Laplace", es);
     op->initialize();
 
     return test_generic_operator_with_boundary_conditions(smesh::Path("test_poisson_simple"),
@@ -490,7 +490,7 @@ int test_poisson_simple() {
 
 int test_bidomain_elasticity() {
     auto     es            = smesh::Env::read("SFEM_EXECUTION_SPACE", sfem::EXECUTION_SPACE_HOST);
-    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplacian");
+    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplace");
 
     int SFEM_ELEMENT_REFINE_LEVEL = smesh::Env::read<int>("SFEM_ELEMENT_REFINE_LEVEL", 1);
     if (SFEM_ELEMENT_REFINE_LEVEL > 1) {
@@ -537,7 +537,7 @@ int test_bidomain_elasticity() {
 
 int test_boundary_layer_elasticity() {
     auto     es            = smesh::Env::read("SFEM_EXECUTION_SPACE", sfem::EXECUTION_SPACE_HOST);
-    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplacian");
+    auto     SFEM_OPERATOR = smesh::Env::read_string("SFEM_OPERATOR", "Laplace");
 
     int SFEM_ELEMENT_REFINE_LEVEL = smesh::Env::read<int>("SFEM_ELEMENT_REFINE_LEVEL", 1);
     if (SFEM_ELEMENT_REFINE_LEVEL > 1) {
@@ -626,7 +626,7 @@ int test_poisson_yaml() {
     auto conds = sfem::DirichletConditions::create_from_yaml(fs, yaml);
     f->add_constraint(conds);
 
-    auto op = sfem::create_op(fs, "Laplacian", es);
+    auto op = sfem::create_op(fs, "Laplace", es);
     op->initialize();
     f->add_operator(op);
     return test_linear_function(f, smesh::Path("test_poisson_yaml"));

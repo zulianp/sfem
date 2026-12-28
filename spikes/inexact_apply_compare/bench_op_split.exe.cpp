@@ -110,7 +110,7 @@ int main(int argc, char *argv[]) {
         std::vector<Row> rows;
 
         // ---- the library's operators, timed the way bench_op times them ----
-        for (const char *name : {"NeoHookeanOgden", "GeneratedNeoHookeanOgden"}) {
+        for (const char *name : {"NeoHookeanOgden"}) {
             auto fs = sfem::FunctionSpace::create(m, 3);
             auto f  = sfem::Function::create(fs);
             auto op = sfem::create_op(fs, name, sfem::EXECUTION_SPACE_HOST);
@@ -234,31 +234,11 @@ int main(int argc, char *argv[]) {
         Row::header();
         for (const auto &row : rows) row.print();
 
-        // Break-even, stated against the right reference.
-        //
-        // It only means something against an operator that does *no* setup of
-        // its own.  The hand-written NeoHookeanOgden turns partial assembly on
-        // for HEX8 and TET10 and pays for it in its own setup column, so
-        // comparing a stored apply's break-even against that one would charge
-        // the split for an assembly the reference also performs.
-        //
-        // GeneratedNeoHookeanOgden is the honest reference: it is the ordinary
-        // generated matrix-free apply, which evaluates the exact tangent at
-        // every quadrature point on every call and stores nothing.  It is not a
-        // projected apply -- the projected kernel that rebuilt `Sbar` inline was
-        // scaffolding and has been removed from the emitter.
-        //
-        // Against an operator that also assembles, the comparison to make is
-        // simply apply against apply and setup against setup, both printed
-        // above.
-        double exact = -1.0, best_any = 1e30;
-        std::string best_any_name;
+        // Break-even against the matrix-free apply, which evaluates the exact tangent at every
+        // quadrature point on every call and stores nothing.
+        double exact = -1.0;
         for (const auto &row : rows) {
-            if (row.what == "library: GeneratedNeoHookeanOgden") exact = row.apply;
-            if (row.what.rfind("library:", 0) == 0 && row.apply < best_any) {
-                best_any = row.apply;
-                best_any_name = row.what;
-            }
+            if (row.what == "library: NeoHookeanOgden") exact = row.apply;
         }
         if (exact > 0) {
             std::printf("\n  break-even applies per tangent, against the exact generated apply (%.4e s,\n"
@@ -271,15 +251,6 @@ int main(int argc, char *argv[]) {
                 } else {
                     std::printf("    %-30s %.2f\n", row.what.c_str(), setup_row.apply / gain);
                 }
-            }
-        }
-        if (best_any < 1e29 && best_any_name != "library: GeneratedNeoHookeanOgden") {
-            std::printf("\n  against %s, which does assemble, compare directly:\n",
-                        best_any_name.c_str());
-            for (const auto &row : rows) {
-                if (row.what.rfind("split: stored", 0) != 0) continue;
-                std::printf("    %-30s apply %.2fx   (setup %.4f s against its own)\n",
-                            row.what.c_str(), best_any / row.apply, setup_row.apply);
             }
         }
         std::printf("\n  store bytes/element: f64 %d  f32 %d  f16+scale %d\n",

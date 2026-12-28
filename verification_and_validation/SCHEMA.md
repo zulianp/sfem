@@ -69,8 +69,8 @@ verification:
     reaction_relative: 1.0e-9
 
 variants:
-  - id: generated_quad4
-    operator: GeneratedLinearElasticity
+  - id: quad4
+    operator: LinearElasticity
     element: QUAD4
     resolution:
       nx: 8
@@ -140,7 +140,7 @@ Each variant must declare:
 | `expected_output.required` | List of exact substring/count requirements. |
 | `expected_output.forbidden` | List of forbidden substrings. |
 | `tolerances` | Nonempty overrides merged over case-level tolerances. |
-| `material_parameter_map` | Optional mapping from physical names to operator YAML keys. Generated elasticity variants map `lambda` to `lmbda`; legacy variants map it to `lambda`. |
+| `material_parameter_map` | Optional mapping from physical names to operator YAML keys. The elasticity variants map `lambda` to `lmbda`. |
 | `requires` | Optional nonempty list of build/host capabilities required to execute the variant. |
 
 A variant may override `family`, `dimension`, `tier`, `mesh`, `inputs`, or the
