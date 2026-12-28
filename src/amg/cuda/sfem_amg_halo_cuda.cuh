@@ -13,7 +13,7 @@ namespace sfem {
     /// The memory of messages, kept from one to the next. Not of the work memory's pool: what a pool allocates cannot be
     /// shared with the ranks beside this one, as MPI does with a long message.
     struct DeviceMessages {
-        SharedBuffer<uint8_t> out, in;
+        SharedBuffer<uint8_t> out, in, lengths;
     };
 
     /// AMGHalo's rows of sparse matrices on the device. Coarse columns have their numbers over all ranks here, which mean

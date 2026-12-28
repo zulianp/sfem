@@ -84,8 +84,11 @@ namespace sfem {
             const ptrdiff_t                     dofs  = A.rows();
             const int                           bs    = A.block_size();
             const std::shared_ptr<BLAS<real_t>> blas  = sfem::blas<real_t>(ExecutionContext::device(work->stream()));
-            const SharedBuffer<real_t>          space = work->buffer<real_t>(3 * dofs + A.cols());
-            real_t *const r = space->data(), *const z = r + dofs, *const Ap = z + dofs, *const p = Ap + dofs;
+            const SharedBuffer<real_t>          space = work->buffer<real_t>(3 * dofs);
+            // Over the ranks its ghosts are messages: not of the pool, see DeviceMessages.
+            const SharedBuffer<real_t> directions =
+                    halo ? smesh::create_device_buffer<real_t>(A.cols()) : work->buffer<real_t>(A.cols());
+            real_t *const r = space->data(), *const z = r + dofs, *const Ap = z + dofs, *const p = directions->data();
 
             // Over the ranks; p has the ghosts too.
             double dot(const real_t *const x, const real_t *const y) const {

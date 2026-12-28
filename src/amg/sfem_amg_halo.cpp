@@ -184,6 +184,7 @@ namespace sfem {
 
     template <typename T>
     void AMGHalo::gather(T *const x, const int block_size, const ExecutionSpace es) const {
+        SFEM_TRACE_SCOPE("AMGHalo::gather");
         auto &exchange = es == EXECUTION_SPACE_DEVICE ? impl_->device_exchange : impl_->exchange;
         if (!exchange) exchange = impl_->create_exchange(es);
         void *const stream = es == EXECUTION_SPACE_DEVICE ? ExecutionContext(es).stream() : nullptr;

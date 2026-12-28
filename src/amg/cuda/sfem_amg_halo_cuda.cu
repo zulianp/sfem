@@ -129,6 +129,13 @@ namespace sfem {
             return list->size() ? smesh::to_device(list) : smesh::create_device_buffer<idx_t>(0);
         }
 
+        void room_for(const cudaStream_t s, SharedBuffer<uint8_t> &buffer, const ptrdiff_t size) {
+            if (buffer && ptrdiff_t(buffer->size()) >= size) return;
+            SFEM_CUDA_CHECK(cudaStreamSynchronize(s));  // the last message may still be read
+            buffer = nullptr;
+            buffer = smesh::create_device_buffer<uint8_t>(size);
+        }
+
     }  // namespace
 
     DeviceGhostRows::DeviceGhostRows(const std::shared_ptr<DeviceWork> &work,
@@ -145,11 +152,12 @@ namespace sfem {
     SharedBuffer<count_t> DeviceGhostRows::with_ghosts(const SharedBuffer<count_t> &rowptr, const Keep keep) {
         const cudaStream_t s = work_->stream();
         const ptrdiff_t    n = halo_->owned(), local = halo_->local();
-        const auto         lengths = work_->buffer<count_t>(local);
-        SFEM_LAUNCH_ITEMS(row_lengths_kernel, n, s, n, nullptr, ptrdiff_t(0), rowptr->data(), lengths->data());
-        halo_->gather(lengths->data(), 1, EXECUTION_SPACE_DEVICE);
+        room_for(s, messages_.lengths, local * sizeof(count_t));
+        count_t *const lengths = reinterpret_cast<count_t *>(messages_.lengths->data());
+        SFEM_LAUNCH_ITEMS(row_lengths_kernel, n, s, n, nullptr, ptrdiff_t(0), rowptr->data(), lengths);
+        halo_->gather(lengths, 1, EXECUTION_SPACE_DEVICE);
         rowptr_        = d_buffer<count_t>(work_, keep, local + 1);
-        entries_       = d_row_pointers(work_, local, lengths->data(), rowptr_);
+        entries_       = d_row_pointers(work_, local, lengths, rowptr_);
         owned_entries_ = work_->read(&rowptr_->data()[n]);
 
         const auto places = [&](const SharedBuffer<idx_t>    &list,
@@ -184,13 +192,8 @@ namespace sfem {
             return at;
         };
         const auto to = bytes(to_), from = bytes(from_);
-        const auto room_for = [](SharedBuffer<uint8_t> &buffer, const ptrdiff_t size) {
-            if (buffer && ptrdiff_t(buffer->size()) >= size) return;
-            buffer = nullptr;
-            buffer = smesh::create_device_buffer<uint8_t>(size);
-        };
-        room_for(messages_.out, to.back());
-        room_for(messages_.in, from.back());
+        room_for(s, messages_.out, to.back());
+        room_for(s, messages_.in, from.back());
         move_rows<T, true>(s, sends_, 0, rowptr_->data(), out_->data(), entries, data, messages_.out->data());
         SFEM_CUDA_CHECK(cudaStreamSynchronize(s));  // before MPI reads it
 
