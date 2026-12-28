@@ -2,6 +2,7 @@
 
 #include "sfem_aggregation_cuda.hpp"
 #include "sfem_amg_cuda.hpp"
+#include "sfem_amg_halo.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_device_work.cuh"
 #include "sfem_independent_set.hpp"
@@ -79,11 +80,18 @@ namespace sfem {
             const AMGMatrix                    &A;
             const float *const                  inverse_diagonal;
             const std::shared_ptr<DeviceWork>   work;
+            const AMGHalo *const                halo;
             const ptrdiff_t                     dofs  = A.rows();
             const int                           bs    = A.block_size();
             const std::shared_ptr<BLAS<real_t>> blas  = sfem::blas<real_t>(ExecutionContext::device(work->stream()));
-            const SharedBuffer<real_t>          space = work->buffer<real_t>(4 * dofs);
-            real_t *const r = space->data(), *const z = r + dofs, *const p = z + dofs, *const Ap = p + dofs;
+            const SharedBuffer<real_t>          space = work->buffer<real_t>(3 * dofs + A.cols());
+            real_t *const r = space->data(), *const z = r + dofs, *const Ap = z + dofs, *const p = Ap + dofs;
+
+            // Over the ranks; p has the ghosts too.
+            double dot(const real_t *const x, const real_t *const y) const {
+                const double here = sfem::dot(dofs, x, y, work->stream());
+                return halo ? halo->comm()->sum(here) : here;
+            }
 
             void clear(real_t *const x) { SFEM_CUDA_CHECK(cudaMemsetAsync(x, 0, dofs * sizeof(real_t), work->stream())); }
 
@@ -92,7 +100,7 @@ namespace sfem {
                 if (d_block_diagonal_apply(dofs / bs, bs, inverse_diagonal, r, z, work->stream()) != SFEM_SUCCESS) {
                     SFEM_ERROR("smoothed_aggregation: no device kernel for diagonal blocks of %d\n", bs);
                 }
-                return dot(dofs, r, z, work->stream());
+                return dot(r, z);
             }
 
             double start() {
@@ -104,8 +112,9 @@ namespace sfem {
             double direction(const double beta) {
                 blas->axpby(dofs, 1, z, real_t(beta), p);
                 clear(Ap);
+                if (halo) halo->gather(p, bs, EXECUTION_SPACE_DEVICE);
                 A.apply_(p, Ap);
-                return dot(dofs, p, Ap, work->stream());
+                return dot(p, Ap);
             }
 
             double residual(const double alpha) {
@@ -260,9 +269,9 @@ namespace sfem {
 
             double largest_eigenvalue(const AMGMatrix           &A,
                                       const SharedBuffer<float> &inverse_diagonal,
-                                      const AMGHalo *const = nullptr) override {
+                                      const AMGHalo *const       halo = nullptr) override {
                 SFEM_TRACE_SCOPE("amg::d_largest_eigenvalue");
-                return sfem::largest_eigenvalue(LanczosVectors{A, inverse_diagonal->data(), work_});
+                return sfem::largest_eigenvalue(LanczosVectors{A, inverse_diagonal->data(), work_, halo});
             }
 
             StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {

@@ -54,6 +54,8 @@ namespace sfem {
         const ptrdiff_t *offsets() const;
         /// These numbers of the ghosts.
         const idx_t *ghosts() const;
+        /// The rank that owns ghost g, g = 0 ... local() - owned() - 1.
+        int owner(const ptrdiff_t g) const;
 
         /// The ghosts' entries of x, `block_size` for each node, from their owners; on the device after what the
         /// default stream has queued.

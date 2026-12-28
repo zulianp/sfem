@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -24,6 +25,11 @@
 #include "sfem_test.hpp"
 #include "smesh_env.hpp"
 #include "smesh_semistructured.hpp"
+
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_amg_cuda.hpp"
+#include "smesh_device_buffer.hpp"
+#endif
 
 using namespace sfem;
 
@@ -78,8 +84,30 @@ namespace {
         return p.f->space()->mesh()->comm()->sum(sum);
     }
 
+    std::shared_ptr<Mesh> box(const Case &c, const std::shared_ptr<Communicator> &comm) {
+        const auto generate = [&c](const std::shared_ptr<Communicator> &to, const smesh::ElemType element) {
+            return Mesh::create_cube(to, element, 2 * c.n, c.n, c.n, 0, 0, 0, 2, 1, 1);
+        };
+        if (c.element != smesh::TET10 && c.element != smesh::HEX27) return generate(comm, c.element);
+        const auto alone = smesh::promote_to(
+                c.element, generate(Communicator::self(), c.element == smesh::TET10 ? smesh::TET4 : smesh::HEX8));
+        if (comm->size() == 1) return alone;
+        // Elements of order two are not generated over the ranks: they are read.
+        const std::string dir = "sfem_parallel_amg_" + std::to_string(comm->size());
+        if (comm->rank() == 0) {
+            std::filesystem::remove_all(dir);
+            std::filesystem::create_directories(dir);
+            if (alone->write(smesh::Path(dir) / "box") != SFEM_SUCCESS) SFEM_ERROR("could not write %s\n", dir.c_str());
+        }
+        comm->barrier();
+        const auto ret = Mesh::create_from_file(comm, smesh::Path(dir) / "box");
+        comm->barrier();
+        if (comm->rank() == 0) std::filesystem::remove_all(dir);
+        return ret;
+    }
+
     Problem problem(const Case &c, const std::shared_ptr<Communicator> &comm) {
-        auto mesh = Mesh::create_cube(comm, c.element, 2 * c.n, c.n, c.n, 0, 0, 0, 2, 1, 1);
+        auto mesh = box(c, comm);
         if (c.level > 1) mesh = smesh::to_semistructured(c.level, mesh, true, false);
         auto fs   = FunctionSpace::create(mesh, c.components);
         auto left = Sideset::create_from_selector(mesh, [](const geom_t x, const geom_t, const geom_t) { return x < 1e-5; });
@@ -230,15 +258,14 @@ namespace {
         std::copy(columns, columns + 6, colidx->data());
         std::copy(entries, entries + 6, values->data());
         for (int i = 0; i <= 2; ++i) rowptr->data()[i] = 3 * i;
-        AMGOptions options;
-        options.gathered_dofs = 0;
-        options.max_levels    = 1;
-        const auto levels =
-                smoothed_aggregation(h_bsr_spmv<count_t, idx_t, float, real_t>(2, 4, 1, 1, rowptr, colidx, values, real_t(1)),
-                                     near_null_space(1, nullptr),
-                                     options,
-                                     AMGHalo::create(world, 2, owner, there));
-        SFEM_TEST_ASSERT(levels.levels[0].lambda > 1.9 && levels.levels[0].lambda < 2.3);
+        std::shared_ptr<AMGMatrix> A;
+#ifdef SFEM_ENABLE_CUDA
+        if (execution_space() == EXECUTION_SPACE_DEVICE)
+            A = d_amg_matrix(2, 4, 1, 1, smesh::to_device(rowptr), smesh::to_device(colidx), smesh::to_device(values));
+#endif
+        if (!A) A = h_bsr_spmv<count_t, idx_t, float, real_t>(2, 4, 1, 1, rowptr, colidx, values, real_t(1));
+        const real_t lambda = smoothed_level(A, AMGHalo::create(world, 2, owner, there)).lambda;
+        SFEM_TEST_ASSERT(lambda > 1.9 && lambda < 2.3);
         return SFEM_TEST_SUCCESS;
     }
 
@@ -256,6 +283,14 @@ namespace {
             if (check(c) != SFEM_TEST_SUCCESS) return SFEM_TEST_FAILURE;
         }
         return SFEM_TEST_SUCCESS;
+    }
+
+    // The first step is to the corners.
+    int test_order_two() {
+        if (check({"LinearElasticity", smesh::TET10, 3, 6}) != SFEM_TEST_SUCCESS) return SFEM_TEST_FAILURE;
+        if (check({"LinearElasticity", smesh::HEX27, 3, 5}) != SFEM_TEST_SUCCESS) return SFEM_TEST_FAILURE;
+        if (execution_space() == EXECUTION_SPACE_DEVICE) return SFEM_TEST_SUCCESS;
+        return check({"Laplace", smesh::TET10, 1, 8});
     }
 
     int test_semi_structured() { return check({"LinearElasticity", smesh::HEX8, 3, 3, 4}); }
@@ -318,6 +353,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_eigenvalue);
     SFEM_RUN_TEST(test_scalar);
     SFEM_RUN_TEST(test_elasticity);
+    SFEM_RUN_TEST(test_order_two);
     SFEM_RUN_TEST(test_semi_structured);
     SFEM_RUN_TEST(test_newton);
     SFEM_UNIT_TEST_FINALIZE();

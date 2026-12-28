@@ -91,7 +91,7 @@ namespace sfem {
                                       const std::shared_ptr<AMGHalo>   &halo = nullptr);
 
     /// The level of A with what its smoother needs, without transfers.
-    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A);
+    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A, const std::shared_ptr<AMGHalo> &halo = nullptr);
 
     /// The inverses of the diagonal blocks of A, a dof without a stiffness of its own left at zero.
     SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A);

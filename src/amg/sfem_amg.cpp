@@ -318,7 +318,8 @@ namespace sfem {
             return matrix->block_size() > 1 ? product_op(encode(*matrix, true)) : product_op(matrix, es);
         }
 
-        // The Hessian in `es`; the rows and columns of the constrained dofs are those of the identity.
+        // The Hessian in `es`; the rows and columns of the constrained dofs are those of the identity. Over the ranks
+        // the ghosts' rows are there too, of the elements here.
         std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<Function> &f,
                                             const real_t *const              x,
                                             const mask_t *const              constrained,
@@ -326,14 +327,13 @@ namespace sfem {
             SFEM_TRACE_SCOPE("amg::assemble");
             const auto      fs      = f->space();
             const int       bs      = fs->block_size();
-            const ptrdiff_t n = fs->n_dofs_owned() / bs, columns = fs->n_dofs() / bs;
+            const ptrdiff_t n       = fs->n_dofs() / bs;
             const auto      tangent = BSRTangent::create(f, es, sizeof(float));
             if (!tangent || tangent->assemble(x) != SFEM_SUCCESS) return nullptr;
-            const auto graph  = tangent->graph();
-            // The rows of the nodes owned here, which come first.
-            const auto      rowptr = part_of(graph->rowptr(), n + 1);
-            const ptrdiff_t nnz    = columns == n ? graph->nnz() : copy_to_host(rowptr)->data()[n];
-            const auto      colidx = part_of(graph->colidx(), nnz);
+            const auto      graph  = tangent->graph();
+            const auto      rowptr = graph->rowptr();
+            const auto      colidx = graph->colidx();
+            const ptrdiff_t nnz    = graph->nnz();
             // The tangent lives as long as the buffer that shows its values.
             const auto values = smesh::Buffer<float>::own(
                     nnz * bs * bs,
@@ -342,7 +342,7 @@ namespace sfem {
                     es == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST);
 #ifdef SFEM_ENABLE_CUDA
             if (es == EXECUTION_SPACE_DEVICE) {
-                const auto ret = d_amg_matrix(n, columns, bs, bs, rowptr, colidx, values);
+                const auto ret = d_amg_matrix(n, n, bs, bs, rowptr, colidx, values);
                 d_constrain(*ret, constrained, default_device_stream());
                 return ret;
             }
@@ -362,6 +362,22 @@ namespace sfem {
                     }
                 }
             }
+            return h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, bs, bs, rowptr, colidx, values, real_t(1));
+        }
+
+        // The rows of the nodes owned here, which come first.
+        std::shared_ptr<AMGMatrix> owned_rows(const std::shared_ptr<AMGMatrix> &A, const std::shared_ptr<AMGHalo> &halo) {
+            if (!halo) return A;
+            const ptrdiff_t n = halo->owned(), columns = halo->local();
+            const int       bs     = A->block_size();
+            const auto      rowptr = part_of(A->row_ptr, n + 1);
+            const ptrdiff_t nnz    = copy_to_host(rowptr)->data()[n];
+            const auto      colidx = part_of(A->col_idx, nnz);
+            const auto      values = part_of(A->values, nnz * bs * bs);
+#ifdef SFEM_ENABLE_CUDA
+            if (rowptr->mem_space() == smesh::MEMORY_SPACE_DEVICE)
+                return d_amg_matrix(n, columns, bs, bs, rowptr, colidx, values);
+#endif
             return h_bsr_spmv<count_t, idx_t, float, real_t>(n, columns, bs, bs, rowptr, colidx, values, real_t(1));
         }
 
@@ -428,9 +444,8 @@ namespace sfem {
         auto       matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
         if (!matrix) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
 
-        auto space = near_null_space(bs, fs->points(), copy_to_host(mask), halo.get());
-        // The corners of a distributed mesh have no numbers of their own.
-        auto corners = halo ? nullptr : to_space(create_corner_transfer(*fs, space.held, space), es);
+        auto space   = near_null_space(bs, fs->points(), copy_to_host(mask), halo.get());
+        auto corners = to_space(create_corner_transfer(*fs, space.held, space, halo.get()), es);
 #ifdef SFEM_ENABLE_CUDA
         if (es == EXECUTION_SPACE_DEVICE) {
             if (space.points) space.points = corners ? smesh::to_device(space.points) : fs->mesh()->device_points_SoA();
@@ -441,22 +456,25 @@ namespace sfem {
         auto                              ret = one_cycle(es);
         std::shared_ptr<Operator<real_t>> prolongation, finest = A;
         if (corners) {
-            const auto level = smoothed_level(matrix);
-            const auto op    = A ? A : operator_of(level, es);
-            matrix           = galerkin(*corners, *matrix);
+            const auto   level = smoothed_level(owned_rows(matrix, halo), halo);
+            const Layout here{halo, bs}, coarse{corners->halo, bs};
+            const auto   op = A ? A : with_ghosts(operator_of(level, es), here, here);
+            matrix          = galerkin(*corners, *matrix);
             if (!matrix) SFEM_ERROR("create_amg: a corner has too many neighbours for the device\n");
-            ret->add_level(op, smoother(op, level, options, es), nullptr, restriction_op(corners));
-            prolongation = prolongation_op(corners);
+            ret->add_level(op, smoother(op, level, options, es), nullptr, with_ghosts(restriction_op(corners), coarse, here));
+            prolongation = with_ghosts(prolongation_op(corners), here, coarse);
             finest       = nullptr;
-            if (options.verbose) {
-                printf("amg: %td dofs, lambda %g, to the %td of the corners\n",
-                       fs->n_dofs(),
-                       double(level.lambda),
-                       matrix->rows());
+            // The sums on every rank, whichever of them prints.
+            const auto comm = fs->mesh()->comm();
+            const auto dofs = comm->sum(fs->n_dofs_owned()), corner_dofs = comm->sum(matrix->rows());
+            if (options.verbose && comm->rank() == 0) {
+                printf("amg: %td dofs, lambda %g, to the %td of the corners\n", dofs, double(level.lambda), corner_dofs);
             }
+        } else {
+            matrix = owned_rows(matrix, halo);
         }
 
-        auto hierarchy = smoothed_aggregation(matrix, space, options, halo);
+        auto hierarchy = smoothed_aggregation(matrix, space, options, corners ? corners->halo : halo);
         matrix         = nullptr;
         add_levels(hierarchy, options, es, finest, prolongation, *ret);
         return ret;

@@ -137,7 +137,8 @@ namespace sfem {
     }  // namespace
 
     std::shared_ptr<Operator<real_t>> d_prolongation_op(const std::shared_ptr<CornerTransfer> &t) {
-        return transfer_op(t->n_nodes() * t->block_size, t->n_corners() * t->block_size, t, t->n_nodes(), prolongate_kernel);
+        return transfer_op(
+                t->owned_nodes * t->block_size, t->local_corners * t->block_size, t, t->owned_nodes, prolongate_kernel);
     }
 
     std::shared_ptr<Operator<real_t>> d_restriction_op(const std::shared_ptr<CornerTransfer> &t) {
@@ -187,7 +188,7 @@ namespace sfem {
                 launch(corner_galerkin_kernel<3>);
                 break;
         }
-        return d_amg_matrix(nc, nc, bs, bs, rowptr, colidx, values);
+        return d_amg_matrix(nc, transfer.local_corners, bs, bs, rowptr, colidx, values);
     }
 
 }  // namespace sfem

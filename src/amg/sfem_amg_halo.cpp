@@ -44,6 +44,7 @@ namespace sfem {
     ptrdiff_t                            AMGHalo::local() const { return impl_->owned + ptrdiff_t(impl_->ghosts->size()); }
     const ptrdiff_t                     *AMGHalo::offsets() const { return impl_->offsets->data(); }
     const idx_t                         *AMGHalo::ghosts() const { return impl_->ghosts->data(); }
+    int AMGHalo::owner(const ptrdiff_t g) const { return impl_->owners->data()[impl_->owned + g]; }
 
 #ifdef SMESH_ENABLE_MPI
 
