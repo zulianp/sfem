@@ -388,6 +388,7 @@ namespace sfem {
                         const std::shared_ptr<Operator<real_t>> &A,
                         std::shared_ptr<Operator<real_t>>        prolongation,
                         Multigrid<real_t>                       &cycle) {
+            SFEM_TRACE_SCOPE("amg::add_levels");
             const int last = int(hierarchy.levels.size()) - 1;
             for (int l = 0; l <= last; ++l) {
                 auto        &level = hierarchy.levels[l];
