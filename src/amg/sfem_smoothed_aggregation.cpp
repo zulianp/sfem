@@ -8,6 +8,7 @@
 
 #include "sfem_aggregation.hpp"
 #include "sfem_amg_steps.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_independent_set.hpp"
 #include "sfem_invert_semidefinite.hpp"
@@ -176,21 +177,21 @@ namespace sfem {
             const float *const   inverse_diagonal;
             const ptrdiff_t      dofs = A.rows();
             const int            bs   = A.block_size();
+            // Its sums are the same in every run and for any number of threads, and so is the prolongation.
+            const std::shared_ptr<BLAS<real_t>> blas = sfem::blas<real_t>(EXECUTION_SPACE_HOST);
             SharedBuffer<real_t> work = create_fresh_buffer<real_t>(4 * dofs);
             real_t *const        r = work->data(), *const z = r + dofs, *const p = z + dofs, *const Ap = p + dofs;
 
             double precondition() {
-                double rz = 0;
-#pragma omp parallel for schedule(static) reduction(+ : rz)
+#pragma omp parallel for schedule(static)
                 for (ptrdiff_t i = 0; i < dofs / bs; ++i) {
                     for (int d = 0; d < bs; ++d) {
                         real_t sum = 0;
                         for (int e = 0; e < bs; ++e) sum += inverse_diagonal[i * bs * bs + d * bs + e] * r[i * bs + e];
                         z[i * bs + d] = sum;
-                        rz += double(sum) * r[i * bs + d];
                     }
                 }
-                return rz;
+                return blas->dot(dofs, r, z);
             }
 
             double start() {
@@ -206,10 +207,7 @@ namespace sfem {
                     Ap[i] = 0;
                 }
                 A.apply_(p, Ap);
-                double pAp = 0;
-#pragma omp parallel for schedule(static) reduction(+ : pAp)
-                for (ptrdiff_t i = 0; i < dofs; ++i) pAp += double(p[i]) * Ap[i];
-                return pAp;
+                return blas->dot(dofs, p, Ap);
             }
 
             double residual(const double alpha) {

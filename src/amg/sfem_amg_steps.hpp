@@ -49,7 +49,9 @@ namespace sfem {
     constexpr double AMG_LAMBDA_SAFETY = 1.05;
 
     /// The largest eigenvalue of D^-1 A, from the Lanczos coefficients of CG with D on a random right hand
-    /// side: from below, by a few percent at the most after 12 steps. Vectors: start() sets r to random
+    /// side: from below, by a few percent at the most after 12 steps. A may be indefinite, as a tangent far
+    /// from the solution: below the largest eigenvalue the smoother is positive definite whatever A is, above
+    /// it is not. Where no eigenvalue is positive it is a bound of their size. Vectors: start() sets r to random
     /// entries, z = D^-1 r and returns z.r; direction(beta) p = z + beta p, returns p.Ap;
     /// residual(alpha) r -= alpha Ap, z = D^-1 r, returns z.r.
     template <class Vectors>
@@ -60,18 +62,22 @@ namespace sfem {
         int           steps = 0;
         for (; steps < STEPS && rz > 0; ++steps) {
             const double pAp = v.direction(beta);
-            if (!(pAp > 0)) break;
+            if (pAp == 0 || !std::isfinite(pAp)) break;
             const double alpha = rz / pAp;
             diagonal[steps]    = 1 / alpha + beta / alpha_old;
             const double next  = v.residual(alpha);
             beta               = next / rz;
-            off[steps + 1]     = std::sqrt(std::max(0., beta)) / alpha;
+            off[steps + 1]     = std::sqrt(std::max(0., beta)) / std::abs(alpha);
             alpha_old          = alpha;
             rz                 = next;
         }
         // Bisection with Sturm's count on the tridiagonal matrix.
-        double hi = 0;
-        for (int k = 0; k < steps; ++k) hi = std::max(hi, diagonal[k] + off[k] + (k + 1 < steps ? off[k + 1] : 0));
+        double hi = 0, size = 0;
+        for (int k = 0; k < steps; ++k) {
+            const double beside = off[k] + (k + 1 < steps ? off[k + 1] : 0);
+            hi                  = std::max(hi, diagonal[k] + beside);
+            size                = std::max(size, std::abs(diagonal[k]) + beside);
+        }
         double lo = 0;
         for (int it = 0; it < 40; ++it) {
             const double mid   = 0.5 * (lo + hi);
@@ -83,7 +89,7 @@ namespace sfem {
             }
             (below ? hi : lo) = mid;
         }
-        return hi;
+        return hi > 1e-6 * size ? hi : size;
     }
 
 }  // namespace sfem

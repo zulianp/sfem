@@ -7,6 +7,7 @@
 #include "sfem_independent_set.hpp"
 #include "sfem_invert_semidefinite.hpp"
 #include "sfem_precision.hpp"
+#include "sfem_reduction_scratch_cuda.hpp"
 #include "sfem_sparse_product_cuda.cuh"
 
 #include <utility>
@@ -40,6 +41,39 @@ namespace sfem {
             r[i] = random_entry(uint64_t(i));
         }
 
+        constexpr int DOT_THREADS = 128;
+
+        // The sum of each block of threads.
+        __global__ void dot_kernel(const ptrdiff_t n, const real_t *const x, const real_t *const y, double *const partial) {
+            __shared__ double sums[DOT_THREADS];
+            const int         lane = threadIdx.x;
+            double            sum  = 0;
+            for (ptrdiff_t i = (ptrdiff_t)blockIdx.x * blockDim.x + lane; i < n; i += (ptrdiff_t)blockDim.x * gridDim.x) {
+                sum += double(x[i]) * y[i];
+            }
+            sums[lane] = sum;
+            for (int half = blockDim.x / 2; half > 0; half /= 2) {
+                __syncthreads();
+                if (lane < half) sums[lane] += sums[lane + half];
+            }
+            if (lane == 0) partial[blockIdx.x] = sums[0];
+        }
+
+        // x.y, the same in every run: the blocks' sums are added in their order. The prolongation depends on the
+        // eigenvalue estimate, in float32 on its last digits.
+        double dot(const ptrdiff_t n, const real_t *const x, const real_t *const y, const cudaStream_t stream) {
+            const ptrdiff_t blocks  = reduction_blocks(n, DOT_THREADS);
+            const auto      scratch = reduction_scratch<double>(blocks);
+            dot_kernel<<<blocks, DOT_THREADS, 0, stream>>>(n, x, y, scratch.device);
+            SFEM_CHECK_LAUNCH(stream);
+            SFEM_CUDA_CHECK(
+                    cudaMemcpyAsync(scratch.host, scratch.device, blocks * sizeof(double), cudaMemcpyDeviceToHost, stream));
+            SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
+            double sum = 0;
+            for (ptrdiff_t b = 0; b < blocks; ++b) sum += scratch.host[b];
+            return sum;
+        }
+
         // The vectors of sfem::largest_eigenvalue.
         struct LanczosVectors {
             const AMGMatrix                    &A;
@@ -58,7 +92,7 @@ namespace sfem {
                 if (d_block_diagonal_apply(dofs / bs, bs, inverse_diagonal, r, z, work->stream()) != SFEM_SUCCESS) {
                     SFEM_ERROR("smoothed_aggregation: no device kernel for diagonal blocks of %d\n", bs);
                 }
-                return blas->dot(dofs, r, z);
+                return dot(dofs, r, z, work->stream());
             }
 
             double start() {
@@ -71,7 +105,7 @@ namespace sfem {
                 blas->axpby(dofs, 1, z, real_t(beta), p);
                 clear(Ap);
                 A.apply_(p, Ap);
-                return blas->dot(dofs, p, Ap);
+                return dot(dofs, p, Ap, work->stream());
             }
 
             double residual(const double alpha) {

@@ -67,6 +67,7 @@ namespace {
         int             components;
         geom_t          stretch;     // the last coordinate
         int             length{1};  // of a box, along x, its elements as in a cube
+        int             level{1};   // of a semi-structured mesh, its elements with a lattice of nodes
     };
 
     std::shared_ptr<FunctionSpace> space_of(const Case &c, const int n) {
@@ -89,6 +90,7 @@ namespace {
         }
         if (promoted) mesh = smesh::promote_to(c.element, mesh);
         if (high_order) mesh = smesh::to_semistructured(2, mesh, true, false);
+        if (c.level > 1) mesh = smesh::to_semistructured(c.level, mesh, true, false);
         auto fs = FunctionSpace::create(mesh, c.components);
         if (high_order) fs->set_semi_structured_basis(FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
         return fs;
@@ -267,6 +269,36 @@ int test_aggregates() {
         SFEM_TEST_ASSERT(aggregates.count * 4 < n);
     }
     omp_set_num_threads(threads);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The levels are the same, to the last digit, for any number of threads.
+int test_levels_for_any_threads() {
+    const int threads = omp_get_max_threads();
+    for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 0.1}, Case{"LinearElasticity", smesh::TET4, 3, 1}}) {
+        const auto   p = problem(c, 14, EXECUTION_SPACE_HOST);
+        const auto   A = assembled(p);
+        AMGHierarchy first;
+        for (const int t : {threads, 1, 3}) {
+            omp_set_num_threads(t);
+            auto h = smoothed_aggregation(A, modes_of(p), {});
+            omp_set_num_threads(threads);
+            if (first.levels.empty()) {
+                first = std::move(h);
+                SFEM_TEST_ASSERT(first.levels.size() >= 2);
+                continue;
+            }
+            SFEM_TEST_ASSERT(h.levels.size() == first.levels.size());
+            for (size_t l = 0; l < h.levels.size(); ++l) {
+                const auto &a = h.levels[l], &b = first.levels[l];
+                SFEM_TEST_ASSERT(a.lambda == b.lambda);
+                SFEM_TEST_ASSERT(same_pattern(*a.A, *b.A) && same(a.A->values, b.A->values));
+                if (l + 1 == h.levels.size()) break;
+                SFEM_TEST_ASSERT(same_pattern(*a.prolongation, *b.prolongation));
+                SFEM_TEST_ASSERT(same(a.prolongation->values, b.prolongation->values));
+            }
+        }
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -639,6 +671,105 @@ int test_symmetric_and_positive() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Of A - s D, D the diagonal blocks of A, the largest eigenvalue is known from that of A: it is found whatever the sign
+// of most others, and for -A, which has none above zero, a bound of their size.
+int test_eigenvalue_of_indefinite_matrix() {
+    std::vector<std::unique_ptr<AMGSteps>> steps;
+    steps.push_back(create_host_steps());
+#ifdef SFEM_ENABLE_CUDA
+    if (execution_space() == EXECUTION_SPACE_DEVICE) steps.push_back(create_device_steps());
+#endif
+    for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 1}, Case{"LinearElasticity", smesh::TET4, 3, 1}}) {
+        const auto            p      = problem(c, 12, EXECUTION_SPACE_HOST);
+        const auto            A      = assembled(p);
+        const int             bs     = A->block_size();
+        const ptrdiff_t       n      = block_rows(*A);
+        const auto            values = A->values;
+        const std::vector<float> original(values->data(), values->data() + values->size());
+        for (size_t k = 0; k < steps.size(); ++k) {
+            SharedBuffer<float> D;
+            // With (1 - s) D for D the eigenvalues are (those of A - s) / (1 - s).
+            const auto of = [&](const double s, const double sign) {
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    for (count_t e = A->row_ptr->data()[i]; e < A->row_ptr->data()[i + 1]; ++e) {
+                        const double factor = sign * (A->col_idx->data()[e] == i ? 1 - s : 1);
+                        for (ptrdiff_t v = ptrdiff_t(e) * bs * bs; v < (ptrdiff_t(e) + 1) * bs * bs; ++v) {
+                            values->data()[v] = float(factor * original[v]);
+                        }
+                    }
+                }
+                auto there = A;
+#ifdef SFEM_ENABLE_CUDA
+                if (k == 1) there = on_device(*A);
+#endif
+                if (sign > 0) D = steps[k]->inverse_diagonal_blocks(*there);
+                return steps[k]->largest_eigenvalue(*there, D);
+            };
+            const double largest = of(0, 1);
+            for (const double s : {0.5, 0.8, 0.95}) {
+                const double expected = (largest - s) / (1 - s), found = of(s, 1);
+                printf("  %s, D less %g of it: %g, expected %g\n", c.op.c_str(), s, found, expected);
+                SFEM_TEST_ASSERT(std::abs(found - expected) < 0.1 * expected);
+            }
+            of(0, 1);  // D
+            const double bound = of(0, -1);
+            printf("  %s, -A: %g for eigenvalues down to %g\n", c.op.c_str(), bound, -largest);
+            SFEM_TEST_ASSERT(bound > 0.9 * largest && bound < 4 * largest);
+            std::copy(original.begin(), original.end(), values->data());
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A tangent far from the solution is indefinite. The cycle is positive definite all the same: what CG has built when
+// it meets negative curvature is then a direction of descent.
+int test_indefinite_matrix() {
+    const auto es   = execution_space();
+    auto       blas = sfem::blas<real_t>(es);
+    const auto p    = problem({"NeoHookeanOgden", smesh::HEX8, 3, 1}, 12, es);
+    // Pressed to a third of its length, and free to buckle.
+    const auto points = p.f->space()->points()->data();
+    auto       h_x    = create_host_buffer<real_t>(p.n);
+    for (ptrdiff_t i = 0; i < p.n / 3; ++i) h_x->data()[i * 3] = real_t(-2. / 3) * points[0][i];
+    const auto x = to_space(h_x, es);
+
+    auto cg     = create_cg<real_t>(create_linear_operator(op_type::MATRIX_FREE, p.f, x, es), es);
+    cg->verbose = false;
+    cg->set_max_it(400);
+    cg->set_rtol(1e-6);
+    cg->set_stop_on_negative_curvature(true);
+    auto y = create_buffer<real_t>(p.n, es);
+    cg->apply(p.b->data(), y->data());
+    SFEM_TEST_ASSERT(cg->negative_curvature());
+
+    const auto M        = create_amg(p.f, x, es);
+    double     smallest = 1, asymmetry = 0;
+    for (int k = 1; k <= 12; ++k) {
+        auto h_r = create_host_buffer<real_t>(p.n), h_s = create_host_buffer<real_t>(p.n);
+        for (ptrdiff_t i = 0; i < p.n; ++i) {
+            h_r->data()[i] = std::sin(real_t(0.37) * k * k * i);
+            h_s->data()[i] = std::cos(real_t(0.11) * k * i);
+        }
+        auto r = to_space(h_r, es), s = to_space(h_s, es);
+        p.f->apply_zero_constraints(r->data());
+        p.f->apply_zero_constraints(s->data());
+        auto Mr = create_buffer<real_t>(p.n, es), Ms = create_buffer<real_t>(p.n, es);
+        SFEM_TEST_ASSERT(M->apply(r->data(), Mr->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(M->apply(s->data(), Ms->data()) == SFEM_SUCCESS);
+        const double rMr = blas->dot(p.n, r->data(), Mr->data()), sMs = blas->dot(p.n, s->data(), Ms->data());
+        const double sMr = blas->dot(p.n, s->data(), Mr->data()), rMs = blas->dot(p.n, r->data(), Ms->data());
+        for (const auto &[product, v, Mv] : {std::make_tuple(rMr, r, Mr), std::make_tuple(sMs, s, Ms)}) {
+            smallest = std::min(smallest, product / (blas->norm2(p.n, v->data()) * blas->norm2(p.n, Mv->data())));
+        }
+        asymmetry = std::max(asymmetry, std::abs(sMr - rMs) / std::sqrt(std::abs(rMr * sMs)));
+        SFEM_TEST_ASSERT(rMr > 0 && sMs > 0);
+    }
+    printf("  the smallest cosine between r and M r is %.2e, the largest asymmetry %.1e\n", smallest, asymmetry);
+    // The smoother enlarges the rounding of the levels along the modes of negative curvature.
+    SFEM_TEST_ASSERT(asymmetry < sfem::test::tol(3e-4, 3e-3));
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_iterations_do_not_grow() {
     const auto es = execution_space();
     struct Bound {
@@ -656,6 +787,9 @@ int test_iterations_do_not_grow() {
                                                       Bound{{"LinearElasticity", smesh::HEX27, 3, 1}, 4, 9, 16},
                                                       Bound{{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 1}, 4, 9, 16},
                                                       Bound{{"LinearElasticity", smesh::TRI6, 2, 1}, 20, 80, 20},
+                                                      Bound{{"Laplace", smesh::HEX8, 1, 1, 1, 4}, 3, 8, 16},
+                                                      Bound{{"LinearElasticity", smesh::HEX8, 3, 1, 1, 4}, 2, 5, 20},
+                                                      Bound{{"LinearElasticity", smesh::TET4, 3, 1, 1, 4}, 2, 5, 20},
                                                       Bound{{"Laplace", smesh::TRI3, 1, 1}, 40, 160, 16},
                                                       Bound{{"LinearElasticity", smesh::TRI3, 2, 1}, 40, 160, 24},
                                                       Bound{{"NeoHookeanOgden", smesh::HEX8, 3, 1}, 8, 20, 16}}) {
@@ -670,9 +804,10 @@ int test_iterations_do_not_grow() {
             const int cg = solve(p, jacobi(p, es), es, reference);
             SFEM_TEST_ASSERT(cg > 0);
             const double difference = relative_difference(x, reference, es);
-            printf("  %s %s, stretch %g, %td dofs: %d iterations, CG with (block) Jacobi %d, solutions differ by %.1e\n",
+            printf("  %s %s, lattice %d, stretch %g, %td dofs: %d iterations, CG with (block) Jacobi %d, solutions differ by %.1e\n",
                    c.op.c_str(),
                    type_to_string(c.element),
+                   c.level,
                    double(c.stretch),
                    p.n,
                    its[k],
@@ -858,12 +993,15 @@ int main(int argc, char *argv[]) {
     register_device_ops();
 #endif
     SFEM_RUN_TEST(test_aggregates);
+    SFEM_RUN_TEST(test_levels_for_any_threads);
     SFEM_RUN_TEST(test_coarse_spaces);
     SFEM_RUN_TEST(test_codes);
     SFEM_RUN_TEST(test_corners_of_a_linear_field);
     SFEM_RUN_TEST(test_corner_transfer);
     SFEM_RUN_TEST(test_windows_of_the_product);
     SFEM_RUN_TEST(test_symmetric_and_positive);
+    SFEM_RUN_TEST(test_eigenvalue_of_indefinite_matrix);
+    SFEM_RUN_TEST(test_indefinite_matrix);
     SFEM_RUN_TEST(test_iterations_do_not_grow);
     SFEM_RUN_TEST(test_unheld_bodies);
     SFEM_RUN_TEST(test_slender_beam);
