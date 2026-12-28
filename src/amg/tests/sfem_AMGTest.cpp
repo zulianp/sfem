@@ -43,7 +43,8 @@ namespace {
         return host;
     }
 
-    SharedBuffer<real_t> to_host(const SharedBuffer<real_t> &buffer) {
+    template <typename T>
+    SharedBuffer<T> on_host(const SharedBuffer<T> &buffer) {
 #ifdef SFEM_ENABLE_CUDA
         return smesh::to_host(buffer);
 #else
@@ -184,17 +185,18 @@ namespace {
                             smesh::to_device(A.col_idx),
                             smesh::to_device(A.values));
     }
+#endif
 
     template <typename T>
     bool same(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
-        const auto a = smesh::to_host(x), b = smesh::to_host(y);
+        const auto a = on_host(x), b = on_host(y);
         return a->size() == b->size() && std::equal(a->data(), a->data() + a->size(), b->data());
     }
 
     /// The largest difference over the largest entry; infinite for different sizes.
     template <typename T>
     double difference(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
-        const auto a = smesh::to_host(x), b = smesh::to_host(y);
+        const auto a = on_host(x), b = on_host(y);
         if (a->size() != b->size()) return INFINITY;
         double largest = 0, most = 0;
         for (size_t i = 0; i < a->size(); ++i) {
@@ -207,7 +209,6 @@ namespace {
     bool same_pattern(const AMGMatrix &A, const AMGMatrix &B) {
         return A.block_cols_ == B.block_cols_ && same(A.row_ptr, B.row_ptr) && same(A.col_idx, B.col_idx);
     }
-#endif
 
 }  // namespace
 
@@ -294,22 +295,44 @@ int test_coarse_spaces() {
 
         auto x = create_host_buffer<real_t>(nc), y = create_host_buffer<real_t>(nc), z = create_host_buffer<real_t>(nc);
         auto Px = create_host_buffer<real_t>(p.n), APx = create_host_buffer<real_t>(p.n);
-        // Not the coarse dofs that no mode of their aggregate reaches: an empty row of the restriction, a 1
-        // on the coarse diagonal.
-        const count_t *const R     = fine.restriction->row_ptr->data();
-        const float *const   R_ij  = fine.restriction->values->data();
-        const int            width = fine.restriction->col_block_size();
-        for (ptrdiff_t i = 0; i < nc; ++i) {
-            const ptrdiff_t row = i / n_modes, d = i % n_modes;
-            bool            empty = true;
-            for (ptrdiff_t e = R[row] * width; e < R[row + 1] * width; ++e) {
-                empty &= R_ij[(e / width * n_modes + d) * width + e % width] == 0;
+        // Each entry of P once, in the row of its column, its rows ascending.
+        const AMGMatrix     &P   = *fine.prolongation;
+        const auto          &R   = fine.restriction;
+        const count_t *const row = R.row_ptr->data();
+        const ptrdiff_t      nnz = P.col_idx->size();
+        SFEM_TEST_ASSERT(ptrdiff_t(R.row_ptr->size()) == nc / n_modes + 1 && row[nc / n_modes] == nnz && ptrdiff_t(R.entry->size()) == nnz);
+        std::vector<bool> seen(nnz, false);
+        for (ptrdiff_t c = 0; c < nc / n_modes; ++c) {
+            for (count_t k = row[c]; k < row[c + 1]; ++k) {
+                const count_t e = R.entry->data()[k];
+                const idx_t   i = R.row->data()[k];
+                SFEM_TEST_ASSERT(!seen[e] && P.col_idx->data()[e] == c);
+                SFEM_TEST_ASSERT(P.row_ptr->data()[i] <= e && e < P.row_ptr->data()[i + 1]);
+                SFEM_TEST_ASSERT(k == row[c] || R.row->data()[k - 1] < i);
+                seen[e] = true;
             }
-            x->data()[i] = empty ? real_t(0) : std::sin(real_t(1.7) * i);
         }
+        const auto restrict_to = [&](const real_t *const from, real_t *const to) {
+            const int bs = c.components;
+            for (ptrdiff_t i = 0; i < p.n / bs; ++i) {
+                for (count_t e = P.row_ptr->data()[i]; e < P.row_ptr->data()[i + 1]; ++e) {
+                    for (int d = 0; d < bs * n_modes; ++d) {
+                        to[ptrdiff_t(P.col_idx->data()[e]) * n_modes + d % n_modes] +=
+                                real_t(P.values->data()[ptrdiff_t(e) * bs * n_modes + d]) * from[i * bs + d / n_modes];
+                    }
+                }
+            }
+        };
+        // Not the coarse dofs that no mode of their aggregate reaches: an empty column of the prolongation, a 1
+        // on the coarse diagonal.
+        auto empty = create_host_buffer<real_t>(nc);
+        for (ptrdiff_t e = 0; e < nnz * c.components * n_modes; ++e) {
+            empty->data()[ptrdiff_t(P.col_idx->data()[e / (c.components * n_modes)]) * n_modes + e % n_modes] += std::abs(P.values->data()[e]);
+        }
+        for (ptrdiff_t i = 0; i < nc; ++i) x->data()[i] = empty->data()[i] == 0 ? real_t(0) : std::sin(real_t(1.7) * i);
         fine.prolongation->apply(x->data(), Px->data());
         fine.A->apply(Px->data(), APx->data());
-        fine.restriction->apply(APx->data(), y->data());
+        restrict_to(APx->data(), y->data());
         coarse.A->apply(x->data(), z->data());
         // y . w = P x . A P w for R = P^T, with w = x.
         double yx = 0, PAP = 0;
@@ -353,7 +376,7 @@ int test_corners_of_a_linear_field() {
             SFEM_TEST_ASSERT(k == t->n_corners());
             const auto y = create_buffer<real_t>(n * bs, es);
             prolongation_op(to_space(t, es))->apply(to_space(x, es)->data(), y->data());
-            const auto h_y  = to_host(y);
+            const auto h_y  = on_host(y);
             double     most = 0;
             for (ptrdiff_t i = 0; i < n * bs; ++i)
                 most = std::max(most, std::abs(double(h_y->data()[i] - linear(i / bs, int(i % bs)))));
@@ -365,6 +388,37 @@ int test_corners_of_a_linear_field() {
     auto none = near_null_space(1, nullptr);
     SFEM_TEST_ASSERT(
             !create_corner_transfer(*space_of({"", smesh::HEX8, 1, 1}, 3), create_host_buffer<mask_t>(mask_count(64)), none));
+    return SFEM_TEST_SUCCESS;
+}
+
+// P^T A P formed for four windows of its rows is that formed at once, to the bit.
+int test_windows_of_the_product() {
+    const auto es = execution_space();
+    for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 1}, Case{"LinearElasticity", smesh::TET4, 3, 0.5}}) {
+        const auto p = problem(c, 14, EXECUTION_SPACE_HOST, false);
+        std::shared_ptr<AMGMatrix> once;
+        for (const bool windows : {false, true}) {
+            auto     steps = create_host_steps();
+            AMGLevel level;
+            level.A    = assembled(p);
+            auto modes = modes_of(p);
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                steps   = create_device_steps();
+                level.A = on_device(*level.A);
+                if (modes.points) modes.points = smesh::to_device(modes.points);
+            }
+#endif
+            if (windows) steps->product_window = 1;
+            level.inverse_diagonal = steps->inverse_diagonal_blocks(*level.A);
+            level.lambda           = 2;
+            const auto graph       = steps->strong_graph(*level.A, 0.1f);
+            const auto coarse      = steps->coarsen(level, graph, steps->aggregate(graph), modes, 1.6);
+            SFEM_TEST_ASSERT(coarse && coarse->rows() > 24);
+            if (windows) SFEM_TEST_ASSERT(same_pattern(*coarse, *once) && same(coarse->values, once->values));
+            once = coarse;
+        }
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -437,7 +491,7 @@ int test_corner_transfer() {
         coarse->apply(free->data(), Ax->data());
         const double in_coarse = relative_difference(Ax, RAPx, es);
 
-        const auto h_Px = to_host(Px), h_Rz = to_host(Rz);
+        const auto h_Px = on_host(Px), h_Rz = on_host(Rz);
         for (ptrdiff_t i = 0; i < p.n; ++i) SFEM_TEST_ASSERT(!mask_get(i, mask->data()) || h_Px->data()[i] == 0);
         ptrdiff_t held = 0;
         for (ptrdiff_t i = 0; i < nc; ++i) {
@@ -638,12 +692,12 @@ int test_device_steps() {
             const auto A_again   = device->coarsen(again, d_graph, d_aggregates, d_again, damping);
             SFEM_TEST_ASSERT(next.A && d_next.A && A_again);
             SFEM_TEST_ASSERT(same_pattern(*level.prolongation, *d_level.prolongation));
-            SFEM_TEST_ASSERT(same_pattern(*level.restriction, *d_level.restriction));
+            const auto &R = level.restriction, &d_R = d_level.restriction;
+            SFEM_TEST_ASSERT(same(R.row_ptr, d_R.row_ptr) && same(R.row, d_R.row) && same(R.entry, d_R.entry));
             SFEM_TEST_ASSERT(same_pattern(*next.A, *d_next.A));
             const double in_P = difference(level.prolongation->values, d_level.prolongation->values);
-            const double in_R = difference(level.restriction->values, d_level.restriction->values);
             const double in_A = difference(next.A->values, d_next.A->values), in_modes = difference(modes.stored, d_modes.stored);
-            printf("  %s %s, stretch %g, level %d, %td -> %td: diagonal %.1e, lambda %.1e, modes %.1e, P %.1e, R %.1e, RAP %.1e\n",
+            printf("  %s %s, stretch %g, level %d, %td -> %td: diagonal %.1e, lambda %.1e, modes %.1e, P %.1e, RAP %.1e\n",
                    c.op.c_str(),
                    type_to_string(c.element),
                    double(c.stretch),
@@ -654,12 +708,11 @@ int test_device_steps() {
                    std::abs(d_lambda - lambda) / lambda,
                    in_modes,
                    in_P,
-                   in_R,
                    in_A);
             SFEM_TEST_ASSERT(on_diagonal < 1e-6);
             SFEM_TEST_ASSERT(std::abs(d_lambda - lambda) < sfem::test::tol(1e-6, 1e-4) * lambda);
             SFEM_TEST_ASSERT(in_modes < sfem::test::tol(1e-10, 1e-5));
-            SFEM_TEST_ASSERT(in_P < sfem::test::tol(1e-6, 1e-4) && in_R == in_P);
+            SFEM_TEST_ASSERT(in_P < sfem::test::tol(1e-6, 1e-4));
             SFEM_TEST_ASSERT(in_A < sfem::test::tol(1e-6, 1e-4));
             SFEM_TEST_ASSERT(same(d_next.A->values, A_again->values) && same(d_level.prolongation->values, again.prolongation->values));
             level = next;
@@ -720,6 +773,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_coarse_spaces);
     SFEM_RUN_TEST(test_corners_of_a_linear_field);
     SFEM_RUN_TEST(test_corner_transfer);
+    SFEM_RUN_TEST(test_windows_of_the_product);
     SFEM_RUN_TEST(test_symmetric_and_positive);
     SFEM_RUN_TEST(test_iterations_do_not_grow);
     SFEM_RUN_TEST(test_unheld_bodies);

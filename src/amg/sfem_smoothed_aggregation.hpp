@@ -37,14 +37,22 @@ namespace sfem {
         bool verbose{false};
     };
 
+    /// The transpose of a prolongation P, whose blocks stay where they are: row c has the blocks entry[k] of P,
+    /// in its rows row[k], ascending, for k = row_ptr[c] ... row_ptr[c + 1] - 1.
+    struct AMGTranspose {
+        SharedBuffer<count_t> row_ptr;
+        SharedBuffer<idx_t>   row;
+        SharedBuffer<count_t> entry;
+    };
+
     /// One level: A x = b with A in blocks, the inverses of its diagonal blocks, the largest eigenvalue of
-    /// D^-1 A; the prolongation from the next level and its transpose (null on the last).
+    /// D^-1 A; the prolongation from the next level (null on the last) and its transpose.
     struct AMGLevel {
         std::shared_ptr<AMGMatrix> A;
         SharedBuffer<float>        inverse_diagonal;
         real_t                     lambda{0};
         std::shared_ptr<AMGMatrix> prolongation;
-        std::shared_ptr<AMGMatrix> restriction;
+        AMGTranspose               restriction;
     };
 
     struct AMGHierarchy {

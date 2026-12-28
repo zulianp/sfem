@@ -27,6 +27,9 @@ namespace sfem {
                                             const SharedBuffer<idx_t>   &colidx,
                                             const SharedBuffer<float>   &values);
 
+    /// y += P^T x on the device, R the transpose of P.
+    std::shared_ptr<Operator<real_t>> d_transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R);
+
     /// The rows and columns of the dofs in `constrained` (on the device) become those of the identity.
     void d_constrain(AMGMatrix &A, const mask_t *const constrained, void *const stream);
 

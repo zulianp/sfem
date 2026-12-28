@@ -16,8 +16,14 @@ namespace sfem {
                                          const AMGMatrix                   &B,
                                          const Keep                         keep);
 
-    /// The transpose on the device, its columns ascending.
-    std::shared_ptr<AMGMatrix> d_transposed(const std::shared_ptr<DeviceWork> &work, const AMGMatrix &P);
+    AMGTranspose d_transposed(const std::shared_ptr<DeviceWork> &work, const AMGMatrix &P);
+
+    /// P^T A P, null as above, by windows (AMGSteps::product_window).
+    std::shared_ptr<AMGMatrix> d_galerkin_product(const std::shared_ptr<DeviceWork> &work,
+                                                  const AMGMatrix                   &A,
+                                                  const AMGMatrix                   &P,
+                                                  const AMGTranspose                &R,
+                                                  const size_t                       window);
 
 }  // namespace sfem
 

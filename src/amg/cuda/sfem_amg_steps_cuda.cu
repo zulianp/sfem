@@ -364,10 +364,8 @@ namespace sfem {
                                       P->col_idx->data(),
                                       P->values->data());
                 }
-                const auto AP = d_product(work_, *level.A, *P, Keep::WORK);
-                if (!AP) return nullptr;
                 const auto R   = d_transposed(work_, *P);
-                const auto ret = d_product(work_, *R, *AP, Keep::RESULT);
+                const auto ret = d_galerkin_product(work_, *level.A, *P, R, product_window);
                 if (!ret) return nullptr;
                 SFEM_LAUNCH_ITEMS(fill_empty_diagonal_kernel,
                                   nc,

@@ -21,15 +21,22 @@ namespace sfem {
 
     namespace {
 
-        // y += A x
-        std::shared_ptr<Operator<real_t>> product_op(const std::shared_ptr<AMGMatrix> &A, const ExecutionSpace es) {
-            const int rb = A->row_block_size(), cb = A->col_block_size();
+        // The matrix itself where its arrays are in `es`.
+        std::shared_ptr<AMGMatrix> to_space(const std::shared_ptr<AMGMatrix> &A, const ExecutionSpace es) {
 #ifdef SFEM_ENABLE_CUDA
-            if (es == EXECUTION_SPACE_DEVICE) {
+            if (es == EXECUTION_SPACE_DEVICE && A->values->mem_space() != smesh::MEMORY_SPACE_DEVICE) {
+                const int rb = A->row_block_size(), cb = A->col_block_size();
                 return d_amg_matrix(
                         A->rows() / rb, A->cols() / cb, rb, cb, smesh::to_device(A->row_ptr), smesh::to_device(A->col_idx), smesh::to_device(A->values));
             }
 #endif
+            return A;
+        }
+
+        // y += A x
+        std::shared_ptr<Operator<real_t>> product_op(const std::shared_ptr<AMGMatrix> &A, const ExecutionSpace es) {
+            if (es == EXECUTION_SPACE_DEVICE) return to_space(A, es);
+            const int rb = A->row_block_size(), cb = A->col_block_size();
             return make_team_lambda_op<real_t>(
                     A->rows(), A->cols(), false, [A, rb, cb](const Team &team, const real_t *const x, real_t *const y) {
                         const count_t *const rowptr = A->row_ptr->data();
@@ -45,6 +52,45 @@ namespace sfem {
                                       x,
                                       y);
                     });
+        }
+
+        // y += P^T x for the coarse nodes [begin, end), blocks of B x M.
+        template <int B, int M>
+        void add_transposed(const ptrdiff_t begin, const ptrdiff_t end, const AMGMatrix &P, const AMGTranspose &R, const real_t *const x, real_t *const y) {
+            const count_t *const rowptr = R.row_ptr->data(), *const entry = R.entry->data();
+            const idx_t *const   row    = R.row->data();
+            const float *const   values = P.values->data();
+            for (ptrdiff_t c = begin; c < end; ++c) {
+                real_t sum[M] = {0};
+                for (count_t k = rowptr[c]; k < rowptr[c + 1]; ++k) {
+                    const float *const  p  = &values[ptrdiff_t(entry[k]) * B * M];
+                    const real_t *const xi = &x[ptrdiff_t(row[k]) * B];
+#pragma GCC unroll 6
+                    for (int b = 0; b < B; ++b) {
+#pragma omp simd
+                        for (int m = 0; m < M; ++m) sum[m] += real_t(p[b * M + m]) * xi[b];
+                    }
+                }
+                for (int m = 0; m < M; ++m) y[c * M + m] += sum[m];
+            }
+        }
+
+        // y += P^T x, R the transpose of P.
+        std::shared_ptr<Operator<real_t>> transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R, const ExecutionSpace es) {
+            const int rb = P->row_block_size(), cb = P->col_block_size();
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return d_transposed_op(P, {smesh::to_device(R.row_ptr), smesh::to_device(R.row), smesh::to_device(R.entry)});
+#endif
+            return make_team_lambda_op<real_t>(P->cols(), P->rows(), false, [P, R, rb, cb](const Team &team, const real_t *const x, real_t *const y) {
+                const ptrdiff_t begin = team.begin / cb, end = team.end / cb;
+                switch (rb * 10 + cb) {
+                    case 11: return add_transposed<1, 1>(begin, end, *P, R, x, y);
+                    case 23: return add_transposed<2, 3>(begin, end, *P, R, x, y);
+                    case 33: return add_transposed<3, 3>(begin, end, *P, R, x, y);
+                    case 36: return add_transposed<3, 6>(begin, end, *P, R, x, y);
+                    default: return add_transposed<6, 6>(begin, end, *P, R, x, y);
+                }
+            });
         }
 
         template <int B>
@@ -237,8 +283,9 @@ namespace sfem {
             const auto  op    = operator_of(level);
             const bool  dense = l == last && hierarchy.coarsest_inverse;
             const auto  s = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
-            ret->add_level(op, s, prolongation, l < last ? product_op(level.restriction, es) : nullptr);
-            prolongation = l < last ? product_op(level.prolongation, es) : nullptr;
+            const auto  P = l < last ? to_space(level.prolongation, es) : nullptr;
+            ret->add_level(op, s, prolongation, P ? transposed_op(P, level.restriction, es) : nullptr);
+            prolongation = P ? product_op(P, es) : nullptr;
         }
         return ret;
     }

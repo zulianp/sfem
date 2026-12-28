@@ -29,7 +29,17 @@ namespace sfem {
                                                    const Aggregates     &aggregates,
                                                    NearNullSpace        &space,
                                                    const double          damping) = 0;
+
+        /// P^T A P is formed for windows of its rows one after the other, four at the most, with about so many
+        /// bytes of the values of A P that a window needs. Whole they are the largest array of the set-up, 1.4 GB
+        /// for TET4 elasticity with 3.1M dofs. The rows that two windows need are formed twice: three windows
+        /// cost 3% of the time.
+        size_t product_window{size_t(1) << 29};
     };
+
+    inline ptrdiff_t product_windows(const size_t bytes, const size_t window, const ptrdiff_t coarse_rows) {
+        return std::max(ptrdiff_t(1), std::min(coarse_rows, ptrdiff_t(std::min(size_t(4), (bytes + window - 1) / window))));
+    }
 
     std::unique_ptr<AMGSteps> create_host_steps();
 

@@ -25,6 +25,62 @@ namespace sfem {
             y[i] += sum;
         }
 
+        // G threads per coarse node, each with whole blocks, as d_bsr_spmv_rectangular's.
+        template <int B, int M, int G>
+        __global__ void transposed_kernel(const ptrdiff_t      nc,
+                                          const count_t *const rowptr,
+                                          const idx_t *const   row,
+                                          const count_t *const entry,
+                                          const float *const   values,
+                                          const real_t *const  x,
+                                          real_t *const        y) {
+            const ptrdiff_t t      = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x;
+            const ptrdiff_t c      = t / G;
+            const int       lane   = int(t % G);
+            const bool      active = c < nc;
+            real_t          sum[M];
+#pragma unroll
+            for (int m = 0; m < M; ++m) sum[m] = 0;
+            if (active) {
+                for (count_t k = rowptr[c] + lane; k < rowptr[c + 1]; k += G) {
+                    const float *const  p  = &values[ptrdiff_t(entry[k]) * B * M];
+                    const real_t *const xi = &x[ptrdiff_t(row[k]) * B];
+#pragma unroll
+                    for (int b = 0; b < B; ++b)
+#pragma unroll
+                        for (int m = 0; m < M; ++m) sum[m] += real_t(p[b * M + m]) * xi[b];
+                }
+            }
+#pragma unroll
+            for (int m = 0; m < M; ++m)
+#pragma unroll
+                for (int o = G / 2; o > 0; o /= 2) sum[m] += __shfl_down_sync(0xffffffffu, sum[m], o, G);
+            if (active && lane == 0) {
+#pragma unroll
+                for (int m = 0; m < M; ++m) y[c * M + m] += sum[m];
+            }
+        }
+
+        template <int B, int M>
+        std::shared_ptr<Operator<real_t>> transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R) {
+            const ptrdiff_t nc     = P->block_cols_;
+            const auto      stream = (cudaStream_t)default_device_stream();
+            const bool      wide   = R.row->size() > 32 * size_t(nc);
+            return make_op<real_t>(
+                    nc * M,
+                    P->rows(),
+                    [=](const real_t *const x, real_t *const y) {
+                        const auto run = [&](auto *const kernel, const int group) {
+                            const int threads = 128;
+                            kernel<<<(nc * group + threads - 1) / threads, threads, 0, stream>>>(
+                                    nc, R.row_ptr->data(), R.row->data(), R.entry->data(), P->values->data(), x, y);
+                            SFEM_CHECK_LAUNCH(stream);
+                        };
+                        if (nc > 0) wide ? run(transposed_kernel<B, M, 32>, 32) : run(transposed_kernel<B, M, 8>, 8);
+                    },
+                    EXECUTION_SPACE_DEVICE);
+        }
+
         __global__ void constrain_kernel(const ptrdiff_t      n,
                                          const int            bs,
                                          const count_t *const rowptr,
@@ -75,6 +131,18 @@ namespace sfem {
             }
         };
         return ret;
+    }
+
+    std::shared_ptr<Operator<real_t>> d_transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R) {
+        switch (P->row_block_size() * 10 + P->col_block_size()) {
+            case 11: return transposed_op<1, 1>(P, R);
+            case 23: return transposed_op<2, 3>(P, R);
+            case 33: return transposed_op<3, 3>(P, R);
+            case 36: return transposed_op<3, 6>(P, R);
+            case 66: return transposed_op<6, 6>(P, R);
+            default: SFEM_ERROR("AMG: no device restriction for blocks of %d x %d\n", P->row_block_size(), P->col_block_size());
+        }
+        return nullptr;
     }
 
     void d_constrain(AMGMatrix &A, const mask_t *const constrained, void *const stream) {

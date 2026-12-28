@@ -6,9 +6,9 @@ namespace sfem {
 
     namespace {
 
-        __global__ void iota_kernel(const ptrdiff_t n, idx_t *const all) {
+        __global__ void iota_kernel(const ptrdiff_t n, idx_t *const all, const idx_t first) {
             SFEM_THREAD_ITEM(i, n);
-            all[i] = idx_t(i);
+            all[i] = first + idx_t(i);
         }
 
         __global__ void zero_first_kernel(count_t *const rowptr) {
@@ -119,8 +119,8 @@ namespace sfem {
 
     }  // namespace
 
-    void d_iota(const std::shared_ptr<DeviceWork> &work, const ptrdiff_t n, idx_t *const all) {
-        SFEM_LAUNCH_ITEMS(iota_kernel, n, work->stream(), n, all);
+    void d_iota(const std::shared_ptr<DeviceWork> &work, const ptrdiff_t n, idx_t *const all, const idx_t first) {
+        SFEM_LAUNCH_ITEMS(iota_kernel, n, work->stream(), n, all, first);
     }
 
     void d_sort_pairs(const std::shared_ptr<DeviceWork> &work,

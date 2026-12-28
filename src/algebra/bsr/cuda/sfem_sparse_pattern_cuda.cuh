@@ -98,8 +98,8 @@ namespace sfem {
         return lanes;
     }
 
-    /// 0, 1, 2 ...
-    void d_iota(const std::shared_ptr<DeviceWork> &work, const ptrdiff_t n, idx_t *const all);
+    /// first, first + 1, first + 2 ...
+    void d_iota(const std::shared_ptr<DeviceWork> &work, const ptrdiff_t n, idx_t *const all, const idx_t first = 0);
 
     template <bool MORE>
     struct RowsWiderThan {
@@ -131,14 +131,21 @@ namespace sfem {
             return work_->read(count_->data());
         }
 
-        /// run(rows, how many, s) for the rows of at most limits[s] entries and more than limits[s - 1];
-        /// false where rows are left over.
+        /// run(rows, how many, s) for the rows of at most limits[s] entries and more than limits[s - 1], of
+        /// all or of the first n of `left`, which it overwrites; false where rows are left over.
         template <class Run>
         bool by_width(const count_t *const rowptr, const std::vector<count_t> &limits, Run &&run) {
-            auto      left   = all();
-            auto      other  = list();
-            auto      chosen = list();
-            ptrdiff_t n      = n_;
+            return by_width(rowptr, limits, all(), n_, run);
+        }
+
+        template <class Run>
+        bool by_width(const count_t *const        rowptr,
+                      const std::vector<count_t> &limits,
+                      SharedBuffer<idx_t>         left,
+                      ptrdiff_t                   n,
+                      Run                       &&run) {
+            auto other  = list();
+            auto chosen = list();
             for (size_t s = 0; s < limits.size() && n > 0; ++s) {
                 const ptrdiff_t wider = pick(n, left, other, RowsWiderThan<true>{rowptr, limits[s]});
                 if (wider == 0) {
