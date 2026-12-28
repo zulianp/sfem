@@ -296,6 +296,7 @@ namespace sfem {
                 e.apply(A, x, p, apply_overwrites_output);
                 e.axpby(T(-1), rhs, T(1), p);
             }
+            e.barrier();  // every thread has read x and temp
             step_x(e, alpha, p, x);
 
             int it = 1;
@@ -309,8 +310,10 @@ namespace sfem {
                     e.axpby(T(-1), rhs, T(1), temp);
                     e.axpby(T(0), temp, beta, p);
                     e.apply(*M, temp, p, true);
+                    e.barrier();
                     step_x(e, alpha, p, x);
                 } else {
+                    e.barrier();
                     update(e, alpha, beta, rhs, temp, p, x);
                 }
             }

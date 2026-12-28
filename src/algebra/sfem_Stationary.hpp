@@ -180,9 +180,10 @@ namespace sfem {
                     const T norm_residual = std::sqrt(e.dot(r, r));
                     if (e.leader() && span_.root()) printf("%d : %f\n", it, (double)norm_residual);
                 }
+                e.barrier();  // every thread has read x
                 e.apply(P, r, x, true);
+                e.barrier();  // and r
                 if (interceptor) {
-                    e.barrier();
                     if (e.leader()) interceptor(x);
                     e.barrier();
                 }

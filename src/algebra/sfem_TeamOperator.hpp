@@ -23,7 +23,9 @@ namespace sfem {
     /// before the region. Under MPI thread 0 takes no rows: it keeps the messages moving (a
     /// rendezvous advances only while a thread is in MPI). With input_in_share() team_apply reads x
     /// beyond the calling thread's share only after a barrier of its own, so a caller that has
-    /// just written its share of x need not wait for the other threads first.
+    /// just written its share of x need not wait for the other threads first. The return says nothing
+    /// of the other threads, which may still be reading x: a caller that writes x next waits for them
+    /// (a sum over the team does).
     template <typename T>
     class TeamOperator {
     public:
