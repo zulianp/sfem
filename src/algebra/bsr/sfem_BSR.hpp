@@ -996,6 +996,14 @@ namespace sfem {
             bsr_spmv_static<6, 3>(first_row, end_row, rows_begin, rows_end, colidx, values, scale_output, x, y);
         } else if (row_block_size == 4 && col_block_size == 4) {
             bsr_spmv_static_4x4(first_row, end_row, rows_begin, rows_end, colidx, values, scale_output, x, y);
+        } else if (row_block_size == 1 && col_block_size == 1) {
+            bsr_spmv_static<1, 1>(first_row, end_row, rows_begin, rows_end, colidx, values, scale_output, x, y);
+        } else if (row_block_size == 2 && col_block_size == 2) {
+            bsr_spmv_static<2, 2>(first_row, end_row, rows_begin, rows_end, colidx, values, scale_output, x, y);
+        } else if (row_block_size == 2 && col_block_size == 3) {
+            bsr_spmv_static<2, 3>(first_row, end_row, rows_begin, rows_end, colidx, values, scale_output, x, y);
+        } else if (row_block_size == 3 && col_block_size == 2) {
+            bsr_spmv_static<3, 2>(first_row, end_row, rows_begin, rows_end, colidx, values, scale_output, x, y);
         } else {
             bsr_spmv_dynamic(
                     first_row, end_row, row_block_size, col_block_size, rows_begin, rows_end, colidx, values, scale_output, x, y);
