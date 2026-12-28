@@ -96,12 +96,9 @@ namespace sfem {
         impl.context                     = context;
         impl.block_size                  = f->space()->block_size();
         impl.storage_bytes               = storage_bytes;
-        impl.graph                       = f->space()->element_node_graph();
-#ifdef SFEM_ENABLE_CUDA
-        if (es == EXECUTION_SPACE_DEVICE) {
-            impl.graph = smesh::to_device(impl.graph);
-        }
-#endif
+        // Distributed, its rows are split on the host (below).
+        if (distributed) f->space()->element_node_graph();
+        impl.graph = f->space()->element_node_graph(es);
         const ptrdiff_t nvalues = impl.graph->nnz() * impl.block_size * impl.block_size;
         if (storage_bytes == 4 && storage_bytes != (int)sizeof(real_t)) {
             impl.values32 = create_buffer<float>(nvalues, es);
@@ -357,6 +354,7 @@ namespace sfem {
 
     ptrdiff_t      BSRTangent::block_rows() const { return impl_->graph->n_nodes(); }
     int            BSRTangent::block_size() const { return impl_->block_size; }
+    std::shared_ptr<CRSGraph> BSRTangent::graph() const { return impl_->graph; }
     const count_t *BSRTangent::rowptr() const { return impl_->graph->rowptr()->data(); }
     const idx_t   *BSRTangent::colidx() const { return impl_->graph->colidx()->data(); }
     void *BSRTangent::values() {

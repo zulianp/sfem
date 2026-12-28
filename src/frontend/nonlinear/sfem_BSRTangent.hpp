@@ -60,6 +60,8 @@ namespace sfem {
 
         ptrdiff_t      block_rows() const;
         int            block_size() const;
+        /// The rows and columns of its blocks, in its execution space.
+        std::shared_ptr<CRSGraph> graph() const;
         const count_t *rowptr() const;
         const idx_t   *colidx() const;
         /// The values, of `values_type()` (sfem_TangentValues.hpp).
