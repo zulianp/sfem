@@ -20,7 +20,7 @@ namespace {
         auto fs = sfem::FunctionSpace::create(mesh, 3);
         if (high_order) fs->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
         const ptrdiff_t n  = fs->n_dofs();
-        auto            op = sfem::create_op(fs, "GeneratedVectorMass", sfem::EXECUTION_SPACE_HOST);
+        auto            op = sfem::create_op(fs, "VectorMass", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr && op->initialize() == SFEM_SUCCESS);
         for (const auto &block : mesh->blocks()) op->set_value_in_block(block->name(), "density", rho);
 

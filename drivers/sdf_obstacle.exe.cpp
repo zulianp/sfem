@@ -12,10 +12,9 @@
 #include <vector>
 
 #include "sfem_API.hpp"
+#include "sfem_ElasticModuli.hpp"
 
 #include "sshex8.hpp"
-#include "sshex8_laplacian.hpp"
-#include "sshex8_linear_elasticity.hpp"
 
 #include "boundary_condition.hpp"
 #include "dirichlet.hpp"
@@ -59,8 +58,6 @@ int solve_sdf_obstacle(const std::shared_ptr<sfem::Communicator> &comm, int argc
     int SFEM_MATRIX_FREE = 1;
     SFEM_READ_ENV(SFEM_MATRIX_FREE, atoi);
 
-    int SFEM_USE_BSR_MATRIX = 1;
-    SFEM_READ_ENV(SFEM_USE_BSR_MATRIX, atoi);
 
     int SFEM_USE_SHIFTED_PENALTY = 0;
     SFEM_READ_ENV(SFEM_USE_SHIFTED_PENALTY, atoi);
@@ -101,6 +98,7 @@ int solve_sdf_obstacle(const std::shared_ptr<sfem::Communicator> &comm, int argc
     auto f     = sfem::Function::create(fs);
     auto op    = sfem::create_op(fs, "LinearElasticity", es);
     op->initialize();
+    sfem::set_lame_from_env(*op);
     f->add_constraint(conds);
     f->add_operator(op);
 
@@ -115,7 +113,7 @@ int solve_sdf_obstacle(const std::shared_ptr<sfem::Communicator> &comm, int argc
     if (SFEM_MATRIX_FREE) {
         linear_op = sfem::make_linear_op(f);
     } else {
-        if (SFEM_USE_BSR_MATRIX && fs->block_size() != 1) {
+        if (fs->block_size() != 1) {
             linear_op = sfem::hessian_bsr(f, x, es);
         } else {
             linear_op = sfem::hessian_crs(f, x, es);

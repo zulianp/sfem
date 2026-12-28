@@ -1,9 +1,7 @@
 # Two-Dimensional Linear Patch
 
 This exact verification case uses a unit square with all boundary displacement
-components prescribed from three affine fields. The legacy `TRI3` operator and
-generated `TRI3` and `QUAD4` operators are covered; the legacy linear operator
-does not provide a `QUAD4` kernel. `TRI3` variants use the fixed skew transform
+components prescribed from three affine fields. `TRI3` variants use the fixed skew transform
 recorded in generated `generation.yaml`, while `QUAD4` remains axis aligned. All
 meshes and boundary values are generated at run time.
 

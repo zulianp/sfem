@@ -18,7 +18,7 @@ def create_default_mesh_and_operator():
 	# Create a simple hex8 cube mesh (2x2x2 elements)
 	mesh = sfem.create_hex8_cube(2, 2, 2, 0, 0, 0, 1, 1, 1)
 	# Use Laplacian operator for the default case
-	name_op = "Laplacian"
+	name_op = "Laplace"
 	print(f"Created default mesh: {mesh.n_nodes()} nodes, {mesh.n_elements()} elements")
 	print(f"Using operator: {name_op}")
 	return mesh, name_op

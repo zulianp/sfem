@@ -32,7 +32,7 @@ mesh:
   sidesets:
     - {name: top, plane: {axis: z, at: max}}
     - {name: disc, plane: {axis: z, at: min, center: [0.1, 0.1, 0], radius: 0.25}}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
 loads:
@@ -49,7 +49,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedLinearElasticity, mu: 1, lmbda: 2}
+material: {type: LinearElasticity, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
 constraints:
@@ -161,7 +161,7 @@ int test_follower_pressure_matches_serial() {
     auto        world = sfem::Communicator::world();
     std::string yaml  = LOADED_DISC;
     const auto  swap  = [&](const std::string &from, const std::string &to) { yaml.replace(yaml.find(from), from.size(), to); };
-    swap("GeneratedLinearElasticity", "GeneratedNeoHookeanOgden");
+    swap("LinearElasticity", "NeoHookeanOgden");
     swap("{type: sideset, format: name, name: disc, component: 2, value: -1}",
          "{type: pressure, format: name, name: disc, value: 0.1}");
     Comparison c;

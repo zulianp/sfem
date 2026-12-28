@@ -35,7 +35,7 @@ namespace {
         std::vector<sfem::DirichletConditions::Condition> conditions;
         for (int d = 0; d < block_size; ++d) conditions.push_back({.sidesets = left, .value = 0, .component = d});
         auto f  = sfem::Function::create(fs);
-        auto op = sfem::create_op(fs, block_size == 1 ? "Laplacian" : "LinearElasticity", es);
+        auto op = sfem::create_op(fs, block_size == 1 ? "Laplace" : "LinearElasticity", es);
         op->initialize();
         f->add_operator(op);
         f->add_constraint(sfem::create_dirichlet_conditions(fs, conditions, es));

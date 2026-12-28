@@ -81,77 +81,30 @@ void add_matrix_free_scalar_ops(smesh::ElemType                 element_type,
                                 const bool                      semi_structured,
                                 const enum sfem::ExecutionSpace es,
                                 std::vector<OpDesc_t>          &ops) {
-    ops.push_back({.name = "Laplacian", .type = sfem::op_type::MATRIX_FREE, .block_size = 1});
-
-    if (semi_structured) {
-        ops.push_back({.name = "em:Laplacian", .type = sfem::op_type::MATRIX_FREE, .block_size = 1});
-        if (es == sfem::EXECUTION_SPACE_DEVICE) {
-            ops.push_back({.name = "EMWarpOp", .type = sfem::op_type::MATRIX_FREE, .block_size = 1});
-        }
-    } else {
-        if (es == sfem::EXECUTION_SPACE_HOST) {
-            ops.push_back({.name = "PackedLaplacian", .type = sfem::op_type::MATRIX_FREE, .block_size = 1});
-        }
-    }
+    ops.push_back({.name = "Laplace", .type = sfem::op_type::MATRIX_FREE, .block_size = 1});
 
     if (es == sfem::EXECUTION_SPACE_HOST && element_type == smesh::HEX8 && !semi_structured) {
         ops.push_back({.name = "Mass", .type = sfem::op_type::MATRIX_FREE, .block_size = 1});
     }
 }
 
-void add_matrix_based_scalar_ops(smesh::ElemType                 /*element_type*/,
-                                 const bool                      semi_structured,
-                                 const enum sfem::ExecutionSpace /*es*/,
-                                 std::vector<OpDesc_t>          &ops) {
-    if (!semi_structured) {
-        ops.push_back({.name = "Laplacian", .type = sfem::op_type::CRS, .block_size = 1});
-        // ops.push_back({.name = "Laplacian", .type = SPLITCRS, .block_size = 1});
-        ops.push_back({.name = "Laplacian", .type = sfem::op_type::ALIGNEDCRS, .block_size = 1});
-        ops.push_back({.name = "Laplacian", .type = sfem::op_type::SPLITDACRS, .block_size = 1});
-        ops.push_back({.name = "Laplacian", .type = sfem::op_type::SELL, .block_size = 1});
+void add_matrix_based_scalar_ops(const bool semi_structured, std::vector<OpDesc_t> &ops) {
+    if (semi_structured) return;
+    for (const char *type : {sfem::op_type::CRS, sfem::op_type::ALIGNEDCRS, sfem::op_type::SPLITDACRS, sfem::op_type::SELL}) {
+        ops.push_back({.name = "Laplace", .type = type, .block_size = 1});
     }
 }
 
-void add_matrix_free_vector_ops(const int                       dim,
-                                smesh::ElemType                 element_type,
-                                const bool                      semi_structured,
-                                const enum sfem::ExecutionSpace es,
-                                std::vector<OpDesc_t>          &ops) {
-    ops.push_back({.name = "LinearElasticity", .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
-
-    if (semi_structured) {
-        ops.push_back({.name = "em:LinearElasticity", .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
-        if (es == sfem::EXECUTION_SPACE_DEVICE) {
-            ops.push_back({.name = "EMMultiVectorWarpOp", .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
-        }
-    }
-
-    if (es == sfem::EXECUTION_SPACE_HOST) {
-        // if ((element_type == smesh::TET4 && !semi_structured) || element_type == smesh::HEX8) {
-        ops.push_back({.name = "NeoHookeanOgden", .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
-        // }
-
-        if (!semi_structured && (element_type == smesh::HEX8 || element_type == smesh::TET10)) {
-            ops.push_back({.name = "NeoHookeanOgdenPacked", .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
-        }
-
-        if ((!semi_structured && element_type == smesh::HEX8) || element_type == smesh::TET10 || element_type == smesh::TET4 ||
-            element_type == smesh::QUAD4 || element_type == smesh::TRI3) {
-            ops.push_back({.name = "GeneratedNeoHookeanOgden", .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
-        }
+void add_matrix_free_vector_ops(const int dim, std::vector<OpDesc_t> &ops) {
+    for (const char *name : {"LinearElasticity", "NeoHookeanOgden"}) {
+        ops.push_back({.name = name, .type = sfem::op_type::MATRIX_FREE, .block_size = dim});
     }
 }
 
-void add_matrix_based_vector_ops(const int                       dim,
-                                 smesh::ElemType                 element_type,
-                                 const bool                      semi_structured,
-                                 const enum sfem::ExecutionSpace /*es*/,
-                                 std::vector<OpDesc_t>          &ops) {
-    if (element_type == smesh::TET10 || semi_structured) return;
-    ops.push_back({.name = "LinearElasticity", .type = sfem::op_type::BSR, .block_size = dim});
-
-    if (element_type == smesh::HEX8) {
-        ops.push_back({.name = "NeoHookeanOgden", .type = sfem::op_type::BSR, .block_size = dim});
+void add_matrix_based_vector_ops(const int dim, const bool semi_structured, std::vector<OpDesc_t> &ops) {
+    if (semi_structured) return;
+    for (const char *name : {"LinearElasticity", "NeoHookeanOgden"}) {
+        ops.push_back({.name = name, .type = sfem::op_type::BSR, .block_size = dim});
     }
 }
 
@@ -258,20 +211,20 @@ int main(int argc, char *argv[]) {
 
         int dim = m->spatial_dimension();
         add_matrix_free_scalar_ops(m->element_type(0), SFEM_ELEMENT_REFINE_LEVEL > 1, es, ops);
-        add_matrix_free_vector_ops(dim, m->element_type(0), SFEM_ELEMENT_REFINE_LEVEL > 1, es, ops);
+        add_matrix_free_vector_ops(dim, ops);
 
         if (nnodes <= smesh::Env::read("SFEM_MAX_NODES_MATRIX", 27270901)) {
             double start = smesh::time_seconds();
             m->node_to_node_graph();
             double stop = smesh::time_seconds();
             printf("CRS Graph creation %g [s]\n", (stop - start));
-            add_matrix_based_scalar_ops(m->element_type(0), SFEM_ELEMENT_REFINE_LEVEL > 1, es, ops);
+            add_matrix_based_scalar_ops(SFEM_ELEMENT_REFINE_LEVEL > 1, ops);
         } else {
             fprintf(stderr, "[Warning]Skipping CRS ops for large meshes #nodes %ld #dim %d\n", (long)nnodes, dim);
         }
 
         if (nnodes <= smesh::Env::read("SFEM_MAX_NODES_BLOCK_MATRIX", 1030301)) {
-            add_matrix_based_vector_ops(dim, m->element_type(0), SFEM_ELEMENT_REFINE_LEVEL > 1, es, ops);
+            add_matrix_based_vector_ops(dim, SFEM_ELEMENT_REFINE_LEVEL > 1, ops);
         } else {
             fprintf(stderr, "[Warning] Skipping BSR ops for large meshes #nodes %ld #dim %d\n", (long)nnodes, dim);
         }

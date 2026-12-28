@@ -69,13 +69,12 @@ then
 	export SFEM_DIRICHLET_COMPONENT="0,1,2,0,1,2"
 else
 	export SFEM_BLOCK_SIZE=1
-	export SFEM_OPERATOR="Laplacian"
+	export SFEM_OPERATOR="Laplace"
 	export SFEM_DIRICHLET_NODESET="$sinlet,$soutlet"
 	export SFEM_DIRICHLET_VALUE="1,-1"
 	export SFEM_DIRICHLET_COMPONENT="0,0"
 fi
 
-export SFEM_HEX8_ASSUME_AFFINE=1
 
 $LAUNCH steady_state_sim $mesh output
 

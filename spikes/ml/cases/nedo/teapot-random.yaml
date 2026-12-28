@@ -1,7 +1,7 @@
 # NeDO's examples/configs/teapot-random.yaml: a teapot released from random vertex positions, no gravity.
 # Its run also takes `ml_run --iterations 30 --damping 6`.
 mesh: {path: teapot, packed: false, renumber: false}
-material: {type: GeneratedStableNeoHookean, mu: 38461.53846153846, lmbda: 57692.30769230769}
+material: {type: StableNeoHookean, mu: 38461.53846153846, lmbda: 57692.30769230769}
 initial_conditions: {displacement: {file: teapot-random.raw}}
 regime: dynamic
 dynamics: {scheme: bdf2, max_order: 1, density: 1000}

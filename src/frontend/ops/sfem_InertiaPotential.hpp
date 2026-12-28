@@ -84,7 +84,7 @@ namespace sfem {
         /// Of every block, or of one, before initialize: the lumped mass is assembled there.
         void set_density(real_t density);
         void set_density(const std::string &block_name, real_t density);
-        /// The consistent mass (GeneratedVectorMass) in the potential instead of the lumped one.
+        /// The consistent mass (VectorMass) in the potential instead of the lumped one.
         /// Before initialize. `mass()` stays the lumped mass either way, for its other readers.
         void set_consistent_mass(bool consistent);
         void set_u_hat(const std::shared_ptr<Buffer<real_t>> &u_hat);

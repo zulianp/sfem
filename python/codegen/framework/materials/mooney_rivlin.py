@@ -48,7 +48,7 @@ material = gen.CodeGenerator(
     "mooney_rivlin",
     systems,
     elements=gen.sfem_supported_element_types(),
-    op_name="GeneratedMooneyRivlin",
+    op_name="MooneyRivlin",
     parameter_defaults=(("mu", 1.0), ("lmbda", 1.0)),
     small_strain_lame=None,  # not stress-free at rest
 )

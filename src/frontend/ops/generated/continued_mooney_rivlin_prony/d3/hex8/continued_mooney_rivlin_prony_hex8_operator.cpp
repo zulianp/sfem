@@ -1,4 +1,4 @@
-#include "sfem_GeneratedContinuedMooneyRivlinProny_c_abi.hpp"
+#include "sfem_ContinuedMooneyRivlinProny_c_abi.hpp"
 
 extern "C" int continued_mooney_rivlin_prony_proteus_hex8_apply_i_msoa(
         const int scalar_bytes,

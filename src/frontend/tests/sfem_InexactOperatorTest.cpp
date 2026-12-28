@@ -152,7 +152,7 @@ namespace {
                           const Case (&cases)[N],
                           const char *const label) {
         auto fs = sfem::FunctionSpace::create(mesh, 3);
-        auto op = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+        auto op = sfem::create_op(fs, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         if (affine) op->set_option("ASSUME_AFFINE", true);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
@@ -213,7 +213,7 @@ namespace {
     }
 
     int check_projected(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label) {
-        auto op = sfem::create_op(fs, "GeneratedMooneyRivlinProny", sfem::EXECUTION_SPACE_HOST);
+        auto op = sfem::create_op(fs, "MooneyRivlinProny", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(op->tangent_projection_supported());
@@ -267,18 +267,18 @@ namespace {
 
 int test_hex8() {
     auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 4, 3, 3, 0, 0, 0, 1, 0.8, 0.7);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "HEX8");
+    return check(space(mesh), "NeoHookeanOgden", "HEX8");
 }
 
 int test_tet4() {
     auto mesh = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
     // The packed product reads the vertices, the set-up the adjugates, which are in single precision.
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "TET4", 2e-7);
+    return check(space(mesh), "NeoHookeanOgden", "TET4", 2e-7);
 }
 
 int test_tet10() {
     auto mesh = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1);
-    return check(space(smesh::promote_to(smesh::TET10, mesh)), "GeneratedNeoHookeanOgden", "TET10");
+    return check(space(smesh::promote_to(smesh::TET10, mesh)), "NeoHookeanOgden", "TET10");
 }
 
 int test_proteus_hex27() {
@@ -286,7 +286,7 @@ int test_proteus_hex27() {
     auto fs   = space(smesh::to_semistructured(2, mesh, true, false));
     SFEM_TEST_ASSERT(fs != nullptr);
     fs->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
-    return check(fs, "GeneratedNeoHookeanOgden", "PROTEUS_HEX27");
+    return check(fs, "NeoHookeanOgden", "PROTEUS_HEX27");
 }
 
 // Curved cells: every node moved by a smooth field, so the Jacobian varies within each element.
@@ -305,24 +305,24 @@ void warp(const std::shared_ptr<sfem::Mesh> &mesh) {
 int test_curved_hex8() {
     auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
     warp(mesh);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "curved HEX8");
+    return check(space(mesh), "NeoHookeanOgden", "curved HEX8");
 }
 
 int test_curved_tet10() {
     auto mesh = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1));
     warp(mesh);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "curved TET10");
+    return check(space(mesh), "NeoHookeanOgden", "curved TET10");
 }
 
 int test_linear_elasticity() {
     auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
-    return check(space(mesh), "GeneratedLinearElasticity", "HEX8 linear");
+    return check(space(mesh), "LinearElasticity", "HEX8 linear");
 }
 
 // The Prony material's stored tangent on TET10, its history at the 11 points of its rule.
 int test_tet10_prony() {
     auto mesh = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1);
-    return check(space(smesh::promote_to(smesh::TET10, mesh)), "GeneratedMooneyRivlinProny", "TET10 Prony");
+    return check(space(smesh::promote_to(smesh::TET10, mesh)), "MooneyRivlinProny", "TET10 Prony");
 }
 
 // The projected tangent (tangent_projection) in every store, on the affine, isoparametric and folded
@@ -379,7 +379,7 @@ int test_auto() {
     auto mesh = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1));
     auto fs   = space(mesh);
     auto f    = sfem::Function::create(fs);
-    auto op   = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+    auto op   = sfem::create_op(fs, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     f->add_operator(op);
     f->set_inexact_options(a);
@@ -408,7 +408,7 @@ int test_follower_pressure() {
 
     for (const char *format : {"INEXACT", "SELL"}) {
         auto f  = sfem::Function::create(fs);
-        auto op = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+        auto op = sfem::create_op(fs, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
         f->add_operator(op);
 

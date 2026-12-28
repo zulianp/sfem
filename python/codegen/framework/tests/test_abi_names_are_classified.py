@@ -273,7 +273,7 @@ class QualifierSlotTest(unittest.TestCase):
             for name in files:
                 if not name.endswith("_dispatch.cpp") or "diagnostics" in name:
                     continue
-                # `sfem_GeneratedLaplace_packed_affine_dispatch.cpp` -- the kind
+                # `sfem_Laplace_packed_affine_dispatch.cpp` -- the kind
                 # is what follows the operator name.
                 stem = name[: -len("_dispatch.cpp")]
                 with open(os.path.join(base, name), encoding="utf-8") as handle:

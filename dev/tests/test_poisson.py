@@ -64,7 +64,7 @@ def solve_poisson(options):
 	fun = pysfem.Function(fs)
 	fun.set_output_dir(options.output_dir)
 
-	op = pysfem.create_op(fs, "Laplacian")
+	op = pysfem.create_op(fs, "Laplace")
 	op.initialize()
 	fun.add_operator(op)
 

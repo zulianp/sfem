@@ -1616,6 +1616,7 @@ def _hyperelastic_op(
 %(packed_scratch_include)s
 
 %(element_scratch_include)s#include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
@@ -2081,7 +2082,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
   }
 %(derefine)s
 #ifdef SFEM_ENABLE_RYAML
@@ -3030,10 +3031,7 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
         *(len(names) for names in parameter_names_by_dim.values()),
     )
     parameter_lines = _residual_parameter_array_lines(parameter_names_by_dim)
-    laplace_packed_apply = material.name == "laplace"
     generated_packed_apply = any("_jacobian_action_packed_" in source for source in kernel_sources.values())
-    use_laplace_packed_fast_path = laplace_packed_apply and not generated_packed_apply
-    laplace_packed_include = '#include "sfem_PackedLaplacian.hpp"' if use_laplace_packed_fast_path else ""
     packed_scratch_include = '#include "packed_thread_scratch.hpp"' if generated_packed_apply else ""
     packed_scratch_prealloc = (
         """        if (impl_->space->has_packed_mesh()) {
@@ -3050,65 +3048,6 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
           3, (size_t)max_nodes_per_pack);
     }"""
         if generated_packed_apply
-        else ""
-    )
-    laplace_packed_helpers = (
-        """
-    bool packed_laplacian_apply_supported(const smesh::ElemType element_type) {
-      switch (element_type) {
-        case smesh::TET4:
-        case smesh::TET10:
-        case smesh::HEX8:
-          return true;
-        default:
-          return false;
-      }
-    }
-
-    bool can_use_packed_laplacian_apply(const FunctionSpace &space,
-                      MultiDomainOp &domains) {
-      if (!space.has_packed_mesh()) {
-        return false;
-      }
-
-      for (auto &entry : domains.domains()) {
-        const OpDomain &domain = entry.second;
-        if (!packed_laplacian_apply_supported(domain.element_type)) {
-          return false;
-        }
-        if (domain.parameters->require_real_value("kappa") != real_t(1)) {
-          return false;
-        }
-      }
-
-      return true;
-    }
-"""
-        if laplace_packed_apply
-        and use_laplace_packed_fast_path
-        else ""
-    )
-    laplace_packed_member = (
-        "    std::shared_ptr<Op> packed_affine_apply;"
-        if use_laplace_packed_fast_path
-        else ""
-    )
-    laplace_packed_apply_fast_path = (
-        """
-    if (impl_->jacobian_action_uses_affine &&
-      can_use_packed_laplacian_apply(*impl_->space, *impl_->domains)) {
-      if (!impl_->packed_affine_apply) {
-        impl_->packed_affine_apply = std::make_shared<PackedLaplacian>(impl_->space);
-        if (impl_->packed_affine_apply->initialize() != SFEM_SUCCESS) {
-          SFEM_ERROR("%s failed to initialize packed affine apply backend\\n");
-          return SFEM_FAILURE;
-        }
-      }
-      return impl_->packed_affine_apply->apply(current, direction, out);
-    }
-"""
-        % _op_class_name(material)
-        if use_laplace_packed_fast_path
         else ""
     )
     private_declarations = []
@@ -3190,8 +3129,7 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
         mixed_order=mixed_order,
     )
     # The product is published for a team when its kernels have `_team` twins: the same
-    # dispatch, the twins called (`_team_product`).  The packed Laplacian fast path applies
-    # another operator, which opens its own region, so it has no team form.
+    # dispatch, the twins called (`_team_product`).
     action_dispatch_bodies = tuple(
         _residual_apply_dispatch_body(
             dispatch_stem,
@@ -3224,17 +3162,16 @@ def _residual_op(material, elements, c_abi_header=None, form_collections=None, k
     )
     team = (
         current_target().team_region_pragma() is not None
-        and not use_laplace_packed_fast_path
         and has_team_twins
         and _team_product(*action_dispatch_bodies, what=material.name)
     )
     action_dispatch_body = action_dispatch_bodies[team]
     template = """#include "sfem_%(header_stem)s.hpp"
 %(c_abi_include)s
-%(laplace_packed_include)s
 %(packed_scratch_include)s
 
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
@@ -3369,7 +3306,6 @@ namespace sfem {
     ptrdiff_t block_size_for_dim(const int dim) {
 %(block_size_lines)s
     }
-%(laplace_packed_helpers)s
 
     // The graphs an assembly was last handed and found well formed: a few, as a stored
     // tangent assembles window by window into graphs of its own (one per window of rows).
@@ -3445,7 +3381,6 @@ namespace sfem {
 
     std::shared_ptr<FunctionSpace> space;
     std::shared_ptr<MultiDomainOp> domains;
-%(laplace_packed_member)s
 %(time_scheme_member)s    std::shared_ptr<Buffer<real_t>> previous_buffer;
     const real_t *previous{nullptr};
     const real_t *current{nullptr};
@@ -3542,7 +3477,7 @@ namespace sfem {
 %(apply_trace)s
 %(apply_current_alias)s%(apply_state_check)s%(scheme_apply_term)s
     auto mesh = impl_->space->mesh();
-%(apply_points_alias)s%(laplace_packed_apply_fast_path)s
+%(apply_points_alias)s
     return impl_->domains->iterate([&](const OpDomain &domain) {%(apply_domain_range)s
 %(apply_affine_geometry)s      real_t storage[MAX_PARAMETERS];
       parameter_array(*domain.parameters,%(scheme_argument)s
@@ -3569,7 +3504,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
 %(load_reset)s  }
 %(derefine)s
   void %(op)s::set_option(const std::string &name, const bool val) {
@@ -3676,7 +3611,6 @@ namespace sfem {
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "c_abi_include": '#include "%s"' % c_abi_header if c_abi_header else "",
-        "laplace_packed_include": laplace_packed_include,
         "packed_scratch_include": packed_scratch_include,
         "packed_scratch_prealloc": packed_scratch_prealloc,
         "declaration_block": (
@@ -3694,8 +3628,6 @@ namespace sfem {
         "graph_host_view": _graph_host_view(),
         "geometry_memory_space": _geometry_memory_space_expression(),
         "block_size_lines": _residual_block_size_lines(block_size_by_dim),
-        "laplace_packed_helpers": laplace_packed_helpers,
-        "laplace_packed_member": laplace_packed_member,
         # The time scheme, which used to reach only the coupled wrapper.
         # A material carrying a rate needs the same six hooks whichever
         # shape its wrapper has, and they were already factored into
@@ -3709,7 +3641,6 @@ namespace sfem {
         "scheme_apply_term": (_RESIDUAL_SCHEME_TEAM_APPLY if team else _RESIDUAL_SCHEME_APPLY)[holds_scheme],
         "scheme_parameter": _COUPLED_SCHEME_PARAMETER[holds_scheme],
         "scheme_argument": _RESIDUAL_SCHEME_ARGUMENT[holds_scheme],
-        "laplace_packed_apply_fast_path": laplace_packed_apply_fast_path,
         **_residual_apply_head(
             _op_class_name(material), team, holds_scheme, bool(_inexact_units(kernel_sources))
         ),
@@ -4148,7 +4079,6 @@ def _residual_signature_names(substitutions):
         for key in (
             "apply_state_check",
             "scheme_apply_term",
-            "laplace_packed_apply_fast_path",
             "apply_affine_geometry",
             "apply_previous_alias",
             "action_dispatch_body",
@@ -4641,6 +4571,7 @@ def _boundary_residual_op(material, elements, c_abi_header=None, form_collection
 
 #include "sfem_aliases.hpp"
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_NeumannConditions.hpp"
 #include "sfem_OpTracer.hpp"
@@ -4960,7 +4891,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
   }
 
 #ifdef SFEM_ENABLE_RYAML
@@ -5189,6 +5120,7 @@ def _coupled_energy_residual_op(
 %(c_abi_include)s
 
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
@@ -5512,7 +5444,7 @@ namespace sfem {
                   const std::string &var_name,
                   const real_t value) {
     SFEM_TRACE_SCOPE("%(op)s::set_value_in_block");
-    impl_->domains->set_value_in_block(block_name, var_name, value);
+    impl_->domains->set_value_in_block(block_name, material_parameter(var_name), value);
   }
 %(derefine)s
 #ifdef SFEM_ENABLE_RYAML
@@ -8224,9 +8156,8 @@ def _runtime_typed_parameter(param):
 
     A pointer whose element type is the scalar being dispatched crosses as
     ``void *``; a plain scalar crosses as ``real_t``.  Both are SFEM's own
-    choices -- ``cu_tet4_laplacian_apply`` takes ``const void *const x``, and
-    ``cu_linear_elasticity_apply`` takes ``const real_t mu`` rather than
-    putting the material parameter on the runtime axis.
+    choices -- ``cu_sstet4_prolongate`` takes ``const void *const coarse`` --
+    and a material parameter is not on the runtime axis.
     """
     if "*" in param:
         return re.sub(r"\b(double|float)\b", "void", param, count=1)
@@ -8254,15 +8185,13 @@ def _runtime_typed_argument(param, scalar_type):
 def _merged_pair_dispatch_function_lines(group):
     """One entry point where there were two, taking the scalar type as a value.
 
-    This is the shape ``operators/tet4/cuda/tet4_laplacian_cuda.cu`` uses: the
+    This is the shape ``operators/sstet4/cuda/sstet4_transfer_cuda.cu`` uses: the
     buffers cross as ``void *`` and a ``smesh::PrimitiveType`` says what they
     hold, the body switches, casts, and calls the concrete implementation.
-    SFEM splits the two switches across two functions -- element type in
-    ``cu_laplacian_apply``, scalar type in the leaf -- and they are nested here
-    only because this layer emits a single dispatcher.
+    The switch over the element types is nested in it because this layer emits
+    a single dispatcher.
 
-    ``SMESH_DEFAULT`` is resolved through ``smesh::TypeToEnum<real_t>``, so it
-    means what it means in ``GPULaplacian``: the build's own ``real_t``, not a
+    ``SMESH_DEFAULT`` is resolved through ``smesh::TypeToEnum<real_t>``: the build's own ``real_t``, not a
     fixed width.  It is a caller's default rather than a fallback, so it is
     resolved once, up front, rather than repeated in every element case.
     """
@@ -8790,7 +8719,7 @@ namespace sfem {
         "header_stem": _op_file_stem(material),
         "stream_member": _op_stream_member(),
         "registered": _op_registered_name(material),
-        #: `gpu:` first, the way SFEM spells `gpu:em:Laplacian`.
+        #: `gpu:` first, then `ss:`.
         "registered_ss": "%sss:%s" % (
             current_target().op_registration_prefix(),
             material.op_name,
@@ -11824,6 +11753,7 @@ def _yaml_helpers(material):
     nparameters = len(defaults)
     storage_size = max(1, nparameters)
     names = ", ".join('"%s"' % name for name, _ in defaults) or "nullptr"
+    aliases = dict(material.parameter_aliases)
     default_lines = []
     for i, (_, value) in enumerate(defaults):
         default_lines.append("      values[%d] = %.17g;" % (i, value))
@@ -11862,6 +11792,19 @@ def _yaml_helpers(material):
     [[maybe_unused]] constexpr int N_DEFINED_MATERIAL_PARAMETERS = %(nparameters)d;
     [[maybe_unused]] constexpr int N_MATERIAL_PARAMETERS = %(storage_size)d;
     [[maybe_unused]] static const char *const MATERIAL_PARAMETER_NAMES[N_MATERIAL_PARAMETERS] = {%(names)s};
+    // Another name a parameter is given by, empty where it has none.
+    [[maybe_unused]] static const char *const MATERIAL_PARAMETER_ALIASES[N_MATERIAL_PARAMETERS] = {%(aliases)s};
+
+    // The parameter's own name.  A name that is none of them would be kept and never read.
+    [[maybe_unused]] const char *material_parameter(const std::string &name) {
+      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
+        if (name == MATERIAL_PARAMETER_NAMES[i] || (*MATERIAL_PARAMETER_ALIASES[i] && name == MATERIAL_PARAMETER_ALIASES[i])) {
+          return MATERIAL_PARAMETER_NAMES[i];
+        }
+      }
+      SFEM_ERROR("%(op_name)s has no parameter %%s\\n", name.c_str());
+      return nullptr;
+    }
 
 #ifdef SFEM_ENABLE_RYAML
 
@@ -11909,7 +11852,13 @@ def _yaml_helpers(material):
                 real_t *const values) {
       copy_material_parameters(base, values);
       bool changed = false;
-%(read_parameters)s%(lame_from_engineering)s      return changed;
+      [[maybe_unused]] bool read[N_MATERIAL_PARAMETERS] = {false};
+      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
+        read[i] = yaml_read_parameter(node, MATERIAL_PARAMETER_NAMES[i], values[i]) ||
+                  (*MATERIAL_PARAMETER_ALIASES[i] && yaml_read_parameter(node, MATERIAL_PARAMETER_ALIASES[i], values[i]));
+        changed |= read[i];
+      }
+%(lame_from_moduli)s      return changed;
     }
 
     void set_material(MultiDomainOp &domains,
@@ -11962,87 +11911,56 @@ def _yaml_helpers(material):
       }
     }
 #endif  // SFEM_ENABLE_RYAML""" % {
+        "op_name": material.op_name,
         "nparameters": nparameters,
         "storage_size": storage_size,
         "names": names,
         "default_lines": "\n".join(default_lines),
-        "lame_from_engineering": _lame_from_engineering_lines(
-            [name for name, _ in defaults], material.small_strain_lame
-        ),
-        "read_parameters": _READ_PARAMETERS["read[" in _lame_from_engineering_lines(
-            [name for name, _ in defaults], material.small_strain_lame
-        )],
+        "aliases": ", ".join('"%s"' % aliases.get(name, "") for name, _ in defaults) or '""',
+        "lame_from_moduli": _lame_from_moduli_lines(material),
     }
 
 
 def _lame_combination(coefficients):
-    """The C++ sum of (of mu, of lambda), each the expression of a standard Lame parameter."""
-    lame = (
-        "young_modulus / (2 * (1 + poisson_ratio))",
-        "young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio))",
-    )
+    """The C++ sum of (of mu, of lambda), each a Lame parameter at small strain."""
     return " + ".join(
         text if factor == 1 else "real_t(%.17g) * %s" % (factor, text)
-        for factor, text in zip(coefficients, lame)
+        for factor, text in zip(coefficients, ("lame_mu", "lame_lambda"))
         if factor != 0
     )
 
 
-#: `material_from_yaml`'s loop over the parameters, keyed on whether what follows asks which were given.
-_READ_PARAMETERS = {
-    False: """      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
-        changed |= yaml_read_parameter(node, MATERIAL_PARAMETER_NAMES[i], values[i]);
-      }
-""",
-    True: """      bool read[N_MATERIAL_PARAMETERS] = {false};
-      for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
-        read[i] = yaml_read_parameter(node,
-                                               MATERIAL_PARAMETER_NAMES[i],
-                                               values[i]);
-        changed |= read[i];
-      }
-""",
-}
+def _has_lame_pair(material):
+    names = [name for name, _ in material.parameter_defaults]
+    return "mu" in names and "lmbda" in names
 
 
-def _lame_from_engineering_lines(names, small_strain_lame):
-    """`material_from_yaml`'s reading of Young's modulus and Poisson's ratio, for a material whose
-    parameters include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for
-    the others."""
-    if "mu" not in names or "lmbda" not in names:
+def _lame_from_moduli_lines(material):
+    """`material_from_yaml`'s reading of two elastic moduli, for a material whose parameters
+    include the Lame pair (mu, lmbda): engineering data comes as E and nu. Nothing for the
+    others."""
+    if not _has_lame_pair(material):
         return ""
-    if small_strain_lame is None:
-        return """      if (node.has_child("young_modulus") || node.has_child("poisson_ratio")) {
-        SFEM_ERROR("material: give mu and lmbda, this material has no Young's modulus at rest\\n");
-      }
+    names = [name for name, _ in material.parameter_defaults]
+    mu, lmbda = names.index("mu"), names.index("lmbda")
+    if material.small_strain_lame is None:
+        convert = """        SFEM_ERROR("material: give mu and lmbda, this material has no elastic moduli at rest\\n");
 """
-    of_mu, of_lmbda = small_strain_lame
-    return """      // Young's modulus and Poisson's ratio in place of the Lame parameters.
-      real_t young_modulus = 0;
-      real_t poisson_ratio = 0;
-      const bool has_young = yaml_read_parameter(node, "young_modulus", young_modulus);
-      const bool has_poisson = yaml_read_parameter(node, "poisson_ratio", poisson_ratio);
-      if (has_young || has_poisson) {
-        if (!has_young || !has_poisson) {
-          SFEM_ERROR("material: young_modulus and poisson_ratio are given together\\n");
+    else:
+        of_mu, of_lmbda = material.small_strain_lame
+        convert = """        if (read[%d] || read[%d]) {
+          SFEM_ERROR("material: give two elastic moduli or mu and lmbda, not both\\n");
         }
-        if (read[%(mu)d] || read[%(lmbda)d]) {
-          SFEM_ERROR("material: give young_modulus and poisson_ratio or mu and lmbda, not both\\n");
-        }
-        if (!(young_modulus > 0) || !(poisson_ratio >= 0 && poisson_ratio < real_t(0.5))) {
-          SFEM_ERROR("material: young_modulus > 0 and 0 <= poisson_ratio < 0.5 (got %%g, %%g)\\n",
-                     (double)young_modulus, (double)poisson_ratio);
-        }
-        values[%(mu)d] = %(mu_value)s;
-        values[%(lmbda)d] = %(lmbda_value)s;
+        values[%d] = %s;
+        values[%d] = %s;
         changed = true;
-      }
-""" % {
-        "mu": names.index("mu"),
-        "lmbda": names.index("lmbda"),
-        "mu_value": _lame_combination(of_mu),
-        "lmbda_value": _lame_combination(of_lmbda),
-    }
+""" % (mu, lmbda, mu, _lame_combination(of_mu), lmbda, _lame_combination(of_lmbda))
+    return """      // Two elastic moduli in place of the Lame parameters.
+      real_t lame_mu = 0;
+      real_t lame_lambda = 0;
+      if (lame_from_yaml(node, lame_mu, lame_lambda)) {
+%s      }
+""" % convert
 
 
 def _parameter_args(parameters):

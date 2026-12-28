@@ -6,10 +6,6 @@
 #include "sfem_Function.hpp"
 #include "smesh_env.hpp"
 
-// FIXME
-#include "hex8_fff.hpp"
-#include "sshex8_laplacian.hpp"
-
 #include <algorithm>
 #include <cmath>
 
@@ -236,8 +232,8 @@ int test_hyperelasticity_active_strain_partial_assembly(const std::string &op_na
 }
 
 int test_hyperelasticity_partial_assembly_all() {
-    return test_hyperelasticity_partial_assembly("NeoHookeanOgden") +
-           test_hyperelasticity_partial_assembly("MooneyRivlin");
+    return test_hyperelasticity_partial_assembly("NeoHookeanOgdenActiveStrainPacked") +
+           test_hyperelasticity_partial_assembly("MooneyRivlinActiveStrainPacked");
 }
 
 int test_hyperelasticity_active_strain_partial_assembly_all() {

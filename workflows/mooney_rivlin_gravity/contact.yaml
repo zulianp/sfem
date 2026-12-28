@@ -8,7 +8,7 @@ mesh:
   box: {n: [8, 8, 8], min: [0, 0, 0.05], max: [2, 1, 1]}
   packed: false
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 4000
   C01: 2000
   K: 160000

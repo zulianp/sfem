@@ -14,13 +14,13 @@ namespace sfem {
     /// -z, and its material, compressible neo-Hookean elasticity with a variational Kelvin-Voigt dissipation
     /// potential. States are positions, AoS (3 per node).
     ///
-    /// The material is the generated operator `GeneratedNeoHookeanKelvinVoigt` (codegen material
+    /// The material is the generated operator `NeoHookeanKelvinVoigt` (codegen material
     /// `neohookean_kelvin_voigt`), evaluated at the displacement x - X: per step the energy
     /// psi(F) + phi(Ed) / s with Ed = (s C + H) / 2, where s is the time scheme's shift and
     /// H = sum_k c_k C(x_k) its history applied to C (TimeScheme::multistep_*), set by begin_step into the
     /// operator's integration-point field. Its tangents are assembled by the operator, exact or projected to
     /// positive semidefinite per quadrature point (Op::set_tangent_projection). The elastic part alone, for
-    /// the energy balance, is `GeneratedNeoHookeanOgden` (codegen material `neohookean_ogden`).
+    /// the energy balance, is `NeoHookeanOgden` (codegen material `neohookean_ogden`).
     class ALBody {
     public:
         ALBody();

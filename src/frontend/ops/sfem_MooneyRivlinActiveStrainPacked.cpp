@@ -109,9 +109,6 @@ namespace sfem {
             auto name                                     = impl_->packed->block_name(b);
             auto domain                                   = impl_->domains->domains().find(name);
             impl_->assembly_data[b]                       = std::make_shared<struct ElasticityAssemblyData>();
-            impl_->assembly_data[b]->use_partial_assembly = true;
-            impl_->assembly_data[b]->use_compression      = false;
-            impl_->assembly_data[b]->use_AoS              = true;
             impl_->assembly_data[b]->elements             = domain->second.block->elements();
             impl_->assembly_data[b]->elements_stride      = 1;
             impl_->assembly_data[b]->elements             = convert_host_buffer_to_fake_SoA(

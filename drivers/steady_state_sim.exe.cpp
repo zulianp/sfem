@@ -4,6 +4,7 @@
 #include "sfem_Function.hpp"
 
 #include "sfem_API.hpp"
+#include "sfem_ElasticModuli.hpp"
 #include "sfem_mask.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
@@ -45,7 +46,7 @@ int steady_state_sim(const std::shared_ptr<sfem::Communicator> &comm, int argc, 
 
     smesh::Path folder{argv[1]};
     smesh::Path output_path{argv[2]};
-    const char *SFEM_OPERATOR             = "Laplacian";
+    const char *SFEM_OPERATOR             = "Laplace";
     int         SFEM_BLOCK_SIZE           = 1;
     int         SFEM_ELEMENT_REFINE_LEVEL = 0;
     int         SFEM_MAX_IT               = 1000;
@@ -78,6 +79,7 @@ int steady_state_sim(const std::shared_ptr<sfem::Communicator> &comm, int argc, 
 
     auto op = sfem::create_op(fs, SFEM_OPERATOR, es);
     op->initialize();
+    sfem::set_lame_from_env(*op);
     auto conds = sfem::create_dirichlet_conditions_from_env(fs, es);
     auto f     = sfem::Function::create(fs);
     f->add_constraint(conds);

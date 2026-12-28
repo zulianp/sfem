@@ -53,7 +53,7 @@ Expected outputs include:
 - `kernel_diagnostics.hpp`
 - `d<dim>/<element>/mooney_rivlin_<element>_operator.cpp`
 - `d<dim>/mooney_rivlin_d<dim>_<family>_local.hpp`
-- `op/sfem_GeneratedMooneyRivlin.hpp`
+- `op/sfem_MooneyRivlin.hpp`
 - compiled object files when `--compile` is used
 
 The exported C ABI functions follow the standard generated naming pattern, for

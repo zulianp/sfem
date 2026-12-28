@@ -24,7 +24,7 @@ material:
   # other terms' absolute weights kept, and the slowest term (1610 s), left a weight of 1.6e-9,
   # dropped: g_inf = 0.002072, mu_inf = 2 g_inf (C10 + C01) = 1.934 MPa, relaxed small-strain E
   # 5.416 MPa, nu 0.4; K = E / (3 (1 - 2 nu)), not relaxed.
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 9.338236e7
   C01: 3.735294e8
   K: 9.027840e6

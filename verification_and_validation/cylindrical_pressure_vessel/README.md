@@ -8,7 +8,7 @@ This case reproduces the solids4foam thick cylindrical pressure-vessel benchmark
 - Internal pressure: `100 MPa`, applied in 20 equal increments
 - Symmetry constraints on the two radial boundaries
 
-The pass/fail oracles are the published analytical radial and hoop Cauchy-stress profiles. The verifier reconstructs the deformation gradient from SFEM's final displacement, computes the Cauchy stress from the same strain-energy definition as `GeneratedModifiedMooneyRivlin`, samples both sides of the undeformed 45-degree radius, and compares profile errors against the tolerances in `case.yaml`.
+The pass/fail oracles are the published analytical radial and hoop Cauchy-stress profiles. The verifier reconstructs the deformation gradient from SFEM's final displacement, computes the Cauchy stress from the same strain-energy definition as `ModifiedMooneyRivlin`, samples both sides of the undeformed 45-degree radius, and compares profile errors against the tolerances in `case.yaml`.
 
 The report also records the minimum and maximum deformation Jacobian at element Gauss points as diagnostics. These values are not compared with the tutorial's cell-centered finite-volume Jacobian interval because the sampling locations and discretizations differ.
 

@@ -78,7 +78,7 @@ material = gen.CodeGenerator(
     "mooney_rivlin_kelvin_voigt",
     systems,
     elements=gen.sfem_default_element_types(),
-    op_name="GeneratedMooneyRivlinKelvinVoigt",
+    op_name="MooneyRivlinKelvinVoigt",
     # Both units assemble: the elastic energy through the direct element-matrix
     # kernel and the viscous residual through its own.  A vector-valued problem
     # uses BSR and nothing else.

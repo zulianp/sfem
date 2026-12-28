@@ -21,21 +21,16 @@ solid-related source file.
 
 | Family | Operator | Current dimensional/element scope | V&V treatment |
 | --- | --- | --- | --- |
-| Linear elastic | `LinearElasticity` | Standard 2D/3D and semi-structured 3D paths | Reference implementation in both patch cases; semi-structured variants are execution variants, not new physics cases. |
-| Linear elastic | `GeneratedLinearElasticity` | 2D `TRI3`, `TRI6`, `QUAD4`; 3D `TET4`, `TET10`, `HEX8`, `HEX27`; generated Proteus variants | Required in both patch and structural cases. |
-| Hyperelastic | `GeneratedNeoHookeanOgden` | Same generated 2D/3D element families | Required in homogeneous 2D and 3D cases. |
-| Hyperelastic | `GeneratedModifiedMooneyRivlin` | Same generated 2D/3D element families | Required in homogeneous cases and pressure-vessel cases. Its 2D formulation is a plane-strain 3D embedding. |
-| Hyperelastic | `NeoHookeanOgden` | Legacy 3D `TET4`/`TET10`/`HEX8` paths | Run as 3D conformance variants against the same oracle as the generated operator. |
-| Hyperelastic | `NeoHookeanOgdenPacked` | Legacy packed 3D path with operation-dependent element support | Enable an element variant only after a driver capability check confirms all operations required by the solver. |
-| Hyperelastic | `MooneyRivlin`, `MooneyRivlinActiveStrainPacked` | Legacy packed 3D `HEX8` path | Pure-material mode belongs in the homogeneous case; active strain gets a separate case. |
-| Hyperelastic | `GeneratedSaintVenantKirchhoff` | Generated 2D/3D simplex and tensor-product families | Required in the homogeneous mode cases. |
-| Viscoelastic | `GeneratedMooneyRivlinKelvinVoigtNewmark` | Generated 2D and 3D element families | Canonical finite-strain Kelvin-Voigt target in both dimensions. |
-| Viscoelastic | `GeneratedLinearKelvinVoigt` | Generated element families; semi-structured hex in the micro basis | Cover with the analytical damped-mode case. |
-| Viscoelastic | `GeneratedMooneyRivlinProny` | 3D `HEX8`, `TET4`; Prony series and optional WLF shift | Cover with homogeneous relaxation and reduced-time WLF variants, harmonic driving (complex modulus), and a damped bar mode with inertia. |
+| Linear elastic | `LinearElasticity` | 2D `TRI3`, `TRI6`, `QUAD4`; 3D `TET4`, `TET10`, `HEX8`, `HEX27`; Proteus and semi-structured variants | Required in both patch and structural cases. |
+| Hyperelastic | `NeoHookeanOgden` | Same generated 2D/3D element families | Required in homogeneous 2D and 3D cases. |
+| Hyperelastic | `ModifiedMooneyRivlin` | Same generated 2D/3D element families | Required in homogeneous cases and pressure-vessel cases. Its 2D formulation is a plane-strain 3D embedding. |
+| Hyperelastic | `MooneyRivlin`, `MooneyRivlinActiveStrainPacked` | Hand-written packed 3D `HEX8` path | Pure-material mode belongs in the homogeneous case; active strain gets a separate case. |
+| Hyperelastic | `SaintVenantKirchhoff` | Generated 2D/3D simplex and tensor-product families | Required in the homogeneous mode cases. |
+| Viscoelastic | `MooneyRivlinKelvinVoigtNewmark` | Generated 2D and 3D element families | Canonical finite-strain Kelvin-Voigt target in both dimensions. |
+| Viscoelastic | `LinearKelvinVoigt` | Generated element families; semi-structured hex in the micro basis | Cover with the analytical damped-mode case. |
+| Viscoelastic | `MooneyRivlinProny` | 3D `HEX8`, `TET4`; Prony series and optional WLF shift | Cover with homogeneous relaxation and reduced-time WLF variants, harmonic driving (complex modulus), and a damped bar mode with inertia. |
 
-`Hyperelasticity` is a generic/plugin-facing operator rather than a distinct
-constitutive law, so it does not receive a separate physics case.
-`GeneratedMooneyRivlin` currently has a generator definition but no active
+`MooneyRivlin` currently has a generator definition but no active
 frontend operator and is not a required target. Poro-hyperelasticity, contact,
 plasticity, shells, beams, and fluid-structure coupling are future expansions
 outside this material-focused catalog.
@@ -56,10 +51,8 @@ outside this material-focused catalog.
 ### EL-2D-01: `linear_patch_2d`
 
 - **Type:** verification; fast gate.
-- **Target:** legacy `LinearElasticity` on `TRI3`, plus
-  `GeneratedLinearElasticity` on `TRI3` and `QUAD4`. The legacy operator has no
-  `QUAD4` kernel; the extended lane adds generated `TRI6`, Proteus `QUAD4`, and
-  assembled BSR variants.
+- **Target:** `LinearElasticity` on `TRI3` and `QUAD4`; the extended lane adds
+  `TRI6`, Proteus `QUAD4`, and assembled BSR variants.
 - **Setup:** unit square with all boundary displacements prescribed from three
   affine fields: deviatoric extension, simple shear, and mixed volumetric
   strain. Include at least one non-axis-aligned mesh.
@@ -71,13 +64,12 @@ outside this material-focused catalog.
   normalized free/interior residual at or below `1e-10`, and relative energy
   and resultant-reaction errors at or below `1e-9`.
 - **Failure modes exposed:** component ordering, Lame parameter mapping,
-  shear factors, element orientation, integration, and generated/legacy drift.
+  shear factors, element orientation, and integration.
 
 ### EL-3D-01: `linear_patch_3d`
 
 - **Type:** verification; fast gate.
-- **Target:** `LinearElasticity` and `GeneratedLinearElasticity` on `TET4` and
-  `HEX8`; generated `TET10`, `HEX27`, Proteus, semi-structured, and assembled
+- **Target:** `LinearElasticity` on `TET4` and `HEX8`; `TET10`, `HEX27`, Proteus, semi-structured, and assembled
   BSR paths are extended variants.
 - **Setup:** unit cube with affine deviatoric extension, simple shear, and
   triaxial volumetric strain. Use both an aligned tensor-product mesh and a
@@ -91,8 +83,7 @@ outside this material-focused catalog.
 ### EL-2D-02: `kirsch_plate_hole_2d`
 
 - **Type:** verification with spatial convergence; medium gate.
-- **Target:** legacy `LinearElasticity` on `TRI3`, plus
-  `GeneratedLinearElasticity` on `TRI3` and `QUAD4`.
+- **Target:** `LinearElasticity` on `TRI3` and `QUAD4`.
 - **Setup:** quarter annulus around a traction-free circular hole. Apply
   symmetry on the coordinate axes and the analytical plane-strain Kirsch
   displacement on the finite outer arc. Generate at least three radial and
@@ -130,8 +121,8 @@ outside this material-focused catalog.
 ### HE-2D-01: `hyperelastic_modes_2d`
 
 - **Type:** constitutive verification; fast gate.
-- **Target:** `GeneratedNeoHookeanOgden`,
-  `GeneratedModifiedMooneyRivlin`, and `GeneratedSaintVenantKirchhoff`;
+- **Target:** `NeoHookeanOgden`,
+  `ModifiedMooneyRivlin`, and `SaintVenantKirchhoff`;
   `TRI3` and `QUAD4` are required, with `TRI6`, Proteus `QUAD4`, and assembled
   BSR paths in the extended lane.
 - **Setup:** a unit square subjected independently to finite uniaxial plane
@@ -150,8 +141,7 @@ outside this material-focused catalog.
 ### HE-3D-01: `hyperelastic_modes_3d`
 
 - **Type:** constitutive verification; fast gate.
-- **Target:** the generated hyperelastic operators on `TET4` and `HEX8`, plus
-  compatible legacy Neo-Hookean variants. The extended lane adds `TET10`,
+- **Target:** the generated hyperelastic operators on `TET4` and `HEX8`. The extended lane adds `TET10`,
   `HEX27`, generated Proteus, semi-structured, and assembled BSR paths.
 - **Setup:** unit cube under finite uniaxial deformation, simple shear, and
   isotropic dilation. Add one combined nonsymmetric deformation gradient to
@@ -161,12 +151,12 @@ outside this material-focused catalog.
 - **Pass conditions:** the same constitutive tolerances as HE-2D-01, evaluated
   separately for every operator/element variant.
 - **Failure modes exposed:** 3D invariants, volumetric response, objectivity,
-  tensor component layout, and legacy/generated divergence.
+  and tensor component layout.
 
 ### HE-2D-02: `cylindrical_pressure_vessel`
 
 - **Type:** published-data validation; medium gate; already implemented.
-- **Target:** `GeneratedModifiedMooneyRivlin` on a quarter-cylinder `QUAD4`
+- **Target:** `ModifiedMooneyRivlin` on a quarter-cylinder `QUAD4`
   mesh, solved by the playground's quasi-static regime under a ramped follower
   pressure.
 - **Setup:** inner radius `7 m`, outer radius `18.625 m`, `20 x 20` cells,
@@ -183,8 +173,8 @@ outside this material-focused catalog.
 ### HE-3D-02: `inflated_spherical_shell_3d`
 
 - **Type:** nonlinear structural verification; extended gate.
-- **Target:** `GeneratedModifiedMooneyRivlin` and
-  `GeneratedNeoHookeanOgden` on `TET4` and `HEX8` octant meshes.
+- **Target:** `ModifiedMooneyRivlin` and
+  `NeoHookeanOgden` on `TET4` and `HEX8` octant meshes.
 - **Setup:** thick spherical shell inflated by ramped internal follower
   pressure. Run moderate-compressibility and nearly incompressible parameter
   sets over three mesh refinements.
@@ -207,7 +197,7 @@ outside this material-focused catalog.
 ### VE-2D-01: `finite_strain_kv_creep_2d`
 
 - **Type:** constitutive and time-integration verification; fast gate.
-- **Target:** `GeneratedMooneyRivlinKelvinVoigtNewmark` on `TRI3` and `QUAD4`.
+- **Target:** `MooneyRivlinKelvinVoigtNewmark` on `TRI3` and `QUAD4`.
 - **Setup:** laterally constrained strip under a smooth axial traction ramp
   followed by a hold. The constraints reduce the homogeneous response to one
   stretch variable while retaining finite strain. Test shear viscosity alone
@@ -225,7 +215,7 @@ outside this material-focused catalog.
 ### VE-3D-01: `finite_strain_kv_creep_3d`
 
 - **Type:** constitutive and time-integration verification; fast gate.
-- **Target:** `GeneratedMooneyRivlinKelvinVoigtNewmark` on `TET4` and `HEX8`.
+- **Target:** `MooneyRivlinKelvinVoigtNewmark` on `TET4` and `HEX8`.
 - **Setup and oracle:** 3D counterpart of VE-2D-01 with both lateral
   components constrained. Add a simple-shear state to distinguish 3D
   deviatoric and bulk viscosity.
@@ -236,7 +226,7 @@ outside this material-focused catalog.
 ### VE-3D-02: `linear_kv_damped_mode_3d`
 
 - **Type:** analytical transient verification; medium gate.
-- **Target:** `GeneratedLinearKelvinVoigt` on `HEX8` and one semi-structured hex
+- **Target:** `LinearKelvinVoigt` on `HEX8` and one semi-structured hex
   variant.
 - **Setup:** rectangular bar with lateral displacement constrained and an
   initial axial mode `sin(pi x/L)`. Release it with no external load in the
@@ -256,7 +246,7 @@ outside this material-focused catalog.
 ### VE-3D-03: `prony_relaxation_3d`
 
 - **Type:** history-variable verification; medium gate.
-- **Target:** `GeneratedMooneyRivlinProny` on `HEX8`.
+- **Target:** `MooneyRivlinProny` on `HEX8`.
 - **Setup:** homogeneous constrained uniaxial step-and-hold deformation. Run a
   one-term Prony series first, then a separated multi-term series. A WLF variant
   repeats the history at two temperatures.
@@ -270,13 +260,13 @@ outside this material-focused catalog.
   long-time modulus error at or below `0.5%`, each fitted relaxation-time error
   at or below `2%`, and WLF reduced-time curve-collapse error at or below `1%`.
 - **Prerequisite:** a driver path that initializes, advances, and commits
-  `GeneratedMooneyRivlinProny` history while reading the prescribed deformation history
+  `MooneyRivlinProny` history while reading the prescribed deformation history
   from YAML-referenced files.
 
 ### VE-3D-04: `prony_harmonic_3d`
 
 - **Type:** history-variable and frequency-response verification (virtual DMA); medium gate.
-- **Target:** `GeneratedMooneyRivlinProny` on `HEX8` and `TET4`, with the linear-interpolation
+- **Target:** `MooneyRivlinProny` on `HEX8` and `TET4`, with the linear-interpolation
   and midpoint integrators.
 - **Setup:** homogeneous constrained uniaxial strain `eps0 sin(omega t)` from rest at five
   frequencies across a three-term spectrum, 64, 128 and 256 steps per period, four cycles; a
@@ -294,7 +284,7 @@ outside this material-focused catalog.
 ### VE-3D-05: `prony_bar_mode_3d`
 
 - **Type:** analytical transient verification with inertia; medium gate.
-- **Target:** `GeneratedMooneyRivlinProny` on `HEX8` under Newmark, both integrators.
+- **Target:** `MooneyRivlinProny` on `HEX8` under Newmark, both integrators.
 - **Setup:** the bar of VE-3D-02, at rest with the velocity `v0 sin(pi x/L)`, ringing freely;
   64 and 16 elements.
 - **Oracle:** the mode's `2 + n` state system (Wagner and Adhikari 2003) with the mesh's exact

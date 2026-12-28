@@ -39,7 +39,7 @@ verification:
 variants:
   - &base
     id: hex8_linear
-    operator: GeneratedMooneyRivlinProny
+    operator: MooneyRivlinProny
     element: HEX8
     resolution: {nx: 4, ny: 1, nz: 1, amplitude: 1.0e-5, integrator: linear, prony_g: "0.3,0.25,0.2", prony_tau: "0.01,0.1,1.0"}
     driver: &driver

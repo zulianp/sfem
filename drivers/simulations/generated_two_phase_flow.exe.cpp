@@ -1,7 +1,7 @@
 #include "kernel_diagnostics.hpp"
 #include "sfem_API.hpp"
 #include "sfem_DirichletConditions.hpp"
-#include "sfem_GeneratedTwoPhaseFlow.hpp"
+#include "sfem_TwoPhaseFlow.hpp"
 #include "sfem_TwoPhaseFlowTimeIntegration.hpp"
 #include "smesh_env.hpp"
 #include "smesh_sideset.hpp"
@@ -256,7 +256,7 @@ int main(int argc, char *argv[]) {
         time_integration.initialize();
     }
 
-    auto op = std::make_shared<sfem::GeneratedTwoPhaseFlow>(space);
+    auto op = std::make_shared<sfem::TwoPhaseFlow>(space);
     op->set_option("assume_affine", assume_affine);
     op->set_option("ASSUME_AFFINE", assume_affine);
     if (op->initialize() != SFEM_SUCCESS) {
@@ -370,7 +370,7 @@ int main(int argc, char *argv[]) {
                                 std::chrono::duration<double>(std::chrono::steady_clock::now() - begin).count();
                         ++op_stats.jacobian_calls;
                         if (err != SFEM_SUCCESS) {
-                            SFEM_ERROR("GeneratedTwoPhaseFlow Jacobian action failed\n");
+                            SFEM_ERROR("TwoPhaseFlow Jacobian action failed\n");
                         }
                         time_integration.constrain_linear(direction, output);
                     },

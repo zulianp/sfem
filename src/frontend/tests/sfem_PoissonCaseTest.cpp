@@ -193,29 +193,24 @@ int test_formats() {
     return SFEM_TEST_SUCCESS;
 }
 
-// Without a type, a semi-structured mesh takes the operator of its macro elements, which has the solution and
-// the iterations of the one by micro elements; an assembled matrix and another mesh take GeneratedLaplace.
+// A material without a type is Laplace's, and on a semi-structured mesh its matrix-free operator has the
+// solution and the iterations of its assembled matrix.
 int test_operators() {
-    const auto name = [](const Overrides &o) {
-        auto p = assemble(SQUARE, o);
-        return p ? std::string(p->material()->name()) : std::string();
-    };
-    const std::string macro = space == "host" ? "Laplacian" : "gpu:Laplacian";
+    const bool crs = !distributed() && (space == "host" || DEVICE_CRS);
     for (const char *const type : {"HEX8", "TET4"}) {
         const Overrides o{std::string("mesh.box.type=") + type, "mesh.semistructured_level=4", "material={kappa: 2}"};
-        Overrides       micro = o;
-        micro.push_back("material={type: GeneratedLaplace, kappa: 2}");
-        SFEM_TEST_ASSERT(name(o) == macro && name(micro) != macro);
-        SFEM_TEST_ASSERT(name({std::string("mesh.box.type=") + type}) != macro);
+        Overrides       typed = o, assembled = o;
+        typed.push_back("material={type: Laplace, kappa: 2}");
+        assembled.push_back("solver.linear.format=CRS");
 
-        int          its[2];
-        const double a = square_error(o, &its[0]), b = square_error(micro, &its[1]);
-        if (root()) printf("%s %s, iterations by macro and by micro elements: %d %d\n", space.c_str(), type, its[0], its[1]);
-        SFEM_TEST_ASSERT(a > 0 && std::abs(a - b) < agreement * a);
+        int          its[3] = {0, 0, 0};
+        const double a = square_error(o, &its[0]), b = square_error(typed, &its[1]);
+        const double c = crs ? square_error(assembled, &its[2]) : a;
+        if (root()) printf("%s %s, iterations: %d, with the type %d, assembled %d\n", space.c_str(), type, its[0], its[1], its[2]);
+        SFEM_TEST_ASSERT(a > 0 && std::abs(a - b) < agreement * a && std::abs(a - c) < agreement * a);
         // In float32 the last iterations are of rounding, not of the operator.
-        SFEM_TEST_ASSERT(sizeof(real_t) == 4 || std::abs(its[0] - its[1]) <= 1);
+        SFEM_TEST_ASSERT(sizeof(real_t) == 4 || !crs || std::abs(its[0] - its[2]) <= 1);
     }
-    SFEM_TEST_ASSERT(distributed() || name({"mesh.semistructured_level=4", "solver.linear.format=CRS"}) != macro);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -668,7 +663,7 @@ int test_blocks() {
 
     if (distributed()) return SFEM_TEST_SUCCESS;  // a failed set-up ends the job there
     for (const char *const wrong : {"material={blocks: [{name: white, kappa: 2}]}",
-                                    "material={type: GeneratedLaplace, blocks: [{name: white, kappa: 2}, {name: black}]}",
+                                    "material={type: Laplace, blocks: [{name: white, kappa: 2}, {name: black}]}",
                                     "material={kappa: 1, blocks: [{name: red, kappa: 2}]}"}) {
         SFEM_TEST_ASSERT(assemble(SQUARE, {"mesh.box.checkerboard=true", wrong}) == nullptr);
     }

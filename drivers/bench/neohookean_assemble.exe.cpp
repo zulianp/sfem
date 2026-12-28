@@ -1,8 +1,8 @@
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
-#include "sfem_GeneratedNeoHookeanOgden.hpp"
-#include "sfem_GeneratedNeoHookeanOgden_element_api.hpp"
+#include "sfem_NeoHookeanOgden.hpp"
+#include "sfem_NeoHookeanOgden_element_api.hpp"
 
 #include "smesh_env.hpp"
 #include "smesh_mesh.hpp"
@@ -382,13 +382,13 @@ int main(int argc, char *argv[]) {
 
     auto space    = sfem::FunctionSpace::create(mesh, dim);
     auto function = sfem::Function::create(space);
-    auto op       = sfem::create_op(space, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+    auto op       = sfem::create_op(space, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
     if (!op) {
-        SFEM_ERROR("Could not create GeneratedNeoHookeanOgden\n");
+        SFEM_ERROR("Could not create NeoHookeanOgden\n");
         return SFEM_FAILURE;
     }
     op->initialize();
-    if (auto *const generated = dynamic_cast<sfem::GeneratedNeoHookeanOgden *>(op.get())) {
+    if (auto *const generated = dynamic_cast<sfem::NeoHookeanOgden *>(op.get())) {
         generated->set_value_in_block("default", "mu", mu);
         generated->set_value_in_block("default", "lmbda", lmbda);
     }

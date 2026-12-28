@@ -1,4 +1,4 @@
-#include "sfem_GeneratedLinearElasticity_cuda_c_abi.hpp"
+#include "sfem_LinearElasticity_cuda_c_abi.hpp"
 
 extern "C" int cu_linear_elasticity_proteus_quad4_apply_i_msoa_in_order(
         const int scalar_bytes,

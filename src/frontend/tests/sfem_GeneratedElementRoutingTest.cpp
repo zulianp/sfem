@@ -130,8 +130,8 @@ int test_linear_energies_follow_the_gradient() {
     for (const bool affine : {false, true}) {
         for (const char *mesh : {"tet4", "hex8", "tri3", "quad4"}) {
             const int dim = !strcmp(mesh, "tri3") || !strcmp(mesh, "quad4") ? 2 : 3;
-            energies("GeneratedLaplace", mesh, 1, affine);
-            energies("GeneratedLinearElasticity", mesh, dim, affine);
+            energies("Laplace", mesh, 1, affine);
+            energies("LinearElasticity", mesh, dim, affine);
         }
     }
     SFEM_TEST_ASSERT(failures == 0);
@@ -141,16 +141,16 @@ int test_linear_energies_follow_the_gradient() {
 int test_every_element_routes_in_both_geometry_modes() {
     failures = 0;
     for (const bool affine : {false, true}) {
-        drive("GeneratedLaplace", "tet4", 1, affine);
-        drive("GeneratedLaplace", "hex8", 1, affine);
-        drive("GeneratedLaplace", "tri3", 1, affine);
-        drive("GeneratedLaplace", "quad4", 1, affine);
-        drive("GeneratedLinearElasticity", "tet4", 3, affine);
-        drive("GeneratedLinearElasticity", "hex8", 3, affine);
-        drive("GeneratedLinearElasticity", "tri3", 2, affine);
-        drive("GeneratedLinearElasticity", "quad4", 2, affine);
-        drive("GeneratedNeoHookeanOgden", "tet4", 3, affine);
-        drive("GeneratedNeoHookeanOgden", "hex8", 3, affine);
+        drive("Laplace", "tet4", 1, affine);
+        drive("Laplace", "hex8", 1, affine);
+        drive("Laplace", "tri3", 1, affine);
+        drive("Laplace", "quad4", 1, affine);
+        drive("LinearElasticity", "tet4", 3, affine);
+        drive("LinearElasticity", "hex8", 3, affine);
+        drive("LinearElasticity", "tri3", 2, affine);
+        drive("LinearElasticity", "quad4", 2, affine);
+        drive("NeoHookeanOgden", "tet4", 3, affine);
+        drive("NeoHookeanOgden", "hex8", 3, affine);
     }
     fprintf(stderr, "unroutable combinations: %d\n", failures);
     SFEM_TEST_ASSERT(failures == 0);

@@ -11,7 +11,7 @@ mesh:
   sidesets:
     - {name: bottom, plane: {axis: y, at: min}}
     - {name: top, plane: {axis: y, at: max}}
-material: {type: GeneratedLinearKelvinVoigt, mu: 2, lmbda: 1.6666666666666667, eta_s: 0.05, eta_b: 0}
+material: {type: LinearKelvinVoigt, mu: 2, lmbda: 1.6666666666666667, eta_s: 0.05, eta_b: 0}
 dirichlet_conditions:
   - {type: sideset, format: name, name: bottom, component: [0, 1, 2], value: [0, 0, 0]}
 loads:

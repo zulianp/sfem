@@ -140,7 +140,7 @@ namespace {
 
     int test_walks_agree_with_the_host() {
         const Material materials[] = {
-                {"GeneratedLaplace", 1, true}, {"GeneratedLinearElasticity", 3, true}, {"GeneratedNeoHookeanOgden", 3, false}};
+                {"Laplace", 1, true}, {"LinearElasticity", 3, true}, {"NeoHookeanOgden", 3, false}};
         const Case     cases[]     = {{smesh::HEX8, "HEX8", {1, 2, 3, 4, 5, 6, 8, 16}}, {smesh::TET4, "TET4", {1, 2, 3, 4, 5, 6, 7, 8}}};
         int            failed      = 0;
         for (const auto &material : materials) {

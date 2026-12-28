@@ -79,7 +79,7 @@ for dim in (2, 3):
 material = gen.CodeGenerator(
     "navier_stokes",
     systems,
-    op_name="GeneratedNavierStokes",
+    op_name="NavierStokes",
     parameter_defaults=(
         ("rho", 1.0),
         ("nu", 1.0e-3),

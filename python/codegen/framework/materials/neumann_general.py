@@ -89,7 +89,7 @@ def create_material(polynomial_order=DEFAULT_POLYNOMIAL_ORDER):
     return gen.CodeGenerator(
         "neumann_general",
         systems,
-        op_name="GeneratedNeumannGeneral",
+        op_name="NeumannGeneral",
         elements=gen.sfem_default_element_types(),
         parameter_defaults=_parameter_defaults(polynomial_order),
     )

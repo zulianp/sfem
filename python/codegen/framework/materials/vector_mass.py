@@ -33,7 +33,7 @@ material = gen.CodeGenerator(
     systems,
     # The elements of the materials it runs beside, with the level-2 semi-structured hex.
     elements=gen.sfem_default_element_types() + ("HEX27", "PROTEUS_HEX27"),
-    op_name="GeneratedVectorMass",
+    op_name="VectorMass",
     parameter_defaults=(("density", 1.0),),
     matrix_formats=("bsr",),
 )

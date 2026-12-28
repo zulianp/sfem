@@ -58,7 +58,7 @@ int test_amg_poisson() {
     auto conds = sfem::create_dirichlet_conditions(fs, {top, left}, es);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplacian", es);
+    auto op = sfem::create_op(fs, "Laplace", es);
     op->initialize();
     f->add_constraint(conds);
     f->add_operator(op);
@@ -119,7 +119,7 @@ int test_amg_sqp() {
     auto                                 conds = sfem::create_dirichlet_conditions(fs, {top}, es);
 
     auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplacian", es);
+    auto op = sfem::create_op(fs, "Laplace", es);
     op->initialize();
     f->add_constraint(conds);
     f->add_operator(op);

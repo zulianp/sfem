@@ -51,7 +51,7 @@ namespace {
         auto mesh  = type == smesh::HEX8 ? smesh::Mesh::create_hex8_cube(Communicator::self(), 1, 1, 1, 0, 0, 0, 1, 1, 1)
                                          : smesh::Mesh::create_tet4_cube(Communicator::self(), 1, 1, 1, 0, 0, 0, 1, 1, 1);
         auto space = FunctionSpace::create(mesh, 3);
-        auto op    = OpFactory::create(space, "GeneratedNeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
+        auto op    = OpFactory::create(space, "NeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         SFEM_TEST_ASSERT(has_multistep_strain_rate(*op, *mesh));
 
@@ -147,7 +147,7 @@ int check_against_kernels(const smesh::ElemType type) {
     real_t              energy[2] = {0, 0};
     std::vector<real_t> grad[2]   = {std::vector<real_t>(3 * nn, 0), std::vector<real_t>(3 * nn, 0)};
     for (int viscous = 0; viscous < 2; ++viscous) {
-        auto op = OpFactory::create(space, "GeneratedNeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
+        auto op = OpFactory::create(space, "NeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
         for (const auto &block : mesh->blocks()) {

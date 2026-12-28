@@ -5,13 +5,12 @@
 #include "sfem_CRS.hpp"
 #include "sfem_DIA.hpp"
 #include "sfem_Function.hpp"
-#include "sfem_GeneratedLaplace.hpp"
-#include "sfem_GeneratedLaplace_c_abi.hpp"
-#include "sfem_GeneratedLinearElasticity.hpp"
-#include "sfem_GeneratedLinearElasticity_c_abi.hpp"
-#include "sfem_GeneratedNeoHookeanOgden.hpp"
-#include "sfem_GeneratedNeoHookeanOgden_c_abi.hpp"
-#include "sfem_Laplacian.hpp"
+#include "sfem_Laplace.hpp"
+#include "sfem_Laplace_c_abi.hpp"
+#include "sfem_LinearElasticity.hpp"
+#include "sfem_LinearElasticity_c_abi.hpp"
+#include "sfem_NeoHookeanOgden.hpp"
+#include "sfem_NeoHookeanOgden_c_abi.hpp"
 #include "sfem_OpFactory.hpp"
 #include "smesh_mesh_reorder.hpp"
 
@@ -161,11 +160,11 @@ int test_generated_neohookean_hessian_action_matrix_formats() {
     auto mesh     = sfem::Mesh::create_cube(sfem::Communicator::self(), smesh::HEX8, 4, 4, 4, 0, 0, 0, 1, 1, 1);
     auto space    = sfem::FunctionSpace::create(mesh, BLOCK_SIZE);
     auto function = sfem::Function::create(space);
-    auto op       = sfem::create_op(space, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+    auto op       = sfem::create_op(space, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
 
     SFEM_TEST_ASSERT(op != nullptr);
-    SFEM_TEST_ASSERT(std::strcmp(op->name(), "GeneratedNeoHookeanOgden") == 0);
-    auto *const generated_op = dynamic_cast<sfem::GeneratedNeoHookeanOgden *>(op.get());
+    SFEM_TEST_ASSERT(std::strcmp(op->name(), "NeoHookeanOgden") == 0);
+    auto *const generated_op = dynamic_cast<sfem::NeoHookeanOgden *>(op.get());
     SFEM_TEST_ASSERT(generated_op != nullptr);
     generated_op->set_value_in_block("default", "mu", 1.0);
     generated_op->set_value_in_block("default", "lmbda", 1.0);
@@ -272,11 +271,11 @@ int test_generated_linear_elasticity_packed_gradient() {
     auto mesh     = sfem::Mesh::create_cube(sfem::Communicator::self(), smesh::HEX8, 4, 4, 4, 0, 0, 0, 1, 1, 1);
     auto space    = sfem::FunctionSpace::create(mesh, BLOCK_SIZE);
     auto function = sfem::Function::create(space);
-    auto op       = sfem::create_op(space, "GeneratedLinearElasticity", sfem::EXECUTION_SPACE_HOST);
+    auto op       = sfem::create_op(space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
 
     SFEM_TEST_ASSERT(op != nullptr);
-    SFEM_TEST_ASSERT(std::strcmp(op->name(), "GeneratedLinearElasticity") == 0);
-    auto *const generated_op = dynamic_cast<sfem::GeneratedLinearElasticity *>(op.get());
+    SFEM_TEST_ASSERT(std::strcmp(op->name(), "LinearElasticity") == 0);
+    auto *const generated_op = dynamic_cast<sfem::LinearElasticity *>(op.get());
     SFEM_TEST_ASSERT(generated_op != nullptr);
     function->add_operator(op);
 
@@ -345,26 +344,21 @@ int test_generated_linear_elasticity_packed_gradient() {
     return SFEM_TEST_SUCCESS;
 }
 
-int test_generated_laplace_crs_bsr_matches_existing_laplacian() {
+int test_laplace_crs_bsr() {
     auto mesh  = sfem::Mesh::create_cube(sfem::Communicator::self(), smesh::TET4, 2, 2, 2, 0, 0, 0, 1, 1, 1);
     auto sfc   = smesh::SFC::create_from_env();
     sfc->reorder(*mesh);
     auto space = sfem::FunctionSpace::create(mesh, 1);
 
-    auto existing_function = sfem::Function::create(space);
     auto generated_function = sfem::Function::create(space);
 
-    auto existing_op = sfem::create_op(space, "Laplacian", sfem::EXECUTION_SPACE_HOST);
-    auto generated_op = sfem::create_op(space, "GeneratedLaplace", sfem::EXECUTION_SPACE_HOST);
-    SFEM_TEST_ASSERT(existing_op != nullptr);
+    auto generated_op = sfem::create_op(space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(generated_op != nullptr);
-    auto *const generated_laplace = dynamic_cast<sfem::GeneratedLaplace *>(generated_op.get());
+    auto *const generated_laplace = dynamic_cast<sfem::Laplace *>(generated_op.get());
     SFEM_TEST_ASSERT(generated_laplace != nullptr);
-    SFEM_TEST_ASSERT(existing_op->initialize() == SFEM_SUCCESS);
     generated_op->set_option("ASSUME_AFFINE", true);
     SFEM_TEST_ASSERT(generated_op->initialize() == SFEM_SUCCESS);
 
-    existing_function->add_operator(existing_op);
     generated_function->add_operator(generated_op);
 
     const ptrdiff_t ndofs = space->n_dofs();
@@ -373,7 +367,6 @@ int test_generated_laplace_crs_bsr_matches_existing_laplacian() {
     std::vector<real_t> expected_gradient(ndofs, 0);
     std::vector<real_t> generated_gradient(ndofs, 0);
     std::vector<real_t> expected_action(ndofs, 0);
-    std::vector<real_t> generated_action(ndofs, 0);
     std::vector<real_t> generated_crs_action(ndofs, 0);
     std::vector<real_t> generated_bsr_action(ndofs, 0);
     std::vector<real_t> packed_action(ndofs, 0);
@@ -383,7 +376,8 @@ int test_generated_laplace_crs_bsr_matches_existing_laplacian() {
         direction[node] = 0.125 * (1 + mesh_points[0][node] + 2 * mesh_points[1][node] + 3 * mesh_points[2][node]);
     }
 
-    SFEM_TEST_ASSERT(existing_function->gradient(state.data(), expected_gradient.data()) == SFEM_SUCCESS);
+    // Linear: the gradient is the operator applied to the state.
+    SFEM_TEST_ASSERT(generated_function->apply(nullptr, state.data(), expected_gradient.data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(generated_function->gradient(state.data(), generated_gradient.data()) == SFEM_SUCCESS);
     SFEM_TEST_ASSERT(assert_close_action("generated Laplace gradient",
                                          expected_gradient,
@@ -392,12 +386,6 @@ int test_generated_laplace_crs_bsr_matches_existing_laplacian() {
                                          1e-12) == SFEM_SUCCESS);
 
     SFEM_TEST_ASSERT(generated_function->apply(nullptr, direction.data(), expected_action.data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(existing_function->apply(nullptr, direction.data(), generated_action.data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(assert_close_action("generated Laplace apply",
-                                         expected_action,
-                                         generated_action,
-                                         1e-14,
-                                         1e-12) == SFEM_SUCCESS);
 
     auto generated_crs = sfem::hessian_crs(generated_function, nullptr, sfem::EXECUTION_SPACE_HOST);
     auto generated_bsr = sfem::hessian_bsr(generated_function, nullptr, sfem::EXECUTION_SPACE_HOST);
@@ -423,7 +411,7 @@ int test_generated_laplace_crs_bsr_matches_existing_laplacian() {
 
     auto packed_mesh = sfem::FunctionSpace::PackedMesh::create(mesh, {}, true);
     auto packed_space = sfem::FunctionSpace::create(packed_mesh, 1);
-    auto packed_generated_op = sfem::create_op(packed_space, "GeneratedLaplace", sfem::EXECUTION_SPACE_HOST);
+    auto packed_generated_op = sfem::create_op(packed_space, "Laplace", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(packed_generated_op != nullptr);
     packed_generated_op->set_option("ASSUME_AFFINE", true);
     SFEM_TEST_ASSERT(packed_generated_op->initialize() == SFEM_SUCCESS);
@@ -455,29 +443,29 @@ int test_generated_linear_elasticity_packed_one_pass_matches_two_pass() {
     constexpr real_t mu    = 0.75;
     constexpr real_t lmbda = 1.35;
 
-    auto one_pass = sfem::create_op(packed_space, "GeneratedLinearElasticity", sfem::EXECUTION_SPACE_HOST);
+    auto one_pass = sfem::create_op(packed_space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(one_pass != nullptr);
     one_pass->set_option("ASSUME_AFFINE", true);
     one_pass->set_option("PACKED_TWO_PASS", false);
-    auto *const one_pass_generated = dynamic_cast<sfem::GeneratedLinearElasticity *>(one_pass.get());
+    auto *const one_pass_generated = dynamic_cast<sfem::LinearElasticity *>(one_pass.get());
     SFEM_TEST_ASSERT(one_pass_generated != nullptr);
     one_pass_generated->set_value_in_block("default", "mu", mu);
     one_pass_generated->set_value_in_block("default", "lmbda", lmbda);
 
-    auto two_pass = sfem::create_op(packed_space, "GeneratedLinearElasticity", sfem::EXECUTION_SPACE_HOST);
+    auto two_pass = sfem::create_op(packed_space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(two_pass != nullptr);
     two_pass->set_option("ASSUME_AFFINE", true);
     two_pass->set_option("PACKED_TWO_PASS", true);
-    auto *const two_pass_generated = dynamic_cast<sfem::GeneratedLinearElasticity *>(two_pass.get());
+    auto *const two_pass_generated = dynamic_cast<sfem::LinearElasticity *>(two_pass.get());
     SFEM_TEST_ASSERT(two_pass_generated != nullptr);
     two_pass_generated->set_value_in_block("default", "mu", mu);
     two_pass_generated->set_value_in_block("default", "lmbda", lmbda);
 
     auto ref_space = sfem::FunctionSpace::create(mesh, BLOCK_SIZE);
-    auto ref_op    = sfem::create_op(ref_space, "GeneratedLinearElasticity", sfem::EXECUTION_SPACE_HOST);
+    auto ref_op    = sfem::create_op(ref_space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(ref_op != nullptr);
     ref_op->set_option("ASSUME_AFFINE", true);
-    auto *const ref_generated = dynamic_cast<sfem::GeneratedLinearElasticity *>(ref_op.get());
+    auto *const ref_generated = dynamic_cast<sfem::LinearElasticity *>(ref_op.get());
     SFEM_TEST_ASSERT(ref_generated != nullptr);
     ref_generated->set_value_in_block("default", "mu", mu);
     ref_generated->set_value_in_block("default", "lmbda", lmbda);
@@ -557,10 +545,10 @@ int test_generated_neohookean_bsr_matches_hessian_action() {
     auto mesh     = sfem::Mesh::create_cube(sfem::Communicator::self(), smesh::HEX8, 3, 3, 3, 0, 0, 0, 1, 1, 1);
     auto space    = sfem::FunctionSpace::create(mesh, BLOCK_SIZE);
     auto function = sfem::Function::create(space);
-    auto op       = sfem::create_op(space, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
+    auto op       = sfem::create_op(space, "NeoHookeanOgden", sfem::EXECUTION_SPACE_HOST);
 
     SFEM_TEST_ASSERT(op != nullptr);
-    auto *const generated_op = dynamic_cast<sfem::GeneratedNeoHookeanOgden *>(op.get());
+    auto *const generated_op = dynamic_cast<sfem::NeoHookeanOgden *>(op.get());
     SFEM_TEST_ASSERT(generated_op != nullptr);
     generated_op->set_value_in_block("default", "mu", 1.0);
     generated_op->set_value_in_block("default", "lmbda", 1.0);
@@ -597,7 +585,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_generated_neohookean_bsr_matches_hessian_action);
     SFEM_RUN_TEST(test_generated_linear_elasticity_packed_gradient);
     SFEM_RUN_TEST(test_generated_linear_elasticity_packed_one_pass_matches_two_pass);
-    SFEM_RUN_TEST(test_generated_laplace_crs_bsr_matches_existing_laplacian);
+    SFEM_RUN_TEST(test_laplace_crs_bsr);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

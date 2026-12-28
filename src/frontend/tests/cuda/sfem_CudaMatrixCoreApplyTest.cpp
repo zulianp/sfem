@@ -97,13 +97,13 @@ namespace {
 
 }  // namespace
 
-int test_hex27_linear_elasticity() { return check(2, "{type: GeneratedLinearElasticity, mu: 1, lmbda: 2}"); }
+int test_hex27_linear_elasticity() { return check(2, "{type: LinearElasticity, mu: 1, lmbda: 2}"); }
 
-int test_hex27_saint_venant_kirchhoff() { return check(2, "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}"); }
+int test_hex27_saint_venant_kirchhoff() { return check(2, "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}"); }
 
-int test_hex27_neohookean() { return check(2, "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}"); }
+int test_hex27_neohookean() { return check(2, "{type: NeoHookeanOgden, mu: 1, lmbda: 2}"); }
 
-int test_hex64_saint_venant_kirchhoff() { return check(3, "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}"); }
+int test_hex64_saint_venant_kirchhoff() { return check(3, "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}"); }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);

@@ -34,7 +34,7 @@ namespace {
 mesh:
   box: {n: [6, 6, 6]}
   sidesets: [{name: top, plane: {axis: z, at: max}}]
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
 contact:
@@ -164,13 +164,13 @@ int test_release_matches_serial() {
 // contact.node_sdf.qp.capped_projects with tangent_projection: on_failure: the QP, capped at three
 // iterations on the tangent itself, counts as negative curvature on every rank alike, and Newton
 // repeats the iteration on the projected tangent, as on one rank. The utopia scheme's box, in
-// GeneratedMooneyRivlinProny (whose tangent can be projected; its history needs a time step: one
+// MooneyRivlinProny (whose tangent can be projected; its history needs a time step: one
 // quasi-static step).
 int test_capped_qp_projects_matches_serial() {
     real_t relative     = 1;
     int    its[2]       = {0, 0};
     int    projected[2] = {0, 0};
-    SFEM_TEST_ASSERT(compare({"material={type: GeneratedMooneyRivlinProny, C10: 1, C01: 0.5, K: 20}",
+    SFEM_TEST_ASSERT(compare({"material={type: MooneyRivlinProny, C10: 1, C01: 0.5, K: 20}",
                               "regime=quasi_static",
                               "time={dt: 1, t_end: 1}",
                               "solver.newton.tangent_projection=on_failure",
@@ -452,7 +452,7 @@ namespace {
                     "mesh={path: " + dir + "/cube" + blocks + ", sidesets: [{name: top, plane: {axis: z, at: max}}, "
                     "{name: bottom, plane: {axis: z, at: min, block: near}}, "
                     "{name: corner, plane: {axis: z, at: min, block: near, center: [0.1, 0.1, 0], radius: 0.2}}]}",
-                    "material={type: GeneratedMooneyRivlinProny, C10: 0.4, C01: 0.1, K: 5, relaxation: {iso: {prony: "
+                    "material={type: MooneyRivlinProny, C10: 0.4, C01: 0.1, K: 5, relaxation: {iso: {prony: "
                     "[{g: 0.3, tau: 0.1}, {g: 0.2, tau: 1}]}}}",
                     "regime=dynamic",
                     "dynamics={scheme: bdf2, density: 1, mass: lumped}",

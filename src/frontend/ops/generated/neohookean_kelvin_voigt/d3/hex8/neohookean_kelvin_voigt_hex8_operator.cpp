@@ -1,4 +1,4 @@
-#include "sfem_GeneratedNeoHookeanKelvinVoigt_c_abi.hpp"
+#include "sfem_NeoHookeanKelvinVoigt_c_abi.hpp"
 
 extern "C" int neohookean_kelvin_voigt_proteus_hex8_apply_i_msoa(
         const int scalar_bytes,

@@ -9,6 +9,7 @@
 #include "sfem_base.hpp"
 
 #include "sfem_API.hpp"
+#include "sfem_ElasticModuli.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_Function_incore_cuda.hpp"
@@ -60,6 +61,7 @@ int solve_obstacle_problem(const std::shared_ptr<sfem::Communicator> &comm, int 
     auto f                    = sfem::Function::create(fs);
     auto op                   = sfem::create_op(fs, SFEM_OPERATOR, es);
     op->initialize();
+    sfem::set_lame_from_env(*op);
     f->add_operator(op);
 
 #ifdef SFEM_ENABLE_CUDA

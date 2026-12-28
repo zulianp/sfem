@@ -95,11 +95,11 @@ class DeviceBlockDiagonalTest(unittest.TestCase):
                 self.assertNotIn("scatter_block_diag_sym", source)
 
     def test_a_scalar_operator_assembles_crs_as_blocks_of_one_row(self):
-        name = "op/cuda/sfem_GeneratedLaplace_cuda.cpp"
+        name = "op/cuda/sfem_Laplace_cuda.cpp"
         wrapper = _generate("laplace", "PROTEUS_HEX8", BOTH)[name]
         crs = wrapper[wrapper.index("::hessian_crs(") :]
         self.assertIn("return hessian_bsr(x, rowptr, colidx, values);", crs[: crs.index("\n  }\n")])
-        vector = _generate("linear_elasticity", "PROTEUS_HEX8", BOTH)["op/cuda/sfem_GeneratedLinearElasticity_cuda.cpp"]
+        vector = _generate("linear_elasticity", "PROTEUS_HEX8", BOTH)["op/cuda/sfem_LinearElasticity_cuda.cpp"]
         crs = vector[vector.index("::hessian_crs(") :]
         self.assertNotIn("hessian_bsr", crs[: crs.index("\n  }\n")])
 

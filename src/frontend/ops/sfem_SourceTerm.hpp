@@ -10,7 +10,7 @@
 namespace sfem {
 
     /// The load of a scalar problem, -div(kappa grad u) = s: the potential -(s, u), with s constant
-    /// in each block. Its vector is assembled once, by GeneratedBodyForce (one component of it), so
+    /// in each block. Its vector is assembled once, by BodyForce (one component of it), so
     /// it takes the elements, the packing and the distributed meshes that operator takes.
     class SourceTerm final : public Op {
     public:

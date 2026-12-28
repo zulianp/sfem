@@ -1,4 +1,4 @@
-#include "sfem_GeneratedModifiedMooneyRivlin_cuda_c_abi.hpp"
+#include "sfem_ModifiedMooneyRivlin_cuda_c_abi.hpp"
 
 extern "C" int cu_modified_mooney_rivlin_proteus_hex27_apply_i_msoa_in_order(
         const int scalar_bytes,

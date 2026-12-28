@@ -9,9 +9,8 @@ It covers:
 
 - **Regimes**: a single static solve (`steady`), a sequence of loaded static states
   (`quasi_static`), and elastodynamics (`dynamic`, with Newmark, BDF2 or backward Euler).
-- **Materials**: the generated operators (linear elasticity, NeoHookean-Ogden, Mooney-Rivlin with
-  Prony-series viscoelasticity, linear and Mooney-Rivlin Kelvin-Voigt) and the hand-written
-  NeoHookean-Ogden variants.
+- **Materials**: linear elasticity, NeoHookean-Ogden, Mooney-Rivlin with Prony-series
+  viscoelasticity, linear and Mooney-Rivlin Kelvin-Voigt, and NeoHookean-Ogden with active strain.
 - **Loads and constraints**: body force, tractions and follower pressure, displacement
   conditions, prescribed or torque-controlled rotations, all scaled by time profiles.
 - **Contact** with a rigid obstacle given as a signed distance field or an analytic shape.
@@ -36,7 +35,7 @@ mesh:
   sidesets:
     - {name: left, plane: {axis: x, at: min}}
     - {name: right, plane: {axis: x, at: max}}
-material: {type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
 dirichlet_conditions:
   - {type: sideset, format: name, name: left, component: [0, 1, 2], value: [0, 0, 0]}
   - type: sideset
@@ -60,7 +59,7 @@ build/playground stretch.yaml
 It prints a summary and one line per step:
 
 ```
-Playground: quasi_static, GeneratedNeoHookeanOgden, 512 elements, 2187 dofs, 4 steps of 0.25
+Playground: quasi_static, NeoHookeanOgden, 512 elements, 2187 dofs, 4 steps of 0.25
 step 1 t=0.25 dt=0.25: converged, 4 Newton iterations, 78 linear, |r|/|r0| = 7.308e-12
 ...
 step 4 t=1 dt=0.25: converged, 3 Newton iterations, 57 linear, |r|/|r0| = 8.452e-09

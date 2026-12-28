@@ -1,7 +1,7 @@
-// The Laplacian on semi-structured meshes, whose kernels take a macro element as a whole, against
-// GeneratedLaplace on its micro elements: product, diagonal, energy, assembled matrix, on hexahedra and on
-// tetrahedra that have each their own shape, with a coefficient per block. Then the device against the host,
-// and which meshes have the affine macro elements it needs.
+// Laplace on semi-structured meshes, whose kernels take a macro element as a whole, against the same micro
+// elements as a mesh of their own: product, diagonal, energy, assembled matrix, on hexahedra and on tetrahedra
+// that have each their own shape, with a coefficient per block, by one metric per macro element
+// (ASSUME_AFFINE) and without. Then the device against the host, and which meshes have affine macro elements.
 
 #include <algorithm>
 #include <cmath>
@@ -46,13 +46,14 @@ namespace {
     }
 
     std::shared_ptr<Op> laplacian(const std::shared_ptr<FunctionSpace> &fs,
-                                  const char *const                     name,
-                                  const char *const                     coefficient,
+                                  const bool                            affine,
                                   const ExecutionSpace                  es) {
-        auto op = create_op(fs, name, es);
-        if (!op || op->initialize() != SFEM_SUCCESS) return nullptr;
-        op->set_value_in_block("", coefficient, 0.5);
-        op->set_value_in_block("right", coefficient, 3);
+        auto op = create_op(fs, "Laplace", es);
+        if (!op) return nullptr;
+        op->set_option("ASSUME_AFFINE", affine);
+        if (op->initialize() != SFEM_SUCCESS) return nullptr;
+        op->set_value_in_block("", "kappa", 0.5);
+        op->set_value_in_block("right", "kappa", 3);
         return op;
     }
 
@@ -142,50 +143,56 @@ int test_operator() {
             auto x    = field(*mesh);
             SFEM_TEST_ASSERT(affine_macro_elements(*mesh));
             // The matrix couples the nodes of a micro element, not those of a macro element.
-            SFEM_TEST_ASSERT(fs->dof_to_dof_graph()->nnz() == smesh::ss_to_linear(mesh)->node_to_node_graph()->nnz());
+            auto linear = smesh::ss_to_linear(mesh);
+            for (size_t b = 0; b < mesh->n_blocks(); ++b) linear->block(b)->set_name(mesh->block(b)->name());
+            SFEM_TEST_ASSERT(fs->dof_to_dof_graph()->nnz() == linear->node_to_node_graph()->nnz());
 
             Results micro, macro;
-            auto    op = laplacian(fs, "Laplacian", "k", EXECUTION_SPACE_HOST);
-            SFEM_TEST_ASSERT(
-                    evaluate(laplacian(fs, "GeneratedLaplace", "kappa", EXECUTION_SPACE_HOST), x, EXECUTION_SPACE_HOST, micro) ==
-                    SFEM_SUCCESS);
-            SFEM_TEST_ASSERT(evaluate(op, x, EXECUTION_SPACE_HOST, macro) == SFEM_SUCCESS);
-            const real_t product = distance(macro.product, micro.product), diagonal = distance(macro.diagonal, micro.diagonal);
-            const real_t energy = std::abs(macro.energy / micro.energy - 1);
-            printf("%s level %2d: product %.1e, diagonal %.1e, energy %.1e",
-                   smesh::type_to_string(type),
-                   level,
-                   product,
-                   diagonal,
-                   energy);
-            SFEM_TEST_ASSERT(product < 1e-5 && diagonal < 1e-5 && energy < 1e-5);
+            SFEM_TEST_ASSERT(evaluate(laplacian(FunctionSpace::create(linear, 1), false, EXECUTION_SPACE_HOST),
+                                      x,
+                                      EXECUTION_SPACE_HOST,
+                                      micro) == SFEM_SUCCESS);
+            for (const bool affine : {false, true}) {
+                auto op = laplacian(fs, affine, EXECUTION_SPACE_HOST);
+                SFEM_TEST_ASSERT(evaluate(op, x, EXECUTION_SPACE_HOST, macro) == SFEM_SUCCESS);
+                const real_t product = distance(macro.product, micro.product), diagonal = distance(macro.diagonal, micro.diagonal);
+                const real_t energy = std::abs(macro.energy / micro.energy - 1);
+                printf("%s level %2d%s: product %.1e, diagonal %.1e, energy %.1e",
+                       smesh::type_to_string(type),
+                       level,
+                       affine ? ", affine" : "",
+                       product,
+                       diagonal,
+                       energy);
+                SFEM_TEST_ASSERT(product < 1e-5 && diagonal < 1e-5 && energy < 1e-5);
 
-            if (level <= 8) {
-                auto assembled = assembled_product(fs, op, x, EXECUTION_SPACE_HOST);
-                SFEM_TEST_ASSERT(assembled != nullptr);
-                const real_t matrix = distance(assembled, macro.product);
-                printf(", matrix %.1e", matrix);
-                SFEM_TEST_ASSERT(matrix < 1e-5);
-            }
+                if (level <= 8) {
+                    auto assembled = assembled_product(fs, op, x, EXECUTION_SPACE_HOST);
+                    SFEM_TEST_ASSERT(assembled != nullptr);
+                    const real_t matrix = distance(assembled, macro.product);
+                    printf(", matrix %.1e", matrix);
+                    SFEM_TEST_ASSERT(matrix < 1e-5);
+                }
 
 #ifdef SFEM_ENABLE_CUDA
-            Results device;
-            auto    gpu = laplacian(fs, "Laplacian", "k", EXECUTION_SPACE_DEVICE);
-            SFEM_TEST_ASSERT(evaluate(gpu, x, EXECUTION_SPACE_DEVICE, device) == SFEM_SUCCESS);
-            const real_t d_product  = distance(device.product, macro.product),
-                         d_diagonal = distance(device.diagonal, macro.diagonal);
-            const real_t d_energy   = std::abs(device.energy / macro.energy - 1);
-            printf("; device %.1e, %.1e, %.1e", d_product, d_diagonal, d_energy);
-            SFEM_TEST_ASSERT(d_product < sfem::test::tol(1e-6, 5e-6) && d_diagonal < sfem::test::tol(1e-6, 5e-6) && d_energy < sfem::test::tol(1e-6, 2e-5));
-            if (level <= 8) {
-                auto assembled = assembled_product(fs, gpu, x, EXECUTION_SPACE_DEVICE);
-                SFEM_TEST_ASSERT(assembled != nullptr);
-                const real_t matrix = distance(assembled, macro.product);
-                printf(", matrix %.1e", matrix);
-                SFEM_TEST_ASSERT(matrix < 1e-5);
-            }
+                Results device;
+                auto    gpu = laplacian(fs, affine, EXECUTION_SPACE_DEVICE);
+                SFEM_TEST_ASSERT(evaluate(gpu, x, EXECUTION_SPACE_DEVICE, device) == SFEM_SUCCESS);
+                const real_t d_product  = distance(device.product, macro.product),
+                             d_diagonal = distance(device.diagonal, macro.diagonal);
+                const real_t d_energy   = std::abs(device.energy / macro.energy - 1);
+                printf("; device %.1e, %.1e, %.1e", d_product, d_diagonal, d_energy);
+                SFEM_TEST_ASSERT(d_product < sfem::test::tol(1e-6, 5e-6) && d_diagonal < sfem::test::tol(1e-6, 5e-6) && d_energy < sfem::test::tol(1e-6, 2e-5));
+                if (level <= 8) {
+                    auto assembled = assembled_product(fs, gpu, x, EXECUTION_SPACE_DEVICE);
+                    SFEM_TEST_ASSERT(assembled != nullptr);
+                    const real_t matrix = distance(assembled, macro.product);
+                    printf(", matrix %.1e", matrix);
+                    SFEM_TEST_ASSERT(matrix < 1e-5);
+                }
 #endif
-            printf("\n");
+                printf("\n");
+            }
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -200,7 +207,7 @@ int test_levels() {
     for (const auto es : spaces) {
         for (const auto type : {smesh::HEX8, smesh::TET4}) {
             auto fine = FunctionSpace::create(smesh::to_semistructured(8, macro_mesh(type), true, false), 1);
-            auto op   = laplacian(fine, "Laplacian", "k", es);
+            auto op   = laplacian(fine, true, es);
             SFEM_TEST_ASSERT(op != nullptr);
             for (const int level : {4, 2, 1}) {
                 auto fs = fine->derefine(level);
@@ -208,7 +215,7 @@ int test_levels() {
 
                 Results derefined, made;
                 SFEM_TEST_ASSERT(evaluate(op->derefine(fs), x, es, derefined) == SFEM_SUCCESS);
-                SFEM_TEST_ASSERT(evaluate(laplacian(fs, "Laplacian", "k", es), x, es, made) == SFEM_SUCCESS);
+                SFEM_TEST_ASSERT(evaluate(laplacian(fs, true, es), x, es, made) == SFEM_SUCCESS);
                 SFEM_TEST_ASSERT(distance(derefined.product, made.product) < sfem::test::tol(1e-12, 3e-7));
                 SFEM_TEST_ASSERT(distance(derefined.diagonal, made.diagonal) < sfem::test::tol(1e-12, 3e-7));
                 auto assembled = assembled_product(fs, op->derefine(fs), x, es);

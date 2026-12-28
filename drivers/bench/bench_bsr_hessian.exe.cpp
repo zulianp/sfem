@@ -2,7 +2,7 @@
 // into the node graph's 3x3 blocks, on the device or the host.
 //
 // Environment:
-//   SFEM_OP=<yaml>                  the operator, e.g. "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}"
+//   SFEM_OP=<yaml>                  the operator, e.g. "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}"
 //   SFEM_ELEM_TYPE=PROTEUS_HEX64    the cube's element type
 //   SFEM_BASE_RESOLUTION=<n>        elements per side, default 10
 //   SFEM_REPEAT=<n>                 timed assemblies after one untimed, default 5
@@ -27,7 +27,7 @@
 int main(int argc, char *argv[]) {
     sfem::Context context(argc, argv);
     {
-        const std::string yaml       = smesh::Env::read_string("SFEM_OP", "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}");
+        const std::string yaml       = smesh::Env::read_string("SFEM_OP", "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}");
         const auto        type       = smesh::type_from_string(smesh::Env::read_string("SFEM_ELEM_TYPE", "PROTEUS_HEX64").c_str());
         const int         resolution = smesh::Env::read("SFEM_BASE_RESOLUTION", 10);
         const int         repeat     = smesh::Env::read("SFEM_REPEAT", 5);

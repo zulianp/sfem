@@ -1,4 +1,4 @@
-#include "sfem_GeneratedLinearKelvinVoigt_cuda_c_abi.hpp"
+#include "sfem_LinearKelvinVoigt_cuda_c_abi.hpp"
 
 extern "C" int cu_linear_kelvin_voigt_total_proteus_hex27_hessian_bsr_i_msoa(
         const int scalar_bytes,

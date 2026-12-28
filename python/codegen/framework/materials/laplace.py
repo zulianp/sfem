@@ -33,8 +33,9 @@ material = gen.CodeGenerator(
     "laplace",
     systems,
     elements=gen.sfem_default_element_types() + ("TRI6",),
-    op_name="GeneratedLaplace",
+    op_name="Laplace",
     parameter_defaults=(("kappa", 1.0),),
+    parameter_aliases=(("kappa", "k"),),
     # The formats the shipped tree carries.  They used to be requested from the
     # command line, which no generator script passes, so a regeneration deleted
     # them.

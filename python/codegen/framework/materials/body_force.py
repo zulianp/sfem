@@ -50,7 +50,7 @@ for dim in (2, 3):
 material = gen.CodeGenerator(
     "body_force",
     systems,
-    op_name="GeneratedBodyForce",
+    op_name="BodyForce",
     elements=gen.sfem_default_element_types(),
     # Three components in both dimensions, so the parameter count -- and with
     # it the `Parameters` layout -- does not depend on the dimension.  The same

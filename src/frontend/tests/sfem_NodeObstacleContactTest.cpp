@@ -504,7 +504,7 @@ int test_union_device_matches_host() {
 // comes first, and on the projected tangent the capped QP is the step. The cube of the Newton
 // tests, stretched along x, above the half-space z < -0.1, its QP capped at one iteration.
 int test_capped_qp_projects() {
-    auto            p    = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto            p    = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
     auto            comm = sfem::Communicator::world();
     const ptrdiff_t n    = p.fs->n_dofs();
     auto            sdf  = smesh::create_sdf(comm, 41, 41, 41, -1, -1, -1, 2, 2, 2, [](const geom_t, const geom_t, const geom_t z) -> geom_t {
@@ -559,7 +559,7 @@ int test_capped_qp_projects() {
 // 1/4, every node pushed against it by a reaction of 10: the ball's curvature, -10 (I - n n^T) /
 // |x - c| at each node, outweighs the material's tangent.
 int test_negative_curvature_increment_falls_back() {
-    auto            p    = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 2, real_t(0.1));
+    auto            p    = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
     auto            comm = sfem::Communicator::world();
     const ptrdiff_t n    = p.fs->n_dofs();
     const geom_t    c[3] = {geom_t(0.5), geom_t(0.5), geom_t(-0.3)};

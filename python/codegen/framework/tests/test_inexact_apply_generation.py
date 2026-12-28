@@ -110,8 +110,8 @@ class InexactApplyOpWrapperTest(InexactApplyGenerationTest):
 
     def _op_files(self, opt_in):
         files = self._generate("linear_elasticity", "TET4", opt_in=opt_in)
-        header = files["op/sfem_GeneratedLinearElasticity.hpp"]
-        source = files["op/sfem_GeneratedLinearElasticity.cpp"]
+        header = files["op/sfem_LinearElasticity.hpp"]
+        source = files["op/sfem_LinearElasticity.cpp"]
         return header, source
 
     def test_the_op_declares_the_stored_tangent_methods(self):

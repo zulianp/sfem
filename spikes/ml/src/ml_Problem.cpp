@@ -79,7 +79,7 @@ namespace sfem {
             const double mu     = young_modulus / (2 * (1 + poisson_ratio));
             const double lambda = young_modulus * poisson_ratio / ((1 + poisson_ratio) * (1 - 2 * poisson_ratio));
             // Its lmbda is lambda + mu (stable_neohookean.py, small_strain_lame); on the device the name has a prefix.
-            const bool stable = strstr(material.name(), "GeneratedStableNeoHookean") != nullptr;
+            const bool stable = strstr(material.name(), "StableNeoHookean") != nullptr;
             for (const auto &block : mesh.blocks()) {
                 material.set_value_in_block(block->name(), "mu", (real_t)mu);
                 material.set_value_in_block(block->name(), "lmbda", (real_t)(stable ? lambda + mu : lambda));

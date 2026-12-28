@@ -217,7 +217,7 @@ namespace {
 }  // namespace
 
 int test_linear_elasticity_block_diag_on_device() {
-    const char *const yaml = "{type: GeneratedLinearElasticity, mu: 1, lmbda: 2}";
+    const char *const yaml = "{type: LinearElasticity, mu: 1, lmbda: 2}";
     auto              hex  = Mesh::create_hex8_cube(Communicator::world(), 4, 3, 3, 0, 0, 0, 1, 1, 1);
     SFEM_TEST_ASSERT(block_diag_and_compare(hex, yaml) < sfem::test::tol(1e-12, 2e-6));
     SFEM_TEST_ASSERT(block_diag_and_compare(smesh::to_semistructured(3, hex, true, false), yaml) < sfem::test::tol(1e-12, 2e-6));
@@ -228,13 +228,13 @@ int test_linear_elasticity_block_diag_on_device() {
 // TET10 and TRI6 a thread per element and point, the hexahedra by sum factorisation.
 int test_material_block_diag_on_device() {
     const char *const materials[] = {
-            "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}",
-            "{type: GeneratedStableNeoHookean, mu: 1, lmbda: 2}",
-            "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}",
-            "{type: GeneratedModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}",
-            "{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "{type: NeoHookeanOgden, mu: 1, lmbda: 2}",
+            "{type: StableNeoHookean, mu: 1, lmbda: 2}",
+            "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}",
+            "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}",
+            "{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
             "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
-            "{type: GeneratedContinuedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "{type: ContinuedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
             "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
     };
     for (const char *const yaml : materials) {
@@ -253,7 +253,7 @@ int test_material_block_diag_on_device() {
 }
 
 int test_plane_block_diag_on_device() {
-    const char *const yaml = "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}";
+    const char *const yaml = "{type: NeoHookeanOgden, mu: 1, lmbda: 2}";
     auto              tri  = Mesh::create_tri3_square(Communicator::world(), 5, 4, 0, 0, 1, 1);
     SFEM_TEST_ASSERT(block_diag_and_compare(tri, yaml) < sfem::test::tol(1e-12, 8e-7));
     SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TRI6, tri), yaml) < sfem::test::tol(1e-12, 6e-7));
@@ -262,9 +262,9 @@ int test_plane_block_diag_on_device() {
 }
 
 int test_projected_block_diag_on_device() {
-    for (const char *const yaml : {"{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+    for (const char *const yaml : {"{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
                                    "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
-                                   "{type: GeneratedNeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}"}) {
+                                   "{type: NeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}"}) {
         SFEM_TEST_ASSERT(block_diag_and_compare(distorted_cube(), yaml, false, true) < sfem::test::tol(1e-10, 5e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(tet_cube(), yaml, false, true) < sfem::test::tol(1e-10, 6e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TET10, tet_cube()), yaml, false, true) < sfem::test::tol(1e-10, 7e-6));
@@ -274,7 +274,7 @@ int test_projected_block_diag_on_device() {
 
 // One value per node: the device assembles CRS by the kernels of the BSR format, the host by its own.
 int test_laplace_crs_on_device() {
-    ryml::Tree tree = ryml::parse_in_arena("{type: GeneratedLaplace, kappa: 3}");
+    ryml::Tree tree = ryml::parse_in_arena("{type: Laplace, kappa: 3}");
     for (const auto &mesh :
          {cube(), tet_cube(), smesh::promote_to(smesh::TET10, tet_cube()), smesh::to_semistructured(3, cube(), true, false)}) {
         auto fs   = FunctionSpace::create(mesh, 1);
@@ -307,7 +307,7 @@ int test_laplace_crs_on_device() {
 
 // The node_sdf obstacle assembles this tangent on the device every Newton iteration.
 int test_linear_elasticity_bsr_on_device() {
-    const char *const yaml = "{type: GeneratedLinearElasticity, mu: 1, lmbda: 2}";
+    const char *const yaml = "{type: LinearElasticity, mu: 1, lmbda: 2}";
     SFEM_TEST_ASSERT(assemble_and_compare(cube(), yaml) < sfem::test::tol(1e-12, 2e-6));
     SFEM_TEST_ASSERT(assemble_and_compare(smesh::to_semistructured(3, cube(), true, false), yaml) < sfem::test::tol(1e-12, 1e-6));
     return SFEM_TEST_SUCCESS;
@@ -316,7 +316,7 @@ int test_linear_elasticity_bsr_on_device() {
 // HEX8 through the isoparametric kernels, TET4 through the affine ones and their cached geometry,
 // whose components the launch reads on the host.
 int test_neohookean_bsr_on_device() {
-    const char *const yaml = "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}";
+    const char *const yaml = "{type: NeoHookeanOgden, mu: 1, lmbda: 2}";
     SFEM_TEST_ASSERT(assemble_and_compare(cube(), yaml) < sfem::test::tol(1e-12, 1e-6));
     SFEM_TEST_ASSERT(assemble_and_compare(tet_cube(), yaml) < sfem::test::tol(1e-12, 2e-6));
     SFEM_TEST_ASSERT(gradient_and_compare(tet_cube(), yaml) < sfem::test::tol(1e-12, 7e-7));
@@ -329,21 +329,21 @@ int test_neohookean_bsr_on_device() {
 // SFEM_TP_HESSIAN_ASSEMBLY=cooperative).
 int test_proteus_hex64_bsr_on_device() {
     auto hex64 = smesh::to_semistructured(3, Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1), true, false);
-    SFEM_TEST_ASSERT(assemble_and_compare(hex64, "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}", true) < sfem::test::tol(1e-12, 3e-6));
+    SFEM_TEST_ASSERT(assemble_and_compare(hex64, "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}", true) < sfem::test::tol(1e-12, 3e-6));
     SFEM_TEST_ASSERT(
-            assemble_and_compare(hex64, "{type: GeneratedModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}", true) < sfem::test::tol(1e-12, 3e-6));
+            assemble_and_compare(hex64, "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}", true) < sfem::test::tol(1e-12, 3e-6));
     return SFEM_TEST_SUCCESS;
 }
 
 int test_prony_bsr_on_device() {
     const char *const prony =
-            "{type: GeneratedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
             "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}";
     SFEM_TEST_ASSERT(assemble_and_compare(cube(), prony) < sfem::test::tol(1e-12, 2e-6));
     SFEM_TEST_ASSERT(assemble_and_compare(smesh::to_semistructured(2, cube(), true, false), prony) < sfem::test::tol(1e-12, 9e-7));
     SFEM_TEST_ASSERT(assemble_and_compare(smesh::promote_to(smesh::HEX27, cube()), prony) < sfem::test::tol(1e-12, 2e-6));
     SFEM_TEST_ASSERT(assemble_and_compare(
-                             cube(), "{type: GeneratedNeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}") < sfem::test::tol(1e-12, 1e-6));
+                             cube(), "{type: NeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}") < sfem::test::tol(1e-12, 1e-6));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -420,9 +420,9 @@ int test_single_precision_tangent_on_device() {
 #if SFEM_REAL_T_IS_FLOAT32
     return SFEM_TEST_SUCCESS;
 #else
-    SFEM_TEST_ASSERT(single_precision_tangent(tet_cube(), "{type: GeneratedNeoHookeanOgden, mu: 1, lmbda: 2}", false) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(single_precision_tangent(tet_cube(), "{type: NeoHookeanOgden, mu: 1, lmbda: 2}", false) == SFEM_TEST_SUCCESS);
     auto hex64 = smesh::to_semistructured(3, Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1), true, false);
-    SFEM_TEST_ASSERT(single_precision_tangent(hex64, "{type: GeneratedSaintVenantKirchhoff, mu: 1, lmbda: 2}", true) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(single_precision_tangent(hex64, "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}", true) == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;
 #endif
 }

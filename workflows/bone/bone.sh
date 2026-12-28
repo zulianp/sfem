@@ -37,8 +37,5 @@ then
 	cd $HERE
 fi
 
-export SFEM_USE_PARTIAL_ASSEMBLY=1
-export SFEM_USE_COMPRESSION=1
-export SFEM_NEOHOOKEAN_OGDEN_USE_AOS=1
 $LAUNCH playground bone.yaml
 raw_to_db bone_geometry/bone output.vtk -p 'output/out/*.*' $EXTRA_OPTIONS

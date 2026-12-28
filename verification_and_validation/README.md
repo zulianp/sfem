@@ -14,7 +14,7 @@ Useful options:
 verification_and_validation/run_all.py --list
 verification_and_validation/run_all.py --case cylindrical_pressure_vessel
 verification_and_validation/run_all.py --family hyperelastic --dimension 2
-verification_and_validation/run_all.py --tier fast --operator GeneratedLinearElasticity
+verification_and_validation/run_all.py --tier fast --operator LinearElasticity
 verification_and_validation/run_all.py --variant cylindrical_pressure_vessel/default
 verification_and_validation/run_all.py --build-dir build64 --output-dir /tmp/sfem-vv
 verification_and_validation/run_all.py --tier fast --strict-skips
@@ -69,7 +69,7 @@ enforce a specific device lane.
 The fast tier contains affine 2D and 3D linear-elastic patch tests and
 homogeneous 2D and 3D hyperelastic mode tests. These cases compare independent
 displacement, free residual, energy, face-reaction, and deformation-Jacobian
-oracles across legacy and generated simplex and tensor-product kernels. The
+oracles across simplex and tensor-product kernels. The
 extended tier adds higher-order and generated Proteus meshes, matrix-free and
 BSR paths, active-strain packed operators, and a two-material block case while
 reusing the same physical tolerances.
@@ -93,7 +93,7 @@ Operator YAML accepts top-level parameters and per-block overrides:
 
 ```yaml
 operator:
-  type: GeneratedLinearElasticity
+  type: LinearElasticity
   mu: 2.0
   lmbda: 3.0
   blocks:

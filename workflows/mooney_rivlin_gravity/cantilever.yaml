@@ -7,7 +7,7 @@ mesh:
     # Within 5% of the length of the end, as the gravity test clamped it.
     - {name: clamp, plane: {axis: x, at: min, tol: 0.05}}
 material:
-  type: GeneratedMooneyRivlinProny
+  type: MooneyRivlinProny
   C10: 800.622
   C01: 800.108
   K: 4000

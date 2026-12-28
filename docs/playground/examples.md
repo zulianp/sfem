@@ -41,8 +41,8 @@ the result (see its README):
 
 | Case | What it shows |
 |---|---|
-| `workflows/hyperelasticity/hyperelasticity.yaml` | The hand-written NeoHookean-Ogden on TET10 with a matrix-free solver, a rotation over 24 steps. |
-| `workflows/hyperelasticity/hyperelasticity_hex8.yaml` | The packed HEX8 variant (`NeoHookeanOgdenPacked`). |
+| `workflows/hyperelasticity/hyperelasticity.yaml` | NeoHookean-Ogden on TET10 with a matrix-free solver, a rotation over 24 steps. |
+| `workflows/hyperelasticity/hyperelasticity_hex8.yaml` | The same on HEX8. |
 | `workflows/hyperelasticity/active_strain_hex8.yaml` | An active-strain inclusion (`fields`) with a time profile. |
 | `workflows/hyperelasticity/hyperelasticity_torus.yaml`, `hyperelasticity_blade.yaml` | Steady solves on a torus and a blade. |
 | `workflows/bone/bone.yaml`, `workflows/cables/cables.yaml` | Steady NeoHookean-Ogden on meshes with file sidesets. |

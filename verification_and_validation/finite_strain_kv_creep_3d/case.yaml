@@ -36,12 +36,12 @@ verification:
 variants:
   - &axial
     id: tet4_axial_shear_viscosity
-    operator: GeneratedMooneyRivlinKelvinVoigtNewmark
+    operator: MooneyRivlinKelvinVoigtNewmark
     element: TET4
     resolution: {nx: 4, ny: 2, nz: 2, mode: axial}
     driver: &axial_driver
       executable: "{python}"
-      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet_axial.yaml", --neumann, "{output}/neumann_axial.yaml", --output, "{output}/solution", --operator, GeneratedMooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
+      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet_axial.yaml", --neumann, "{output}/neumann_axial.yaml", --output, "{output}/solution", --operator, MooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
       environment:
         OMP_NUM_THREADS: 1
     expected_output: &expected
@@ -66,11 +66,11 @@ variants:
     resolution: {nx: 4, ny: 2, nz: 2, mode: simple_shear}
     driver:
       <<: *axial_driver
-      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet_shear.yaml", --neumann, "{output}/neumann_shear.yaml", --output, "{output}/solution", --operator, GeneratedMooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
+      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet_shear.yaml", --neumann, "{output}/neumann_shear.yaml", --output, "{output}/solution", --operator, MooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
   - <<: *axial
     id: hex8_simple_shear
     element: HEX8
     resolution: {nx: 4, ny: 2, nz: 2, mode: simple_shear}
     driver:
       <<: *axial_driver
-      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet_shear.yaml", --neumann, "{output}/neumann_shear.yaml", --output, "{output}/solution", --operator, GeneratedMooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
+      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet_shear.yaml", --neumann, "{output}/neumann_shear.yaml", --output, "{output}/solution", --operator, MooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]

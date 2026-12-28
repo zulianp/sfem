@@ -6,8 +6,7 @@
 
 // C++ includes
 #include "sfem_FunctionSpace.hpp"
-#include "sfem_Laplacian.hpp"
-#include "sfem_LinearElasticity.hpp"
+#include "sfem_OpFactory.hpp"
 #include "smesh_mesh.hpp"
 #include "smesh_semistructured.hpp"
 
@@ -68,7 +67,7 @@ namespace sfem {
             return ret;
         }
 
-        auto ret = std::make_shared<Laplacian>(space);
+        auto ret = create_op(space, "Laplace", EXECUTION_SPACE_HOST);
         ret->initialize({});
         return ret;
     }

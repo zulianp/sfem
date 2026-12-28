@@ -25,9 +25,9 @@ ELASTIC = "{mu=1,lmbda=3}"
 FUNCTIONS = "value+value_steps+gradient+apply+diag"
 #: The operator, whether its field is a scalar, whether it is linear, and what is measured of it.
 OPERATORS = (
-    ("GeneratedLaplace", True, True, FUNCTIONS + "+crs"),
-    ("GeneratedLinearElasticity" + ELASTIC, False, True, FUNCTIONS + "+block_diag+bsr"),
-    ("GeneratedNeoHookeanOgden" + ELASTIC, False, False, FUNCTIONS + "+block_diag+bsr"),
+    ("Laplace", True, True, FUNCTIONS + "+crs"),
+    ("LinearElasticity" + ELASTIC, False, True, FUNCTIONS + "+block_diag+bsr"),
+    ("NeoHookeanOgden" + ELASTIC, False, False, FUNCTIONS + "+block_diag+bsr"),
 )
 OF_VECTORS = "value+value_steps+gradient+apply"
 #: The stored tangents of the operator that is not linear, on the elements that have them.

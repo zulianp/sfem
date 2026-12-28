@@ -53,7 +53,7 @@ int test_components_outside_the_block() {
 
 int test_scalar_matrix_with_a_load() {
     auto fs = cube(1);
-    auto op = create_op(fs, "Laplacian", EXECUTION_SPACE_HOST);
+    auto op = create_op(fs, "Laplace", EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     const ptrdiff_t     n = fs->n_dofs();
     std::vector<real_t> h(n), expected(n), actual(n);

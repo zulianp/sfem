@@ -1,7 +1,7 @@
 """Prony-series helpers shared by the Prony V&V cases (prony_relaxation_3d, prony_harmonic_3d,
 prony_bar_mode_3d).
 
-A Prony series relaxes the isochoric stress of `GeneratedMooneyRivlinProny` as
+A Prony series relaxes the isochoric stress of `MooneyRivlinProny` as
 
     G(t)/G0 = g_inf + sum_i g_i exp(-t/tau_i),   g_inf = 1 - sum_i g_i,
 
@@ -80,7 +80,7 @@ def material_config(config):
     group = {"prony": [{"g": float(gi), "tau": float(ti)} for gi, ti in zip(g, tau)],
              "integrator": str(resolution["integrator"])}
     return {
-        "type": "GeneratedMooneyRivlinProny",
+        "type": "MooneyRivlinProny",
         "C10": float(material["c10"]),
         "C01": float(material["c01"]),
         "K": float(material["bulk_modulus"]),

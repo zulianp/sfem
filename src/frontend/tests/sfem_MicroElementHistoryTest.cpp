@@ -295,11 +295,11 @@ namespace {
 int test_relaxation_of_the_micro_elements() {
     for (const int level : {2, 3, 4}) {
         for (const Elements elements : {Elements::HEXAHEDRA, Elements::TETRAHEDRA, Elements::CURVED_TETRAHEDRA}) {
-            SFEM_TEST_ASSERT(relaxation("GeneratedMooneyRivlinProny", level, HistoryStorage::FULL, rounding(elements), elements) ==
+            SFEM_TEST_ASSERT(relaxation("MooneyRivlinProny", level, HistoryStorage::FULL, rounding(elements), elements) ==
                              SFEM_TEST_SUCCESS);
         }
     }
-    return relaxation("GeneratedContinuedMooneyRivlinProny", 2, HistoryStorage::FULL, sfem::test::tol(1e-11, 5e-6));
+    return relaxation("ContinuedMooneyRivlinProny", 2, HistoryStorage::FULL, sfem::test::tol(1e-11, 5e-6));
 }
 
 // A scaled store has one scale per term and element, the largest over its micro elements here: the
@@ -314,7 +314,7 @@ int test_reduced_storages_of_the_micro_elements() {
                  {HistoryStorage::QUANT_GRID, sfem::test::tol(1e-6, 5e-6)},
                  {HistoryStorage::QUANT_BLOCK, sfem::test::tol(1e-6, 5e-6)}};
     for (const auto &c : cases) {
-        SFEM_TEST_ASSERT(relaxation("GeneratedMooneyRivlinProny", 2, c.storage, c.tol) == SFEM_TEST_SUCCESS);
+        SFEM_TEST_ASSERT(relaxation("MooneyRivlinProny", 2, c.storage, c.tol) == SFEM_TEST_SUCCESS);
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -336,7 +336,7 @@ int test_strain_rate_history_of_the_micro_elements() {
             Outcome out[2], without;
             for (int s = 0; s < 2; ++s) {
                 const auto &mesh = s ? m.plain : m.refined;
-                auto        op   = create(mesh, "GeneratedNeoHookeanKelvinVoigt", es);
+                auto        op   = create(mesh, "NeoHookeanKelvinVoigt", es);
                 SFEM_TEST_ASSERT(op != nullptr);
                 const std::string block = mesh->block(0)->name();
                 op->set_value_in_block(block, "mu", 3);
@@ -363,7 +363,7 @@ int test_strain_rate_history_of_the_micro_elements() {
             }
             SFEM_TEST_ASSERT(relative_difference(out[1].gradient->data(), without.gradient->data(), out[1].gradient->size()) >
                              1e-2);
-            const std::string what = std::string("GeneratedNeoHookeanKelvinVoigt, ") + to_string(c.elements) + " level " +
+            const std::string what = std::string("NeoHookeanKelvinVoigt, ") + to_string(c.elements) + " level " +
                                      std::to_string(level) +
                                      (es == EXECUTION_SPACE_DEVICE ? ", device" : "");
             SFEM_TEST_ASSERT(compare(what.c_str(), out[0], out[1], rounding(c.elements)) == SFEM_TEST_SUCCESS);
@@ -384,7 +384,7 @@ int decoded_history(const Elements elements) {
     std::vector<real_t> values[2];
     for (int s = 0; s < 2; ++s) {
         const auto &mesh    = s ? m.plain : m.refined;
-        auto        op      = create(mesh, "GeneratedMooneyRivlinProny", EXECUTION_SPACE_HOST);
+        auto        op      = create(mesh, "MooneyRivlinProny", EXECUTION_SPACE_HOST);
         auto        history = std::dynamic_pointer_cast<HistoryDependent>(op);
         SFEM_TEST_ASSERT(history != nullptr);
         auto &groups = *history->relaxation_state();
@@ -423,7 +423,7 @@ int test_the_decoded_history_is_ordered_by_micro_element() {
 int test_the_coarse_operator_follows_the_step() {
     const Meshes m  = meshes(4);
     auto         fs = FunctionSpace::create(m.refined, 3);
-    auto         op = OpFactory::create(fs, "GeneratedMooneyRivlinProny", EXECUTION_SPACE_HOST);
+    auto         op = OpFactory::create(fs, "MooneyRivlinProny", EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
     auto        history = std::dynamic_pointer_cast<HistoryDependent>(op);
     auto       &groups  = *history->relaxation_state();
@@ -442,7 +442,7 @@ int test_the_coarse_operator_follows_the_step() {
         const real_t q     = rayleigh_quotient(*coarse, *coarse_space->mesh());
 
         // The volumetric part does not relax: the parent material with its shear stiffness times gamma
-        auto reference = OpFactory::create(coarse_space, "GeneratedMooneyRivlinProny", EXECUTION_SPACE_HOST);
+        auto reference = OpFactory::create(coarse_space, "MooneyRivlinProny", EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(reference && reference->initialize() == SFEM_SUCCESS);
         auto reference_history = std::dynamic_pointer_cast<HistoryDependent>(reference);
         reference_history->relaxation_state()->set_series("", "iso", PronySeries({0.6, 0.3}, {0.1, 1}));

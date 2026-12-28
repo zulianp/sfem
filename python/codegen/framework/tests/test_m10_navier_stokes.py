@@ -135,19 +135,19 @@ class M10NavierStokesApplicationTest(unittest.TestCase):
             )
             names = {os.path.relpath(path, out_dir) for path in result.sources}
             self.assertTrue(result.objects)
-            self.assertIn("op/sfem_GeneratedNavierStokes.cpp", names)
-            self.assertIn("op/sfem_GeneratedNavierStokes_manifest.json", names)
+            self.assertIn("op/sfem_NavierStokes.cpp", names)
+            self.assertIn("op/sfem_NavierStokes_manifest.json", names)
             self.assertIn("d2/tri6_tri3/navier_stokes_tri6_tri3_operator.cpp", names)
             self.assertTrue(os.path.exists(result.plan_dump))
             wrapper_source = (
-                Path(out_dir) / "op/sfem_GeneratedNavierStokes.cpp"
+                Path(out_dir) / "op/sfem_NavierStokes.cpp"
             ).read_text()
             registration_source = (
-                Path(out_dir) / "op/sfem_GeneratedNavierStokes_registration.cpp"
+                Path(out_dir) / "op/sfem_NavierStokes_registration.cpp"
             ).read_text()
             self.assertIn("constexpr int MAX_PARAMETERS = 7;", wrapper_source)
             self.assertIn(
-                'OpFactory::register_op("ss:GeneratedNavierStokes"',
+                'OpFactory::register_op("ss:NavierStokes"',
                 registration_source,
             )
             self.assertIn(
@@ -175,7 +175,7 @@ class M10NavierStokesApplicationTest(unittest.TestCase):
         self.assertIn("MARKER_OUTLET", driver_source)
         self.assertIn("MARKER_WALL", driver_source)
         self.assertIn("FunctionSpace::create(mesh, 4", driver_source)
-        self.assertIn("GeneratedNavierStokes", driver_source)
+        self.assertIn("NavierStokes", driver_source)
         self.assertIn("supports_generated_navier_stokes_solver", driver_source)
         self.assertIn("prepare_mesh_for_generated_navier_stokes", driver_source)
         self.assertIn("PROTEUS_HEX27", driver_source)

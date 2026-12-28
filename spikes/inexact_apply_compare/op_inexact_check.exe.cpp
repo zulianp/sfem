@@ -20,7 +20,7 @@
 #include "sfem_API.hpp"
 #include "sfem_base.hpp"
 #include "smesh_env.hpp"
-#include "sfem_GeneratedLinearElasticity.hpp"
+#include "sfem_LinearElasticity.hpp"
 
 // This drives the Op that libsfem actually carries, now that linear_elasticity
 // is generated in-tree with the split enabled.  It links against libsfem alone:
@@ -48,7 +48,7 @@ int main(int argc, char *argv[]) {
         auto fs = sfem::FunctionSpace::create(m, dim);
         std::printf("element %s, dim %d\n", type_to_string(m->element_type(0)), dim);
 
-        auto op = sfem::GeneratedLinearElasticity::create(fs);
+        auto op = sfem::LinearElasticity::create(fs);
         if (!op) { std::printf("FAIL: could not create the Op\n"); return 1; }
 
         if (op->initialize() != SFEM_SUCCESS) { std::printf("FAIL: initialize\n"); return 1; }

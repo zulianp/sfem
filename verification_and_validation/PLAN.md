@@ -91,7 +91,7 @@ Implement only the input capabilities required by the catalog:
 7. Add or adapt a history-aware driver for `MooneyRivlinVisco`: initialize
    history, solve each prescribed state, commit history only after convergence,
    and export the reaction/time history.
-8. Register `GeneratedSaintVenantKirchhoff` in the generated-operator factory
+8. Register `SaintVenantKirchhoff` in the generated-operator factory
    and build lists. Add a driver-creation smoke test before enabling its V&V
    variants.
 9. Normalize material naming at the case layer: generated operators use

@@ -1,4 +1,4 @@
-#include "sfem_GeneratedStableNeoHookean_cuda_c_abi.hpp"
+#include "sfem_StableNeoHookean_cuda_c_abi.hpp"
 
 extern "C" int cu_stable_neohookean_proteus_hex8_apply_i_msoa_in_order(
         const int scalar_bytes,

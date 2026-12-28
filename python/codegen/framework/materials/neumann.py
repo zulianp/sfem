@@ -28,7 +28,7 @@ for dim in (2, 3):
 material = gen.CodeGenerator(
     "neumann",
     systems,
-    op_name="GeneratedNeumann",
+    op_name="Neumann",
     elements=gen.sfem_default_element_types(),
     parameter_defaults=(("t0", 0.0), ("t1", 0.0), ("t2", 0.0)),
 )

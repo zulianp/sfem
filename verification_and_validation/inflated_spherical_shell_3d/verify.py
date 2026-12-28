@@ -66,11 +66,11 @@ def full_cauchy_stress(deformation, operator, material):
         raise ValueError("non-positive or non-finite finite-strain quadrature Jacobian")
     inverse_transpose = np.swapaxes(np.linalg.inv(deformation), -1, -2)
     log_j = np.log(jacobian)
-    if operator == "GeneratedNeoHookeanOgden":
+    if operator == "NeoHookeanOgden":
         mu = float(material["mu"])
         lmbda = float(material["lambda"])
         nominal = mu * deformation + (lmbda * log_j - mu)[..., None, None] * inverse_transpose
-    elif operator == "GeneratedModifiedMooneyRivlin":
+    elif operator == "ModifiedMooneyRivlin":
         c1 = float(material["c1"])
         c2 = float(material["c2"])
         kappa = float(material["kappa"])

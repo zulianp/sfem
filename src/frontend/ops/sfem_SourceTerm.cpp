@@ -24,7 +24,7 @@ namespace sfem {
         vectors->set_semi_structured_basis(space->semi_structured_basis());
 
         // Its gradient is -(density g_d, phi_i) for component d: the source as the first one.
-        auto load = create_op(vectors, "GeneratedBodyForce", EXECUTION_SPACE_HOST);
+        auto load = create_op(vectors, "BodyForce", EXECUTION_SPACE_HOST);
         if (!load || load->initialize() != SFEM_SUCCESS) return nullptr;
         for (const auto &block : mesh->blocks()) {
             const auto own = block_value.find(block->name());

@@ -323,9 +323,13 @@ class CodeGenerator:
     #: the projected one is reached only through `set_tangent_projection`.
     tangent_projection: bool = False
     #: The parameters mu and lmbda of a material that has them, as combinations (of mu, of lambda)
-    #: of the Lame parameters it has at small strain: what `young_modulus` and `poisson_ratio` in a
-    #: case file are converted with. None where no pair makes the material linear elastic at rest.
+    #: of the Lame parameters it has at small strain: what two elastic moduli in a case file, such as
+    #: `young_modulus` and `poisson_ratio`, are converted with. None where no pair makes the material
+    #: linear elastic at rest.
     small_strain_lame: tuple = ((1, 0), (0, 1))
+    #: Another name of a parameter, by the parameter, in case files and `set_value_in_block`.  `lmbda`
+    #: is called that because `lambda` is a word of Python.
+    parameter_aliases: tuple = (("lmbda", "lambda"),)
 
     def __post_init__(self):
         _validate_name(self.name)

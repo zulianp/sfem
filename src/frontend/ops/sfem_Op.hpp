@@ -362,13 +362,8 @@ namespace sfem {
             return SFEM_FAILURE;
         }
 
-        virtual int apply(const real_t *const x, const real_t *const h, real_t *const out, const ElementScope scope) {
-            if (scope == ElementScope::ALL) {
-                return apply(x, h, out);
-            }
-            SFEM_ERROR("%s does not support ElementScope other than ALL\n", name());
-            return SFEM_FAILURE;
-        }
+        /// Over the elements of `scope`: by `team_apply` where there is one.
+        virtual int apply(const real_t *const x, const real_t *const h, real_t *const out, const ElementScope scope);
 
         virtual int value(const real_t *x, real_t *const out, const ElementScope scope) {
             if (scope == ElementScope::ALL) {

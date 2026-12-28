@@ -1,9 +1,9 @@
 #ifndef SFEM_OPERATOR_CONSISTENCY_HPP
 #define SFEM_OPERATOR_CONSISTENCY_HPP
 
-// Every output of an operator on an element, against its own residual and against an independent operator of the same
-// form, where its execution space is.  lambda != mu, and the second block of a mesh is another material: the defaults
-// (1, 1) hide swapped parameters.
+// Every output of an operator on an element, against its own residual, against an independent operator of the same form
+// and, for a linear one, against the closed form of a linear field, where its execution space is.  lambda != mu, and the
+// second block of a mesh is another material: the defaults (1, 1) hide swapped parameters.
 //
 // The outcome of each check is recorded in a table, one row per operator and element.  Any difference fails, in either
 // direction: a repaired operator updates its row in the same commit, and a check that silently stops running is a
@@ -51,6 +51,7 @@ namespace {
         const char *op;
         const char *reference;   // An independent operator of the same form on the host, or null
         int         block_size;  // 0: the dimension of the mesh
+        bool        affine{false};  // Its kernels assume affine elements
     };
 
     struct Suite {
@@ -166,6 +167,25 @@ namespace {
         return op.find("KelvinVoigt") != std::string::npos || op.find("Prony") != std::string::npos;
     }
 
+    struct Parameter {
+        const char *name;
+        real_t      first, other;  // In the first block of the mesh and in the others
+    };
+
+    std::vector<Parameter> parameters_of(const std::string &op) {
+        const Parameter mu{"mu", 1, 7}, lambda{"lambda", 3, 2}, eta_s{"eta_s", 0.1, 0.3}, eta_b{"eta_b", 0.2, 0.1};
+        if (op.find("ActiveStrain") != std::string::npos) return {mu, lambda};
+        if (op == "Laplace") return {{"kappa", 5, 2}};
+        if (op == "VectorLaplacian" || op == "SpectralElementLaplacian") return {};
+        if (op.find("Mass") != std::string::npos || op == "InertiaPotential") return {{"density", 1.5, 6}};
+        if (op == "ModifiedMooneyRivlin") return {{"c1", 1, 4}, {"c2", 2, 0.5}, {"kappa", 5, 2}};
+        if (op == "MooneyRivlinKelvinVoigt") return {mu, lambda, eta_s, eta_b};
+        if (starts_with(op, "MooneyRivlin") || op == "ContinuedMooneyRivlinProny")
+            return {{"C10", 1, 4}, {"C01", 2, 0.5}, {"K", 7, 3}};
+        if (op.find("KelvinVoigt") != std::string::npos) return {mu, lambda, eta_s, eta_b};
+        return {mu, lambda};
+    }
+
     // Null when the operator does not take the element.
     std::shared_ptr<sfem::Op> create_operator(const std::string                          &name,
                                               const std::shared_ptr<sfem::FunctionSpace> &space,
@@ -176,48 +196,34 @@ namespace {
         if (has_history(name)) {
             op->set_field("previous", to_space(Vec(space->n_dofs()), es), 0);
         }
-        // The inertia assembles its lumped mass in initialize; the other operators have no blocks before it.
-        const bool inertia     = name == "InertiaPotential";
-        const auto set_density = [&]() {
-            int b = 0;
+        const auto set_parameters = [&]() {
+            bool first = true;
             for (auto &block : space->mesh()->blocks()) {
                 if (!block_names.empty() && block_names[0] != block->name()) continue;
-                op->set_value_in_block(block->name(), "density", b++ ? 6 : 1.5);
+                for (auto &v : parameters_of(name)) op->set_value_in_block(block->name(), v.name, first ? v.first : v.other);
+                first = false;
             }
         };
-        if (inertia) set_density();
+        // The inertia assembles its lumped mass in initialize; the other operators have no blocks before it.
+        const bool inertia = name == "InertiaPotential";
+        if (inertia) set_parameters();
         if (op->initialize(block_names) != SFEM_SUCCESS) return nullptr;
-        if (!inertia) set_density();
-        int b = 0;
-        for (auto &block : space->mesh()->blocks()) {
-            if (!block_names.empty() && block_names[0] != block->name()) continue;
-            op->set_value_in_block(block->name(), "mu", b ? 7 : 1);
-            op->set_value_in_block(block->name(), "lambda", b ? 2 : 3);
-            op->set_value_in_block(block->name(), "lmbda", b ? 2 : 3);
-            op->set_value_in_block(block->name(), "k", b ? 2 : 5);
-            op->set_value_in_block(block->name(), "kappa", b ? 2 : 5);
-            op->set_value_in_block(block->name(), "C10", b ? 4 : 1);
-            op->set_value_in_block(block->name(), "C01", b ? 0.5 : 2);
-            op->set_value_in_block(block->name(), "K", b ? 3 : 7);
-            op->set_value_in_block(block->name(), "c1", b ? 4 : 1);
-            op->set_value_in_block(block->name(), "c2", b ? 0.5 : 2);
-            op->set_value_in_block(block->name(), "eta_s", b ? 0.3 : 0.1);
-            op->set_value_in_block(block->name(), "eta_b", b ? 0.1 : 0.2);
-            ++b;
-        }
+        if (!inertia) set_parameters();
         return op;
     }
 
     std::shared_ptr<sfem::FunctionSpace> create_space(const Problem &p) {
         auto mesh = create_mesh(p.element);
-        // The generated kernels hold on any geometry; most of the hand-written ones assume affine elements.
-        if (starts_with(p.op, "Generated")) {
+        const auto c    = find_case(p.op);
+        if (!c || !c->affine) {
             const bool   small = p.element != "HEX8" && p.element != "TET4" && p.element != "TRI3" && p.element != "QUAD4";
             const real_t size  = small ? 0.004 : 0.02;
-            for (int d = 0; d < mesh->spatial_dimension(); ++d) {
+            // The hexahedra of the mixed mesh end at a plane of constant z, which has to stay one for the tetrahedra.
+            const int n_moved = p.element == "MIXED" ? 2 : mesh->spatial_dimension();
+            for (int d = 0; d < n_moved; ++d) {
                 auto points = mesh->points()->data()[d];
                 for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
-                    points[i] += geom_t(size * std::sin(real_t(7 * i + 3 * d + 1)));
+                    if (points[i] != 0 && points[i] != 1) points[i] += geom_t(size * std::sin(real_t(7 * i + 3 * d + 1)));
                 }
             }
         }
@@ -275,25 +281,13 @@ namespace {
         return error <= tolerance ? OK : WRONG;
     }
 
-    // The hand-written hyperelastic products average the tangent over the element.
-    bool averages_tangent(const std::string &op) {
-        return op == "NeoHookeanOgden" || op == "NeoHookeanOgdenPacked" || op == "Hyperelasticity" ||
-               op == "NeoHookeanOgdenActiveStrainPacked" || op == "MooneyRivlinActiveStrainPacked";
-    }
+    // The active-strain products average the tangent over the element.
+    bool averages_tangent(const std::string &op) { return op.find("ActiveStrain") != std::string::npos; }
 
     real_t tangent_tolerance(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : sfem::test::tol(1e-5, 1e-3); }
 
-    // How close two kernels for the same integrals come. To rounding where neither holds single-precision data, the
-    // coordinates of the mesh are exact in it, and both rules are exact for the integrand or the same.
-    real_t agreement(const Problem &p) {
-        const bool elasticity = p.op == "LinearElasticity";
-        const bool hexahedra  = p.element == "SSHEX8" || p.element == "TWOBLOCK";
-        const bool rounding   = elasticity ? hexahedra || p.element == "TET10"
-                                           : hexahedra && (p.op == "NeoHookeanOgden" || p.op == "Hyperelasticity");
-        return rounding ? std::min(real_t(1e-5), 200 * std::numeric_limits<real_t>::epsilon()) : real_t(1e-5);
-    }
-
-    real_t tangent_agreement(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : agreement(p); }
+    // Of two kernels for the same integrals; the coordinates and the cached geometry are in single precision.
+    real_t tangent_agreement(const Problem &p) { return averages_tangent(p.op) ? 1e-2 : 1e-5; }
 
     constexpr real_t fd_step = sfem::by_precision<real_t>(1e-5, 3e-4);
 
@@ -319,8 +313,7 @@ namespace {
         return judge(p, "apply", relative_error(a, gp), tangent_tolerance(p));
     }
 
-    // Against an operator of the same form on the host.  A device operator with the name of its reference is compared on
-    // its own mesh; a generated kernel and a hand-written one where the hand-written one is exact.
+    // Against an operator of the same form on the host: another one, or the host's own of a device operator.
     enum ReferenceOutput { REFERENCE_APPLY, REFERENCE_GRADIENT };
 
     template <ReferenceOutput output>
@@ -329,27 +322,61 @@ namespace {
         if (!c || !c->reference) return ABSENT;
         Setup s;
         if (!create_setup(p, s)) return REFUSED;
-        const bool on_reference = starts_with(p.op, "Generated") && p.op != c->reference;
-        if (on_reference) {
-            Problem r = p;
-            r.op      = c->reference;
-            s.space   = create_space(r);
-            s.op      = create_operator(p.op, s.space, suite->space);
-        }
         auto reference = create_operator(c->reference, s.space, sfem::EXECUTION_SPACE_HOST);
-        if (!s.op || !reference) return ABSENT;
-        s.on_host().update(s.x);
+        if (!reference) return ABSENT;
         reference->update(s.x.data());
         Vec a(s.n), b(s.n);
         if (output == REFERENCE_APPLY) {
             REFUSED_UNLESS(s.on_host().apply(s.x, s.h, a));
             if (reference->apply(s.x.data(), s.h.data(), b.data()) != SFEM_SUCCESS) return ABSENT;
-            const bool averaged = averages_tangent(p.op) || averages_tangent(c->reference);
-            return judge(p, "reference", relative_error(a, b), averaged ? 1e-2 : agreement(p));
+            return judge(p, "reference", relative_error(a, b), tangent_agreement(p));
         }
         REFUSED_UNLESS(s.on_host().gradient(s.x, a));
         if (reference->gradient(s.x.data(), b.data()) != SFEM_SUCCESS) return ABSENT;
-        return judge(p, "reference_gradient", relative_error(a, b), std::max(agreement(p), sfem::test::tol(0, 6e-5)));
+        return judge(p, "reference_gradient", relative_error(a, b), std::max(real_t(1e-5), sfem::test::tol(0, 6e-5)));
+    }
+
+    // The work of the stress of a linear field on another one, over the unit cube: the closed form of every element, on
+    // any interior nodes.  A wrong constant shows here; the other checks compare the operator with itself.
+    Outcome check_linear_field(const Problem &p) {
+        const bool scalar = p.op == "Laplace";
+        if (!scalar && p.op != "LinearElasticity") return ABSENT;
+        Setup s;
+        if (!create_setup(p, s)) return REFUSED;
+        const real_t parameters[2] = {1.5, 4};  // The same in all blocks
+        if (scalar)
+            s.op->set_value_in_block("", "kappa", parameters[0]);
+        else {
+            s.op->set_value_in_block("", "mu", parameters[0]);
+            s.op->set_value_in_block("", "lambda", parameters[1]);
+        }
+        const int  dim = s.space->mesh()->spatial_dimension(), size = s.block_size;
+        const auto slope  = [](const int i, const int d) { return real_t(0.1) * (1 + 3 * i + d); };
+        const auto slope_ = [](const int i, const int d) { return real_t(0.2) * (2 + i + 2 * d * d); };
+        const auto points = s.space->mesh()->points()->data();
+        for (ptrdiff_t i = 0; i < s.n; ++i) {
+            s.x[i] = s.h[i] = 0;
+            for (int d = 0; d < dim; ++d) {
+                s.x[i] += slope(int(i % size), d) * points[d][i / size];
+                s.h[i] += slope_(int(i % size), d) * points[d][i / size];
+            }
+        }
+        real_t work = 0, trace = 0, trace_ = 0;
+        for (int i = 0; i < size; ++i) {
+            for (int d = 0; d < dim; ++d) {
+                const real_t strain = scalar ? slope(i, d) : (slope(i, d) + slope(d, i));
+                work += parameters[0] * strain * slope_(i, d);
+            }
+            trace += slope(i, i);
+            trace_ += slope_(i, i);
+        }
+        if (!scalar) work += parameters[1] * trace * trace_;
+        Vec g(s.n), a(s.n);
+        s.on_host().update(s.x);
+        REFUSED_UNLESS(s.on_host().gradient(s.x, g));
+        REFUSED_UNLESS(s.on_host().apply(s.x, s.x, a));
+        const real_t error = std::max(std::abs(dot(g, s.h) - work), std::abs(dot(a, s.h) - work)) / work;
+        return judge(p, "linear_field", error, sfem::test::tol(1e-6, 2e-5));
     }
 
     Outcome check_adds(const Problem &p) {
@@ -483,7 +510,10 @@ namespace {
             if (output == PACKED_VALUE) REFUSED_UNLESS(view.value(s.x, out[k].data()));
         }
         const char *const names[] = {"packed_apply", "packed_gradient", "packed_value"};
-        return judge(p, names[output], relative_error(out[1], out[0]), sfem::test::tol(1e-7, 1e-6));
+        // The packed TET4 forms its Jacobian in the kernel, where the compiler may round the last digit of geom_t otherwise
+        // than in the stored one.
+        const bool own_jacobian = p.element == "TET4" || p.element == "MIXED";
+        return judge(p, names[output], relative_error(out[1], out[0]), sfem::test::tol(own_jacobian ? 1e-7 : 1e-12, 1e-6));
     }
 
     // The operator of a coarser level against one created there; `one_block`: an operator on the first of two blocks.
@@ -504,10 +534,7 @@ namespace {
         const auto level = op->derefine(space);
         if (!level) return REFUSED;
         if (has_history(p.op)) level->set_field("previous", to_space(Vec(space->n_dofs()), suite->space), 0);
-        const auto operator_case = find_case(p.op);
-        const auto reference     = operator_case && operator_case->reference && !starts_with(p.op, "Generated")
-                                           ? create_operator(operator_case->reference, space, sfem::EXECUTION_SPACE_HOST, blocks)
-                                           : create_operator(p.op, space, suite->space, blocks);
+        const auto reference = create_operator(p.op, space, suite->space, blocks);
         if (!reference) return ABSENT;
         const ptrdiff_t n = space->n_dofs();
         Vec             x(n), h(n), a(n), b(n);
@@ -548,6 +575,7 @@ namespace {
                             {"apply", check_apply},
                             {"reference", check_reference<REFERENCE_APPLY>},
                             {"reference_gradient", check_reference<REFERENCE_GRADIENT>},
+                            {"linear_field", check_linear_field},
                             {"adds", check_adds},
                             {"symmetry", check_symmetry},
                             {"value", check_value},

@@ -74,14 +74,10 @@ set(SFEM_MODULES
     operators/edgeshell3
     operators/generic
     operators/hex8
-    operators/macro_tet4
-    operators/macro_tri3
     operators/navier_stokes
-    operators/quad4
     operators/quadshell4
     operators/spectral_hex
     operators/sshex8
-    operators/ssquad4
     operators/sstet4
     operators/stencil
     operators/tet10
@@ -146,13 +142,7 @@ if(SFEM_ENABLE_CUDA)
         frontend/cuda
         operators/boundary_conditions/cuda
         operators/contact/cuda
-        operators/cuda
-        operators/hex8/cuda
-        operators/macro_tet4/cuda
-        operators/sshex8/cuda
         operators/sstet4/cuda
-        operators/tet10/cuda
-        operators/tet4/cuda
         ssmg/cuda
         frontend/ops/cuda
         frontend/ops/prony/cuda
@@ -443,39 +433,14 @@ if(NOT SFEM_ENABLE_MINIMAL)
         endif()
     endforeach()
 
-    if(SFEM_ENABLE_CUDA)
-        add_executable(bench_packed_laplacian_cuda
-            bench/cuda/bench_packed_laplacian.cpp
-            bench/cuda/bench_packed_laplacian.cu)
-        if(SFEM_ENABLE_HIP)
-            set_source_files_properties(bench/cuda/bench_packed_laplacian.cu PROPERTIES LANGUAGE HIP)
-            target_compile_options(bench_packed_laplacian_cuda PRIVATE
-                "$<$<COMPILE_LANGUAGE:HIP>:SHELL:-include cuda_runtime.h>")
-        endif()
-        target_link_libraries(bench_packed_laplacian_cuda PRIVATE sfem)
-        # if(SFEM_ENABLE_OPENMP)
-        #     if(OPENMP_DIR)
-        #         target_compile_options(bench_packed_laplacian_cuda PRIVATE
-        #             $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=-fopenmp>)
-        #     elseif(OpenMP_CXX_FLAGS)
-        #         separate_arguments(SFEM_OPENMP_CXX_OPTIONS NATIVE_COMMAND "${OpenMP_CXX_FLAGS}")
-        #         foreach(SFEM_OPENMP_CXX_OPTION ${SFEM_OPENMP_CXX_OPTIONS})
-        #             target_compile_options(bench_packed_laplacian_cuda PRIVATE
-        #                 $<$<COMPILE_LANGUAGE:CUDA>:-Xcompiler=${SFEM_OPENMP_CXX_OPTION}>)
-        #         endforeach()
-        #     endif()
-        # endif()
-        list(APPEND SFEM_TARGETS bench_packed_laplacian_cuda)
-
-        # The device assembly strategies of the stored tangent (coop, patch) on a TET10 mesh.
-        if(NOT SFEM_ENABLE_HIP)
-            add_executable(bench_patch_assembly_cuda
-                bench/cuda/bench_patch_assembly.cpp
-                bench/cuda/bench_patch_assembly.cu)
-            target_link_libraries(bench_patch_assembly_cuda PRIVATE sfem)
-            target_include_directories(bench_patch_assembly_cuda PRIVATE $<TARGET_PROPERTY:sfem,INCLUDE_DIRECTORIES>)
-            list(APPEND SFEM_TARGETS bench_patch_assembly_cuda)
-        endif()
+    # The device assembly strategies of the stored tangent (coop, patch) on a TET10 mesh.
+    if(SFEM_ENABLE_CUDA AND NOT SFEM_ENABLE_HIP)
+        add_executable(bench_patch_assembly_cuda
+            bench/cuda/bench_patch_assembly.cpp
+            bench/cuda/bench_patch_assembly.cu)
+        target_link_libraries(bench_patch_assembly_cuda PRIVATE sfem)
+        target_include_directories(bench_patch_assembly_cuda PRIVATE $<TARGET_PROPERTY:sfem,INCLUDE_DIRECTORIES>)
+        list(APPEND SFEM_TARGETS bench_patch_assembly_cuda)
     endif()
 endif()
 

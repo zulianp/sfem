@@ -153,7 +153,7 @@ namespace sfem {
         }
 
         if (impl_->consistent_mass && !impl_->consistent) {
-            impl_->consistent = create_op(impl_->space, "GeneratedVectorMass", impl_->es);
+            impl_->consistent = create_op(impl_->space, "VectorMass", impl_->es);
             if (!impl_->consistent || impl_->consistent->initialize(block_names) != SFEM_SUCCESS) {
                 SFEM_ERROR("InertiaPotential: unable to create the consistent mass\n");
                 return SFEM_FAILURE;

@@ -280,7 +280,7 @@ int test_cube() {
         es = sfem::execution_space_from_string(SFEM_EXECUTION_SPACE);
     }
 
-    const char *SFEM_OPERATOR = "Laplacian";
+    const char *SFEM_OPERATOR = "Laplace";
     SFEM_READ_ENV(SFEM_OPERATOR, );
 
     const char *SFEM_FINE_OP_TYPE = sfem::op_type::MATRIX_FREE;

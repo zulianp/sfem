@@ -38,7 +38,7 @@ namespace {
 
         auto fs = sfem::FunctionSpace::create(ss, 1);
         auto f  = sfem::Function::create(fs);
-        auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+        auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
         if (!op || op->initialize() != SFEM_SUCCESS) {
             return nullptr;
         }
@@ -73,7 +73,7 @@ namespace {
 
         auto fs = sfem::FunctionSpace::create(ss, 1);
         auto f  = sfem::Function::create(fs);
-        auto op = sfem::create_op(fs, "Laplacian", sfem::EXECUTION_SPACE_HOST);
+        auto op = sfem::create_op(fs, "Laplace", sfem::EXECUTION_SPACE_HOST);
         if (!op || op->initialize() != SFEM_SUCCESS) {
             return nullptr;
         }

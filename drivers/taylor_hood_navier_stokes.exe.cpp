@@ -17,7 +17,6 @@
 #include "boundary_condition.hpp"
 #include "dirichlet.hpp"
 
-#include "laplacian.hpp"
 #include "navier_stokes.hpp"
 
 #include "constrained_gs.hpp"
@@ -457,7 +456,11 @@ int solve_taylor_hood_navier_stokes(const std::shared_ptr<sfem::Communicator> &c
                                                 sfem::view(mesh->points(), 0, mesh_spatial_dim, 0, p1_nnodes));
     auto    pressure_output  = smesh::Output::create(p1_mesh, smesh::Path(output_folder));
 
-    laplacian_crs(p1_type, mesh_nelements, p1_nnodes, mesh_elements, mesh_points, p1_rowptr, p1_colidx, p1_values);
+    auto p1_laplace = sfem::create_op(sfem::FunctionSpace::create(p1_mesh, 1), "Laplace", sfem::EXECUTION_SPACE_HOST);
+    if (p1_laplace->initialize() != SFEM_SUCCESS ||
+        p1_laplace->hessian_crs(nullptr, p1_rowptr, p1_colidx, p1_values) != SFEM_SUCCESS) {
+        SFEM_ERROR("The pressure's Laplacian failed\n");
+    }
 
     real_t *p1_mass_vector = 0;
     real_t  sum_mass       = 0;

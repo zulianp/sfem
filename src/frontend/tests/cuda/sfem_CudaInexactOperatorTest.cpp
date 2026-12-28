@@ -244,8 +244,8 @@ namespace {
     }
 
     int check_projected(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label) {
-        auto host   = sfem::create_op(fs, "GeneratedMooneyRivlinProny", sfem::EXECUTION_SPACE_HOST);
-        auto device = sfem::create_op(fs, "GeneratedMooneyRivlinProny", sfem::EXECUTION_SPACE_DEVICE);
+        auto host   = sfem::create_op(fs, "MooneyRivlinProny", sfem::EXECUTION_SPACE_HOST);
+        auto device = sfem::create_op(fs, "MooneyRivlinProny", sfem::EXECUTION_SPACE_DEVICE);
         SFEM_TEST_ASSERT(host && device);
         SFEM_TEST_ASSERT(host->initialize() == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(device->initialize() == SFEM_SUCCESS);
@@ -320,17 +320,17 @@ namespace {
 // Several blocks of the thread-per-element kernels (128 elements) and a partial last one.
 int test_hex8() {
     auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 9, 7, 5, 0, 0, 0, 1, 0.8, 0.7);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "HEX8");
+    return check(space(mesh), "NeoHookeanOgden", "HEX8");
 }
 
 int test_tet4() {
     auto mesh = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 6, 5, 5, 0, 0, 0, 1, 1, 1);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "TET4");
+    return check(space(mesh), "NeoHookeanOgden", "TET4");
 }
 
 int test_tet10() {
     auto mesh = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 4, 4, 3, 0, 0, 0, 1, 1, 1);
-    return check(space(smesh::promote_to(smesh::TET10, mesh)), "GeneratedNeoHookeanOgden", "TET10");
+    return check(space(smesh::promote_to(smesh::TET10, mesh)), "NeoHookeanOgden", "TET10");
 }
 
 int test_proteus_hex27() {
@@ -338,24 +338,24 @@ int test_proteus_hex27() {
     auto fs   = space(smesh::to_semistructured(2, mesh, true, false));
     SFEM_TEST_ASSERT(fs != nullptr);
     fs->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
-    return check(fs, "GeneratedNeoHookeanOgden", "PROTEUS_HEX27");
+    return check(fs, "NeoHookeanOgden", "PROTEUS_HEX27");
 }
 
 int test_curved_hex8() {
     auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 6, 6, 5, 0, 0, 0, 1, 1, 1);
     warp(mesh);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "curved HEX8");
+    return check(space(mesh), "NeoHookeanOgden", "curved HEX8");
 }
 
 int test_curved_tet10() {
     auto mesh = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1));
     warp(mesh);
-    return check(space(mesh), "GeneratedNeoHookeanOgden", "curved TET10");
+    return check(space(mesh), "NeoHookeanOgden", "curved TET10");
 }
 
 int test_linear_elasticity() {
     auto mesh = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 6, 6, 5, 0, 0, 0, 1, 1, 1);
-    return check(space(mesh), "GeneratedLinearElasticity", "HEX8 linear");
+    return check(space(mesh), "LinearElasticity", "HEX8 linear");
 }
 
 // The projected tangent (tangent_projection) in the device stores: affine, isoparametric, folded.
@@ -364,7 +364,7 @@ int test_linear_elasticity() {
 // shift times |reference|, added on the host: the composed contact tangent's passes, fused. A store
 // that cannot take them says so.
 int fused_extra(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label) {
-    auto op = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_DEVICE);
+    auto op = sfem::create_op(fs, "NeoHookeanOgden", sfem::EXECUTION_SPACE_DEVICE);
     SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
     const ptrdiff_t ndofs = fs->n_dofs(), nnodes = ndofs / 3;
     const auto      u = pseudo_random(ndofs, 0.01, 7), h = pseudo_random(ndofs, 1, 11);
@@ -424,7 +424,7 @@ int test_fused_extra() {
 // records right of it; the implied diagonal blocks, -sum_j K_ij, are symmetric to the encoding's error,
 // in one window as in several, so x^T A y - y^T A x is what one window leaves.
 int windowed(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label) {
-    auto op = sfem::create_op(fs, "GeneratedNeoHookeanOgden", sfem::EXECUTION_SPACE_DEVICE);
+    auto op = sfem::create_op(fs, "NeoHookeanOgden", sfem::EXECUTION_SPACE_DEVICE);
     SFEM_TEST_ASSERT(op && op->initialize() == SFEM_SUCCESS);
     const ptrdiff_t ndofs = fs->n_dofs();
     const auto      u = pseudo_random(ndofs, 0.01, 7), a = pseudo_random(ndofs, 1, 11), b = pseudo_random(ndofs, 1, 19);

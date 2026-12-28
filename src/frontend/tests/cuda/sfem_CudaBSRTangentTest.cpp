@@ -12,7 +12,7 @@
 using namespace sfem;
 
 int test_device_diagonal_matches_host() {
-    auto p = test::make_cube_problem("GeneratedNeoHookeanOgden", 3, real_t(0.1));
+    auto p = test::make_cube_problem("NeoHookeanOgden", 3, real_t(0.1));
 
     const geom_t *const *const xyz = p.mesh->points()->data();
     real_t *const              x   = p.x->data();

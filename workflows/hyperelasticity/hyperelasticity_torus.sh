@@ -45,7 +45,6 @@ echo "OMP_PROC_BIND=$OMP_PROC_BIND"
 
 
 rm -rf output_torus
-export SFEM_NEOHOOKEAN_OGDEN_USE_AOS=1
 $LAUNCH playground hyperelasticity_torus.yaml
 
 raw_to_db output_torus/mesh output_torus/output_torus.vtk -p 'output_torus/out/*.*' $EXTRA_OPTIONS

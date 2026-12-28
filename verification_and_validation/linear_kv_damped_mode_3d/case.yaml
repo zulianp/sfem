@@ -32,7 +32,7 @@ verification:
 variants:
   - &base
     id: hex8
-    operator: GeneratedLinearKelvinVoigt
+    operator: LinearKelvinVoigt
     element: HEX8
     resolution: {nx: 64, ny: 1, nz: 1, refine_level: 0}
     driver: &driver

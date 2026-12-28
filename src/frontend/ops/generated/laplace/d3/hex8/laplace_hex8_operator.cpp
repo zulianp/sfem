@@ -1,4 +1,4 @@
-#include "sfem_GeneratedLaplace_c_abi.hpp"
+#include "sfem_Laplace_c_abi.hpp"
 
 extern "C" int laplace_proteus_hex8_apply_i_msoa(
         const int scalar_bytes,

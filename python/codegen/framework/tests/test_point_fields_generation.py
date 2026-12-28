@@ -57,8 +57,8 @@ class PointFieldsGenerationTest(unittest.TestCase):
         return cls._files
 
     def test_the_operator_holds_the_field_and_is_point_fields(self):
-        header = _op_source(self.files(), "sfem_GeneratedNeoHookeanKelvinVoigt.hpp")
-        source = _op_source(self.files(), "sfem_GeneratedNeoHookeanKelvinVoigt.cpp")
+        header = _op_source(self.files(), "sfem_NeoHookeanKelvinVoigt.hpp")
+        source = _op_source(self.files(), "sfem_NeoHookeanKelvinVoigt.cpp")
         self.assertIn('#include "sfem_PointFields.hpp"', header)
         self.assertIn("public PointFields", header)
         self.assertIn("int point_field(const std::string &name", header)
@@ -67,7 +67,7 @@ class PointFieldsGenerationTest(unittest.TestCase):
         self.assertNotIn("relaxation", source)
 
     def test_the_block_diagonal_is_published_projected(self):
-        source = _op_source(self.files(), "sfem_GeneratedNeoHookeanKelvinVoigt.cpp")
+        source = _op_source(self.files(), "sfem_NeoHookeanKelvinVoigt.cpp")
         self.assertIn("neohookean_kelvin_voigt_hessian_block_diag_sym_psd_3d_a_msoa", source)
         kernels = "".join(source for name, source in self.files().items() if name.endswith("_operator.cpp"))
         self.assertIn('extern "C" int neohookean_kelvin_voigt_tet4_hessian_block_diag_sym_psd_a_msoa(', kernels)

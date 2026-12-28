@@ -19,7 +19,7 @@ namespace {
         auto op    = create_op(space, name, EXECUTION_SPACE_DEVICE);
         SFEM_TEST_ASSERT(op != nullptr);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
-        if (!strcmp(name, "GeneratedBodyForce")) op->set_value_in_block(mesh->block(0)->name(), "g2", -9.81);
+        if (!strcmp(name, "BodyForce")) op->set_value_in_block(mesh->block(0)->name(), "g2", -9.81);
         const ptrdiff_t n = space->n_dofs();
         auto            h = create_host_buffer<real_t>(n);
         for (ptrdiff_t i = 0; i < n; ++i) h->data()[i] = 1e-3 * std::sin(real_t(i));
@@ -71,13 +71,13 @@ namespace {
     }
 
     int check_all(const std::shared_ptr<Mesh> &mesh, const char *const element) {
-        SFEM_TEST_ASSERT(check("GeneratedLaplace", 1, mesh, element) == SFEM_TEST_SUCCESS);
-        for (const char *name : {"GeneratedBodyForce",
-                                 "GeneratedLinearElasticity",
-                                 "GeneratedNeoHookeanOgden",
-                                 "GeneratedStableNeoHookean",
-                                 "GeneratedSaintVenantKirchhoff",
-                                 "GeneratedModifiedMooneyRivlin"}) {
+        SFEM_TEST_ASSERT(check("Laplace", 1, mesh, element) == SFEM_TEST_SUCCESS);
+        for (const char *name : {"BodyForce",
+                                 "LinearElasticity",
+                                 "NeoHookeanOgden",
+                                 "StableNeoHookean",
+                                 "SaintVenantKirchhoff",
+                                 "ModifiedMooneyRivlin"}) {
             SFEM_TEST_ASSERT(check(name, 3, mesh, element) == SFEM_TEST_SUCCESS);
         }
         return SFEM_TEST_SUCCESS;

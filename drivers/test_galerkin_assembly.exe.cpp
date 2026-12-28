@@ -53,7 +53,7 @@ int test_galerkin_assembly(const std::shared_ptr<sfem::Communicator> &comm, int 
     sfem::register_device_ops();
 #endif
 
-    const char *SFEM_OPERATOR             = "Laplacian";
+    const char *SFEM_OPERATOR             = "Laplace";
     bool        SFEM_USE_GPU              = true;
     int         SFEM_BLOCK_SIZE           = 1;
     int         SFEM_ELEMENT_REFINE_LEVEL = 0;

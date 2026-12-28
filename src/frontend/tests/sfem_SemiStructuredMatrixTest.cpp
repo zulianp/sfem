@@ -106,10 +106,10 @@ namespace {
 
 }  // namespace
 
-int test_laplace_hex8() { return check_levels("GeneratedLaplace", smesh::HEX8, 1); }
-int test_laplace_tet4() { return check_levels("GeneratedLaplace", smesh::TET4, 1); }
-int test_elasticity_hex8() { return check_levels("GeneratedLinearElasticity", smesh::HEX8, 3); }
-int test_elasticity_tet4() { return check_levels("GeneratedLinearElasticity", smesh::TET4, 3); }
+int test_laplace_hex8() { return check_levels("Laplace", smesh::HEX8, 1); }
+int test_laplace_tet4() { return check_levels("Laplace", smesh::TET4, 1); }
+int test_elasticity_hex8() { return check_levels("LinearElasticity", smesh::HEX8, 3); }
+int test_elasticity_tet4() { return check_levels("LinearElasticity", smesh::TET4, 3); }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);

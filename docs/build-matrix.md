@@ -93,5 +93,5 @@ The managed and unified memory models are not in this sweep (`CUDA_MEMORY_MODELS
   (generator fix, regenerated).
 - SCCD (branch tight-api): uninitialized midpoint lanes in `sccd_narrowphase_tight.hpp`, and its
   ctypes binding test skipped for a static library.
-- `sfem_CudaGeneratedMooneyRivlinPronyTest`, TET10: the test's nodal noise inverted an element at
+- `sfem_CudaMooneyRivlinPronyTest`, TET10: the test's nodal noise inverted an element at
   step 6 (host value NaN), failing since the case was added; TET10 takes half the TET4 amplitude.

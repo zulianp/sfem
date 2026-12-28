@@ -490,7 +490,7 @@ static int run_ssmgc_on_ss_mesh(const std::shared_ptr<sfem::Mesh>               
     SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
     f->add_operator(op);
     // The linear materials take SSMGC's linear path, the others its nonlinear one.
-    const bool linear = std::string(op_name) == "LinearElasticity" || std::string(op_name) == "GeneratedLinearElasticity";
+    const bool linear = std::string(op_name) == "LinearElasticity";
     SFEM_TEST_ASSERT(f->is_linear() == linear);
 
     const int dim  = ss->spatial_dimension();
@@ -602,12 +602,9 @@ int test_checkerboard_hex_ssmgc() {
     return run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05));
 }
 
-// The generated material on the same problem: on a micro-element space it is the hand-written
-// operator's discretisation, and every coarse level is its derefine. The two solutions agree to
-// the hand-written operator's single-precision Jacobians and SSMGC's tolerance. With
-// SFEM_EXECUTION_SPACE=device the generated one runs on the device against the hand-written one on
-// the host.
-int test_checkerboard_hex_ssmgc_generated() {
+// The device (SFEM_EXECUTION_SPACE=device) against the host: every coarse level is a derefine of the operator.
+int test_checkerboard_hex_ssmgc_device_vs_host() {
+    if (EnvOptions::read().execution_space != sfem::EXECUTION_SPACE_DEVICE) return SFEM_TEST_SKIPPED;
     auto hex = sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), 2, 2, 2);
     auto ss  = smesh::to_semistructured(4, hex, true, false);
     SFEM_TEST_ASSERT(ss != nullptr);
@@ -621,20 +618,17 @@ int test_checkerboard_hex_ssmgc_generated() {
                 const geom_t dx = cx - x, dy = cy - y, dz = cz - z;
                 return radius - sqrt(dx * dx + dy * dy + dz * dz);
             });
-    std::vector<real_t> hand, generated;
-    SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "LinearElasticity", nullptr, &hand) ==
+    std::vector<real_t> host, device;
+    SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "LinearElasticity", nullptr, &host) ==
                      SFEM_TEST_SUCCESS);
-    SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "GeneratedLinearElasticity", nullptr,
-                                          &generated, EnvOptions::read().execution_space) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "LinearElasticity", nullptr,
+                                          &device, sfem::EXECUTION_SPACE_DEVICE) == SFEM_TEST_SUCCESS);
     real_t worst = 0, scale = 0;
-    for (size_t i = 0; i < hand.size(); ++i) {
-        worst = std::max(worst, std::abs(hand[i] - generated[i]));
-        scale = std::max(scale, std::abs(hand[i]));
+    for (size_t i = 0; i < host.size(); ++i) {
+        worst = std::max(worst, std::abs(host[i] - device[i]));
+        scale = std::max(scale, std::abs(host[i]));
     }
-    printf("  SSMGC, level 4: generated (%s) against hand-written %.3g (max |u| %g)\n",
-           EnvOptions::read().execution_space == sfem::EXECUTION_SPACE_DEVICE ? "device" : "host",
-           (double)(worst / scale),
-           (double)scale);
+    printf("  SSMGC, level 4: device against host %.3g (max |u| %g)\n", (double)(worst / scale), (double)scale);
     SFEM_TEST_ASSERT(worst <= 1e-5 * scale);
     return SFEM_TEST_SUCCESS;
 }
@@ -766,7 +760,7 @@ int main(int argc, char *argv[]) {
     // later test's solve would overwrite.
     if (!smesh::Env::read("SFEM_MGSDF_CONTACT_ONLY", int(0))) {
         SFEM_RUN_TEST(test_checkerboard_hex_ssmgc);
-        SFEM_RUN_TEST(test_checkerboard_hex_ssmgc_generated);
+        SFEM_RUN_TEST(test_checkerboard_hex_ssmgc_device_vs_host);
         SFEM_RUN_TEST(test_tet_ssmgc);
         SFEM_RUN_TEST(test_hex8_tet4_ssmgc);
         SFEM_RUN_TEST(test_quad2d_ssmgc);

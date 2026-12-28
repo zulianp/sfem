@@ -145,8 +145,8 @@ namespace sfem {
         auto              space  = FunctionSpace::create(mesh, 3);
         const std::string block  = mesh->block(0)->name();
 
-        impl.material = OpFactory::create(space, "GeneratedNeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
-        impl.elastic  = OpFactory::create(space, "GeneratedNeoHookeanOgden", EXECUTION_SPACE_HOST);
+        impl.material = OpFactory::create(space, "NeoHookeanKelvinVoigt", EXECUTION_SPACE_HOST);
+        impl.elastic  = OpFactory::create(space, "NeoHookeanOgden", EXECUTION_SPACE_HOST);
         if (!impl.material || !impl.elastic) SFEM_ERROR("ALBody: the generated materials are not available\n");
 
         for (auto& op : {impl.material, impl.elastic}) {

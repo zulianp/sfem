@@ -32,8 +32,7 @@ namespace sfem {
 
     /// b_i = g_i (1 - exp(-x_i)) / x_i: the hereditary integral evaluated
     /// exactly for a stress that varies linearly over the step (Taylor, Pister
-    /// & Goudreau 1970).  It is the recursion of SFEM's hand-written
-    /// `MooneyRivlinVisco` and the one `prony_relaxation_3d` validates.
+    /// & Goudreau 1970).  `prony_relaxation_3d` validates it.
     class LinearInterpolationIntegrator final : public RelaxationIntegrator {
     public:
         void        weights(const PronySeries &series, const real_t reduced_dt, real_t *const alpha, real_t *const b) const override;

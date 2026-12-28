@@ -37,12 +37,12 @@ verification:
 variants:
   - &base
     id: tri3_shear_viscosity
-    operator: GeneratedMooneyRivlinKelvinVoigtNewmark
+    operator: MooneyRivlinKelvinVoigtNewmark
     element: TRI3
     resolution: {nx: 4, ny: 2, viscosity: shear}
     driver: &driver
       executable: "{python}"
-      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet.yaml", --neumann, "{output}/neumann.yaml", --output, "{output}/solution", --operator, GeneratedMooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
+      arguments: ["{suite_dir}/common/run_kv_creep.py", --case, "{resolved_case}", --driver, "{build_dir}/playground", --mesh, "{mesh}", --dirichlet, "{output}/dirichlet.yaml", --neumann, "{output}/neumann.yaml", --output, "{output}/solution", --operator, MooneyRivlinKelvinVoigt, --param, "mu={material_mu}", --param, "lmbda={material_lambda}", --param, "eta_s={material_eta_s}", --param, "eta_b={material_eta_b}"]
       environment:
         OMP_NUM_THREADS: 1
     expected_output: &expected

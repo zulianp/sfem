@@ -39,8 +39,6 @@ then
 	cd $HERE
 fi
 
-export SFEM_NEOHOOKEAN_OGDEN_USE_AOS=1
-export SFEM_USE_PARTIAL_ASSEMBLY=1
 export SFEM_ELEMENTS_PER_PACK=2048 
 export SMESH_TRACE_FILE=output/hyperelasticity.trace.csv
 

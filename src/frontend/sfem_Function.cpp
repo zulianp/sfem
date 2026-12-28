@@ -1211,7 +1211,9 @@ namespace sfem {
         auto ret = std::make_shared<Function>(space);
 
         for (auto &o : impl_->ops) {
-            ret->impl_->ops.push_back(o->lor(space));
+            auto refined = o->lor(space);
+            if (!refined) SFEM_ERROR("Function::lor: %s has no low-order refinement\n", o->name());
+            ret->impl_->ops.push_back(refined);
         }
 
         for (auto &c : impl_->constraints) {

@@ -2,7 +2,7 @@
  * @file sfem_MRPureElasticValidation.cpp
  * @brief Pure elastic Mooney-Rivlin validation against analytical formulas
  * 
- * Validates the GeneratedMooneyRivlinProny operator against
+ * Validates the MooneyRivlinProny operator against
  * analytical engineering stress formulas from continuummechanics.org:
  * https://www.continuummechanics.org/mooneyrivlin.html
  * 
@@ -390,7 +390,7 @@ int main(int argc, char *argv[]) {
     printf("  Mooney-Rivlin Pure Elastic Validation Test\n");
     printf("==========================================================\n");
     printf("\n");
-    printf("This test validates GeneratedMooneyRivlinProny against\n");
+    printf("This test validates MooneyRivlinProny against\n");
     printf("analytical formulas from continuummechanics.org.\n");
     printf("\n");
     printf("Your implementation: UNIMODULAR (I1b, I2b)\n");

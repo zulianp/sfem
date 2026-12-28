@@ -78,15 +78,6 @@ static void bsr_aos_to_soa(const ptrdiff_t                   nnz,
     }
 }
 
-static int crs_supported(const smesh::ElemType element_type) {
-    return element_type == smesh::TRI3 || element_type == smesh::TET4 || element_type == smesh::TET10 ||
-           element_type == smesh::MACRO_TET4;
-}
-
-static int bsr_supported(const smesh::ElemType element_type) {
-    return element_type == smesh::TET4 || element_type == smesh::HEX8 || sfem::is_semistructured_type(element_type);
-}
-
 int main(int argc, char *argv[]) {
     sfem::Context context(argc, argv);
     auto          comm = context.communicator();
@@ -145,113 +136,89 @@ int main(int argc, char *argv[]) {
         x_data[i] = 1;
     }
 
-    SparseBench benches[3];
+    SparseBench benches[2];
     int         nbenches = 0;
 
-    if (crs_supported(element_type)) {
-        auto dof_graph = f->crs_graph();
-        auto values    = sfem::create_host_buffer<real_t>(dof_graph->nnz());
+    auto node_graph = space->node_to_node_graph();
+    auto values     = sfem::create_host_buffer<real_t>(node_graph->nnz() * block_entries);
 
-        const size_t nbytes   = dof_graph->rowptr()->nbytes() + dof_graph->colidx()->nbytes() + values->nbytes();
-        const double assembly = measure(SFEM_REPEAT, [&]() {
-            memset(values->data(), 0, values->nbytes());
-            f->hessian_crs(x->data(), dof_graph->rowptr()->data(), dof_graph->colidx()->data(), values->data());
-        });
+    const size_t nbytes   = node_graph->rowptr()->nbytes() + node_graph->colidx()->nbytes() + values->nbytes();
+    const double assembly = measure(SFEM_REPEAT, [&]() {
+        memset(values->data(), 0, values->nbytes());
+        f->hessian_bsr(x->data(), node_graph->rowptr()->data(), node_graph->colidx()->data(), values->data());
+    });
 
-        auto crs = sfem::h_crs_spmv(
-                dof_graph->n_nodes(), dof_graph->n_nodes(), dof_graph->rowptr(), dof_graph->colidx(), values, (real_t)0);
+    const ptrdiff_t scalar_nnz = static_cast<ptrdiff_t>(node_graph->nnz()) * block_entries;
 
-        const double apply = measure(SFEM_REPEAT, [&]() { crs->apply(x_apply->data(), y->data()); });
+    // Match hessian_bsr / SFEM_ENABLE_MIXED_PRECISION: SpMV uses requested value storage width.
+    const int prec = smesh::Env::read("SFEM_ENABLE_MIXED_PRECISION", (int)sizeof(real_t));
 
-        benches[nbenches++] = {"CSR", space->n_dofs(), static_cast<ptrdiff_t>(dof_graph->nnz()), nbytes, assembly, apply};
-    } else {
-        fprintf(stderr, "[Warning] Skipping CSR for %s\n", type_to_string(element_type));
+    std::shared_ptr<sfem::Operator<real_t>> bsr_op;
+    size_t                                  apply_nbytes = nbytes;
+#if !SFEM_REAL_T_IS_FLOAT32
+    if (prec == 4) {
+        auto values_f = sfem::astype<float>(values);
+        apply_nbytes  = node_graph->rowptr()->nbytes() + node_graph->colidx()->nbytes() + values_f->nbytes();
+        bsr_op        = sfem::h_bsr_spmv<sfem::count_t, sfem::idx_t, float, real_t>(node_graph->n_nodes(),
+                                                                             node_graph->n_nodes(),
+                                                                             block_size,
+                                                                             node_graph->rowptr(),
+                                                                             node_graph->colidx(),
+                                                                             values_f,
+                                                                             (real_t)0);
+    } else
+#endif
+    {
+        bsr_op = sfem::h_bsr_spmv(node_graph->n_nodes(),
+                                  node_graph->n_nodes(),
+                                  block_size,
+                                  node_graph->rowptr(),
+                                  node_graph->colidx(),
+                                  values,
+                                  (real_t)0);
     }
 
-    if (bsr_supported(element_type)) {
-        auto node_graph = space->node_to_node_graph();
-        auto values     = sfem::create_host_buffer<real_t>(node_graph->nnz() * block_entries);
+    const double apply = measure(SFEM_REPEAT, [&]() { bsr_op->apply(x_apply->data(), y->data()); });
 
-        const size_t nbytes   = node_graph->rowptr()->nbytes() + node_graph->colidx()->nbytes() + values->nbytes();
-        const double assembly = measure(SFEM_REPEAT, [&]() {
-            memset(values->data(), 0, values->nbytes());
-            f->hessian_bsr(x->data(), node_graph->rowptr()->data(), node_graph->colidx()->data(), values->data());
-        });
+    benches[nbenches++] = {"BSR", space->n_dofs(), scalar_nnz, apply_nbytes, assembly, apply};
 
-        const ptrdiff_t scalar_nnz = static_cast<ptrdiff_t>(node_graph->nnz()) * block_entries;
+    auto y_bsr = sfem::create_host_buffer<real_t>(space->n_dofs());
+    bsr_op->apply(x_apply->data(), y_bsr->data());
 
-        // Match hessian_bsr / SFEM_ENABLE_MIXED_PRECISION: SpMV uses requested value storage width.
-        const int prec = smesh::Env::read("SFEM_ENABLE_MIXED_PRECISION", (int)sizeof(real_t));
+    auto soa_values = sfem::create_host_buffer_fake_SoA<real_t>(block_size, node_graph->nnz() * block_size);
 
-        std::shared_ptr<sfem::Operator<real_t>> bsr_op;
-        size_t                                  apply_nbytes = nbytes;
-#if !SFEM_REAL_T_IS_FLOAT32
-        if (prec == 4) {
-            auto values_f = sfem::astype<float>(values);
-            apply_nbytes  = node_graph->rowptr()->nbytes() + node_graph->colidx()->nbytes() + values_f->nbytes();
-            bsr_op        = sfem::h_bsr_spmv<sfem::count_t, sfem::idx_t, float, real_t>(node_graph->n_nodes(),
-                                                                                 node_graph->n_nodes(),
-                                                                                 block_size,
-                                                                                 node_graph->rowptr(),
-                                                                                 node_graph->colidx(),
-                                                                                 values_f,
-                                                                                 (real_t)0);
-        } else
-#endif
-        {
-            bsr_op = sfem::h_bsr_spmv(node_graph->n_nodes(),
-                                      node_graph->n_nodes(),
-                                      block_size,
-                                      node_graph->rowptr(),
-                                      node_graph->colidx(),
-                                      values,
-                                      (real_t)0);
-        }
-
-        const double apply = measure(SFEM_REPEAT, [&]() { bsr_op->apply(x_apply->data(), y->data()); });
-
-        benches[nbenches++] = {"BSR", space->n_dofs(), scalar_nnz, apply_nbytes, assembly, apply};
-
-        auto y_bsr = sfem::create_host_buffer<real_t>(space->n_dofs());
-        bsr_op->apply(x_apply->data(), y_bsr->data());
-
-        auto soa_values = sfem::create_host_buffer_fake_SoA<real_t>(block_size, node_graph->nnz() * block_size);
-
-        const size_t soa_nbytes   = node_graph->rowptr()->nbytes() + node_graph->colidx()->nbytes() + soa_values->nbytes();
-        const double soa_assembly = measure(SFEM_REPEAT, [&]() {
-            memset(values->data(), 0, values->nbytes());
-            f->hessian_bsr(x->data(), node_graph->rowptr()->data(), node_graph->colidx()->data(), values->data());
-            bsr_aos_to_soa(static_cast<ptrdiff_t>(node_graph->nnz()), block_size, values->data(), soa_values->data());
-        });
-
-        // Refresh AoS values for a fair SoA conversion (assembly timing already measured).
+    const size_t soa_nbytes   = node_graph->rowptr()->nbytes() + node_graph->colidx()->nbytes() + soa_values->nbytes();
+    const double soa_assembly = measure(SFEM_REPEAT, [&]() {
         memset(values->data(), 0, values->nbytes());
         f->hessian_bsr(x->data(), node_graph->rowptr()->data(), node_graph->colidx()->data(), values->data());
         bsr_aos_to_soa(static_cast<ptrdiff_t>(node_graph->nnz()), block_size, values->data(), soa_values->data());
+    });
 
-        auto bsr_soa = sfem::h_bsr_soa_spmv(node_graph->n_nodes(),
-                                            node_graph->n_nodes(),
-                                            block_size,
-                                            node_graph->rowptr(),
-                                            node_graph->colidx(),
-                                            soa_values,
-                                            (real_t)0);
+    // Refresh AoS values for a fair SoA conversion (assembly timing already measured).
+    memset(values->data(), 0, values->nbytes());
+    f->hessian_bsr(x->data(), node_graph->rowptr()->data(), node_graph->colidx()->data(), values->data());
+    bsr_aos_to_soa(static_cast<ptrdiff_t>(node_graph->nnz()), block_size, values->data(), soa_values->data());
 
-        const double soa_apply = measure(SFEM_REPEAT, [&]() { bsr_soa->apply(x_apply->data(), y->data()); });
+    auto bsr_soa = sfem::h_bsr_soa_spmv(node_graph->n_nodes(),
+                                        node_graph->n_nodes(),
+                                        block_size,
+                                        node_graph->rowptr(),
+                                        node_graph->colidx(),
+                                        soa_values,
+                                        (real_t)0);
 
-        benches[nbenches++] = {"BSR_SoA", space->n_dofs(), scalar_nnz, soa_nbytes, soa_assembly, soa_apply};
+    const double soa_apply = measure(SFEM_REPEAT, [&]() { bsr_soa->apply(x_apply->data(), y->data()); });
 
-        // Correctness: SoA must match AoS on node-major vectors.
-        auto y_soa = sfem::create_host_buffer<real_t>(space->n_dofs());
-        bsr_soa->apply(x_apply->data(), y_soa->data());
-        real_t max_abs_diff = 0;
-        for (ptrdiff_t i = 0; i < space->n_dofs(); ++i) {
-            max_abs_diff = std::max(max_abs_diff, std::fabs(y_bsr->data()[i] - y_soa->data()[i]));
-        }
-        printf("#bsr_soa_vs_aos_max_abs_diff %.6e\n", static_cast<double>(max_abs_diff));
-    } else {
-        fprintf(stderr, "[Warning] Skipping BSR/BSR_SoA for %s\n", type_to_string(element_type));
+    benches[nbenches++] = {"BSR_SoA", space->n_dofs(), scalar_nnz, soa_nbytes, soa_assembly, soa_apply};
+
+    // Correctness: SoA must match AoS on node-major vectors.
+    auto y_soa = sfem::create_host_buffer<real_t>(space->n_dofs());
+    bsr_soa->apply(x_apply->data(), y_soa->data());
+    real_t max_abs_diff = 0;
+    for (ptrdiff_t i = 0; i < space->n_dofs(); ++i) {
+        max_abs_diff = std::max(max_abs_diff, std::fabs(y_bsr->data()[i] - y_soa->data()[i]));
     }
+    printf("#bsr_soa_vs_aos_max_abs_diff %.6e\n", static_cast<double>(max_abs_diff));
 
     printf("#elements %td\n", mesh->n_elements());
     printf("#nodes %td\n", mesh->n_nodes());

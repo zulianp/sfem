@@ -1,4 +1,4 @@
-#include "sfem_GeneratedNeoHookeanKelvinVoigt_cuda_c_abi.hpp"
+#include "sfem_NeoHookeanKelvinVoigt_cuda_c_abi.hpp"
 
 extern "C" int cu_neohookean_kelvin_voigt_proteus_quad4_apply_i_msoa_in_order(
         const int scalar_bytes,

@@ -498,7 +498,7 @@ class TargetPlatform:
         return ""
 
     def op_registration_prefix(self):
-        """The key the factory answers to.  `gpu:Laplacian`, `gpu:em:Laplacian`."""
+        """The key the factory answers to.  `gpu:Laplace`, `gpu:ss:Laplace`."""
         return ""
 
     def op_file_suffix(self):
@@ -563,10 +563,10 @@ class TargetPlatform:
         """Where this target's sources sit inside the directory they mirror.
 
         SFEM keeps device sources in a local `cuda/` folder beside the host
-        sources of the same module: `operators/tet4/tet4_laplacian.cpp` is
-        mirrored by `operators/tet4/cuda/tet4_laplacian_cuda.cu`, and the same
-        shape holds in `operators/hex8`, `operators/tet10`, `algebra`,
-        `resampling`, `frontend` and inside `external/smesh`.  The generated
+        sources of the same module: `operators/sstet4/sstet4_transfer.cpp`
+        is mirrored by `operators/sstet4/cuda/sstet4_transfer_cuda.cu`, and the
+        same shape holds in `operators/contact`, `algebra`, `resampling`,
+        `frontend` and inside `external/smesh`.  The generated
         tree follows the repository rather than inventing its own placement.
 
         Nothing for the host, whose sources are the ones being mirrored.

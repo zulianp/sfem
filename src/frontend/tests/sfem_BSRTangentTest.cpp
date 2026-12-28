@@ -2,6 +2,7 @@
 // and the operator `sfem::hessian_bsr` returns, which it now builds.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <string>
@@ -28,7 +29,7 @@ namespace {
 }  // namespace
 
 int test_diagonal_and_row_sums() {
-    auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 3, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 3, real_t(0.1));
     deform(p);
 
     auto tangent = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST);
@@ -72,7 +73,7 @@ int test_diagonal_and_row_sums() {
 // The packed diagonal blocks are those the operator assembles by itself, away from the constrained
 // nodes, whose rows the constraints have changed in the tangent.
 int test_block_diagonal() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 3, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 3, real_t(0.1));
 
     auto tangent = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST);
     SFEM_TEST_ASSERT(tangent->assemble(p.x->data()) == SFEM_SUCCESS);
@@ -103,7 +104,7 @@ int test_block_diagonal() {
 // The operator is K on the free dofs and the identity on the constrained ones, and is the one
 // `sfem::hessian_bsr` hands out.
 int test_operator() {
-    auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 3, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 3, real_t(0.1));
     deform(p);
 
     const ptrdiff_t n       = p.fs->n_dofs();
@@ -147,7 +148,7 @@ int test_single_precision_storage() {
 #if SFEM_REAL_T_IS_FLOAT32
     return SFEM_TEST_SUCCESS;
 #else
-    auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 3, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 3, real_t(0.1));
     deform(p);
 
     auto full   = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST);
@@ -204,14 +205,13 @@ int test_single_precision_storage() {
 }
 
 // On a level-2 semi-structured mesh, in both bases. Micro: the generated operator takes each macro
-// element as its eight trilinear micro elements, as the hand-written one does, and the two assemble
-// the same matrix on the micro-element graph. High-order: the generated element spans the macro
+// element as its eight trilinear micro elements, whose matrix is on the micro-element graph. High-order: the generated element spans the macro
 // element and needs every macro node coupled -- on the micro-element graph it lost those couplings
 // and the product was 9% off the action.
 // The ledger counts the values in their width and the graph once: nnz 3x3 blocks of 8 or 4 bytes,
 // the rowptr and the colidx.
 int test_accounted_bytes() {
-    auto p = sfem::test::make_cube_problem("GeneratedNeoHookeanOgden", 3, real_t(0.1));
+    auto p = sfem::test::make_cube_problem("NeoHookeanOgden", 3, real_t(0.1));
     for (const int bytes : {(int)sizeof(real_t), 4}) {
         auto tangent = sfem::BSRTangent::create(p.f, sfem::EXECUTION_SPACE_HOST, bytes);
         SFEM_TEST_ASSERT(tangent->assemble(p.x->data()) == SFEM_SUCCESS);
@@ -257,36 +257,25 @@ int test_semi_structured_mesh() {
         printf("  %s, %s basis: %td nonzero blocks, |K h - J h| / |J h| = %.3g\n",
                name, fs->micro_elements() ? "micro" : "high-order", (ptrdiff_t)fs->element_node_graph()->nnz(),
                (double)(error / scale));
-        // The hand-written operator's element Jacobians are single precision (jacobian_t).
-        SFEM_TEST_ASSERT(error <= (std::string(name) == "LinearElasticity" ? 1e-6 : sfem::test::tol(1e-12, 1e-6)) * scale);
+        SFEM_TEST_ASSERT(error <= sfem::test::tol(1e-12, 1e-6) * scale);
         return SFEM_TEST_SUCCESS;
     };
 
     auto micro = sfem::FunctionSpace::create(mesh, 3);
     SFEM_TEST_ASSERT(micro->micro_elements() && micro->element_node_graph() == micro->node_to_node_graph());
-    std::vector<real_t> generated, hand;
-    SFEM_TEST_ASSERT(assemble(micro, "GeneratedLinearElasticity", generated) == SFEM_TEST_SUCCESS);
-    SFEM_TEST_ASSERT(assemble(micro, "LinearElasticity", hand) == SFEM_TEST_SUCCESS);
-    real_t scale = 0, error = 0;
-    for (size_t i = 0; i < hand.size(); ++i) {
-        scale = std::max(scale, std::abs(hand[i]));
-        error = std::max(error, std::abs(hand[i] - generated[i]));
-    }
-    printf("  micro: generated against hand-written %.3g\n", (double)(error / scale));
-    SFEM_TEST_ASSERT(error <= 1e-6 * scale);
+    std::vector<real_t> trilinear;
+    SFEM_TEST_ASSERT(assemble(micro, "LinearElasticity", trilinear) == SFEM_TEST_SUCCESS);
 
     auto high = sfem::FunctionSpace::create(mesh, 3);
     high->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
     SFEM_TEST_ASSERT(high->node_to_node_graph()->nnz() < high->element_node_graph()->nnz());
     std::vector<real_t> quadratic;
-    SFEM_TEST_ASSERT(assemble(high, "GeneratedLinearElasticity", quadratic) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(assemble(high, "LinearElasticity", quadratic) == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;
 }
 
 // The micro basis on a distorted mesh, where a macro element is not a parallelepiped and its micro
-// elements differ, against the same micro elements as a plain HEX8 mesh: the generated operator,
-// and the hand-written one on its isoparametric route. Its default takes one macro Jacobian per
-// element (`ASSUME_AFFINE`), exact only on the box above.
+// elements differ, against the same micro elements as a plain HEX8 mesh.
 int test_semi_structured_mesh_non_affine() {
     auto box = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1);
     {
@@ -310,88 +299,40 @@ int test_semi_structured_mesh_non_affine() {
 
     std::vector<real_t> h(n);
     for (ptrdiff_t i = 0; i < n; ++i) h[i] = std::sin(real_t(0.37) * (i + 1));
-    std::vector<real_t> blocks, diagonal;
-    auto action = [&](const std::shared_ptr<sfem::FunctionSpace> &space, const char *name, std::vector<real_t> &y) -> int {
-        auto op = sfem::create_op(space, name, sfem::EXECUTION_SPACE_HOST);
-        SFEM_TEST_ASSERT(op != nullptr);
-        // The hand-written operator on its isoparametric route, set before initialize, which builds
-        // the per-element Jacobians only for the affine one.
-        op->set_option("ASSUME_AFFINE", false);
-        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
-        y.assign(n, 0);
-        SFEM_TEST_ASSERT(op->apply(nullptr, h.data(), y.data()) == SFEM_SUCCESS);
+    std::vector<real_t> y[2], blocks[2], diagonal[2];
+    for (const int k : {0, 1}) {
+        auto op = sfem::create_op(k ? fs_hex8 : fs, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op != nullptr && op->initialize() == SFEM_SUCCESS);
+        y[k].assign(n, 0);
+        SFEM_TEST_ASSERT(op->apply(nullptr, h.data(), y[k].data()) == SFEM_SUCCESS);
         // And its diagonal blocks, packed 00 01 02 11 12 22 per node, and its diagonal.
-        blocks.assign(n / 3 * 6, 0);
-        SFEM_TEST_ASSERT(op->hessian_block_diag_sym(nullptr, blocks.data()) == SFEM_SUCCESS);
-        diagonal.assign(n, 0);
-        if (std::string(name) == "LinearElasticity") {
-            SFEM_TEST_ASSERT(op->hessian_diag(nullptr, diagonal.data()) == SFEM_SUCCESS);
+        blocks[k].assign(n / 3 * 6, 0);
+        SFEM_TEST_ASSERT(op->hessian_block_diag_sym(nullptr, blocks[k].data()) == SFEM_SUCCESS);
+        diagonal[k].assign(n, 0);
+        SFEM_TEST_ASSERT(op->hessian_diag(nullptr, diagonal[k].data()) == SFEM_SUCCESS);
+    }
+    const auto distance = [](const std::vector<real_t> &a, const std::vector<real_t> &b) {
+        real_t scale = 0, error = 0;
+        for (size_t i = 0; i < b.size(); ++i) {
+            scale = std::max(scale, std::abs(b[i]));
+            error = std::max(error, std::abs(a[i] - b[i]));
         }
-        return SFEM_TEST_SUCCESS;
+        return error / scale;
     };
-    std::vector<real_t> micro, hand_micro, generated_hex8, hand_hex8;
-    SFEM_TEST_ASSERT(action(fs, "GeneratedLinearElasticity", micro) == SFEM_TEST_SUCCESS);
-    SFEM_TEST_ASSERT(action(fs, "LinearElasticity", hand_micro) == SFEM_TEST_SUCCESS);
-    const std::vector<real_t> hand_micro_blocks = blocks, hand_micro_diagonal = diagonal;
-    SFEM_TEST_ASSERT(action(fs_hex8, "GeneratedLinearElasticity", generated_hex8) == SFEM_TEST_SUCCESS);
-    const std::vector<real_t> reference_blocks = blocks;
-    SFEM_TEST_ASSERT(action(fs_hex8, "LinearElasticity", hand_hex8) == SFEM_TEST_SUCCESS);
-    const std::vector<real_t> &hand_hex8_blocks = blocks, &hand_hex8_diagonal = diagonal;
-
-    real_t block_scale = 0, e_blocks = 0, e_diagonal = 0, e_hex8_blocks = 0, e_hex8_diagonal = 0;
-    for (ptrdiff_t i = 0; i < n / 3; ++i) {
-        for (int k = 0; k < 6; ++k) {
-            block_scale = std::max(block_scale, std::abs(reference_blocks[i * 6 + k]));
-            e_blocks    = std::max(e_blocks, std::abs(hand_micro_blocks[i * 6 + k] - reference_blocks[i * 6 + k]));
-            e_hex8_blocks = std::max(e_hex8_blocks, std::abs(hand_hex8_blocks[i * 6 + k] - reference_blocks[i * 6 + k]));
-        }
-        const int packed_diagonal[3] = {0, 3, 5};
-        for (int d = 0; d < 3; ++d) {
-            const real_t reference = reference_blocks[i * 6 + packed_diagonal[d]];
-            e_diagonal             = std::max(e_diagonal, std::abs(hand_micro_diagonal[i * 3 + d] - reference));
-            e_hex8_diagonal        = std::max(e_hex8_diagonal, std::abs(hand_hex8_diagonal[i * 3 + d] - reference));
-        }
-    }
-    printf("  distorted: hand-written micro diagonal blocks against generated HEX8 %.3g, diagonal %.3g\n",
-           (double)(e_blocks / block_scale), (double)(e_diagonal / block_scale));
-    printf("  distorted: hand-written HEX8 diagonal blocks against generated HEX8 %.3g, diagonal %.3g\n",
-           (double)(e_hex8_blocks / block_scale),
-           (double)(e_hex8_diagonal / block_scale));
-    SFEM_TEST_ASSERT(e_hex8_blocks <= 1e-6 * block_scale);
-    SFEM_TEST_ASSERT(e_hex8_diagonal <= 1e-6 * block_scale);
-    SFEM_TEST_ASSERT(e_blocks <= 1e-6 * block_scale);
-    SFEM_TEST_ASSERT(e_diagonal <= 1e-6 * block_scale);
-
-    real_t scale = 0, e_micro = 0, e_hand_micro = 0, e_hand = 0;
-    for (ptrdiff_t i = 0; i < n; ++i) {
-        scale        = std::max(scale, std::abs(generated_hex8[i]));
-        e_micro      = std::max(e_micro, std::abs(micro[i] - generated_hex8[i]));
-        e_hand_micro = std::max(e_hand_micro, std::abs(hand_micro[i] - generated_hex8[i]));
-        e_hand       = std::max(e_hand, std::abs(hand_hex8[i] - generated_hex8[i]));
-    }
-    printf("  distorted, %td dofs, against generated HEX8: generated micro %.3g, hand-written micro %.3g, "
-           "hand-written HEX8 %.3g\n",
-           n, (double)(e_micro / scale), (double)(e_hand_micro / scale), (double)(e_hand / scale));
-    SFEM_TEST_ASSERT(e_micro <= sfem::test::tol(1e-12, 4e-7) * scale);
-    SFEM_TEST_ASSERT(e_hand_micro <= 1e-6 * scale);
-    SFEM_TEST_ASSERT(e_hand <= 1e-6 * scale);
-
-    // Its matrices take one Jacobian per element, which is another operator: refused.
-    for (const auto &space : {fs, fs_hex8}) {
-        auto op = sfem::create_op(space, "LinearElasticity", sfem::EXECUTION_SPACE_HOST);
-        op->set_option("ASSUME_AFFINE", false);
-        SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
-        auto                graph = space->node_to_node_graph();
-        std::vector<real_t> values(graph->nnz() * 9, 0);
-        SFEM_TEST_ASSERT(op->hessian_bsr(nullptr, graph->rowptr()->data(), graph->colidx()->data(), values.data()) !=
-                         SFEM_SUCCESS);
-    }
+    std::vector<real_t> of_blocks(n);
+    for (ptrdiff_t i = 0; i < n; ++i) of_blocks[i] = blocks[1][i / 3 * 6 + std::array<int, 3>{0, 3, 5}[i % 3]];
+    const real_t e_apply = distance(y[0], y[1]), e_blocks = distance(blocks[0], blocks[1]);
+    const real_t e_diagonal[2] = {distance(diagonal[0], of_blocks), distance(diagonal[1], of_blocks)};
+    printf("  distorted, %td dofs, micro elements against HEX8: product %.3g, diagonal blocks %.3g, diagonals %.3g %.3g\n",
+           n, (double)e_apply, (double)e_blocks, (double)e_diagonal[0], (double)e_diagonal[1]);
+    const real_t tolerance = sfem::test::tol(1e-12, 1e-6);
+    SFEM_TEST_ASSERT(e_apply <= tolerance && e_blocks <= tolerance && e_diagonal[0] <= tolerance && e_diagonal[1] <= tolerance);
     return SFEM_TEST_SUCCESS;
 }
 
 // A format a vector problem does not have gives no operator; it once gave another format.
 int test_unavailable_formats() {
-    auto p = sfem::test::make_cube_problem("GeneratedLinearElasticity", 2, real_t(0));
+    auto p = sfem::test::make_cube_problem("LinearElasticity", 2, real_t(0));
     for (const char *format : {"BSR_SYM", "CRS_SYM", "bsr"}) {
         SFEM_TEST_ASSERT(!sfem::create_linear_operator(format, p.f, nullptr, sfem::EXECUTION_SPACE_HOST));
     }

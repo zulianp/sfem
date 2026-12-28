@@ -57,9 +57,9 @@ class Phase4OracleTests(unittest.TestCase):
 
     def test_radial_bvp_small_strain_and_incompressible_limits(self):
         cases = (
-            ("GeneratedNeoHookeanOgden", {"mu": 2.0, "lambda": 3.0},
+            ("NeoHookeanOgden", {"mu": 2.0, "lambda": 3.0},
              {"mu": 2.0, "lambda": 10000.0}),
-            ("GeneratedModifiedMooneyRivlin", {"c1": 0.5, "c2": 0.5, "kappa": 5.0},
+            ("ModifiedMooneyRivlin", {"c1": 0.5, "c2": 0.5, "kappa": 5.0},
              {"c1": 0.5, "c2": 0.5, "kappa": 10000.0}),
         )
         for operator, material, near in cases:
@@ -87,8 +87,8 @@ class Phase4OracleTests(unittest.TestCase):
 
     def test_radial_nominal_stresses_are_zero_at_identity(self):
         for operator, material in (
-            ("GeneratedNeoHookeanOgden", {"mu": 2.0, "lambda": 3.0}),
-            ("GeneratedModifiedMooneyRivlin", {"c1": 0.5, "c2": 0.5, "kappa": 5.0}),
+            ("NeoHookeanOgden", {"mu": 2.0, "lambda": 3.0}),
+            ("ModifiedMooneyRivlin", {"c1": 0.5, "c2": 0.5, "kappa": 5.0}),
         ):
             radial, tangential = nominal_stresses(operator, 1.0, 1.0, material)
             self.assertAlmostEqual(0.0, radial, places=13)

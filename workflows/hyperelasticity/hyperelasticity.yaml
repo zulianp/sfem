@@ -20,5 +20,5 @@ regime: quasi_static
 time: {dt: 1, steps: 24}
 solver:
   newton: {line_search: {enabled: false}}
-  linear: {format: MF, preconditioner: none}
+  linear: {format: INEXACT, preconditioner: none, inexact: {store: points, encoding: f32}}
 output: {path: output}
