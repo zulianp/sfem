@@ -1,7 +1,6 @@
 #ifndef SFEM_CONFIG_HPP
 #define SFEM_CONFIG_HPP
 
-#cmakedefine SFEM_ENABLE_AMG
 #cmakedefine SFEM_ENABLE_AVX2
 #cmakedefine SFEM_ENABLE_AVX512
 #cmakedefine SFEM_ENABLE_BLAS

@@ -88,11 +88,8 @@ set(SFEM_MODULES
     operators/trishell6
     solver
     ssmg
+    amg
 )
-
-if(SFEM_ENABLE_AMG)
-    list(APPEND SFEM_MODULES amg)
-endif()
 
 if(SFEM_ENABLE_MPI)
     # Their interfaces take MPI communicators.
@@ -153,9 +150,7 @@ if(SFEM_ENABLE_CUDA)
         list(APPEND SFEM_MODULES frontend/al_contact/cuda)
     endif()
 
-    if(SFEM_ENABLE_AMG)
-        list(APPEND SFEM_MODULES amg/cuda amg/vector_amg)
-    endif()
+    list(APPEND SFEM_MODULES amg/cuda)
 
     if(SFEM_ENABLE_HIP)
         list(APPEND SFEM_MODULES base/hip)
@@ -327,11 +322,8 @@ if(SFEM_ENABLE_HIP)
     target_include_directories(sfem BEFORE PUBLIC
         $<BUILD_INTERFACE:${SFEM_SRC_DIR}/base/hip/compat>
         $<INSTALL_INTERFACE:include/hip_compat>)
-    # hipCUB, rocThrust and rocPRIM headers, for the .cu files only (see SFEMDependencies.cmake).
+    # hipCUB and rocPRIM headers, for the .cu files only (see SFEMDependencies.cmake).
     set(_SFEM_HIP_HEADER_TARGETS hip::hipcub roc::rocprim)
-    if(SFEM_ENABLE_AMG)
-        list(APPEND _SFEM_HIP_HEADER_TARGETS roc::rocthrust)
-    endif()
     foreach(hdr_target ${_SFEM_HIP_HEADER_TARGETS})
         target_include_directories(sfem PRIVATE
             "$<$<COMPILE_LANGUAGE:HIP>:$<TARGET_PROPERTY:${hdr_target},INTERFACE_INCLUDE_DIRECTORIES>>")
@@ -455,11 +447,8 @@ if(SFEM_ENABLE_TESTING)
         operators/stencil/tests
         frontend/tests
         ssmg/tests
+        amg/tests
     )
-
-    if(SFEM_ENABLE_AMG)
-        list(APPEND SFEM_UNIT_TESTS amg/tests)
-    endif()
 
     if(SFEM_ENABLE_CUDA)
         list(APPEND SFEM_UNIT_TESTS

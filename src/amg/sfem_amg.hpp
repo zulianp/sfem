@@ -15,13 +15,14 @@ namespace sfem {
     /// the rigid body modes for a displacement. For a symmetric positive (semi)definite Hessian, on one
     /// process.
     ///
-    /// The finest level applies `A`, the operator CG solves with (null: matrix-free); the matrix assembled
-    /// here to coarsen from is not kept. The other levels are in blocks, in single precision.
+    /// The finest level applies the matrix assembled to coarsen from, or `A` where given: a matrix-free
+    /// operator, with which that matrix is not kept. All matrices are in blocks, in single precision;
+    /// the hierarchy is built on the host for both spaces.
     std::shared_ptr<Multigrid<real_t>> create_amg(const std::shared_ptr<Function>         &f,
                                                   const SharedBuffer<real_t>              &x,
-                                                  const std::shared_ptr<Operator<real_t>> &A,
                                                   const ExecutionSpace                     es,
-                                                  const AMGOptions                        &options = {});
+                                                  const AMGOptions                        &options = {},
+                                                  const std::shared_ptr<Operator<real_t>> &A       = nullptr);
 
     /// near_null of smoothed_aggregation for a displacement of `dim` components on nodes at `points`:
     /// 3 modes in 2D, 6 in 3D.

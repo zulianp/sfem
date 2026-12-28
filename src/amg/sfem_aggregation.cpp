@@ -1,5 +1,7 @@
 #include "sfem_aggregation.hpp"
 
+#include "sfem_fresh_buffer.hpp"
+
 #include <algorithm>
 #include <cstdint>
 #include <limits>
@@ -131,8 +133,8 @@ namespace sfem {
                              const float *const   coupling,
                              const float          threshold) {
         SFEM_TRACE_SCOPE("amg::strong_graph");
-        auto           largest_ = create_host_buffer<float>(n_nodes);
-        auto           rows     = create_host_buffer<count_t>(n_nodes + 1);
+        auto           largest_ = create_fresh_buffer<float>(n_nodes);
+        auto           rows     = create_fresh_buffer<count_t>(n_nodes + 1);
         float *const   largest  = largest_->data();
         count_t *const row      = rows->data();
 
@@ -158,7 +160,7 @@ namespace sfem {
         }
         for (ptrdiff_t i = 0; i < n_nodes; ++i) row[i + 1] += row[i];
 
-        StrongGraph graph{rows, create_host_buffer<idx_t>(row[n_nodes]), create_host_buffer<float>(row[n_nodes])};
+        StrongGraph graph{rows, create_fresh_buffer<idx_t>(row[n_nodes]), create_fresh_buffer<float>(row[n_nodes])};
         idx_t *const col = graph.colidx->data();
         float *const c   = graph.coupling->data();
 #pragma omp parallel for schedule(static)

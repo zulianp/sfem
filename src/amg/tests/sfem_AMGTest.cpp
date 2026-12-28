@@ -1,208 +1,406 @@
-#include <memory>
+// Algebraic multigrid: the aggregates, the coarse spaces and the cycle by what they must satisfy, then as
+// CG's preconditioner: the solution of CG with (block) Jacobi, in a number of iterations that does not
+// grow with the mesh. SFEM_EXECUTION_SPACE=device runs the cycle on the device.
 
-#include "sfem_test.hpp"
+#include <omp.h>
 
-#include "sfem_Function.hpp"
-
-#include "sfem_aliases.hpp"
-#include "sfem_base.hpp"
-#include "sfem_CRS.hpp"
-
-
+#include <cmath>
+#include <cstdio>
+#include <set>
+#include <string>
+#include <vector>
 
 #include "sfem_API.hpp"
-#include "sfem_ShiftedPenalty.hpp"
-#include "smesh_sideset.hpp"
+#include "sfem_Function.hpp"
+#include "sfem_ShiftableJacobi.hpp"
+#include "sfem_aggregation.hpp"
+#include "sfem_amg.hpp"
+#include "sfem_blas_factory.hpp"
+#include "sfem_cg.hpp"
+#include "sfem_mask.hpp"
+#include "sfem_test.hpp"
+#include "smesh_env.hpp"
 
-namespace smesh {
-    SharedBuffer<idx_t> create_nodeset_from_sidesets(const std::shared_ptr<Mesh>                 &mesh,
-                                                     const std::vector<std::shared_ptr<Sideset>> &sidesets);
-}
+using namespace sfem;
 
+namespace {
+
+    ExecutionSpace execution_space() {
+        return execution_space_from_string(smesh::Env::read_string("SFEM_EXECUTION_SPACE", "host"));
+    }
+
+    SharedBuffer<real_t> to_space(const SharedBuffer<real_t> &host, const ExecutionSpace es) {
 #ifdef SFEM_ENABLE_CUDA
-#include "sfem_Function_incore_cuda.hpp"
-#include "sfem_BLAS_cuda.hpp"
-#include "sfem_solver_cuda.hpp"
+        if (es == EXECUTION_SPACE_DEVICE) return smesh::to_device(host);
 #endif
+        SFEM_UNUSED(es);
+        return host;
+    }
 
-int test_amg_poisson() {
-
-    sfem::ExecutionSpace es = sfem::EXECUTION_SPACE_HOST;
-
-    int SFEM_MESH_RESOLUTION = 4;
-    SFEM_READ_ENV(SFEM_MESH_RESOLUTION, atoi);
-
-    auto m = sfem::Mesh::create_hex8_cube(sfem::Communicator::world(),
-                                          SFEM_MESH_RESOLUTION * 1,
-                                          SFEM_MESH_RESOLUTION * 1,
-                                          SFEM_MESH_RESOLUTION * 1,
-                                          0,
-                                          0,
-                                          0,
-                                          1,
-                                          1,
-                                          1);
-
-    const int block_size = 1;
-    auto      fs         = sfem::FunctionSpace::create(m, block_size);
-
-    auto top_ss = sfem::Sideset::create_from_selector(
-            m, [=](const geom_t /*x*/, const geom_t y, const geom_t /*z*/) -> bool { return y > (1 - 1e-5) && y < (1 + 1e-5); });
-
-    auto left_ss = sfem::Sideset::create_from_selector(
-            m, [=](const geom_t x, const geom_t /*y*/, const geom_t /*z*/) -> bool { return x > -1e-5 && x < 1e-5; });
-
-    sfem::DirichletConditions::Condition top{.sidesets = top_ss, .value = 1, .component = 0};
-    sfem::DirichletConditions::Condition left{.sidesets = left_ss, .value = -1, .component = 0};
-
-    auto conds = sfem::create_dirichlet_conditions(fs, {top, left}, es);
-
-    auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplace", es);
-    op->initialize();
-    f->add_constraint(conds);
-    f->add_operator(op);
-
-    const ptrdiff_t ndofs = fs->n_dofs();
-    auto            x     = sfem::create_buffer<real_t>(ndofs, es);
-    auto            rhs   = sfem::create_buffer<real_t>(ndofs, es);
-
-    auto linear_op = sfem::hessian_crs(f, x, es);
-
-#if 1
-    auto solver = sfem::create_cg<real_t>(linear_op, es);
+    SharedBuffer<real_t> to_host(const SharedBuffer<real_t> &buffer) {
+#ifdef SFEM_ENABLE_CUDA
+        return smesh::to_host(buffer);
 #else
-    // FIXME use AMG instead (e.g., sfem::create_amg<real_t>(linear_op, ..., es))
+        return buffer;
 #endif
+    }
 
-    f->apply_constraints(x->data());
-    f->apply_constraints(rhs->data());
-    solver->apply(rhs->data(), x->data());
+    struct Problem {
+        std::shared_ptr<Function>         f;
+        std::shared_ptr<Operator<real_t>> A;
+        SharedBuffer<real_t>              b;  // zero at the constrained dofs
+        SharedBuffer<real_t>              x;  // the state the Hessian is taken at
+        ptrdiff_t                         n;
+    };
 
-    SFEM_TEST_ASSERT(smesh::create_directory("test_amg_poisson") == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(m->write(smesh::Path("test_amg_poisson/mesh")) == SFEM_SUCCESS);
+    struct Case {
+        std::string     op;
+        smesh::ElemType element;
+        int             components;
+        geom_t          stretch;     // the last coordinate
+        int             length{1};  // of a box, along x, its elements as in a cube
+    };
 
-    auto out = f->output();
-    out->set_output_dir(smesh::Path("test_amg_poisson/out"));
-    if (block_size > 1) out->enable_AoS_to_SoA(true);  // Needed only for vector problem
-    SFEM_TEST_ASSERT(out->write("x", x->data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(out->write("rhs", rhs->data()) == SFEM_SUCCESS);
+    Problem problem(const Case &c, const int n, const ExecutionSpace es, const bool held = true) {
+        const bool plane = c.element == smesh::TRI3 || c.element == smesh::QUAD4;
+        auto       mesh  = plane ? (c.element == smesh::TRI3 ? Mesh::create_tri3_square(Communicator::world(), n, n, 0, 0, 1, c.stretch)
+                                                          : Mesh::create_quad4_square(Communicator::world(), n, n, 0, 0, 1, c.stretch))
+                                 : Mesh::create_cube(Communicator::world(), c.element, n * c.length, n, n, 0, 0, 0, c.length, 1, c.stretch);
+        auto left = Sideset::create_from_selector(mesh, [](const geom_t x, const geom_t, const geom_t) { return x < 1e-5; });
+        auto fs   = FunctionSpace::create(mesh, c.components);
+        std::vector<DirichletConditions::Condition> conditions;
+        for (int d = 0; d < c.components; ++d) conditions.push_back({.sidesets = left, .value = 0, .component = d});
 
+        Problem p;
+        p.f     = Function::create(fs);
+        auto op = create_op(fs, c.op, es);
+        op->initialize();
+        p.f->add_operator(op);
+        if (held) p.f->add_constraint(create_dirichlet_conditions(fs, conditions, es));
+        p.n = fs->n_dofs();
+
+        // Smooth displacements of a few percent.
+        auto x      = create_host_buffer<real_t>(p.n);
+        auto points = fs->points()->data();
+        for (ptrdiff_t i = 0; i < p.n; ++i) {
+            const ptrdiff_t node = i / c.components;
+            x->data()[i]         = real_t(0.05) * points[0][node] * std::sin(2 * points[1][node] + real_t(i % c.components));
+        }
+        p.x = to_space(x, es);
+        p.A = create_linear_operator(op_type::MATRIX_FREE, p.f, p.x, es);
+
+        auto b = create_host_buffer<real_t>(p.n);
+        for (ptrdiff_t i = 0; i < p.n; ++i) b->data()[i] = 1 + real_t(0.5) * std::sin(real_t(0.01) * i);
+        p.b = to_space(b, es);
+        p.f->apply_zero_constraints(p.b->data());
+        return p;
+    }
+
+    std::shared_ptr<Operator<real_t>> jacobi(const Problem &p, const ExecutionSpace es) {
+        if (p.f->space()->block_size() < 3) {
+            auto d = create_buffer<real_t>(p.n, es);
+            p.f->hessian_diag(p.x->data(), d->data());
+            p.f->set_value_to_constrained_dofs(1, d->data());
+            return create_inverse_diagonal_scaling(d, es);
+        }
+        auto d    = create_buffer<real_t>(p.n / 3 * 6, es);
+        auto mask = create_buffer<mask_t>(mask_count(p.n), es);
+        p.f->hessian_block_diag_sym(p.x->data(), d->data());
+        p.f->constraints_mask(mask->data());
+        auto M = create_shiftable_block_sym_jacobi(3, d, mask, es);
+        M->set_relaxation_parameter(1);
+        return M;
+    }
+
+    /// The iterations of CG with M, or -1; its solution in `out`.
+    int solve(const Problem &p, const std::shared_ptr<Operator<real_t>> &M, const ExecutionSpace es, SharedBuffer<real_t> &out) {
+        auto cg = create_cg<real_t>(p.A, es);
+        cg->set_preconditioner_op(M);
+        cg->verbose = false;
+        cg->set_rtol(by_precision<real_t>(1e-10, 1e-5));
+        cg->set_atol(0);
+        cg->set_max_it(20000);
+        out = create_buffer<real_t>(p.n, es);
+        return cg->apply(p.b->data(), out->data()) == SFEM_SUCCESS ? cg->iterations() : -1;
+    }
+
+    double relative_difference(const SharedBuffer<real_t> &x, const SharedBuffer<real_t> &y, const ExecutionSpace es) {
+        auto         blas = sfem::blas<real_t>(es);
+        const double norm = blas->norm2(y->size(), y->data());
+        blas->axpby(x->size(), -1, y->data(), 1, x->data());
+        return blas->norm2(x->size(), x->data()) / norm;
+    }
+
+    /// The hierarchy of the Hessian of an operator nothing holds, the diagonal blocks as they are.
+    std::shared_ptr<AMGMatrix> assembled(const Problem &p) {
+        const auto fs     = p.f->space();
+        const int  bs     = fs->block_size();
+        const auto graph  = fs->element_node_graph();
+        auto       wide   = create_host_buffer<real_t>(graph->nnz() * bs * bs);
+        auto       values = create_host_buffer<float>(graph->nnz() * bs * bs);
+        if (p.f->hessian_bsr(p.x->data(), graph->rowptr()->data(), graph->colidx()->data(), wide->data()) != SFEM_SUCCESS) return nullptr;
+        for (size_t k = 0; k < values->size(); ++k) values->data()[k] = float(wide->data()[k]);
+        const ptrdiff_t n = p.n / bs;
+        return h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, bs, bs, graph->rowptr(), graph->colidx(), values, real_t(1));
+    }
+
+    SharedBuffer<real_t> modes_of(const Problem &p) {
+        const auto fs = p.f->space();
+        if (fs->block_size() > 1) return rigid_body_modes(p.n / fs->block_size(), fs->block_size(), fs->points()->data());
+        auto ones = create_host_buffer<real_t>(p.n);
+        for (ptrdiff_t i = 0; i < p.n; ++i) ones->data()[i] = 1;
+        return ones;
+    }
+
+}  // namespace
+
+// Every node with a strong connection is in one aggregate, an aggregate is connected, and neither depends
+// on the number of threads.
+int test_aggregates() {
+    auto            mesh   = Mesh::create_cube(Communicator::world(), smesh::TET4, 13, 11, 9, 0, 0, 0, 1, 1, 1);
+    auto            graph  = FunctionSpace::create(mesh, 1)->element_node_graph();
+    const ptrdiff_t n      = mesh->n_nodes();
+    const count_t  *rowptr = graph->rowptr()->data();
+    const idx_t    *colidx = graph->colidx()->data();
+    // Symmetric couplings of all sizes, and node 7 without any.
+    auto coupling = create_host_buffer<float>(graph->nnz());
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
+            const uint64_t a = std::min(ptrdiff_t(colidx[k]), i), b = std::max(ptrdiff_t(colidx[k]), i);
+            coupling->data()[k] = a == 7 || b == 7 ? 0.f : float((a * 7919 + b * 104729) % 1000) / 1000;
+        }
+    }
+    const int                threads = omp_get_max_threads();
+    std::vector<idx_t>       first;
+    for (const int t : {1, 3, threads}) {
+        omp_set_num_threads(t);
+        const auto   strong     = strong_graph(n, rowptr, colidx, coupling->data(), 0.5f);
+        const auto   aggregates = aggregate(n, strong);
+        const idx_t *of         = aggregates.of_node->data();
+        if (first.empty()) first.assign(of, of + n);
+        SFEM_TEST_ASSERT(std::equal(of, of + n, first.begin()));
+        if (t != 1) continue;
+
+        std::vector<std::vector<idx_t>> members(aggregates.count);
+        for (ptrdiff_t i = 0; i < n; ++i) {
+            const bool alone = strong.rowptr->data()[i + 1] == strong.rowptr->data()[i];
+            SFEM_TEST_ASSERT(alone == (of[i] == SFEM_IDX_INVALID));
+            if (alone) continue;
+            SFEM_TEST_ASSERT(of[i] >= 0 && of[i] < aggregates.count);
+            members[of[i]].push_back(idx_t(i));
+        }
+        SFEM_TEST_ASSERT(of[7] == SFEM_IDX_INVALID);
+        for (const auto &nodes : members) {
+            SFEM_TEST_ASSERT(!nodes.empty());
+            std::set<idx_t>    reached{nodes.front()};
+            std::vector<idx_t> next{nodes.front()};
+            while (!next.empty()) {
+                const idx_t i = next.back();
+                next.pop_back();
+                for (count_t k = strong.rowptr->data()[i]; k < strong.rowptr->data()[i + 1]; ++k) {
+                    const idx_t j = strong.colidx->data()[k];
+                    if (of[j] == of[i] && reached.insert(j).second) next.push_back(j);
+                }
+            }
+            SFEM_TEST_ASSERT(reached.size() == nodes.size());
+        }
+        printf("  %td nodes in %td aggregates\n", n, aggregates.count);
+        SFEM_TEST_ASSERT(aggregates.count * 4 < n);
+    }
+    omp_set_num_threads(threads);
     return SFEM_TEST_SUCCESS;
 }
 
-int test_amg_sqp() {
+// The coarse space holds the constant (the rigid body modes): the coarse matrix of a body nothing holds has
+// no more and no fewer free modes than the body, which its inverse leaves out. And each coarse matrix is
+// R A P, R the transpose of P.
+int test_coarse_spaces() {
+    if (execution_space() != EXECUTION_SPACE_HOST) return SFEM_TEST_SKIPPED;
+    for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 1},
+                          Case{"Laplace", smesh::HEX8, 1, 0.1},
+                          Case{"Laplace", smesh::TET4, 1, 1},
+                          Case{"LinearElasticity", smesh::HEX8, 3, 1},
+                          Case{"LinearElasticity", smesh::TET4, 3, 0.2},
+                          Case{"LinearElasticity", smesh::TRI3, 2, 1}}) {
+        const auto p       = problem(c, c.element == smesh::TRI3 ? 24 : 10, EXECUTION_SPACE_HOST, false);
+        auto       A       = assembled(p);
+        const int  n_modes = c.components == 1 ? 1 : 3 * (c.components - 1);
+        SFEM_TEST_ASSERT(A != nullptr);
+        AMGOptions options;
+        options.max_levels = 2;
+        const auto h       = smoothed_aggregation(A, modes_of(p), n_modes, options);
+        SFEM_TEST_ASSERT(h.levels.size() == 2 && h.coarsest_inverse);
 
-    sfem::ExecutionSpace es = sfem::EXECUTION_SPACE_HOST;
+        const auto     &fine = h.levels[0], &coarse = h.levels[1];
+        const ptrdiff_t nc   = coarse.A->rows();
+        printf("  %s %s, stretch %g: %td -> %td dofs\n", c.op.c_str(), type_to_string(c.element), double(c.stretch), p.n, nc);
 
-    int SFEM_MESH_RESOLUTION = 4;
-    SFEM_READ_ENV(SFEM_MESH_RESOLUTION, atoi);
-
-    auto m = sfem::Mesh::create_hex8_cube(sfem::Communicator::world(),
-                                          SFEM_MESH_RESOLUTION * 1,
-                                          SFEM_MESH_RESOLUTION * 1,
-                                          SFEM_MESH_RESOLUTION * 1,
-                                          0,
-                                          0,
-                                          0,
-                                          1,
-                                          1,
-                                          1);
-
-    const int block_size = 1;
-    auto      fs         = sfem::FunctionSpace::create(m, block_size);
-
-    auto top_ss = sfem::Sideset::create_from_selector(
-            m, [=](const geom_t /*x*/, const geom_t y, const geom_t /*z*/) -> bool { return y > (1 - 1e-5) && y < (1 + 1e-5); });
-
-    sfem::DirichletConditions::Condition top{.sidesets = top_ss, .value = 1, .component = 0};
-    auto                                 conds = sfem::create_dirichlet_conditions(fs, {top}, es);
-
-    auto f  = sfem::Function::create(fs);
-    auto op = sfem::create_op(fs, "Laplace", es);
-    op->initialize();
-    f->add_constraint(conds);
-    f->add_operator(op);
-
-    const ptrdiff_t ndofs       = fs->n_dofs();
-    auto            x           = sfem::create_buffer<real_t>(ndofs, es);
-    auto            rhs         = sfem::create_buffer<real_t>(ndofs, es);
-    auto            upper_bound = sfem::create_buffer<real_t>(ndofs, es);
-
-    auto bottom_ss = sfem::Sideset::create_from_selector(
-            m, [=](const geom_t /*x*/, const geom_t y, const geom_t /*z*/) -> bool { return y > -1e-5 && y < 1e-5; });
-
-    // Indices of potential contact boundary nodes
-    auto mesh_for_sidesets = fs->mesh();
-    auto bottom            = smesh::create_nodeset_from_sidesets(mesh_for_sidesets, {bottom_ss});
-
-    // FIXME not GPU ready
-    {
-        auto idx = bottom->data();
-        auto u   = upper_bound->data();
-
-        for (ptrdiff_t i = 0; i < ndofs; i++) {
-            u[i] = 10000;  // kind of infinity
+        auto x = create_host_buffer<real_t>(nc), y = create_host_buffer<real_t>(nc), z = create_host_buffer<real_t>(nc);
+        auto Px = create_host_buffer<real_t>(p.n), APx = create_host_buffer<real_t>(p.n);
+        // Not the coarse dofs that no mode of their aggregate reaches: an empty row of the restriction, a 1
+        // on the coarse diagonal.
+        const count_t *const R     = fine.restriction->row_ptr->data();
+        const float *const   R_ij  = fine.restriction->values->data();
+        const int            width = fine.restriction->col_block_size();
+        for (ptrdiff_t i = 0; i < nc; ++i) {
+            const ptrdiff_t row = i / n_modes, d = i % n_modes;
+            bool            empty = true;
+            for (ptrdiff_t e = R[row] * width; e < R[row + 1] * width; ++e) {
+                empty &= R_ij[(e / width * n_modes + d) * width + e % width] == 0;
+            }
+            x->data()[i] = empty ? real_t(0) : std::sin(real_t(1.7) * i);
         }
+        fine.prolongation->apply(x->data(), Px->data());
+        fine.A->apply(Px->data(), APx->data());
+        fine.restriction->apply(APx->data(), y->data());
+        coarse.A->apply(x->data(), z->data());
+        // y . w = P x . A P w for R = P^T, with w = x.
+        double yx = 0, PAP = 0;
+        for (ptrdiff_t i = 0; i < nc; ++i) yx += double(y->data()[i]) * x->data()[i];
+        for (ptrdiff_t i = 0; i < p.n; ++i) PAP += double(Px->data()[i]) * APx->data()[i];
+        SFEM_TEST_ASSERT(std::abs(yx - PAP) <= sfem::test::tol(1e-6, 1e-4) * std::abs(PAP));
+        SFEM_TEST_ASSERT(relative_difference(z, y, EXECUTION_SPACE_HOST) < sfem::test::tol(1e-5, 1e-4));
+    }
+    return SFEM_TEST_SUCCESS;
+}
 
-        for (ptrdiff_t i = 0; i < (ptrdiff_t)bottom->size(); i++) {
-            u[idx[i]] = -1;
+// CG needs a symmetric positive definite preconditioner that maps the constrained dofs to themselves.
+int test_symmetric_and_positive() {
+    const auto es   = execution_space();
+    auto       blas = sfem::blas<real_t>(es);
+    for (const auto &c : {Case{"Laplace", smesh::TET4, 1, 1}, Case{"LinearElasticity", smesh::HEX8, 3, 1}}) {
+        const auto p   = problem(c, 9, es);
+        auto       M   = create_amg(p.f, p.x, es);
+        auto       h_r = create_host_buffer<real_t>(p.n), h_s = create_host_buffer<real_t>(p.n);
+        for (ptrdiff_t i = 0; i < p.n; ++i) {
+            h_r->data()[i] = std::sin(real_t(1.3) * i);
+            h_s->data()[i] = std::cos(real_t(0.7) * i * i / p.n);
+        }
+        auto r = to_space(h_r, es), s = to_space(h_s, es);
+        p.f->apply_zero_constraints(r->data());
+        p.f->apply_zero_constraints(s->data());
+        auto Mr = create_buffer<real_t>(p.n, es), Ms = create_buffer<real_t>(p.n, es), again = create_buffer<real_t>(p.n, es);
+        SFEM_TEST_ASSERT(M->n_levels() >= 2);
+        SFEM_TEST_ASSERT(M->apply(r->data(), Mr->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(M->apply(s->data(), Ms->data()) == SFEM_SUCCESS);
+        const double sMr = blas->dot(p.n, s->data(), Mr->data()), rMs = blas->dot(p.n, r->data(), Ms->data());
+        const double rMr = blas->dot(p.n, r->data(), Mr->data()), sMs = blas->dot(p.n, s->data(), Ms->data());
+        printf("  %s: r.Mr %g, s.Ms %g, s.Mr - r.Ms %.1e\n", c.op.c_str(), rMr, sMs, sMr - rMs);
+        SFEM_TEST_ASSERT(rMr > 0 && sMs > 0);
+        SFEM_TEST_ASSERT(std::abs(sMr - rMs) < sfem::test::tol(1e-6, 1e-4) * std::sqrt(rMr * sMs));
+        // The constrained dofs of a residual are zero, and stay so.
+        blas->copy(p.n, Mr->data(), again->data());
+        p.f->apply_zero_constraints(again->data());
+        SFEM_TEST_ASSERT(relative_difference(again, Mr, es) == 0);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_iterations_do_not_grow() {
+    const auto es = execution_space();
+    struct Bound {
+        Case c;
+        int  small, large;  // elements along an edge
+        int  iterations;    // at the most, on either
+    };
+    for (const auto &[c, small, large, iterations] : {Bound{{"Laplace", smesh::HEX8, 1, 1}, 12, 32, 12},
+                                                      Bound{{"Laplace", smesh::TET4, 1, 1}, 12, 32, 16},
+                                                      Bound{{"Laplace", smesh::TET10, 1, 1}, 6, 14, 24},
+                                                      Bound{{"Laplace", smesh::HEX8, 1, 0.1}, 12, 32, 60},
+                                                      Bound{{"LinearElasticity", smesh::HEX8, 3, 1}, 8, 20, 16},
+                                                      Bound{{"LinearElasticity", smesh::TET4, 3, 1}, 8, 20, 16},
+                                                      Bound{{"LinearElasticity", smesh::TET10, 3, 1}, 4, 9, 30},
+                                                      Bound{{"Laplace", smesh::TRI3, 1, 1}, 40, 160, 16},
+                                                      Bound{{"LinearElasticity", smesh::TRI3, 2, 1}, 40, 160, 24},
+                                                      Bound{{"NeoHookeanOgden", smesh::HEX8, 3, 1}, 8, 20, 16}}) {
+        if (es == EXECUTION_SPACE_DEVICE && c.element == smesh::TRI3) continue;  // no device kernels in the plane
+        int its[2];
+        for (int k = 0; k < 2; ++k) {
+            const auto           p = problem(c, k ? large : small, es);
+            SharedBuffer<real_t> x, reference;
+            its[k] = solve(p, create_amg(p.f, p.x, es), es, x);
+            SFEM_TEST_ASSERT(its[k] > 0);
+            const int cg = solve(p, jacobi(p, es), es, reference);
+            SFEM_TEST_ASSERT(cg > 0);
+            const double difference = relative_difference(x, reference, es);
+            printf("  %s %s, stretch %g, %td dofs: %d iterations, CG with (block) Jacobi %d, solutions differ by %.1e\n",
+                   c.op.c_str(),
+                   type_to_string(c.element),
+                   double(c.stretch),
+                   p.n,
+                   its[k],
+                   cg,
+                   difference);
+            SFEM_TEST_ASSERT(difference < sfem::test::tol(1e-7, 2e-2));
+            SFEM_TEST_ASSERT(its[k] <= iterations);
         }
     }
+    return SFEM_TEST_SUCCESS;
+}
 
-    auto linear_op = sfem::hessian_crs(f, x, es);
-
-#if 1
-    auto solver     = std::make_shared<sfem::ShiftedPenalty<real_t>>();
-    solver->verbose = true;
-    solver->set_op(linear_op);
-    solver->default_init();
-    solver->set_atol(1e-6);
-    solver->set_max_it(100);
-    solver->set_max_inner_it(30);
-    solver->set_damping(1);
-    solver->set_penalty_param(10);
-    solver->set_upper_bound(upper_bound);
-
-    {  // Set-up linear solver
-        auto cg     = sfem::create_cg<real_t>(linear_op, es);
-        cg->verbose = false;
-        auto diag   = sfem::create_buffer<real_t>(fs->n_dofs(), es);
-        f->hessian_diag(x->data(), diag->data());
-        auto sj = sfem::create_shiftable_jacobi(diag, es);
-        cg->set_preconditioner_op(sj);
-        cg->set_atol(1e-7);
-        cg->set_rtol(1e-4);
-        cg->set_max_it(20000);
-        solver->set_linear_solver(cg);
+// The finest level with a given operator: the same preconditioner up to the matrix's rounding.
+// A body nothing holds: its Hessian is singular, and so are the coarse matrices up to rounding. For a
+// right-hand side in the range CG converges as for a held one.
+int test_unheld_bodies() {
+    const auto es = execution_space();
+    for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 1},
+                          Case{"Laplace", smesh::TET4, 1, 1},
+                          Case{"LinearElasticity", smesh::HEX8, 3, 1},
+                          Case{"LinearElasticity", smesh::TET4, 3, 1}}) {
+        auto p = problem(c, 14, es, false);
+        auto b = create_buffer<real_t>(p.n, es);
+        p.A->apply(p.b->data(), b->data());
+        p.b = b;
+        SharedBuffer<real_t> x;
+        const int            iterations = solve(p, create_amg(p.f, p.x, es), es, x);
+        auto                 Ax         = create_buffer<real_t>(p.n, es);
+        p.A->apply(x->data(), Ax->data());
+        const double residual = relative_difference(Ax, p.b, es);
+        printf("  %s %s, %td dofs: %d iterations, residual %.1e\n", c.op.c_str(), type_to_string(c.element), p.n, iterations, residual);
+        SFEM_TEST_ASSERT(iterations > 0 && iterations <= 16);
+        SFEM_TEST_ASSERT(residual < sfem::test::tol(1e-9, 1e-4));
     }
+    return SFEM_TEST_SUCCESS;
+}
 
-#else
-    // FIXME use AMG instead (e.g., sfem::create_spamg<real_t>(linear_op, ..., es))
-#endif
+// Held at one end the beam bends with next to no energy: its softest modes must stay in the coarsest
+// inverse, single precision or not.
+int test_slender_beam() {
+    const auto es = execution_space();
+    for (const auto element : {smesh::HEX8, smesh::TET4}) {
+        const auto           p = problem({"LinearElasticity", element, 3, 1, 20}, 4, es);
+        SharedBuffer<real_t> x;
+        const int            iterations = solve(p, create_amg(p.f, p.x, es), es, x);
+        printf("  %s, %td dofs: %d iterations\n", type_to_string(element), p.n, iterations);
+        SFEM_TEST_ASSERT(iterations > 0 && iterations <= 20);
+    }
+    return SFEM_TEST_SUCCESS;
+}
 
-    f->apply_constraints(x->data());
-    f->apply_constraints(rhs->data());
-    solver->apply(rhs->data(), x->data());
-
-    SFEM_TEST_ASSERT(smesh::create_directory("test_amg_sqp") == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(m->write(smesh::Path("test_amg_sqp/mesh")) == SFEM_SUCCESS);
-
-    auto out = f->output();
-    out->set_output_dir(smesh::Path("test_amg_sqp/out"));
-    if (block_size > 1) out->enable_AoS_to_SoA(true);
-    SFEM_TEST_ASSERT(out->write("x", x->data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(out->write("rhs", rhs->data()) == SFEM_SUCCESS);
-
+int test_matrix_free_finest_level() {
+    const auto           es = execution_space();
+    const auto           p  = problem({"LinearElasticity", smesh::TET4, 3, 1}, 10, es);
+    SharedBuffer<real_t> x, y;
+    const int            stored = solve(p, create_amg(p.f, p.x, es), es, x);
+    const int            free   = solve(p, create_amg(p.f, p.x, es, {}, p.A), es, y);
+    printf("  %d iterations with the matrix, %d matrix-free\n", stored, free);
+    SFEM_TEST_ASSERT(stored > 0 && free > 0 && std::abs(stored - free) <= 1);
+    SFEM_TEST_ASSERT(relative_difference(x, y, es) < sfem::test::tol(1e-7, 2e-2));
     return SFEM_TEST_SUCCESS;
 }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
-
-    SFEM_RUN_TEST(test_amg_poisson);
-    SFEM_RUN_TEST(test_amg_sqp);
-
+#ifdef SFEM_ENABLE_CUDA
+    register_device_ops();
+#endif
+    SFEM_RUN_TEST(test_aggregates);
+    SFEM_RUN_TEST(test_coarse_spaces);
+    SFEM_RUN_TEST(test_symmetric_and_positive);
+    SFEM_RUN_TEST(test_iterations_do_not_grow);
+    SFEM_RUN_TEST(test_unheld_bodies);
+    SFEM_RUN_TEST(test_slender_beam);
+    SFEM_RUN_TEST(test_matrix_free_finest_level);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

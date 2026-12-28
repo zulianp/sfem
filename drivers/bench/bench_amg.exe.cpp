@@ -1,18 +1,20 @@
 // Time to solution of algebraic multigrid against CG with (block) Jacobi, set-up included, at the same
 // true residual: each solver stops in a norm of its own, so its tolerance is first moved until the true
 // residual is just below the target. One CSV row per solver:
-//   problem,element,layout,space,dofs,solver,setup_s,solve_s,total_s,iterations,relative_residual
+//   problem,element,layout,space,dofs,solver,setup_s,setup_again_s,solve_s,total_s,iterations,relative_residual
+// setup_s is the first set-up, the graph of the matrix included where no solver before needed it; total_s = setup_s + solve_s
 //
 //   SFEM_BENCH_PROBLEM=Laplace        or LinearElasticity
 //   SFEM_ELEM_TYPE=HEX8               any 3D element create_cube makes
 //   SFEM_BENCH_N=32                   elements along y and z
 //   SFEM_BENCH_LENGTH=1               length of the box along x, the elements stay cubes
 //   SFEM_BENCH_STRETCH=1              the box, and its elements, scaled along z
-//   SFEM_BENCH_MESH=                  a mesh folder instead of the box
-//   SFEM_BENCH_SOLVERS=cg,amg         comma separated; the options of amg as amg:steps=3:band=0.2 (amg_options)
+//   SFEM_BENCH_MESH=                  a mesh folder instead of the box, each of its bodies held at one end
+//   SFEM_BENCH_SOLVERS=cg,amg         comma separated; the options of amg as amg:steps=3:band=0.2 (amg_options),
+//                                     amg:matrix_free its finest level without the matrix
 //   SFEM_BENCH_LAYOUT=standard        or packed, of the matrix-free operator
 //   SFEM_BENCH_RTOL=1e-8              of the true residual
-//   SFEM_BENCH_REPEAT=3               the fastest solve and set-up of that many
+//   SFEM_BENCH_REPEAT=3               setup_again_s and solve_s are the fastest of that many
 //   SFEM_EXECUTION_SPACE=host         or device
 
 #include <algorithm>
@@ -28,17 +30,12 @@
 #include "sfem_Function.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_aliases.hpp"
+#include "sfem_amg.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_mask.hpp"
 #include "smesh_env.hpp"
 #include "smesh_mesh_reorder.hpp"
-
-#ifdef SFEM_ENABLE_AMG
-#include "mg_builder.hpp"
-#include "sfem_amg.hpp"
-#include "sfem_CooSym.hpp"
-#endif
 
 using namespace sfem;
 
@@ -117,7 +114,6 @@ namespace {
         return M;
     }
 
-#ifdef SFEM_ENABLE_AMG
     // Of "amg:steps=3:band=0.2".
     AMGOptions amg_options(const std::string &name) {
         AMGOptions ret;
@@ -134,58 +130,13 @@ namespace {
         return ret;
     }
 
-    // Pairwise aggregation, piecewise constant interpolation.
-    std::shared_ptr<Multigrid<real_t>> pairwise(const Problem &p, const real_t coarsening) {
-        auto graph    = p.f->space()->mesh()->node_to_node_graph_upper_triangular();
-        auto diag     = create_host_buffer<real_t>(p.n);
-        auto off_diag = create_host_buffer<real_t>(graph->nnz());
-        auto row      = create_host_buffer<idx_t>(graph->nnz());
-        p.f->hessian_crs_sym(nullptr, graph->rowptr()->data(), graph->colidx()->data(), diag->data(), off_diag->data());
-        for (ptrdiff_t i = 0; i < p.n; i++) {
-            for (count_t k = graph->rowptr()->data()[i]; k < graph->rowptr()->data()[i + 1]; k++) row->data()[k] = i;
-        }
-        auto mask = create_host_buffer<mask_t>(mask_count(p.n));
-        p.f->constraints_mask(mask->data());
-        auto coo       = h_coosym<idx_t, real_t>(mask, row, graph->colidx(), off_diag, diag);
-        auto near_null = create_host_buffer<real_t>(p.n);
-        auto amg       = builder(coarsening, mask, near_null, coo);
-        amg->verbose   = false;
-        amg->set_atol(0);
-        return amg;
-    }
-#endif
-
     Solver build(const std::string &name, const Problem &p) {
         if (name == "cg") return cg_with(p, jacobi(p));
-#ifdef SFEM_ENABLE_AMG
-        if (name.rfind("amg", 0) == 0) return cg_with(p, create_amg(p.f, nullptr, p.A, p.es, amg_options(name)));
-        if (name == "pwc" || name == "pwc_cg") {
-            if (p.es != EXECUTION_SPACE_HOST || p.block_size != 1) return {};
-            if (name == "pwc_cg") {
-                auto amg = pairwise(p, smesh::Env::read("SFEM_BENCH_PWC_COARSENING", real_t(7.5)));
-                amg->set_max_it(1);
-                amg->set_initial_guess_zero(true);
-                auto M = make_op<real_t>(
-                        p.n,
-                        p.n,
-                        [amg, n = p.n](const real_t *r, real_t *z) {
-#pragma omp parallel for
-                            for (ptrdiff_t i = 0; i < n; i++) z[i] = 0;
-                            amg->apply(r, z);
-                        },
-                        p.es);
-                return cg_with(p, M);
-            }
-            auto amg = pairwise(p, smesh::Env::read("SFEM_BENCH_PWC_COARSENING", real_t(7.5)));
-            amg->set_max_it(1000);
-            amg->set_rtol(p.rtol);
-            return {[amg](const real_t *b, real_t *x) {
-                        amg->apply(b, x);
-                        return amg->iterations();
-                    },
-                    [amg](const real_t rtol) { amg->set_rtol(rtol); }};
+        // The finest level matrix-free: "amg:matrix_free".
+        const bool matrix_free = name.find(":matrix_free") != std::string::npos;
+        if (name.rfind("amg", 0) == 0) {
+            return cg_with(p, create_amg(p.f, nullptr, p.es, amg_options(name), matrix_free ? p.A : nullptr));
         }
-#endif
         return {};
     }
 
@@ -199,6 +150,48 @@ namespace {
         return Mesh::create_cube(comm, element, n * length, n, n, 0, 0, 0, length, 1, stretch);
     }
 
+    // Of each connected body the nodes at its lower end along x, up to `fraction` of its length: the face of
+    // a box. A body no one holds would leave the problem singular. From the elements, not the graph of the
+    // nodes: that one belongs to the set-up that is timed.
+    SharedBuffer<idx_t> held_nodes(const Mesh &mesh, const double fraction) {
+        const auto      x     = mesh.points()->data()[0];
+        const ptrdiff_t n     = mesh.n_nodes();
+        auto            body_ = create_host_buffer<idx_t>(n);
+        idx_t *const    body  = body_->data();
+        for (ptrdiff_t i = 0; i < n; i++) body[i] = i;
+        const auto root = [body](idx_t i) {
+            while (body[i] != i) i = body[i] = body[body[i]];
+            return i;
+        };
+        for (size_t b = 0; b < mesh.n_blocks(); b++) {
+            const auto elements = mesh.elements(b);
+            for (size_t v = 1; v < elements->extent(0); v++) {
+                for (size_t e = 0; e < elements->extent(1); e++) {
+                    const idx_t one = root(elements->data()[0][e]), other = root(elements->data()[v][e]);
+                    body[std::max(one, other)] = std::min(one, other);
+                }
+            }
+        }
+        auto lo = create_host_buffer<geom_t>(n), hi = create_host_buffer<geom_t>(n);
+        for (ptrdiff_t i = 0; i < n; i++) lo->data()[i] = hi->data()[i] = x[i];
+        ptrdiff_t n_bodies = 0, n_held = 0;
+        for (ptrdiff_t i = 0; i < n; i++) {
+            const idx_t r = root(i);
+            n_bodies += r == i;
+            lo->data()[r] = std::min(lo->data()[r], x[i]);
+            hi->data()[r] = std::max(hi->data()[r], x[i]);
+        }
+        auto held = create_host_buffer<idx_t>(n);
+        for (ptrdiff_t i = 0; i < n; i++) {
+            const idx_t r = root(i);
+            if (x[i] <= lo->data()[r] + geom_t(fraction) * (hi->data()[r] - lo->data()[r])) held->data()[n_held++] = i;
+        }
+        printf("%td bodies, %td of %td nodes held\n", n_bodies, n_held, n);
+        auto ret = create_host_buffer<idx_t>(n_held);
+        std::copy(held->data(), held->data() + n_held, ret->data());
+        return ret;
+    }
+
 }  // namespace
 
 int main(int argc, char **argv) {
@@ -206,7 +199,7 @@ int main(int argc, char **argv) {
 
     const auto            name    = smesh::Env::read_string("SFEM_BENCH_PROBLEM", std::string("Laplace"));
     const auto            layout  = smesh::Env::read_string("SFEM_BENCH_LAYOUT", std::string("standard"));
-    const auto            solvers = smesh::Env::read_string("SFEM_BENCH_SOLVERS", std::string("cg,pwc_cg"));
+    const auto            solvers = smesh::Env::read_string("SFEM_BENCH_SOLVERS", std::string("cg,amg"));
     const smesh::ElemType element = smesh::Env::read("SFEM_ELEM_TYPE", smesh::ElemType::HEX8);
     const int             repeat  = smesh::Env::read("SFEM_BENCH_REPEAT", 3);
     const auto            es      = smesh::Env::read_string("SFEM_EXECUTION_SPACE", std::string("host")) == "device"
@@ -222,21 +215,12 @@ int main(int argc, char **argv) {
     p.rtol       = smesh::Env::read("SFEM_BENCH_RTOL", real_t(1e-8));
     p.max_it     = smesh::Env::read("SFEM_BENCH_MAX_IT", 100000);
 
-    // The first face of the box along x, or the nodes within a hundredth of the mesh's length of it.
-    auto         points = mesh->points()->data();
-    geom_t       lo = points[0][0], hi = points[0][0];
-    for (ptrdiff_t i = 0; i < mesh->n_nodes(); i++) {
-        lo = std::min(lo, points[0][i]);
-        hi = std::max(hi, points[0][i]);
-    }
-    const geom_t at   = lo + geom_t(1e-5) * (hi - lo);
-    auto         left = Sideset::create_from_selector(mesh, [=](const geom_t x, const geom_t, const geom_t) { return x < at; });
-
     auto fs = layout == "packed"
                       ? FunctionSpace::create(FunctionSpace::PackedMesh::create(mesh, {}, true, 0), p.block_size)
                       : FunctionSpace::create(mesh, p.block_size);
+    const auto                                  held = held_nodes(*mesh, smesh::Env::read_string("SFEM_BENCH_MESH", std::string()).empty() ? 1e-5 : 0.01);
     std::vector<DirichletConditions::Condition> conditions;
-    for (int d = 0; d < p.block_size; d++) conditions.push_back({.sidesets = left, .value = 0, .component = d});
+    for (int d = 0; d < p.block_size; d++) conditions.push_back({.nodeset = held, .value = 0, .component = d});
 
     p.f     = Function::create(fs);
     auto op = create_op(fs, name, es);
@@ -264,7 +248,7 @@ int main(int argc, char **argv) {
         const std::string solver = rest.substr(0, rest.find(','));
         rest                     = rest.substr(rest.find(',') + 1);
 
-        double setup = std::numeric_limits<double>::max(), solve = setup;
+        double again = std::numeric_limits<double>::max(), solve = again, setup = 0;
         int    iterations = 0;
         real_t rtol       = 0;
         bool   exists     = true;
@@ -273,7 +257,8 @@ int main(int argc, char **argv) {
             double t      = smesh::time_seconds();
             auto   s = build(solver, p);
             device_synchronize();
-            setup  = std::min(setup, smesh::time_seconds() - t);
+            again = std::min(again, smesh::time_seconds() - t);
+            if (r == 0) setup = again;
             exists = bool(s);
             if (!exists) break;
             if (r == 0) rtol = calibrate(p, s, x);
@@ -291,7 +276,7 @@ int main(int argc, char **argv) {
             fprintf(stderr, "bench_amg: no solver %s for this problem\n", solver.c_str());
             continue;
         }
-        printf("ROW,%s,%s,%s,%s,%td,%s,%.5g,%.5g,%.5g,%d,%.3g\n",
+        printf("ROW,%s,%s,%s,%s,%td,%s,%.5g,%.5g,%.5g,%.5g,%d,%.3g\n",
                name.c_str(),
                type_to_string(mesh->element_type(0)),
                layout.c_str(),
@@ -299,6 +284,7 @@ int main(int argc, char **argv) {
                p.n,
                solver.c_str(),
                setup,
+               again,
                solve,
                setup + solve,
                iterations,

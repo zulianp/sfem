@@ -7,6 +7,7 @@
 #include <omp.h>
 
 #include "sfem_aggregation.hpp"
+#include "sfem_fresh_buffer.hpp"
 #include "sfem_precision.hpp"
 
 namespace sfem {
@@ -17,6 +18,11 @@ namespace sfem {
 
         // The eigenvalue estimates are from below: what the smoother and the prolongation take is above.
         constexpr double SAFETY = 1.05;
+
+        // The mean energy that single precision leaves the unit modes of a body nothing holds, over the largest
+        // row sum of the coarsest matrix, is below: up to 2e-5 for beams of 1:100. That of a body held at one
+        // end is above: 2e-3 for beams of 1:400.
+        constexpr double ROUNDING = 1e-4;
 
         // C += A B for row-major blocks.
         template <int N, int K, int M, typename TA, typename TB, typename TC>
@@ -92,7 +98,7 @@ namespace sfem {
             const count_t *const rowptr = A.row_ptr->data();
             const idx_t *const   colidx = A.col_idx->data();
             const float *const   values = A.values->data();
-            auto                 ret    = create_host_buffer<float>(A.col_idx->size());
+            auto                 ret    = create_fresh_buffer<float>(A.col_idx->size());
             auto                 diag_  = create_host_buffer<float>(n);
             float *const         c      = ret->data();
             float *const         diag   = diag_->data();
@@ -206,7 +212,7 @@ namespace sfem {
             constexpr int   STEPS = 12;
             const ptrdiff_t n = block_rows(A), dofs = A.rows();
             const int       bs = A.block_size();
-            auto            work = create_host_buffer<real_t>(4 * dofs);
+            auto            work = create_fresh_buffer<real_t>(4 * dofs);
             real_t *const   r = work->data(), *const z = r + dofs, *const p = z + dofs, *const Ap = p + dofs;
             const auto      precondition = [&]() {
                 double rz = 0;
@@ -287,9 +293,9 @@ namespace sfem {
             const float *const   values = A.values->data();
             const count_t *const srow   = graph.rowptr->data();
             const idx_t *const   scol   = graph.colidx->data();
-            auto                 frow   = create_host_buffer<count_t>(n + 1);
-            auto                 fcol   = create_host_buffer<idx_t>(srow[n] + n);
-            auto                 fval   = create_host_buffer<float>(srow[n] + n);
+            auto                 frow   = create_fresh_buffer<count_t>(n + 1);
+            auto                 fcol   = create_fresh_buffer<idx_t>(srow[n] + n);
+            auto                 fval   = create_fresh_buffer<float>(srow[n] + n);
             count_t *const       fr     = frow->data();
             idx_t *const         fc     = fcol->data();
             float *const         fv     = fval->data();
@@ -367,8 +373,8 @@ namespace sfem {
             }
             accumulate(n, pr);
 
-            auto         pcol = create_host_buffer<idx_t>(pr[n]);
-            auto         pval = create_host_buffer<float>(ptrdiff_t(pr[n]) * B * M);
+            auto         pcol = create_fresh_buffer<idx_t>(pr[n]);
+            auto         pval = create_fresh_buffer<float>(ptrdiff_t(pr[n]) * B * M);
             idx_t *const pc   = pcol->data();
             float *const pv   = pval->data();
 #pragma omp parallel for schedule(static)
@@ -406,9 +412,9 @@ namespace sfem {
             const ptrdiff_t      chunk = rows_at_a_time(nc);
             auto                 rrow = create_host_buffer<count_t>(nc + 1);
             auto                 next = create_host_buffer<count_t>(nc);
-            auto                 rcol = create_host_buffer<idx_t>(pr[n]);
-            auto                 from = create_host_buffer<count_t>(pr[n]);
-            auto                 rval = create_host_buffer<float>(ptrdiff_t(pr[n]) * B * M);
+            auto                 rcol = create_fresh_buffer<idx_t>(pr[n]);
+            auto                 from = create_fresh_buffer<count_t>(pr[n]);
+            auto                 rval = create_fresh_buffer<float>(ptrdiff_t(pr[n]) * B * M);
             count_t *const       rr = rrow->data(), *const at = next->data(), *const source = from->data();
             idx_t *const         rc = rcol->data();
             float *const         rv = rval->data();
@@ -472,8 +478,8 @@ namespace sfem {
                 }
                 accumulate(n, cr);
             }
-            auto         ccol = create_host_buffer<idx_t>(cr[n]);
-            auto         cval = create_host_buffer<float>(ptrdiff_t(cr[n]) * N * M);
+            auto         ccol = create_fresh_buffer<idx_t>(cr[n]);
+            auto         cval = create_fresh_buffer<float>(ptrdiff_t(cr[n]) * N * M);
             idx_t *const cc   = ccol->data();
             float *const cv   = cval->data();
             count_t      widest = 0;
@@ -571,7 +577,86 @@ namespace sfem {
             return nullptr;
         }
 
-        SharedBuffer<float> dense_inverse(const AMGMatrix &A) {
+        // The modes of the bodies nothing holds: of each connected part of A, orthonormal, where their energy is
+        // that of rounding (a body held anywhere, or with a mass, has more); zero elsewhere. part: the dofs' parts.
+        void free_modes(const AMGMatrix &A, const real_t *const modes, const int m, idx_t *const part, double *const free) {
+            const ptrdiff_t      n      = block_rows(A);
+            const int            bs     = A.block_size();
+            const count_t *const rowptr = A.row_ptr->data();
+            const idx_t *const   colidx = A.col_idx->data();
+            const float *const   values = A.values->data();
+            auto                 queue_ = create_host_buffer<idx_t>(n);
+            idx_t *const         queue  = queue_->data();
+            for (ptrdiff_t i = 0; i < n * bs; ++i) part[i] = SFEM_IDX_INVALID;
+
+            ptrdiff_t end = 0, parts = 0;
+            for (ptrdiff_t s = 0; s < n; ++s) {
+                if (part[s * bs] != SFEM_IDX_INVALID) continue;
+                const ptrdiff_t begin = end;
+                const auto      reach = [&](const idx_t i) {
+                    if (part[i * bs] != SFEM_IDX_INVALID) return;
+                    for (int d = 0; d < bs; ++d) part[i * bs + d] = idx_t(parts);
+                    queue[end++] = i;
+                };
+                reach(idx_t(s));
+                for (ptrdiff_t at = begin; at < end; ++at) {
+                    for (count_t k = rowptr[queue[at]]; k < rowptr[queue[at] + 1]; ++k) reach(colidx[k]);
+                }
+                ++parts;
+
+                const auto dofs = [&](const auto &f) {
+                    for (ptrdiff_t at = begin; at < end; ++at) {
+                        for (int d = 0; d < bs; ++d) f(ptrdiff_t(queue[at]) * bs + d);
+                    }
+                };
+                // Orthonormal; a dependent one is zero.
+                dofs([&](const ptrdiff_t i) {
+                    for (int q = 0; q < m; ++q) free[i * m + q] = modes[i * m + q];
+                });
+                for (int q = 0; q < m; ++q) {
+                    double before = 0, after = 0;
+                    dofs([&](const ptrdiff_t i) { before += free[i * m + q] * free[i * m + q]; });
+                    for (int pass = 0; pass < 2; ++pass) {
+                        for (int p = 0; p < q; ++p) {
+                            double r = 0;
+                            dofs([&](const ptrdiff_t i) { r += free[i * m + p] * free[i * m + q]; });
+                            dofs([&](const ptrdiff_t i) { free[i * m + q] -= r * free[i * m + p]; });
+                        }
+                    }
+                    dofs([&](const ptrdiff_t i) { after += free[i * m + q] * free[i * m + q]; });
+                    const double by = after > 1e-6 * before ? 1 / std::sqrt(after) : 0;
+                    dofs([&](const ptrdiff_t i) { free[i * m + q] *= by; });
+                }
+
+                double energy = 0, largest = 0;
+                for (ptrdiff_t at = begin; at < end; ++at) {
+                    const ptrdiff_t i = queue[at];
+                    for (int d = 0; d < bs; ++d) {
+                        const double *const v = &free[(i * bs + d) * m];
+                        if (std::all_of(v, v + m, [](const double value) { return value == 0; })) continue;  // fill_empty_diagonal
+                        double Av[MAX_BLOCK] = {0}, sum = 0;
+                        for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
+                            for (int e = 0; e < bs; ++e) {
+                                const double a = values[(ptrdiff_t(k) * bs + d) * bs + e];
+                                sum += std::abs(a);
+                                for (int q = 0; q < m; ++q) Av[q] += a * free[(ptrdiff_t(colidx[k]) * bs + e) * m + q];
+                            }
+                        }
+                        largest = std::max(largest, sum);
+                        for (int q = 0; q < m; ++q) energy += v[q] * Av[q];
+                    }
+                }
+                if (energy > ROUNDING * m * largest) {
+                    dofs([&](const ptrdiff_t i) {
+                        for (int q = 0; q < m; ++q) free[i * m + q] = 0;
+                    });
+                }
+            }
+        }
+
+        // The inverse of the last level's matrix; on a body nothing holds the pseudoinverse, which leaves out
+        // the modes the matrix maps to zero: up to rounding, whose inverse would be all there is.
+        SharedBuffer<float> dense_inverse(const AMGMatrix &A, const real_t *const modes, const int m) {
             SFEM_TRACE_SCOPE("amg::dense_inverse");
             const ptrdiff_t n     = A.rows();
             const int       bs    = A.block_size();
@@ -588,6 +673,25 @@ namespace sfem {
                         }
                     }
                 }
+            }
+            // (A + s F F^T)^-1 - F F^T / s, F the free modes.
+            auto          free_ = create_host_buffer<double>(n * m);
+            auto          part_ = create_host_buffer<idx_t>(n);
+            double *const free  = free_->data();
+            idx_t *const  part  = part_->data();
+            free_modes(A, modes, m, part, free);
+            double shift = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) shift = std::max(shift, L[i * n + i]);
+            const auto along_free = [=](const ptrdiff_t i, const ptrdiff_t j) {
+                double sum = 0;
+                if (part[i] == part[j]) {
+                    for (int k = 0; k < m; ++k) sum += free[i * m + k] * free[j * m + k];
+                }
+                return sum;
+            };
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                for (ptrdiff_t j = 0; j < n; ++j) L[i * n + j] += shift * along_free(i, j);
             }
             // Cholesky by rows, a vanishing pivot leaving its row out.
 #pragma omp parallel
@@ -632,7 +736,7 @@ namespace sfem {
 #pragma omp simd
                         for (ptrdiff_t k = 0; k < i; ++k) x[k] -= L[i * n + k] * s;
                     }
-                    for (ptrdiff_t i = 0; i < n; ++i) ret->data()[c * n + i] = float(x[i]);
+                    for (ptrdiff_t i = 0; i < n; ++i) ret->data()[c * n + i] = float(x[i] - along_free(i, c) / shift);
                 }
             }
             return ret;
@@ -644,7 +748,7 @@ namespace sfem {
         SFEM_TRACE_SCOPE("amg::inverse_diagonal_blocks");
         const ptrdiff_t n   = block_rows(A);
         const int       bs  = A.block_size();
-        auto            ret = create_host_buffer<float>(n * bs * bs);
+        auto            ret = create_fresh_buffer<float>(n * bs * bs);
         if (bs > MAX_BLOCK) SFEM_ERROR("inverse_diagonal_blocks: blocks of %d\n", bs);
 #pragma omp parallel for schedule(static)
         for (ptrdiff_t i = 0; i < n; ++i) {
@@ -706,7 +810,7 @@ namespace sfem {
             ret.levels.push_back(level);
             level = next;
         }
-        if (level.A->rows() <= 10 * options.coarsest_dofs) ret.coarsest_inverse = dense_inverse(*level.A);
+        if (level.A->rows() <= 10 * options.coarsest_dofs) ret.coarsest_inverse = dense_inverse(*level.A, modes->data(), n_modes);
         ret.levels.push_back(level);
         if (options.verbose) {
             printf("amg level %zu: %td dofs, %s; %.2f times the entries of the first\n",

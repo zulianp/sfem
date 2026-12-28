@@ -130,7 +130,6 @@ fi
 # Optional CPU toggles swept alongside CUDA (SFEM_ENABLE_CUDA is always ON here).
 # MPI OFF still injects MPI include/link flags for MatrixIO (<mpi.h>).
 FLAG_NAMES=(
-    AMG
     OPENMP
     MPI
     NCCL
@@ -148,7 +147,6 @@ FLAG_NAMES=(
 
 flag_cmake_name() {
     case "$1" in
-        AMG) echo SFEM_ENABLE_AMG ;;
         OPENMP) echo SFEM_ENABLE_OPENMP ;;
         MPI) echo SFEM_ENABLE_MPI ;;
         NCCL) echo SFEM_ENABLE_NCCL ;;
@@ -430,7 +428,7 @@ generate_masks_quick() {
     local default_mask=0
     for i in "${!ACTIVE_FLAGS[@]}"; do
         case "${ACTIVE_FLAGS[$i]}" in
-            AMG|MPI|NCCL|RYAML) default_mask=$((default_mask | (1 << i))) ;;
+            MPI|NCCL|RYAML) default_mask=$((default_mask | (1 << i))) ;;
         esac
     done
     GENERATED_MASKS+=("$default_mask")

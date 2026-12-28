@@ -162,69 +162,6 @@ namespace sfem {
         // zeroes their solution before descending.
         void set_initial_guess_zero(const bool val) { initial_guess_zero_ = val; }
 
-        int test_interp() {
-            ensure_init();
-
-            auto finest_A   = operator_[0];
-            int  finest_dim = finest_A->rows();
-            auto finest_vec = create_host_buffer<T>(finest_dim);
-            auto finest_out = create_host_buffer<T>(finest_dim);
-            for (int i = 0; i < finest_dim; i++) {
-                finest_vec->data()[i] = 1;
-            }
-            finest_A->apply(finest_vec->data(), finest_out->data());
-            real_t should_be_zero = this->blas()->norm2(finest_dim, finest_out->data());
-            printf("||A 1|| = %f\n", should_be_zero);
-
-            int failure = 0;
-            for (int level = 0; level < n_levels() - 1; level++) {
-                auto pt         = restriction_[level];
-                auto p          = prolongation_[level + 1];
-                auto A          = operator_[level];
-                auto Ac         = operator_[level + 1];
-                int  coarse_dim = Ac->rows();
-                int  fine_dim   = A->rows();
-
-                assert(p->rows() == coarse_dim);
-                assert(p->cols() == fine_dim);
-                assert(pt->rows() == fine_dim);
-                assert(pt->cols() == coarse_dim);
-
-                auto coarse_vec = create_host_buffer<T>(coarse_dim);
-                for (int i = 0; i < coarse_dim; i++) {
-                    coarse_vec->data()[i] = 1;
-                }
-
-                auto out1 = create_host_buffer<T>(coarse_dim);
-                Ac->apply(coarse_vec->data(), out1->data());
-                T ac1 = this->blas()->norm2(coarse_dim, out1->data());
-                printf("Level %d: ||Ac 1|| = %f\n", level, ac1);
-
-                auto temp  = create_host_buffer<T>(fine_dim);
-                auto temp2 = create_host_buffer<T>(fine_dim);
-                auto out2  = create_host_buffer<T>(coarse_dim);
-                p->apply(coarse_vec->data(), temp->data());
-                /* only nueman
-                    for (int i = 0; i < fine_dim; i++) {
-                        assert(fabs(temp->data()[i] - 1) < 1e-8);
-                    }
-                    */
-
-                A->apply(temp->data(), temp2->data());
-                real_t should_be_zero = this->blas()->norm2(fine_dim, temp2->data());
-                printf("level: %d ||A p 1|| = %f\n", level, should_be_zero);
-                pt->apply(temp2->data(), out2->data());
-
-                this->blas()->axpby(coarse_dim, 1, out1->data(), -1, out2->data());
-                T err_norm = this->blas()->norm2(coarse_dim, out2->data());
-                printf("Level %d: ||Ac 1 - pt A p 1|| = %f\n", level, err_norm);
-                if (err_norm > 1e-8) {
-                    failure++;
-                }
-            }
-            return failure;
-        }
-
         std::vector<std::shared_ptr<Operator<T>>>& operators() { return operator_; }
         std::vector<std::shared_ptr<Operator<T>>>& restrictions() { return restriction_; }
         std::vector<std::shared_ptr<Operator<T>>>  smoothers() { return smoother_; }

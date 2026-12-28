@@ -45,8 +45,8 @@ namespace sfem {
 
     struct AMGHierarchy {
         std::vector<AMGLevel> levels;
-        /// The inverse of the last level's matrix, dense, row by row; zero in the rows and columns of
-        /// what the matrix does not determine (a rigid body mode of a body no one holds). Null where
+        /// The inverse of the last level's matrix, dense, row by row: the pseudoinverse where the matrix
+        /// has a kernel (the rigid body modes of a body no one holds). Null where
         /// coarsening stopped too early for one: the last level is then smoothed.
         SharedBuffer<float> coarsest_inverse;
 
