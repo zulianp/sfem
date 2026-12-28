@@ -202,12 +202,21 @@ int test_team_stationary_iteration() {
 
 // BiCGStab, plain and right-preconditioned by Jacobi, in one region against vector by vector.
 int test_team_bicgstab() {
-    const Problem p    = elasticity_cube(6);
+    const Problem p    = elasticity_cube(6, "LinearElasticity", true);
     auto          diag = sfem::create_host_buffer<real_t>(p.n);
     auto          zero = sfem::create_host_buffer<real_t>(p.n);
     p.f->set_inexact_options(sfem::InexactOptions::from_strings("points", "f64"));
     SFEM_TEST_ASSERT(p.f->inexact_update(zero->data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(p.f->inexact_diag(zero->data(), diag->data()) == SFEM_SUCCESS);
+    // On one thread: its sums use atomics, and the iterations below follow their order.
+#ifdef _OPENMP
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const int status = p.f->inexact_diag(zero->data(), diag->data());
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    SFEM_TEST_ASSERT(status == SFEM_SUCCESS);
     auto jacobi = sfem::h_shiftable_jacobi<real_t>(diag);
 
     for (const bool precond : {false, true}) {
@@ -233,7 +242,8 @@ int test_team_bicgstab() {
                precond ? " (Jacobi)" : "", its[1], its[0], std::sqrt(num / den));
         // BiCGStab's iteration count follows the rounding of its sums: on x86-64 the plain solver
         // alone takes 63, 65 and 66 iterations (Jacobi) at 1, 4 and 16 threads. Within 10%.
-        SFEM_TEST_ASSERT(std::abs(its[1] - its[0]) <= std::max(2, its[0] / 10));
+        // In float32 it takes 47 to 56 at 1 to 16 threads on Grace: within 20%.
+        SFEM_TEST_ASSERT(std::abs(its[1] - its[0]) <= std::max(real_t(2), sfem::by_precision<real_t>(0.1, 0.2) * its[0]));
         SFEM_TEST_ASSERT(std::sqrt(num / den) < sfem::test::tol(1e-7, 2e-5));
     }
     return SFEM_TEST_SUCCESS;
