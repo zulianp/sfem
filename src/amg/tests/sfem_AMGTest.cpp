@@ -14,6 +14,11 @@
 #include "sfem_Function.hpp"
 #include "sfem_ShiftableJacobi.hpp"
 #include "sfem_aggregation.hpp"
+#include "sfem_amg_steps.hpp"
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_amg_cuda.hpp"
+#include "sfem_amg_steps_cuda.hpp"
+#endif
 #include "sfem_amg.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
@@ -389,6 +394,162 @@ int test_matrix_free_finest_level() {
     return SFEM_TEST_SUCCESS;
 }
 
+#ifdef SFEM_ENABLE_CUDA
+namespace {
+
+    std::shared_ptr<AMGMatrix> on_device(const AMGMatrix &A) {
+        return d_amg_matrix(A.row_ptr->size() - 1,
+                            A.block_cols_,
+                            A.row_block_size(),
+                            A.col_block_size(),
+                            smesh::to_device(A.row_ptr),
+                            smesh::to_device(A.col_idx),
+                            smesh::to_device(A.values));
+    }
+
+    template <typename T>
+    bool same(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
+        const auto a = smesh::to_host(x), b = smesh::to_host(y);
+        return a->size() == b->size() && std::equal(a->data(), a->data() + a->size(), b->data());
+    }
+
+    /// The largest difference over the largest entry; infinite for different sizes.
+    template <typename T>
+    double difference(const SharedBuffer<T> &x, const SharedBuffer<T> &y) {
+        const auto a = smesh::to_host(x), b = smesh::to_host(y);
+        if (a->size() != b->size()) return INFINITY;
+        double largest = 0, most = 0;
+        for (size_t i = 0; i < a->size(); ++i) {
+            largest = std::max(largest, double(std::abs(a->data()[i])));
+            most    = std::max(most, std::abs(double(a->data()[i]) - b->data()[i]));
+        }
+        return most / largest;
+    }
+
+    bool same_pattern(const AMGMatrix &A, const AMGMatrix &B) {
+        return A.block_cols_ == B.block_cols_ && same(A.row_ptr, B.row_ptr) && same(A.col_idx, B.col_idx);
+    }
+
+}  // namespace
+
+// Each step of the set-up on the device gives what it gives on the host: the same aggregates and patterns,
+// values up to rounding, those the same in every run.
+int test_device_steps() {
+    if (execution_space() != EXECUTION_SPACE_DEVICE) return SFEM_TEST_SKIPPED;
+    for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 1},
+                          Case{"Laplace", smesh::HEX8, 1, 0.1},
+                          Case{"Laplace", smesh::TET4, 1, 1},
+                          Case{"LinearElasticity", smesh::HEX8, 3, 1},
+                          Case{"LinearElasticity", smesh::TET4, 3, 0.2},
+                          Case{"LinearElasticity", smesh::TRI3, 2, 1}}) {
+        const auto p       = problem(c, c.element == smesh::TRI3 ? 60 : 18, EXECUTION_SPACE_HOST, false);
+        const int  n_modes = c.components == 1 ? 1 : 3 * (c.components - 1);
+        const auto host = create_host_steps(), device = create_device_steps();
+        auto       modes = modes_of(p);
+        AMGLevel   level;
+        level.A = assembled(p);
+        for (int l = 0; l < 2; ++l) {  // the second with the coarse blocks and wide rows
+            AMGLevel d_level;
+            d_level.A       = on_device(*level.A);
+            auto   d_modes  = smesh::to_device(modes);
+            auto   d_again  = d_modes;
+            double lambda   = 0, d_lambda = 0;
+            level.inverse_diagonal   = host->inverse_diagonal_blocks(*level.A);
+            d_level.inverse_diagonal = device->inverse_diagonal_blocks(*d_level.A);
+            const double on_diagonal = difference(level.inverse_diagonal, d_level.inverse_diagonal);
+            lambda                   = host->largest_eigenvalue(*level.A, level.inverse_diagonal);
+            d_lambda                 = device->largest_eigenvalue(*d_level.A, d_level.inverse_diagonal);
+            level.lambda = d_level.lambda = real_t(AMG_LAMBDA_SAFETY * lambda);
+
+            const float strength = c.components == 1 ? 0.3f : 0.1f;
+            const auto  graph = host->strong_graph(*level.A, strength), d_graph = device->strong_graph(*d_level.A, strength);
+            SFEM_TEST_ASSERT(same(graph.rowptr, d_graph.rowptr) && same(graph.colidx, d_graph.colidx) && same(graph.coupling, d_graph.coupling));
+            const auto aggregates = host->aggregate(graph), d_aggregates = device->aggregate(d_graph);
+            SFEM_TEST_ASSERT(aggregates.count == d_aggregates.count && same(aggregates.of_node, d_aggregates.of_node));
+
+            const double damping = 1.6;
+            AMGLevel     again   = d_level, next, d_next;
+            next.A               = host->coarsen(level, graph, aggregates, n_modes, modes, damping);
+            d_next.A             = device->coarsen(d_level, d_graph, d_aggregates, n_modes, d_modes, damping);
+            const auto A_again   = device->coarsen(again, d_graph, d_aggregates, n_modes, d_again, damping);
+            SFEM_TEST_ASSERT(next.A && d_next.A && A_again);
+            SFEM_TEST_ASSERT(same_pattern(*level.prolongation, *d_level.prolongation));
+            SFEM_TEST_ASSERT(same_pattern(*level.restriction, *d_level.restriction));
+            SFEM_TEST_ASSERT(same_pattern(*next.A, *d_next.A));
+            const double in_P = difference(level.prolongation->values, d_level.prolongation->values);
+            const double in_R = difference(level.restriction->values, d_level.restriction->values);
+            const double in_A = difference(next.A->values, d_next.A->values), in_modes = difference(modes, d_modes);
+            printf("  %s %s, stretch %g, level %d, %td -> %td: diagonal %.1e, lambda %.1e, modes %.1e, P %.1e, R %.1e, RAP %.1e\n",
+                   c.op.c_str(),
+                   type_to_string(c.element),
+                   double(c.stretch),
+                   l,
+                   level.A->rows(),
+                   next.A->rows(),
+                   on_diagonal,
+                   std::abs(d_lambda - lambda) / lambda,
+                   in_modes,
+                   in_P,
+                   in_R,
+                   in_A);
+            SFEM_TEST_ASSERT(on_diagonal < 1e-6);
+            SFEM_TEST_ASSERT(std::abs(d_lambda - lambda) < sfem::test::tol(1e-6, 1e-4) * lambda);
+            SFEM_TEST_ASSERT(in_modes < sfem::test::tol(1e-10, 1e-5));
+            SFEM_TEST_ASSERT(in_P < sfem::test::tol(1e-6, 1e-4) && in_R == in_P);
+            SFEM_TEST_ASSERT(in_A < sfem::test::tol(1e-6, 1e-4));
+            SFEM_TEST_ASSERT(same(d_next.A->values, A_again->values) && same(d_level.prolongation->values, again.prolongation->values));
+            level = next;
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A row of A P too wide for the device's shared memory: the set-up goes on on the host.
+int test_row_too_wide_for_the_device() {
+    if (execution_space() != EXECUTION_SPACE_DEVICE) return SFEM_TEST_SKIPPED;
+    // A chain, and a node of small positive entries with all of it, which are no connections.
+    const ptrdiff_t n      = 150001;
+    auto            rowptr = create_host_buffer<count_t>(n + 1);
+    auto            colidx = create_host_buffer<idx_t>(5 * n);
+    auto            values = create_host_buffer<float>(5 * n);
+    count_t         nnz    = 0;
+    const auto      add    = [&](const ptrdiff_t j, const float value) {
+        colidx->data()[nnz]   = idx_t(j);
+        values->data()[nnz++] = value;
+    };
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        if (i == 0) {
+            add(0, 100);
+            for (ptrdiff_t j = 1; j < n; ++j) add(j, 1e-4f);
+        } else {
+            add(0, 1e-4f);
+            if (i > 1) add(i - 1, -1);
+            add(i, 2.001f);
+            if (i + 1 < n) add(i + 1, -1);
+        }
+        rowptr->data()[i + 1] = nnz;
+    }
+    auto exact_colidx = create_host_buffer<idx_t>(nnz);
+    auto exact_values = create_host_buffer<float>(nnz);
+    std::copy(colidx->data(), colidx->data() + nnz, exact_colidx->data());
+    std::copy(values->data(), values->data() + nnz, exact_values->data());
+    const auto A = h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, 1, 1, rowptr, exact_colidx, exact_values, real_t(1));
+
+    auto ones = create_host_buffer<real_t>(n);
+    std::fill(ones->data(), ones->data() + n, real_t(1));
+    const auto d_ones = smesh::to_device(ones);
+    const auto d_h    = smoothed_aggregation(on_device(*A), d_ones, 1, {});
+    const auto h      = smoothed_aggregation(A, ones, 1, {});
+    SFEM_TEST_ASSERT(h.levels.size() == d_h.levels.size() && h.coarsest_inverse && d_h.coarsest_inverse);
+    SFEM_TEST_ASSERT(d_h.levels[0].prolongation->row_ptr->mem_space() == smesh::MEMORY_SPACE_HOST);
+    for (size_t l = 0; l < h.levels.size(); ++l) {
+        printf("  level %zu: %td dofs\n", l, d_h.levels[l].A->rows());
+        SFEM_TEST_ASSERT(same_pattern(*h.levels[l].A, *d_h.levels[l].A));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+#endif
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
 #ifdef SFEM_ENABLE_CUDA
@@ -401,6 +562,10 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_unheld_bodies);
     SFEM_RUN_TEST(test_slender_beam);
     SFEM_RUN_TEST(test_matrix_free_finest_level);
+#ifdef SFEM_ENABLE_CUDA
+    SFEM_RUN_TEST(test_device_steps);
+    SFEM_RUN_TEST(test_row_too_wide_for_the_device);
+#endif
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

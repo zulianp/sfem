@@ -1,34 +1,18 @@
 #include "sfem_aggregation.hpp"
 
 #include "sfem_fresh_buffer.hpp"
+#include "sfem_independent_set.hpp"
 
 #include <algorithm>
 #include <cstdint>
-#include <limits>
-
 
 namespace sfem {
 
     namespace {
 
-        // A node's state: in the set, out of it, or undecided with its priority in between.
-        using State             = int64_t;
-        constexpr State IN_SET  = 0;
-        constexpr State OUT     = std::numeric_limits<State>::max();
-        constexpr int   ID_BITS = 32;
-
-        inline uint64_t mix(uint64_t x) {
-            x ^= x >> 12;
-            x ^= x << 25;
-            x ^= x >> 27;
-            return x * 0x2545F4914F6CDD1Dull;
-        }
-
-        // Drawn again in every round, the node's number telling equal draws apart.
-        inline State priority(const int round, const idx_t node) {
-            const uint64_t draw = mix(mix(uint64_t(round) + 1) ^ mix(uint64_t(node) + 1)) >> (ID_BITS + 1);
-            return State((draw << ID_BITS) | (uint64_t(node) + 1));
-        }
+        using State             = SetState;
+        constexpr State IN_SET  = SET_STATE_IN;
+        constexpr State OUT     = SET_STATE_OUT;
 
         // The entries of `list` that `keep` keeps, in their order; returns their number.
         template <class Keep>
@@ -88,7 +72,7 @@ namespace sfem {
 #pragma omp parallel
                 {
 #pragma omp for schedule(static)
-                    for (ptrdiff_t k = 0; k < n_undecided; ++k) state[undecided[k]] = priority(round, undecided[k]);
+                    for (ptrdiff_t k = 0; k < n_undecided; ++k) state[undecided[k]] = set_priority(round, undecided[k]);
 
 #pragma omp for schedule(static)
                     for (ptrdiff_t k = 0; k < n_open; ++k) {

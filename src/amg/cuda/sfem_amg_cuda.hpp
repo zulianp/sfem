@@ -4,6 +4,8 @@
 #include <cstddef>
 
 #include "sfem_base.hpp"
+#include "sfem_mask.hpp"
+#include "sfem_smoothed_aggregation.hpp"
 
 namespace sfem {
 
@@ -15,6 +17,18 @@ namespace sfem {
                                const real_t *const SFEM_RESTRICT x,
                                real_t *const SFEM_RESTRICT       y,
                                void *const                      stream);
+
+    /// A matrix whose arrays are on the device: y += A x there.
+    std::shared_ptr<AMGMatrix> d_amg_matrix(const ptrdiff_t              block_rows,
+                                            const ptrdiff_t              block_cols,
+                                            const int                    row_block,
+                                            const int                    col_block,
+                                            const SharedBuffer<count_t> &rowptr,
+                                            const SharedBuffer<idx_t>   &colidx,
+                                            const SharedBuffer<float>   &values);
+
+    /// The rows and columns of the dofs in `constrained` (on the device) become those of the identity.
+    void d_constrain(AMGMatrix &A, const mask_t *const constrained, void *const stream);
 
 }  // namespace sfem
 

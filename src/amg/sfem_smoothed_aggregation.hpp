@@ -29,6 +29,9 @@ namespace sfem {
         /// No level is added below one with this many degrees of freedom, whose inverse is stored.
         ptrdiff_t coarsest_dofs{400};
         int       max_levels{12};
+        /// Set up on the device, a level with this many nodes or fewer continues on the host, which is faster
+        /// for the small ones.
+        ptrdiff_t device_rows{2000};
         /// Prints the levels.
         bool verbose{false};
     };
@@ -54,10 +57,11 @@ namespace sfem {
         double operator_complexity() const;
     };
 
-    /// Smoothed aggregation (Vanek, Mandel, Brezina 1996), on the host, for a symmetric positive
-    /// (semi)definite A.
+    /// Smoothed aggregation (Vanek, Mandel, Brezina 1996), for a symmetric positive (semi)definite A, on the
+    /// device where the buffers of A and near_null are there (its small levels on the host), else on the
+    /// host.
     /// `near_null`: n_modes vectors A maps to nearly zero, near_null[dof * n_modes + mode]; zero at the
-    /// constrained dofs, whose rows and columns the coarse levels leave out.
+    /// constrained dofs, whose rows and columns the coarse levels leave out. Overwritten.
     AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
                                       const SharedBuffer<real_t>       &near_null,
                                       const int                         n_modes,
