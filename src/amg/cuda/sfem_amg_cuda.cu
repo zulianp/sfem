@@ -100,7 +100,7 @@ namespace sfem {
     }
 
     std::shared_ptr<Operator<real_t>> d_transposed_op(const std::shared_ptr<AMGMatrix> &P, const AMGTranspose &R) {
-        const ptrdiff_t nc     = P->cols();
+        const ptrdiff_t nc     = R.rows();
         const auto      stream = (cudaStream_t)default_device_stream();
         const bool      wide   = R.row->size() > 32 * size_t(nc);
         return make_op<real_t>(

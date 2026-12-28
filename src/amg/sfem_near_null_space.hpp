@@ -8,6 +8,8 @@
 
 namespace sfem {
 
+    class AMGHalo;
+
     /// The modes of a NearNullSpace as a loop or a kernel reads them.
     struct Modes {
         const geom_t *const *points{nullptr};
@@ -63,10 +65,12 @@ namespace sfem {
         }
     };
 
-    /// Of a field of `components` on nodes at `points` (on the host; not read for a scalar).
+    /// Of a field of `components` on nodes at `points` (on the host; not read for a scalar); with `halo` of a field over
+    /// the ranks.
     NearNullSpace near_null_space(const int                     components,
                                   const SharedBuffer<geom_t *> &points,
-                                  const SharedBuffer<mask_t>   &held = nullptr);
+                                  const SharedBuffer<mask_t>   &held = nullptr,
+                                  const AMGHalo *const          halo = nullptr);
 
     /// All of it, [node][component][mode], for a small level on the host.
     SharedBuffer<double> evaluate(const NearNullSpace &space, const ptrdiff_t n_nodes, const int components);

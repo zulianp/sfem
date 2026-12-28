@@ -277,20 +277,28 @@ namespace sfem {
                                                     const AMGMatrix                   &A,
                                                     const AMGMatrix                   &P,
                                                     const AMGTranspose                &R,
-                                                  const size_t                       window) {
+                                                    const size_t                       window,
+                                                    DeviceGhostRows *const             ghosts) {
+            const auto            all_ranks = [ghosts](const bool ok) { return ghosts ? ghosts->all_ranks(ok) : ok; };
+            const Keep            keep      = ghosts ? Keep::WORK : Keep::RESULT;
             const cudaStream_t    s = work->stream();
             const ptrdiff_t       n = ptrdiff_t(A.row_ptr->size()) - 1, nc = ptrdiff_t(R.row_ptr->size()) - 1;
             const DevicePattern   r{R.row_ptr->data(), R.row->data()};
             SharedBuffer<count_t> ap_rowptr, rowptr;
             SharedBuffer<idx_t>   ap_colidx, colidx;
-            if (!d_product_pattern(work, n, pattern(A), pattern(P), Keep::WORK, ap_rowptr, ap_colidx)) return nullptr;
+            if (!all_ranks(d_product_pattern(work, n, pattern(A), pattern(P), Keep::WORK, ap_rowptr, ap_colidx))) return nullptr;
+            const ptrdiff_t ap_rows = ghosts ? ghosts->local() : n;
+            if (ghosts) {
+                ap_rowptr = ghosts->with_ghosts(ap_rowptr, Keep::WORK);
+                ap_colidx = ghosts->with_ghosts(ap_colidx, 1, Keep::WORK);
+            }
             const DevicePattern ap{ap_rowptr->data(), ap_colidx->data()};
-            if (!d_product_pattern(work, nc, r, ap, Keep::RESULT, rowptr, colidx)) return nullptr;
-            const auto    values = smesh::create_device_buffer<float>(ptrdiff_t(colidx->size()) * M * M);
+            if (!all_ranks(d_product_pattern(work, nc, r, ap, keep, rowptr, colidx))) return nullptr;
+            const auto    values = d_buffer<float>(work, keep, ptrdiff_t(colidx->size()) * M * M);
             const Product C{{rowptr->data(), colidx->data()}, rowptr->data(), values->data()};
 
             const ptrdiff_t entries = ap_colidx->size();
-            const ptrdiff_t windows = product_windows(size_t(entries) * N * M * sizeof(float), window, nc);
+            const ptrdiff_t     windows = ghosts ? 1 : product_windows(size_t(entries) * N * M * sizeof(float), window, nc);
             RowLists        fine(work, n), coarse(work, nc);
             SharedBuffer<float> ap_values;
             for (ptrdiff_t w = 0; w < windows; ++w) {
@@ -313,32 +321,33 @@ namespace sfem {
                     // The next windows need about as much.
                     ap_values = work->buffer<float>((windows > 1 ? stored + stored / 16 : stored) * N * M);
                 }
-                if (!fill_values<N, N, M, false>(work,
-                                                 fine,
-                                                 list,
-                                                 count,
-                                                 left(A),
-                                                 right(P),
-                                                 n,
-                                                 P.col_idx->size(),
-                                                 {ap, first->data(), ap_values->data()})) {
+                if (!all_ranks(fill_values<N, N, M, false>(work,
+                                                           fine,
+                                                           list,
+                                                           count,
+                                                           left(A),
+                                                           right(P),
+                                                           ptrdiff_t(P.row_ptr->size()) - 1,
+                                                           P.col_idx->size(),
+                                                           {ap, first->data(), ap_values->data()}))) {
                     return nullptr;
                 }
+                if (ghosts) ghosts->gather(ap_values->data(), N * M);
                 const auto rows = coarse.list();
                 d_iota(work, end - begin, rows->data(), idx_t(begin));
-                if (!fill_values<M, N, M, true>(work,
-                                                coarse,
-                                                rows,
-                                                end - begin,
-                                                {r, P.values->data(), R.entry->data()},
-                                                {ap, first->data(), ap_values->data()},
-                                                n,
-                                                entries,
-                                                C)) {
+                if (!all_ranks(fill_values<M, N, M, true>(work,
+                                                          coarse,
+                                                          rows,
+                                                          end - begin,
+                                                          {r, P.values->data(), R.entry->data()},
+                                                          {ap, first->data(), ap_values->data()},
+                                                          ap_rows,
+                                                          entries,
+                                                          C))) {
                     return nullptr;
                 }
             }
-            return d_amg_matrix(nc, nc, M, M, rowptr, colidx, values);
+            return d_amg_matrix(nc, P.block_cols_, M, M, rowptr, colidx, values);
         }
 
         __global__ void entry_rows_kernel(const ptrdiff_t      n,
@@ -350,6 +359,17 @@ namespace sfem {
                 row_of[k] = idx_t(i);
                 entry[k]  = k;
             }
+        }
+
+        // The columns from `first` on as 0, 1 ... `count` - 1, the others as `count`.
+        __global__ void shift_columns_kernel(const ptrdiff_t    n,
+                                             const idx_t *const colidx,
+                                             const ptrdiff_t    first,
+                                             const ptrdiff_t    count,
+                                             idx_t *const       shifted) {
+            SFEM_THREAD_ITEM(k, n);
+            const ptrdiff_t c = colidx[k] - first;
+            shifted[k]        = idx_t(c >= 0 && c < count ? c : count);
         }
 
         __global__ void gather_kernel(const ptrdiff_t n, const count_t *const source, const idx_t *const from, idx_t *const to) {
@@ -406,10 +426,18 @@ namespace sfem {
         return done ? C : nullptr;
     }
 
-    AMGTranspose d_transposed(const std::shared_ptr<DeviceWork> &work, const AMGMatrix &P) {
+    AMGTranspose d_transposed(const std::shared_ptr<DeviceWork> &work,
+                              const AMGMatrix                   &P,
+                              const ptrdiff_t                    first,
+                              const ptrdiff_t                    nc) {
         SFEM_TRACE_SCOPE("amg::d_transposed");
         const cudaStream_t s = work->stream();
-        const ptrdiff_t    n = ptrdiff_t(P.row_ptr->size()) - 1, nc = P.block_cols_, nnz = P.col_idx->size();
+        const ptrdiff_t    n = ptrdiff_t(P.row_ptr->size()) - 1, nnz = P.col_idx->size();
+        auto               column = P.col_idx;
+        if (first != 0 || nc != P.block_cols_) {
+            column = work->buffer<idx_t>(nnz);
+            SFEM_LAUNCH_ITEMS(shift_columns_kernel, nnz, s, nnz, P.col_idx->data(), first, nc, column->data());
+        }
         const auto         row_of = work->buffer<idx_t>(nnz), sorted = work->buffer<idx_t>(nnz);
         const auto         entry = work->buffer<count_t>(nnz);
         AMGTranspose       ret{smesh::create_device_buffer<count_t>(nc + 1),
@@ -417,7 +445,7 @@ namespace sfem {
                                smesh::create_device_buffer<count_t>(nnz)};
         SFEM_LAUNCH_ITEMS(entry_rows_kernel, n, s, n, P.row_ptr->data(), row_of->data(), entry->data());
         // Stable: within a column the entries, and so the rows, ascend.
-        d_sort_pairs(work, nnz, nc, P.col_idx->data(), sorted->data(), entry->data(), ret.entry->data());
+        d_sort_pairs(work, nnz, nc, column->data(), sorted->data(), entry->data(), ret.entry->data());
         d_first_of(work, nc, nnz, sorted->data(), ret.row_ptr->data());
         SFEM_LAUNCH_ITEMS(gather_kernel, nnz, s, nnz, ret.entry->data(), row_of->data(), ret.row->data());
         return ret;
@@ -427,19 +455,20 @@ namespace sfem {
                                                   const AMGMatrix                   &A,
                                                   const AMGMatrix                   &P,
                                                   const AMGTranspose                &R,
-                                                  const size_t                       window) {
+                                                  const size_t                       window,
+                                                  DeviceGhostRows *const             ghosts) {
         SFEM_TRACE_SCOPE("amg::d_galerkin_product");
         switch (P.row_block_size() * 10 + P.col_block_size()) {
             case 11:
-                return galerkin_product<1, 1>(work, A, P, R, window);
+                return galerkin_product<1, 1>(work, A, P, R, window, ghosts);
             case 23:
-                return galerkin_product<2, 3>(work, A, P, R, window);
+                return galerkin_product<2, 3>(work, A, P, R, window, ghosts);
             case 33:
-                return galerkin_product<3, 3>(work, A, P, R, window);
+                return galerkin_product<3, 3>(work, A, P, R, window, ghosts);
             case 36:
-                return galerkin_product<3, 6>(work, A, P, R, window);
+                return galerkin_product<3, 6>(work, A, P, R, window, ghosts);
             case 66:
-                return galerkin_product<6, 6>(work, A, P, R, window);
+                return galerkin_product<6, 6>(work, A, P, R, window, ghosts);
             default:
                 SFEM_ERROR("d_galerkin_product: no kernel for a prolongation of blocks of %d x %d\n",
                            P.row_block_size(),

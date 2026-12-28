@@ -307,8 +307,8 @@ namespace sfem {
                 constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);
             } else if (name == "amg") {
                 const int bs = f->space()->block_size();
-                if (f->space()->mesh()->comm()->size() > 1 || (bs > 1 && bs != f->space()->mesh()->spatial_dimension())) {
-                    fprintf(stderr, "UnconstrainedStep: preconditioner amg needs one rank and a scalar or a displacement\n");
+                if (bs > 1 && bs != f->space()->mesh()->spatial_dimension()) {
+                    fprintf(stderr, "UnconstrainedStep: preconditioner amg needs a scalar or a displacement\n");
                     return SFEM_FAILURE;
                 }
                 constrained_mask = create_buffer<mask_t>(mask_count(ndofs), es);

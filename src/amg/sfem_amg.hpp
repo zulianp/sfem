@@ -12,8 +12,8 @@ namespace sfem {
 
     /// One cycle of algebraic multigrid, a preconditioner for CG on the Hessian of `f` at `x` (null for a
     /// linear problem): smoothed aggregation, the near-null space the constant for a scalar problem and
-    /// the rigid body modes for a displacement. For a symmetric positive (semi)definite Hessian, on one
-    /// process. From elements of order two the first step is to the linear elements on their corners,
+    /// the rigid body modes for a displacement. For a symmetric positive (semi)definite Hessian, on any
+    /// number of ranks. From elements of order two the first step is to the linear elements on their corners,
     /// aggregates come after it (sfem_corner_transfer.hpp).
     ///
     /// The finest level applies the matrix assembled to coarsen from, or `A` where given: a matrix-free

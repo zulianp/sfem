@@ -1,10 +1,14 @@
 #include "sfem_smoothed_aggregation.hpp"
 
+#include <omp.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
-#include <omp.h>
+#include <limits>
+#include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "sfem_aggregation.hpp"
 #include "sfem_amg_steps.hpp"
@@ -89,7 +93,8 @@ namespace sfem {
                 }
 #pragma omp for schedule(static)
                 for (ptrdiff_t i = 0; i < n; ++i) {
-                    for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) c[k] *= diag[i] * diag[colidx[k]];
+                    // Another rank's node is in no aggregate here.
+                    for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) c[k] *= colidx[k] < n ? diag[i] * diag[colidx[k]] : 0;
                 }
             }
             return ret;
@@ -132,9 +137,12 @@ namespace sfem {
         // T, the modes orthonormal on each aggregate, a B x M block per node (zero where it is in none); sets
         // `space` to the coarse level's modes: the coefficients that give the old ones back.
         template <int B, int M>
-        SharedBuffer<float> orthonormalize(const Members &members, const ptrdiff_t n, const ptrdiff_t n_aggregates, NearNullSpace &space) {
+        SharedBuffer<float> orthonormalize(const Members  &members,
+                                           const ptrdiff_t n_rows,
+                                           const ptrdiff_t n_aggregates,
+                                           NearNullSpace  &space) {
             SFEM_TRACE_SCOPE("amg::orthonormalize");
-            auto                 tentative = create_fresh_buffer<float>(n * B * M);
+            auto                 tentative = create_fresh_buffer<float>(n_rows * B * M);
             auto                 coarse    = create_host_buffer<real_t>(n_aggregates * M * M);
             const count_t *const first     = members.first->data();
             const idx_t *const   node      = members.nodes->data();
@@ -175,12 +183,18 @@ namespace sfem {
         struct LanczosVectors {
             const AMGMatrix     &A;
             const float *const   inverse_diagonal;
+            const AMGHalo *const halo;
             const ptrdiff_t      dofs = A.rows();
             const int            bs   = A.block_size();
             // Its sums are the same in every run and for any number of threads, and so is the prolongation.
             const std::shared_ptr<BLAS<real_t>> blas = sfem::blas<real_t>(EXECUTION_SPACE_HOST);
-            SharedBuffer<real_t> work = create_fresh_buffer<real_t>(4 * dofs);
-            real_t *const        r = work->data(), *const z = r + dofs, *const p = z + dofs, *const Ap = p + dofs;
+            SharedBuffer<real_t>                work = create_fresh_buffer<real_t>(3 * dofs + A.cols());
+            real_t *const r = work->data(), *const z = r + dofs, *const Ap = z + dofs, *const p = Ap + dofs;
+
+            double dot(const real_t *const x, const real_t *const y) const {
+                const double here = blas->dot(dofs, x, y);
+                return halo ? halo->comm()->sum(here) : here;
+            }
 
             double precondition() {
 #pragma omp parallel for schedule(static)
@@ -191,7 +205,7 @@ namespace sfem {
                         z[i * bs + d] = sum;
                     }
                 }
-                return blas->dot(dofs, r, z);
+                return dot(r, z);
             }
 
             double start() {
@@ -206,8 +220,9 @@ namespace sfem {
                     p[i]  = z[i] + real_t(beta) * p[i];
                     Ap[i] = 0;
                 }
+                if (halo) halo->gather(p, bs);
                 A.apply_(p, Ap);
-                return blas->dot(dofs, p, Ap);
+                return dot(p, Ap);
             }
 
             double residual(const double alpha) {
@@ -217,9 +232,9 @@ namespace sfem {
             }
         };
 
-        double largest_eigenvalue_of(const AMGMatrix &A, const float *const inverse_diagonal) {
+        double largest_eigenvalue_of(const AMGMatrix &A, const float *const inverse_diagonal, const AMGHalo *const halo) {
             SFEM_TRACE_SCOPE("amg::largest_eigenvalue");
-            return largest_eigenvalue(LanczosVectors{A, inverse_diagonal});
+            return largest_eigenvalue(LanczosVectors{A, inverse_diagonal, halo});
         }
 
         // What the prolongation is smoothed with.
@@ -232,8 +247,8 @@ namespace sfem {
         // A scalar A without its weak entries, which would couple each aggregate to all around it where the
         // strong ones follow a direction. They go to the diagonal, so that the mode is mapped to what A maps
         // it to. (The components of a displacement couple through blocks no diagonal block replaces: it is
-        // smoothed with all of A.)
-        Smoothing filtered(const AMGMatrix &A, const StrongGraph &graph, const Modes &mode) {
+        // smoothed with all of A.) The entries of other ranks' nodes all stay.
+        Smoothing filtered(const AMGMatrix &A, const StrongGraph &graph, const Modes &mode, const AMGHalo *const halo) {
             SFEM_TRACE_SCOPE("amg::filtered");
             const ptrdiff_t      n      = block_rows(A);
             const count_t *const rowptr = A.row_ptr->data();
@@ -242,57 +257,68 @@ namespace sfem {
             const count_t *const srow   = graph.rowptr->data();
             const idx_t *const   scol   = graph.colidx->data();
             auto                 frow   = create_fresh_buffer<count_t>(n + 1);
-            auto                 fcol   = create_fresh_buffer<idx_t>(srow[n] + n);
-            auto                 fval   = create_fresh_buffer<float>(srow[n] + n);
             count_t *const       fr     = frow->data();
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                count_t ghosts = 0;
+                if (halo) {
+                    for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) ghosts += colidx[k] >= n;
+                }
+                fr[i + 1] = srow[i + 1] - srow[i] + 1 + ghosts;
+            }
+            accumulate(n, fr);
+            auto                 fcol   = create_fresh_buffer<idx_t>(fr[n]);
+            auto                 fval   = create_fresh_buffer<float>(fr[n]);
             idx_t *const         fc     = fcol->data();
             float *const         fv     = fval->data();
 #pragma omp parallel for schedule(static)
             for (ptrdiff_t i = 0; i < n; ++i) {
-                const count_t end      = srow[i + 1] + count_t(i) + 1;
-                count_t       to       = srow[i] + count_t(i), s = srow[i];
+                count_t       to = fr[i], s = srow[i];
                 const count_t diagonal = to++;
                 double        kept = 0, dropped = 0, at[1];
                 for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                     const idx_t j = colidx[k];
                     if (j == i) {
                         kept = values[k];
-                    } else if (s < srow[i + 1] && scol[s] == j) {
+                    } else if (j >= n || (s < srow[i + 1] && scol[s] == j)) {
                         fc[to]   = j;
                         fv[to++] = values[k];
-                        ++s;
+                        s += j < n;
                     } else {
                         mode.at<1, 1>(j, at);
                         dropped += double(values[k]) * at[0];
                     }
                 }
-                fr[i + 1]    = end;
                 fc[diagonal] = idx_t(i);
                 mode.at<1, 1>(i, at);
                 fv[diagonal] = float(at[0] != 0 ? kept + dropped / at[0] : kept);
             }
             Smoothing ret;
-            ret.A                = matrix(n, n, 1, 1, frow, fcol, fval);
+            ret.A                = matrix(n, A.block_cols_, 1, 1, frow, fcol, fval);
             ret.inverse_diagonal = inverse_diagonal_blocks(*ret.A);
-            ret.lambda           = real_t(AMG_LAMBDA_SAFETY * largest_eigenvalue_of(*ret.A, ret.inverse_diagonal->data()));
+            ret.lambda           = real_t(AMG_LAMBDA_SAFETY * largest_eigenvalue_of(*ret.A, ret.inverse_diagonal->data(), halo));
             return ret;
         }
 
-        // P = (I - damping / lambda D^-1 A) T, T a block for each node, in the column of its aggregate.
+        // P = (I - damping / lambda D^-1 A) T, T a block for each node, in the column of its aggregate. With a halo
+        // the ghosts' rows follow, and the columns are those of `nodes`, which come to include the ghosts' columns.
         template <int B, int M>
-        std::shared_ptr<AMGMatrix> smoothed_prolongation(const Smoothing    &by,
-                                                         const Aggregates   &aggregates,
-                                                         const float *const  T,
-                                                         const double        damping) {
+        std::shared_ptr<AMGMatrix> smoothed_prolongation(const Smoothing     &by,
+                                                         const Aggregates    &aggregates,
+                                                         const float *const   T,
+                                                         const double         damping,
+                                                         const AMGHalo *const halo,
+                                                         AMGNodes            &nodes) {
             SFEM_TRACE_SCOPE("amg::smoothed_prolongation");
             const ptrdiff_t      n                = block_rows(*by.A);
+            const ptrdiff_t      rows             = halo ? halo->local() : n;
             const count_t *const rowptr           = by.A->row_ptr->data();
             const idx_t *const   colidx           = by.A->col_idx->data();
             const float *const   values           = by.A->values->data();
             const float *const   inverse_diagonal = by.inverse_diagonal->data();
             const float          omega            = float(damping / by.lambda);
             const idx_t *const   of               = aggregates.of_node->data();
-            auto                 prow             = create_host_buffer<count_t>(n + 1);
+            auto                 prow             = create_host_buffer<count_t>(rows + 1);
             count_t *const       pr               = prow->data();
 
             // The aggregates of row i in ascending order; returns their number.
@@ -321,10 +347,11 @@ namespace sfem {
 #pragma omp for schedule(static)
                 for (ptrdiff_t i = 0; i < n; ++i) pr[i + 1] = columns(i, cols->data());
             }
-            accumulate(n, pr);
+            if (halo) halo->gather(pr + 1, 1);
+            accumulate(rows, pr);
 
-            auto         pcol = create_fresh_buffer<idx_t>(pr[n]);
-            auto         pval = create_fresh_buffer<float>(ptrdiff_t(pr[n]) * B * M);
+            auto         pcol = create_fresh_buffer<idx_t>(pr[rows]);
+            auto         pval = create_fresh_buffer<float>(ptrdiff_t(pr[rows]) * B * M);
             idx_t *const pc   = pcol->data();
             float *const pv   = pval->data();
 #pragma omp parallel for schedule(static)
@@ -348,7 +375,12 @@ namespace sfem {
                     }
                 }
             }
-            return matrix(n, aggregates.count, B, M, prow, pcol, pval);
+            if (halo) {
+                nodes = halo->gather_columns(pr, pc, nodes);
+#pragma omp parallel
+                halo->gather_rows(pr, pv, B * M);
+            }
+            return matrix(rows, halo ? nodes.size() : aggregates.count, B, M, prow, pcol, pval);
         }
 
         AMGTranspose transposed(const AMGMatrix &P) {
@@ -443,32 +475,66 @@ namespace sfem {
             return ret;
         }
 
+        // The ghosts' rows behind those of `rows`, whose columns are P's: both sets become places in the larger `nodes`.
+        void add_ghosts(const AMGHalo &halo, Pattern &rows, AMGMatrix &P, AMGNodes &nodes) {
+            const ptrdiff_t n = halo.owned(), local = halo.local();
+            auto            rowptr = create_host_buffer<count_t>(local + 1);
+            count_t *const  row    = rowptr->data();
+            for (ptrdiff_t i = 0; i < n; ++i) row[i + 1] = rows.rowptr->data()[i + 1] - rows.rowptr->data()[i];
+            halo.gather(row + 1, 1);
+            accumulate(local, row);
+            auto               colidx = create_fresh_buffer<idx_t>(row[local]);
+            idx_t *const       to     = colidx->data();
+            const idx_t *const from   = rows.colidx->data();
+#pragma omp parallel for schedule(static)
+            for (count_t k = 0; k < row[n]; ++k) to[k] = from[k];
+            const AMGNodes larger = halo.gather_columns(row, to, nodes);
+            rows.rowptr           = rowptr;
+            rows.colidx           = colidx;
+
+            const auto         places = nodes.places_in(larger);
+            const idx_t *const place  = places->data();
+            idx_t *const       pc     = P.col_idx->data();
+#pragma omp parallel for schedule(static)
+            for (size_t k = 0; k < P.col_idx->size(); ++k) pc[k] = place[pc[k]];
+            nodes = larger;
+        }
+
         // P^T A P for blocks of N x N and N x M, the sums taken in double. The values of A P exist for a window of
-        // coarse rows at a time.
+        // coarse rows at a time. With a halo the rows of A are those of the owned nodes: the ghosts' of A P come from
+        // their owners, all at once.
         template <int N, int M>
-        std::shared_ptr<AMGMatrix> galerkin_product(const AMGMatrix &A, const AMGMatrix &P, const AMGTranspose &R, const size_t window) {
-            const ptrdiff_t      n = block_rows(A), nc = P.block_cols_;
+        std::shared_ptr<AMGMatrix> galerkin_product(const AMGMatrix     &A,
+                                                    AMGMatrix           &P,
+                                                    const AMGTranspose  &R,
+                                                    const size_t         window,
+                                                    const AMGHalo *const halo,
+                                                    AMGNodes            &nodes) {
+            const ptrdiff_t      n = block_rows(A), nc = ptrdiff_t(R.row_ptr->size()) - 1;
+            const ptrdiff_t      rows = halo ? halo->local() : n;
             const count_t *const ar = A.row_ptr->data(), *const pr = P.row_ptr->data(), *const rr = R.row_ptr->data();
             const idx_t *const   ac = A.col_idx->data(), *const pc = P.col_idx->data(), *const rc = R.row->data();
             const count_t *const entry = R.entry->data();
             const float *const   av = A.values->data(), *const pv = P.values->data();
-            const Pattern        AP = product_pattern(n, ar, ac, pr, pc, nc);
+            Pattern AP = product_pattern(n, ar, ac, pr, pc, P.block_cols_);
+            if (halo) add_ghosts(*halo, AP, P, nodes);
+            const ptrdiff_t      columns = halo ? nodes.size() : nc;
             const count_t *const br = AP.rowptr->data();
             const idx_t *const   bc = AP.colidx->data();
-            const Pattern        C  = product_pattern(nc, rr, rc, br, bc, nc);
+            const Pattern        C       = product_pattern(nc, rr, rc, br, bc, columns);
             const count_t *const cr = C.rowptr->data();
             const idx_t *const   cc = C.colidx->data();
             auto                 cval = create_fresh_buffer<float>(ptrdiff_t(cr[nc]) * M * M);
             float *const         cv   = cval->data();
 
             SFEM_TRACE_SCOPE("amg::product_values");
-            const ptrdiff_t     windows = product_windows(size_t(br[n]) * N * M * sizeof(float), window, nc);
-            auto                first_  = create_host_buffer<count_t>(n + 1);  // the block of A P that a row begins with
+            const ptrdiff_t     windows = halo ? 1 : product_windows(size_t(br[n]) * N * M * sizeof(float), window, nc);
+            auto                first_  = create_host_buffer<count_t>(rows + 1);  // the block of A P that a row begins with
             count_t *const      first   = first_->data();
             SharedBuffer<float> bval;
 #pragma omp parallel
             {
-                auto           place_ = create_host_buffer<count_t>(nc);  // of a column in the row
+                auto           place_ = create_host_buffer<count_t>(columns);  // of a column in the row
                 auto           sums_  = create_host_buffer<double>(ptrdiff_t(std::max(AP.widest, C.widest)) * M * M);
                 count_t *const place  = place_->data();
                 double *const  sums   = sums_->data();
@@ -476,7 +542,7 @@ namespace sfem {
                     const ptrdiff_t begin = nc * w / windows, end = nc * (w + 1) / windows;
                     // The rows of A P that the window's need: the others are empty.
 #pragma omp for schedule(static)
-                    for (ptrdiff_t i = 0; i < n; ++i) first[i + 1] = windows > 1 ? 0 : br[i + 1] - br[i];
+                    for (ptrdiff_t i = 0; i < rows; ++i) first[i + 1] = windows > 1 ? 0 : br[i + 1] - br[i];
                     if (windows > 1) {
 #pragma omp for schedule(static)
                         for (count_t k = rr[begin]; k < rr[end]; ++k) {
@@ -486,8 +552,8 @@ namespace sfem {
                     }
 #pragma omp single
                     {
-                        accumulate(n, first);
-                        const size_t size = size_t(first[n]) * N * M;
+                        accumulate(rows, first);
+                        const size_t size = size_t(first[rows]) * N * M;
                         if (!bval || bval->size() < size) {
                             bval = nullptr;
                             bval = create_fresh_buffer<float>(ptrdiff_t(windows > 1 ? size + size / 16 : size));
@@ -510,6 +576,7 @@ namespace sfem {
                         float *const out = &bv[ptrdiff_t(first[i]) * N * M];
                         for (ptrdiff_t e = 0; e < ptrdiff_t(count) * N * M; ++e) out[e] = float(sums[e]);
                     }
+                    if (halo) halo->gather_rows(first, bv, N * M);
 #pragma omp for schedule(dynamic, rows_at_a_time(nc))
                     for (ptrdiff_t c = begin; c < end; ++c) {
                         const count_t      count = cr[c + 1] - cr[c];
@@ -534,7 +601,49 @@ namespace sfem {
                     }
                 }
             }
-            return matrix(nc, nc, M, M, C.rowptr, C.colidx, cval);
+            return matrix(nc, columns, M, M, C.rowptr, C.colidx, cval);
+        }
+
+        // The columns of the coarse matrix C and of P, places in `nodes`, become numbers on this rank: the owned nodes,
+        // then the ghosts. Returns the coarse level's halo.
+        std::shared_ptr<AMGHalo> number_columns(const AMGHalo &halo, const AMGNodes &nodes, AMGMatrix &P, AMGMatrix &C) {
+            SFEM_TRACE_SCOPE("amg::number_columns");
+            const ptrdiff_t      nc = block_rows(C), ghosts = nodes.size() - nc;
+            const idx_t          first = idx_t(nodes.first), end = idx_t(nodes.first + nc);
+            const int            entries = C.row_block_size() * C.col_block_size();
+            const count_t *const cr      = C.row_ptr->data();
+            idx_t *const         cc      = C.col_idx->data();
+            float *const         cv      = C.values->data();
+            const auto           number  = [=](const idx_t place) {
+                return place >= end ? place : (place >= first ? place - first : place + idx_t(nc));
+            };
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t c = 0; c < nc; ++c) {
+                // The owned columns follow each other: they change places with those before them.
+                idx_t *const begin = &cc[cr[c]], *const last = &cc[cr[c + 1]];
+                idx_t *const own = std::lower_bound(begin, last, first), *const after = std::lower_bound(own, last, end);
+                float *const v = &cv[ptrdiff_t(cr[c]) * entries];
+                std::rotate(v, v + (own - begin) * entries, v + (after - begin) * entries);
+                std::rotate(begin, own, after);
+                for (idx_t *k = begin; k < last; ++k) *k = number(*k);
+            }
+            idx_t *const pc = P.col_idx->data();
+#pragma omp parallel for schedule(static)
+            for (size_t k = 0; k < P.col_idx->size(); ++k) pc[k] = number(pc[k]);
+
+            const int ranks   = halo.comm()->size();
+            const auto offsets = coarse_offsets(*halo.comm(), nc);
+            auto owner = create_host_buffer<int>(ghosts);
+            auto there = create_host_buffer<idx_t>(ghosts);
+            for (ptrdiff_t g = 0; g < ghosts; ++g) {
+                const idx_t global = nodes.number->data()[g < first ? g : g + nc];
+                const int   r =
+                        int(std::upper_bound(offsets->data(), offsets->data() + ranks + 1, ptrdiff_t(global)) - offsets->data()) -
+                        1;
+                owner->data()[g] = r;
+                there->data()[g] = idx_t(global - offsets->data()[r]);
+            }
+            return AMGHalo::create(halo.comm(), nc, owner, there);
         }
 
         // A dof no mode of its aggregate reaches: 1 on the diagonal.
@@ -554,38 +663,77 @@ namespace sfem {
             }
         }
 
+        // The aggregates of the ghosts too, as places in `nodes`.
+        Aggregates with_ghosts(const AMGHalo &halo, const Aggregates &aggregates, AMGNodes &nodes) {
+            const ptrdiff_t    first = coarse_offsets(*halo.comm(), aggregates.count)->data()[halo.comm()->rank()];
+            auto               of  = create_host_buffer<idx_t>(halo.local());
+            const idx_t *const own = aggregates.of_node->data();
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t i = 0; i < halo.owned(); ++i)
+                of->data()[i] = own[i] == SFEM_IDX_INVALID ? own[i] : idx_t(first + own[i]);
+            halo.gather(of->data(), 1);
+            nodes = AMGNodes::create(first, aggregates.count).with(halo.local() - halo.owned(), of->data() + halo.owned());
+#pragma omp parallel for schedule(static)
+            for (ptrdiff_t i = 0; i < halo.owned(); ++i)
+                of->data()[i] = own[i] == SFEM_IDX_INVALID ? own[i] : idx_t(nodes.first + own[i]);
+            return {of, nodes.size()};
+        }
+
+        // Some rows of a transpose.
+        AMGTranspose rows_of(const AMGTranspose &R, const ptrdiff_t first, const ptrdiff_t count) {
+            auto rowptr = create_host_buffer<count_t>(count + 1);
+            std::copy(R.row_ptr->data() + first, R.row_ptr->data() + first + count + 1, rowptr->data());
+            return {rowptr, R.row, R.entry};
+        }
+
         // Fills in the level's prolongation and restriction and returns the next level's matrix; `modes`
         // becomes that level's.
         template <int B, int M>
-        std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
-                                           const StrongGraph    &graph,
-                                           const Aggregates     &aggregates,
-                                           NearNullSpace        &space,
-                                           const double          damping,
-                                           const size_t          window) {
+        std::shared_ptr<AMGMatrix> coarsen(AMGLevel                       &level,
+                                           const StrongGraph              &graph,
+                                           const Aggregates               &aggregates,
+                                           NearNullSpace                  &space,
+                                           const double                    damping,
+                                           const size_t                    window,
+                                           std::shared_ptr<AMGHalo> *const coarse_halo) {
             const ptrdiff_t n      = block_rows(*level.A);
+            const AMGHalo *const halo   = level.halo.get();
             Smoothing       by{level.A, level.inverse_diagonal, level.lambda};
-            if constexpr (B == 1) by = filtered(*level.A, graph, space.view());
-            const auto T       = orthonormalize<B, M>(members(n, aggregates), n, aggregates.count, space);
-            level.prolongation = smoothed_prolongation<B, M>(by, aggregates, T->data(), damping);
+            if constexpr (B == 1) by = filtered(*level.A, graph, space.view(), halo);
+            const auto T = orthonormalize<B, M>(members(n, aggregates), halo ? halo->local() : n, aggregates.count, space);
+            AMGNodes   nodes;
+            const auto seen = halo ? with_ghosts(*halo, aggregates, nodes) : aggregates;
+            if (halo) halo->gather(T->data(), B * M);
+            level.prolongation = smoothed_prolongation<B, M>(by, seen, T->data(), damping, halo, nodes);
             level.restriction  = transposed(*level.prolongation);
-            auto ret           = galerkin_product<B, M>(*level.A, *level.prolongation, level.restriction, window);
+            if (halo) level.restriction = rows_of(level.restriction, nodes.first, aggregates.count);
+            auto ret = galerkin_product<B, M>(*level.A, *level.prolongation, level.restriction, window, halo, nodes);
+            if (halo) {
+                *coarse_halo                    = number_columns(*halo, nodes, *level.prolongation, *ret);
+                level.prolongation->block_cols_ = (*coarse_halo)->local();
+            }
             fill_empty_diagonal(*ret);
             return ret;
         }
 
-        std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
-                                           const StrongGraph    &graph,
-                                           const Aggregates     &aggregates,
-                                           NearNullSpace        &space,
-                                           const double          damping,
-                                           const size_t          window) {
+        std::shared_ptr<AMGMatrix> coarsen(AMGLevel                       &level,
+                                           const StrongGraph              &graph,
+                                           const Aggregates               &aggregates,
+                                           NearNullSpace                  &space,
+                                           const double                    damping,
+                                           const size_t                    window,
+                                           std::shared_ptr<AMGHalo> *const coarse_halo) {
             switch (level.A->block_size() * 10 + space.modes) {
-                case 11: return coarsen<1, 1>(level, graph, aggregates, space, damping, window);
-                case 23: return coarsen<2, 3>(level, graph, aggregates, space, damping, window);
-                case 33: return coarsen<3, 3>(level, graph, aggregates, space, damping, window);
-                case 36: return coarsen<3, 6>(level, graph, aggregates, space, damping, window);
-                case 66: return coarsen<6, 6>(level, graph, aggregates, space, damping, window);
+                case 11:
+                    return coarsen<1, 1>(level, graph, aggregates, space, damping, window, coarse_halo);
+                case 23:
+                    return coarsen<2, 3>(level, graph, aggregates, space, damping, window, coarse_halo);
+                case 33:
+                    return coarsen<3, 3>(level, graph, aggregates, space, damping, window, coarse_halo);
+                case 36:
+                    return coarsen<3, 6>(level, graph, aggregates, space, damping, window, coarse_halo);
+                case 66:
+                    return coarsen<6, 6>(level, graph, aggregates, space, damping, window, coarse_halo);
                 default: SFEM_ERROR("smoothed_aggregation: no kernels for blocks of %d with %d modes\n", level.A->block_size(), space.modes);
             }
             return nullptr;
@@ -760,8 +908,10 @@ namespace sfem {
         public:
             SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) override { return sfem::inverse_diagonal_blocks(A); }
 
-            double largest_eigenvalue(const AMGMatrix &A, const SharedBuffer<float> &inverse_diagonal) override {
-                return largest_eigenvalue_of(A, inverse_diagonal->data());
+            double largest_eigenvalue(const AMGMatrix           &A,
+                                      const SharedBuffer<float> &inverse_diagonal,
+                                      const AMGHalo *const       halo) override {
+                return largest_eigenvalue_of(A, inverse_diagonal->data(), halo);
             }
 
             StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {
@@ -772,14 +922,91 @@ namespace sfem {
                 return sfem::aggregate(ptrdiff_t(graph.rowptr->size()) - 1, graph);
             }
 
-            std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
-                                               const StrongGraph    &graph,
-                                               const Aggregates     &aggregates,
-                                               NearNullSpace        &space,
-                                               const double          damping) override {
-                return sfem::coarsen(level, graph, aggregates, space, damping, product_window);
+            std::shared_ptr<AMGMatrix> coarsen(AMGLevel                       &level,
+                                               const StrongGraph              &graph,
+                                               const Aggregates               &aggregates,
+                                               NearNullSpace                  &space,
+                                               const double                    damping,
+                                               std::shared_ptr<AMGHalo> *const coarse_halo) override {
+                return sfem::coarsen(level, graph, aggregates, space, damping, product_window, coarse_halo);
             }
         };
+
+        // The level's matrix of all ranks, and what follows it.
+        std::shared_ptr<AMGHierarchy> gathered(const AMGLevel &level, const NearNullSpace &space, const AMGOptions &options) {
+            SFEM_TRACE_SCOPE("amg::gathered");
+            const AMGHalo         &halo  = *level.halo;
+            const auto            &comm  = *halo.comm();
+            const auto            &A     = *level.A;
+            const int              ranks = comm.size(), bs = A.block_size(), entries = bs * bs;
+            const ptrdiff_t *const offset = halo.offsets();
+            const ptrdiff_t        n = halo.owned(), total = offset[ranks], first = offset[comm.rank()];
+            const count_t *const   rowptr = A.row_ptr->data();
+            const idx_t *const     colidx = A.col_idx->data();
+
+            // Every rank's `here` one after the other, `width` for each of its items.
+            const auto all = [&](const auto &here, const std::vector<ptrdiff_t> &items, const int width) {
+                using T = std::remove_cv_t<std::remove_pointer_t<decltype(here->data())>>;
+                std::vector<int> counts(ranks), places(ranks);
+                ptrdiff_t        size = 0;
+                for (int r = 0; r < ranks; ++r) {
+                    counts[r] = int(items[r] * width);
+                    places[r] = int(size);
+                    size += items[r] * width;
+                }
+                if (size > ptrdiff_t(std::numeric_limits<int>::max())) SFEM_ERROR("amg: %td entries to gather, too many\n", size);
+                auto ret = create_fresh_buffer<T>(size);
+                comm.allgatherv(here->data(), counts[comm.rank()], ret->data(), counts.data(), places.data());
+                return ret;
+            };
+            std::vector<ptrdiff_t> rows(ranks), nonzeros(ranks);
+            for (int r = 0; r < ranks; ++r) rows[r] = offset[r + 1] - offset[r];
+            const ptrdiff_t nnz = rowptr[n];
+            comm.allgather(&nnz, nonzeros.data(), 1);
+
+            // The rows owned here, their columns ascending in the numbers over all ranks: gathered they are in place.
+            auto           length = create_host_buffer<count_t>(n);
+            auto           column = create_fresh_buffer<idx_t>(nnz);
+            auto           value  = create_fresh_buffer<float>(nnz * entries);
+            count_t *const len    = length->data();
+            idx_t *const   col    = column->data();
+            float *const   val    = value->data();
+#pragma omp parallel
+            {
+                std::vector<std::pair<idx_t, count_t>> row;
+#pragma omp for schedule(static)
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    const count_t begin = rowptr[i];
+                    len[i]              = rowptr[i + 1] - begin;
+                    row.resize(len[i]);
+                    for (count_t k = 0; k < len[i]; ++k) {
+                        const idx_t c = colidx[begin + k];
+                        row[k]        = {c < n ? idx_t(first + c) : halo.ghosts()[c - n], begin + k};
+                    }
+                    std::sort(row.begin(), row.end());
+                    for (count_t k = 0; k < len[i]; ++k) {
+                        const float *const from = &A.values->data()[ptrdiff_t(row[k].second) * entries];
+                        col[begin + k]          = row[k].first;
+                        std::copy(from, from + entries, &val[ptrdiff_t(begin + k) * entries]);
+                    }
+                }
+            }
+            const auto lengths = all(length, rows, 1);
+            const auto columns = all(column, nonzeros, 1);
+            const auto values  = all(value, nonzeros, entries);
+            auto       starts  = create_host_buffer<count_t>(total + 1);
+            std::copy(lengths->data(), lengths->data() + total, starts->data() + 1);
+            accumulate(total, starts->data());
+
+            NearNullSpace modes;
+            modes.modes     = space.modes;
+            const auto own  = evaluate(space, n, bs);
+            auto       here = create_host_buffer<real_t>(own->size());
+            std::copy(own->data(), own->data() + own->size(), here->data());
+            modes.stored = all(here, rows, bs * space.modes);
+            return std::make_shared<AMGHierarchy>(
+                    smoothed_aggregation(matrix(total, total, bs, bs, starts, columns, values), modes, options));
+        }
 
         bool on_device(const AMGMatrix &A) { return A.row_ptr->mem_space() == smesh::MEMORY_SPACE_DEVICE; }
 
@@ -810,7 +1037,7 @@ namespace sfem {
         return ret;
     }
 
-    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A) {
+    AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A, const std::shared_ptr<AMGHalo> &halo) {
 #ifdef SFEM_ENABLE_CUDA
         const auto steps = on_device(*A) ? create_device_steps() : create_host_steps();
 #else
@@ -818,8 +1045,9 @@ namespace sfem {
 #endif
         AMGLevel ret;
         ret.A                = A;
+        ret.halo             = halo;
         ret.inverse_diagonal = steps->inverse_diagonal_blocks(*A);
-        ret.lambda           = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*A, ret.inverse_diagonal));
+        ret.lambda           = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*A, ret.inverse_diagonal, halo.get()));
         return ret;
     }
 
@@ -831,11 +1059,15 @@ namespace sfem {
 
     AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
                                       const NearNullSpace              &near_null,
-                                      const AMGOptions                 &options) {
+                                      const AMGOptions                 &options,
+                                      const std::shared_ptr<AMGHalo>   &halo) {
         SFEM_TRACE_SCOPE("smoothed_aggregation");
         AMGHierarchy ret;
         AMGLevel     level;
-        level.A = A;
+        level.A              = A;
+        level.halo           = halo;
+        const bool  says     = options.verbose && (!halo || halo->comm()->rank() == 0);
+        const auto  total    = [&](const ptrdiff_t here) { return halo ? halo->comm()->sum(here) : here; };
         auto        space    = near_null;
         const float strength = float(options.strength >= 0 ? options.strength : (A->block_size() == 1 ? 0.3 : 0.1));
         HostSteps   host;
@@ -852,45 +1084,57 @@ namespace sfem {
             if (level.inverse_diagonal) level.inverse_diagonal = copy_to_host(level.inverse_diagonal);
         };
         while (true) {
-            const ptrdiff_t n = block_rows(*level.A);
-            if (on_device(*level.A) && n <= options.device_rows) continue_on_host();
+            const ptrdiff_t n = block_rows(*level.A), dofs = total(level.A->rows());
+            const bool      gathers = halo && dofs <= std::max(options.gathered_dofs, options.coarsest_dofs);
+            // The ranks take the same steps in the same place, or their messages would not meet.
+            const ptrdiff_t most = halo ? halo->comm()->max(n) : n;
+            if (on_device(*level.A) && (gathers || most <= options.device_rows)) continue_on_host();
+            if (gathers) {
+                if (says) printf("amg level %zu: %td dofs, on every rank from here on\n", ret.levels.size(), dofs);
+                auto each    = options;
+                each.verbose = says;
+                ret.gathered = gathered(level, space, each);
+                break;
+            }
             level.inverse_diagonal = steps->inverse_diagonal_blocks(*level.A);
-            if (level.A->rows() <= options.coarsest_dofs) break;
-            level.lambda = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*level.A, level.inverse_diagonal));
+            if (!halo && dofs <= options.coarsest_dofs) break;
+            level.lambda =
+                    real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*level.A, level.inverse_diagonal, level.halo.get()));
             if (int(ret.levels.size()) + 1 >= options.max_levels) break;
 
             auto graph      = steps->strong_graph(*level.A, strength);
             auto aggregates = steps->aggregate(graph);
-            if (options.verbose) {
+            if (says) {
                 const auto per_row = [n](const auto &colidx) { return double(colidx->size()) / double(n); };
                 printf("amg level %zu: %td dofs, %.1f blocks per row, %.1f of them strong, lambda %g, %.1f nodes per aggregate\n",
                        ret.levels.size(),
-                       level.A->rows(),
+                       dofs,
                        per_row(level.A->col_idx),
                        per_row(graph.colidx),
                        double(level.lambda),
                        double(n) / double(std::max(ptrdiff_t(1), aggregates.count)));
             }
             // Nothing left to join: what remains is solved here.
-            if (aggregates.count == 0 || aggregates.count * space.modes >= level.A->rows()) break;
+            const ptrdiff_t coarse = total(aggregates.count);
+            if (coarse == 0 || coarse * space.modes >= dofs) break;
 
             AMGLevel next;
-            next.A = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping));
+            next.A = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping), &next.halo);
             if (!next.A) {  // rows too wide for the device
                 continue_on_host();
                 graph      = StrongGraph{copy_to_host(graph.rowptr), copy_to_host(graph.colidx), copy_to_host(graph.coupling)};
                 aggregates = Aggregates{copy_to_host(aggregates.of_node), aggregates.count};
-                next.A     = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping));
+                next.A     = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping), &next.halo);
             }
             ret.levels.push_back(level);
             level = next;
         }
-        if (level.A->rows() <= 10 * options.coarsest_dofs) {
+        if (!halo && level.A->rows() <= 10 * options.coarsest_dofs) {
             if (on_device(*level.A)) continue_on_host();
             ret.coarsest_inverse = dense_inverse(*level.A, space);
         }
         ret.levels.push_back(level);
-        if (options.verbose) {
+        if (says && !ret.gathered) {
             printf("amg level %zu: %td dofs, %s; %.2f times the entries of the first\n",
                    ret.levels.size() - 1,
                    level.A->rows(),

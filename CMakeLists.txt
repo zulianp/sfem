@@ -578,6 +578,17 @@ if(SFEM_ENABLE_TESTING)
         set_tests_properties(sfem_ParallelSSGMGTest PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1")
         list(APPEND SFEM_TARGETS sfem_ParallelSSGMGTest)
 
+        # Algebraic multigrid over the ranks, against one rank's.
+        add_executable(sfem_ParallelAMGTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelAMGTest.cpp)
+        target_link_libraries(sfem_ParallelAMGTest PRIVATE sfem)
+        foreach(np 1 2 4 7)
+            add_test(
+                NAME sfem_ParallelAMGTest_np${np}
+                COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelAMGTest>)
+            set_tests_properties(sfem_ParallelAMGTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
+        endforeach()
+        list(APPEND SFEM_TARGETS sfem_ParallelAMGTest)
+
         # Loads, contact surfaces, conditions and files on the boundary, against one rank's.
         add_executable(sfem_ParallelBoundaryTest ${SFEM_SRC_DIR}/frontend/tests/mpi/sfem_ParallelBoundaryTest.cpp)
         target_link_libraries(sfem_ParallelBoundaryTest PRIVATE sfem)

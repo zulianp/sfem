@@ -4,6 +4,7 @@
 
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_amg_halo.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
 #include "smesh_sshex8.hpp"
@@ -107,7 +108,8 @@ namespace sfem {
 
     std::shared_ptr<CornerTransfer> create_corner_transfer(FunctionSpace              &fs,
                                                            const SharedBuffer<mask_t> &mask,
-                                                           NearNullSpace              &space) {
+                                                           NearNullSpace              &space,
+                                                           const AMGHalo *const        halo) {
         auto                       &mesh         = *fs.mesh();
         bool                        second_order = false;
         std::vector<ElementCorners> types;
@@ -146,14 +148,32 @@ namespace sfem {
 #pragma omp atomic write
             begin[i + 1] = count;
         });
-        // The corners are numbered as the nodes are.
-        auto         number_ = create_host_buffer<idx_t>(n);
-        idx_t *const number  = number_->data();
-        idx_t        nc      = 0;
+        // The corners are numbered as the nodes are: `own` owned ones, then the ghosts.
+        auto            number_ = create_host_buffer<idx_t>(n);
+        idx_t *const    number  = number_->data();
+        const ptrdiff_t owned   = halo ? halo->owned() : n;
+        idx_t           nc = 0, own = 0;
         for (ptrdiff_t i = 0; i < n; ++i) {
+            if (i == owned) own = nc;
             number[i] = nc;
             nc += begin[i + 1] == 1;
             begin[i + 1] += begin[i];
+        }
+        if (owned == n) own = nc;
+        ret->owned_nodes   = owned;
+        ret->local_corners = nc;
+        if (halo) {
+            auto there = create_host_buffer<idx_t>(n);
+            std::copy(number, number + n, there->data());
+            halo->gather(there->data(), 1);
+            auto ghost_owner  = create_host_buffer<int>(nc - own);
+            auto ghost_number = create_host_buffer<idx_t>(nc - own);
+            for (ptrdiff_t i = owned; i < n; ++i) {
+                if (begin[i + 1] - begin[i] != 1) continue;
+                ghost_owner->data()[number[i] - own]  = halo->owner(i - owned);
+                ghost_number->data()[number[i] - own] = there->data()[i];
+            }
+            ret->halo = AMGHalo::create(halo->comm(), own, ghost_owner, ghost_number);
         }
         ret->corners         = create_host_buffer<idx_t>(begin[n]);
         idx_t *const corners = ret->corners->data();
@@ -165,17 +185,21 @@ namespace sfem {
             }
         });
 
-        ret->nodes_begin         = create_host_buffer<count_t>(ptrdiff_t(nc) + 1);
-        ret->nodes               = create_host_buffer<idx_t>(begin[n]);
+        ret->nodes_begin         = create_host_buffer<count_t>(ptrdiff_t(own) + 1);
         ret->held_corners        = create_host_buffer<mask_t>(mask_count(ptrdiff_t(nc) * bs));
         count_t *const node_from = ret->nodes_begin->data();
-        for (count_t k = 0; k < begin[n]; ++k) node_from[corners[k] + 1]++;
-        for (idx_t c = 0; c < nc; ++c) node_from[c + 1] += node_from[c];
+        for (count_t k = 0; k < begin[n]; ++k) {
+            if (corners[k] < own) node_from[corners[k] + 1]++;
+        }
+        for (idx_t c = 0; c < own; ++c) node_from[c + 1] += node_from[c];
+        ret->nodes = create_host_buffer<idx_t>(node_from[own]);
         {
-            auto next = create_host_buffer<count_t>(nc);
-            std::copy(node_from, node_from + nc, next->data());
+            auto next = create_host_buffer<count_t>(own);
+            std::copy(node_from, node_from + own, next->data());
             for (ptrdiff_t i = 0; i < n; ++i) {
-                for (count_t k = begin[i]; k < begin[i + 1]; ++k) ret->nodes->data()[next->data()[corners[k]]++] = idx_t(i);
+                for (count_t k = begin[i]; k < begin[i + 1]; ++k) {
+                    if (corners[k] < own) ret->nodes->data()[next->data()[corners[k]]++] = idx_t(i);
+                }
             }
         }
 
@@ -214,8 +238,8 @@ namespace sfem {
         if (transfer->corners->mem_space() == smesh::MEMORY_SPACE_DEVICE) return d_prolongation_op(transfer);
 #endif
         const int bs = transfer->block_size;
-        return make_team_lambda_op<real_t>(transfer->n_nodes() * bs,
-                                           transfer->n_corners() * bs,
+        return make_team_lambda_op<real_t>(transfer->owned_nodes * bs,
+                                           transfer->local_corners * bs,
                                            false,
                                            [transfer, bs](const Team &team, const real_t *const x, real_t *const y) {
                                                const count_t *const begin   = transfer->corners_begin->data();
@@ -271,7 +295,7 @@ namespace sfem {
 #endif
         SFEM_TRACE_SCOPE("amg::corner_galerkin");
         const int            bs      = transfer.block_size;
-        const ptrdiff_t      nc      = transfer.n_corners();
+        const ptrdiff_t      nc = transfer.n_corners(), columns = transfer.local_corners;
         const count_t *const begin   = transfer.corners_begin->data();
         const idx_t *const   corners = transfer.corners->data();
         const count_t *const from    = transfer.nodes_begin->data();
@@ -297,7 +321,7 @@ namespace sfem {
         count_t *const rows  = rows_->data();
 #pragma omp parallel
         {
-            auto           last_ = create_host_buffer<count_t>(nc);  // the last row with a column, + 1
+            auto           last_ = create_host_buffer<count_t>(columns);  // the last row with a column, + 1
             count_t *const last  = last_->data();
 #pragma omp for schedule(static)
             for (ptrdiff_t c = 0; c < nc; ++c) {
@@ -318,7 +342,7 @@ namespace sfem {
         auto vals = create_fresh_buffer<float>(ptrdiff_t(rows[nc]) * bs * bs);
 #pragma omp parallel
         {
-            auto           place_ = create_host_buffer<count_t>(nc);  // of a column in the row, + 1
+            auto           place_ = create_host_buffer<count_t>(columns);  // of a column in the row, + 1
             auto           sums_  = create_host_buffer<double>(ptrdiff_t(widest) * bs * bs);
             count_t *const place  = place_->data();
             double *const  sums   = sums_->data();
@@ -357,7 +381,7 @@ namespace sfem {
                 }
             }
         }
-        return h_bsr_spmv<count_t, idx_t, float, real_t>(nc, nc, bs, bs, rows_, cols, vals, real_t(1));
+        return h_bsr_spmv<count_t, idx_t, float, real_t>(nc, columns, bs, bs, rows_, cols, vals, real_t(1));
     }
 
 }  // namespace sfem
