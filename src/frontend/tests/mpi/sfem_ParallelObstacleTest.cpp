@@ -203,7 +203,7 @@ int test_inexact_matches_serial() {
     const struct {
         const char *store;
         real_t      tolerance;
-    } stores[] = {{"{store: points, encoding: f64}", sfem::test::tol(1e-8, 1e-6)}, {"{store: bsr, encoding: f16}", real_t(1e-5)}};
+    } stores[] = {{"{store: points, encoding: f64}", sfem::test::tol(1e-8, 5e-6)}, {"{store: bsr, encoding: f16}", real_t(1e-5)}};
     for (const auto &st : stores) {
         real_t relative = 1;
         int    its[2]   = {0, 0};

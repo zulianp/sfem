@@ -252,6 +252,16 @@ static SFEM_INLINE float sfem_rcbrt(const float x) {
   return result;
 #endif
 }
+
+// A value of a field on an element, before a kernel adds it to others and takes differences of the sums: in
+// single precision less the first value.  A sum of the values themselves is rounded to their size, and the
+// gradient loses as many digits as they are larger than their differences: three at a displacement of 1
+// that varies by 1/1000 over the element.  Double has those digits to spare.
+template <typename T>
+static SFEM_INLINE T sfem_less_first(const T value, const T first) {
+  return sizeof(T) < sizeof(double) ? SFEM_AS_WRITTEN(value - first) : value;
+}
+
 SFEM_PRECISE_FP_END
 
 // The continuation of J^(-m) below Jc for a Mooney-Rivlin energy that stays

@@ -35,6 +35,11 @@ import sympy as sp
 from codegen.framework.forms.weak_forms import flux_form_from_energy
 
 
+#: A value of a field on an element, less the first one in single precision and as it is in double, which has the
+#: digits to spare (`kernel_math.hpp`).
+LESS_FIRST = sp.Function("sfem_less_first")
+
+
 @dataclass(frozen=True)
 class AffineMode:
     """One orthogonal mode: its weight and its reference derivatives.
@@ -65,6 +70,19 @@ class AffineModePlan:
     @property
     def base_weight(self):
         return min(mode.weight for mode in self.modes)
+
+    @property
+    def adds_values(self):
+        """Whether the transform adds nodal values before it takes a difference of them.
+
+        A derivative does not see a constant, a rounded sum of values does: what it loses is a fraction of the
+        values and not of how much they vary over the element.  A kernel then transforms the values `LESS_FIRST`
+        (`AffineModeKernelPlan._derivative_steps`).
+        """
+        of_a_constant = {node: sp.Integer(1) for node in self.nodes}
+        for symbol, expression in self.transform:
+            of_a_constant[symbol] = expression.xreplace(of_a_constant)
+        return any(of_a_constant[symbol] != 0 for symbol, _expression in self.transform)
 
     def factor(self, mode):
         """The mode's weight over the smallest one: an integer for both elements."""
@@ -538,10 +556,13 @@ class AffineModeKernelPlan:
         components = self.flux.n_field_components
         for component in range(components):
             name = _component_names(role, component)
-            bound = {
-                node: node_symbol(role, shape * components + component)
-                for shape, node in enumerate(self.element.nodes)
-            }
+            values = [node_symbol(role, shape * components + component) for shape in range(len(self.element.nodes))]
+            if self.element.adds_values:
+                first = values[0]
+                for shape, value in enumerate(values):
+                    values[shape] = sp.Symbol("%s_less%d_%d" % (role, shape, component))
+                    yield values[shape], LESS_FIRST(value, first)
+            bound = dict(zip(self.element.nodes, values))
             bound.update((symbol, name(symbol)) for symbol, _expression in self.element.transform)
             for symbol, expression in self.element.transform:
                 yield bound[symbol], expression.xreplace(bound)

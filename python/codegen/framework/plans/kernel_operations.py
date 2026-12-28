@@ -58,8 +58,9 @@ _CALLS = {
     "atan2": "trig", "sinh": "trig", "cosh": "trig", "tanh": "trig",
 }
 
-#: Calls without arithmetic: geometry and scratch pointers, and the tables of `ref_*` and `quad_*`.
-_WITHOUT_ARITHMETIC = re.compile(r"ageom_stream|is_same|thread_scratch|ref_\w+|quad_\w+")
+#: Calls without arithmetic: geometry and scratch pointers, the tables of `ref_*` and `quad_*`, and what subtracts
+#: in single precision only.
+_WITHOUT_ARITHMETIC = re.compile(r"ageom_stream|is_same|thread_scratch|sfem_less_first|ref_\w+|quad_\w+")
 
 _INTEGER_POWER = re.compile(r"pow_(m?)(\d+)$")
 _NAME = re.compile(r"[A-Za-z_]\w*")
@@ -386,6 +387,8 @@ class KernelSources:
                         counts[_CALLS[previous]] += 1
                     elif previous == "atomicAdd":
                         counts["add"] += 1
+                    elif _WITHOUT_ARITHMETIC.fullmatch(previous):
+                        pass
                     elif previous in self._functions and not self._functions[previous].parameters[1:]:
                         total += self._call(self._functions[previous], (), constants, by_lanes, True)
                     elif previous.startswith("sfem_"):

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "kernel_math.cuh"
 #include "macro_lattice.cuh"
 
 namespace sfem {
@@ -60,14 +61,15 @@ static __device__ __forceinline__ void transposed_sums_and_differences(s_t *cons
   }
 }
 
-// The modes over 4 of N numbers of the nodes, from number `first` on: modes[mode * N + number].
+// The modes over 4 of N numbers of the nodes, from number `first` on: modes[mode * N + number].  In single precision
+// of the numbers less the first node's, which a gradient does not see; mode 0 is of no use there.
 template <typename s_t, int NS, int N>
 static __device__ __forceinline__ void trilinear_modes(const s_t *const (&in)[NS], const int first, s_t *const RSTR modes) {
 #pragma unroll
   for (int c = 0; c < N; ++c) {
     s_t v[NS];
 #pragma unroll
-    for (int k = 0; k < NS; ++k) v[k] = in[k][first + c];
+    for (int k = 0; k < NS; ++k) v[k] = sfem_less_first(in[k][first + c], in[0][first + c]);
     sums_and_differences(v);
 #pragma unroll
     for (int k = 0; k < NS; ++k) modes[k * N + c] = s_t(0.25) * v[k];

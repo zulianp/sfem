@@ -13,6 +13,7 @@ from codegen.framework.emitters.energy_codegen import tensor_product_cartesian_s
 from codegen.framework.fem.reference import sfem_element_quadrature_rule
 from codegen.framework.forms.weak_forms import sfem_soa_weak_form
 from codegen.framework.plans.affine_modes import (
+    LESS_FIRST,
     AffineModeKernelPlan,
     affine_mode_element_plan,
     linear_flux,
@@ -100,11 +101,11 @@ def _material_flux(material, parameters, dim=3):
     return linear_flux(weak_form, parameters)
 
 
-def _run(program, values):
+def _run(program, values, less_first=lambda value, first: value - first):
     """The outputs of straight-line arithmetic for numbers in the place of its inputs."""
     values = dict(values)
     for symbol, expression in program.steps:
-        values[symbol] = float(sp.sympify(expression).xreplace(values))
+        values[symbol] = float(sp.sympify(expression).replace(LESS_FIRST, less_first).xreplace(values))
     return [float(sp.sympify(expression).xreplace(values)) for expression in program.outputs]
 
 
@@ -172,6 +173,25 @@ class TheMatrixIsThatOfTheProduct(unittest.TestCase):
     def test_vector(self):
         for element_type in ("TRI3", "TET4", "HEX8", "TET10"):
             self._check("linear_elasticity", ("mu", "lmbda"), element_type)
+
+
+class SinglePrecisionTakesTheFirstValueOff(unittest.TestCase):
+    """`sfem_less_first`: which elements need it, and that a kernel's outputs do not see it."""
+
+    def test_the_elements_that_add_values(self):
+        for element_type, adds in (("TRI3", False), ("TET4", False), ("TET10", False), ("HEX8", True), ("PROTEUS_HEX8", True)):
+            self.assertEqual(affine_mode_element_plan(element_type).adds_values, adds)
+
+    def test_the_outputs_are_the_same(self):
+        for material, parameters in (("laplace", ("kappa",)), ("linear_elasticity", ("mu", "lmbda"))):
+            matrix = TheMatrixIsThatOfTheProduct()
+            plan = matrix._plan(material, parameters, "HEX8")
+            inputs = matrix._inputs(plan, parameters)
+            inputs.update({node_symbol("h", k): (0.37 * k * k) % 1.0 for k in range(plan.n_streams)})
+            in_single = _run(plan.element_vector(), inputs)
+            in_double = _run(plan.element_vector(), inputs, less_first=lambda value, first: value)
+            for a, b in zip(in_single, in_double):
+                self.assertAlmostEqual(a, b, places=12)
 
 
 class WhichFormsHaveAConstantLinearFlux(unittest.TestCase):
