@@ -3,7 +3,10 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
+#include "element_share.hpp"
+#include "macro_lattice.hpp"
 #include "packed_thread_scratch.hpp"
 #include "sfem_InexactElement.hpp"
 #include "sfem_InexactInterface.hpp"
@@ -16,53 +19,123 @@
 namespace sfem {
     namespace inexact {
 
-        /// Unordered traversal, atomic scatter: `out += A h` over the elements [element_begin,
-        /// element_end) of one block. The threads share its store blocks (VS elements each); a
-        /// block the range cuts is walked in the part inside it. The threads write anywhere, so it
-        /// ends on a barrier.
+        /// out[node] += value for a node's components, in one piece where another thread may add to it too.
+        template <int D>
+        static SFEM_INLINE void add_to_node(const bool shared, const real_t *const RSTR value, const int stride, real_t *const RSTR out) {
+            if (shared) {
+                for (int c = 0; c < D; ++c) {
+#pragma omp atomic update
+                    out[c] += value[c * stride];
+                }
+            } else {
+                for (int c = 0; c < D; ++c) out[c] += value[c * stride];
+            }
+        }
+
+        /// Traversal by elements: `out += A h` over the elements [element_begin, element_end) of one block.
+        /// The threads take their shares of them (codegen::ElementShare) and add to the nodes they share
+        /// with atomic additions. A share is walked by store blocks (VS elements each), a block it cuts in the
+        /// part inside it. The threads write anywhere, so it ends on a barrier.
         template <class Store, typename tau>
-        void team_apply_atomic(const Team               &team,
-                               const Store              &st,
-                               const ptrdiff_t           element_begin,
-                               const ptrdiff_t           element_end,
-                               const idx_t *const *const elements,
-                               const ptrdiff_t           stride,
-                               const real_t *const RSTR  h,
-                               real_t *const RSTR        out) {
+        void team_apply_elements(const Team               &team,
+                                 const Store              &st,
+                                 const ptrdiff_t           element_begin,
+                                 const ptrdiff_t           element_end,
+                                 const idx_t *const *const elements,
+                                 const SharedNodes        &shared,
+                                 const ptrdiff_t           stride,
+                                 const real_t *const RSTR  h,
+                                 real_t *const RSTR        out) {
             using El                = typename Store::Element;
             static constexpr int VS = Store::VS;
             static constexpr int N  = El::N;
             static constexpr int D  = El::DIM;
 
-            const ptrdiff_t block0 = element_begin / VS;
-            ptrdiff_t       first, last;
-            team.share(element_end > element_begin ? (element_end + VS - 1) / VS - block0 : 0, 1, &first, &last);
-            first = std::max(element_begin, (block0 + first) * VS);
-            last  = std::min(element_end, (block0 + last) * VS);
-            for (ptrdiff_t evb = first; evb < last; evb = (evb / VS + 1) * VS) {
-                const int ne = (int)(std::min<ptrdiff_t>((evb / VS + 1) * VS, last) - evb);
-                idx_t     bev[N][VS];
+            const codegen::ElementShare share(element_begin, element_end, shared.threads, shared.marks);
+            for (ptrdiff_t evb = share.begin; evb < share.end; evb = (evb / VS + 1) * VS) {
+                const int ne = (int)(std::min<ptrdiff_t>((evb / VS + 1) * VS, share.end) - evb);
                 real_t    bh[D][N][VS];
                 for (int s = 0; s < N; ++s) {
-                    const idx_t *const RSTR nodes = elements[ElementTables<El>::shape_node(s)];
+                    const idx_t *const RSTR nodes = elements[ElementTables<El>::shape_node(s)] + evb;
 #pragma omp simd
                     for (int lane = 0; lane < ne; ++lane) {
-                        const idx_t v = nodes[evb + lane];
-                        bev[s][lane]  = v;
-                        for (int c = 0; c < D; ++c) bh[c][s][lane] = h[(ptrdiff_t)v * stride + c];
+                        const ptrdiff_t at = (ptrdiff_t)nodes[lane] * stride;
+                        for (int c = 0; c < D; ++c) bh[c][s][lane] = h[at + c];
                     }
                 }
                 real_t bout[D][N][VS];
                 st.template block<tau>(evb, ne, bh, bout);
                 for (int s = 0; s < N; ++s) {
+                    const idx_t *const RSTR nodes = elements[ElementTables<El>::shape_node(s)] + evb;
                     for (int lane = 0; lane < ne; ++lane) {
-                        const ptrdiff_t v = (ptrdiff_t)bev[s][lane] * stride;
-                        for (int c = 0; c < D; ++c) {
-#pragma omp atomic update
-                            out[v + c] += bout[c][s][lane];
-                        }
+                        const ptrdiff_t node = nodes[lane];
+                        add_to_node<D>(share.shares(node), &bout[0][s][lane], N * VS, out + node * stride);
                     }
                 }
+            }
+            team.barrier();
+        }
+
+        /// The same over the macro elements of a semi-structured block of `level`: the values of the lattice's
+        /// nodes are gathered once per macro element, and added once.  `stores` are the micro elements', in the
+        /// order each_shape visits them.
+        template <class Store, typename tau>
+        void team_apply_macro_elements(const Team                         &team,
+                                       const std::unique_ptr<Store> *const stores,
+                                       const int                           level,
+                                       const ptrdiff_t                     element_begin,
+                                       const ptrdiff_t                     element_end,
+                                       const idx_t *const *const           elements,
+                                       const SharedNodes                  &shared,
+                                       const ptrdiff_t                     stride,
+                                       const real_t *const RSTR            h,
+                                       real_t *const RSTR                  out) {
+            using El                = typename Store::Element;
+            using Lattice           = typename LatticeOf<El>::type;
+            static constexpr int VS = Store::VS;
+            static constexpr int N  = El::N;
+            static constexpr int D  = El::DIM;
+
+            const int          n_nodes = Lattice::n_nodes(level);
+            real_t *const RSTR ph      = codegen::thread_scratch<real_t>(0, (size_t)n_nodes * D * VS);
+            real_t *const RSTR po      = codegen::thread_scratch<real_t>(1, (size_t)n_nodes * D * VS);
+
+            const codegen::ElementShare share(element_begin, element_end, shared.threads, shared.marks);
+            for (ptrdiff_t evb = share.begin; evb < share.end; evb = (evb / VS + 1) * VS) {
+                const int ne = (int)(std::min<ptrdiff_t>((evb / VS + 1) * VS, share.end) - evb);
+                idx_t     repeated[VS];
+                for (int k = 0; k < n_nodes; ++k) {
+                    const idx_t *const RSTR nodes = codegen::whole_block<VS>(elements[k] + evb, ne, repeated);
+                    real_t *const RSTR      to    = ph + (size_t)k * D * VS;
+                    for (int lane = 0; lane < VS; ++lane) {
+                        const ptrdiff_t at = (ptrdiff_t)nodes[lane] * stride;
+                        for (int c = 0; c < D; ++c) to[c * VS + lane] = h[at + c];
+                    }
+                }
+                for (size_t i = 0; i < (size_t)n_nodes * D * VS; ++i) po[i] = 0;
+
+                int micro = 0;
+                each_shape<El>(level, [&](const auto, const auto &micro_elements) {
+                    micro_elements([&](const auto &at) {
+                        real_t bh[D][N][VS], bout[D][N][VS];
+                        for (int s = 0; s < N; ++s)
+                            for (int c = 0; c < D; ++c)
+#pragma omp simd
+                                for (int lane = 0; lane < VS; ++lane) bh[c][s][lane] = ph[((size_t)at[s] * D + c) * VS + lane];
+                        stores[micro++]->template block<tau>(evb, ne, bh, bout);
+                        for (int s = 0; s < N; ++s)
+                            for (int c = 0; c < D; ++c)
+#pragma omp simd
+                                for (int lane = 0; lane < ne; ++lane) po[((size_t)at[s] * D + c) * VS + lane] += bout[c][s][lane];
+                    });
+                });
+
+                Lattice::nodes(level, [&](const int k, const bool inside) {
+                    for (int lane = 0; lane < ne; ++lane) {
+                        const ptrdiff_t node = elements[k][evb + lane];
+                        add_to_node<D>(!inside && share.shares(node), po + (size_t)k * D * VS + lane, VS, out + node * stride);
+                    }
+                });
             }
             team.barrier();
         }

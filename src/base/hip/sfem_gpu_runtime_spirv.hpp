@@ -108,6 +108,12 @@ namespace sfem {
             if (hipDeviceGetAttribute(&optin, hipDeviceAttributeSharedMemPerBlockOptin, device) != hipSuccess) optin = 0;
             return value >= 0 && value <= std::max(limit, optin) ? hipSuccess : hipErrorInvalidValue;
         }
+
+        /// Not known here: a caller takes the kernel that needs no more than any block has.
+        template <typename Kernel>
+        inline hipError_t func_get_attributes(hipFuncAttributes *const, Kernel *const) {
+            return hipErrorNotSupported;
+        }
     }  // namespace spirv
 }  // namespace sfem
 
@@ -115,6 +121,7 @@ namespace sfem {
 #define cudaStreamBeginCapture sfem::spirv::stream_begin_capture
 #define cudaStreamEndCapture sfem::spirv::stream_end_capture
 #define cudaFuncSetAttribute sfem::spirv::func_set_attribute
+#define cudaFuncGetAttributes sfem::spirv::func_get_attributes
 #define cudaGraphInstantiate sfem::spirv::graph_instantiate
 #define cudaThreadExchangeStreamCaptureMode sfem::spirv::thread_exchange_stream_capture_mode
 #define cudaDeviceGetDefaultMemPool sfem::spirv::device_get_default_mem_pool

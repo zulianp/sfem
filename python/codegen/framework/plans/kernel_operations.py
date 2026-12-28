@@ -70,7 +70,7 @@ _LOOP = re.compile(r"for \((?:const )?\w+ (\w+) = ([^;]+); \1 < ([^;]+); ((?:[^(
 #: Statements without floating-point arithmetic: integers, and pointers, which are addresses.
 _NO_ARITHMETIC = re.compile(
     r"\s*(static |static_assert\b|typedef |using |if\b|(const )?(int|bool|ptrdiff_t|size_t|idx_t|count_t|element_idx_t)\b[^*]|"
-    r"(const )?\w+ \*)"
+    r"(const )?\w+ \*|element\[)"
 )
 _SPACE = re.compile(r"\s*")
 _CONSTANT = re.compile(r"static constexpr int (\w+) = ([^;]+);")
@@ -80,7 +80,13 @@ _FUNCTION = re.compile(
     r"(void|int|T|s_t)\s+(?:SFEM_GENERATED_LAUNCH_BOUNDS\(\d+\) )?(\w+)\("
 )
 _STRUCT = re.compile(r"template <([^>]*)>\s*struct (\w+)<([^>]*)> \{")
+#: What a device's walk is handed (`emitters/device_walk.py`): its kernel is the method of one micro element.
+_WALKED = re.compile(r"template <typename Lattice, typename s_t(?:, bool ALONG = true)?>\s*struct (\w+_kernel) \{")
+_OF_ONE_ELEMENT = re.compile(r"void (?:element|energies)\(")
 
+
+#: What a block is handed for the tables of its basis where it takes one point at a time.
+_POINT = "TrilinearPoint<s_t>"
 
 _BRACKETS = {pair: re.compile("[%s]" % re.escape(pair)) for pair in ("{}", "()", "[]")}
 
@@ -113,6 +119,58 @@ def _defaults(declaration):
             for part in declaration.split(",") if "=" in part}
 
 
+#: The visits of a walk of macro elements (`emitters/macro_traversal.py`), and what each is where
+#: a macro element is one element: its shape and the element once, its nodes one after the other.
+_VISITS = (
+    (re.compile(r"Lattice::shapes\([^\[]*\[&\]\([^)]*\) \{"), "{"),
+    (re.compile(r"Lattice::elements\([^\[]*\[&\]\([^)]*\) \{"), "{"),
+    (re.compile(r"Lattice::nodes\([^\[]*\[&\]\(const int (\w+), const bool \w+\) \{"), r"for (int \1 = 0; \1 < NS; ++\1) {"),
+)
+_AT_THE_STATE = re.compile(r"if \(nsteps == 1 && steps\[0\] == s_t\(0\)\) \{")
+_SHARED_OR_NOT = re.compile(r"if \(inside \|\| [^{]*\) \{")
+_OF_THE_SHAPE = re.compile(r"const auto &of_shape = Lattice::geometry\([^;]*;")
+_WHOLE_BLOCK = re.compile(r"const \w+ \*const RSTR \w+ = sfem::codegen::whole_block<VS>\([^;]*;")
+#: An energy's sum over the elements, by grains of them: an addition each.
+_GRAINS = (
+    (re.compile(r"for \(int (\w+) = 0; \1 < n_filled; \1 \+= GRAIN\) \{"), "{"),
+    (re.compile(r"(\w+) = first; \1 < MIN\(first \+ GRAIN, n_filled\)"), r"\1 = 0; \1 < ne"),
+)
+_WALK_LANES = re.compile(r"(< )(?:VS|n_filled|n_along)(; \+\+)")
+_CLEARED_NODE = re.compile(r"for \(int i = 0; i < N[CO] \* VS; \+\+i\) pk_out[^;]*;")
+
+
+def _along_a_direction(text):
+    """A stepped energy without its short cut for the state alone: the record is of a step."""
+    match = _AT_THE_STATE.search(text)
+    while match:
+        text = text[: match.start()] + text[_matching(text, match.end() - 1) :]
+        match = _AT_THE_STATE.search(text)
+    return text
+
+
+def _walk_of_elements(text):
+    """A walk as what it does for one element of a mesh, without the visitors: what is counted."""
+    if "Lattice::" not in text:
+        return text
+    for visit, statement in _VISITS:
+        match = visit.search(text)
+        while match:
+            end = _matching(text, match.end() - 1)
+            text = text[: match.start()] + match.expand(statement) + text[match.end() : end] + text[end:].lstrip(");")
+            match = visit.search(text)
+    match = _SHARED_OR_NOT.search(text)
+    while match:  # The same addition on both sides, atomic on one.
+        end = _matching(text, match.end() - 1)
+        text = text[: match.start()] + text[match.end() - 1 : end] + text[_matching(text, text.index("{", end)) :]
+        match = _SHARED_OR_NOT.search(text)
+    for grain, element in _GRAINS:
+        text = grain.sub(element, text)
+    for no_arithmetic in (_OF_THE_SHAPE, _WHOLE_BLOCK, _CLEARED_NODE):
+        text = no_arithmetic.sub("", text)
+    text = text.replace("n_macro_nodes; ++", "NS; ++")
+    return _WALK_LANES.sub(r"\1ne\2", text)
+
+
 def _without_comments(text):
     text = re.sub(r"//[^\n]*|/\*.*?\*/", "", text, flags=re.S)
     text = re.sub(r"(\*(?:const )?\w+\[[^\]]*\]) = \{[^{}]*\};", r"\1;", text)  # a list of addresses
@@ -143,6 +201,9 @@ class _Function:
     is_value: bool
     #: The structure a method belongs to; its other methods are called by their bare names.
     owner: str = ""
+    #: Whether it takes one point in the place of the tables of a basis (`emitters/device_points.py`), and is
+    #: what a block calls that is handed one: its other form of the same name takes the tables.
+    at_a_point: bool = False
 
 
 class KernelSources:
@@ -150,10 +211,11 @@ class KernelSources:
 
     def __init__(self, sources):
         self._functions = {}
+        self._at_a_point = {}
         self._methods = {}
         self._memo = {}
         for source in sources:
-            text = _without_comments(source)
+            text = _walk_of_elements(_along_a_direction(_without_comments(source)))
             inside = []
             for match in _STRUCT.finditer(text):
                 end = _matching(text, match.end() - 1)
@@ -162,8 +224,17 @@ class KernelSources:
                 for name, function in self._definitions(text[match.end() : end]):
                     self._methods.setdefault((match.group(2), name), {}).setdefault(
                         pattern, dataclasses.replace(function, owner=match.group(2)))
+            for match in _WALKED.finditer(text):
+                end = _matching(text, match.end() - 1)
+                inside.append((match.end(), end))
+                structure = text[match.end() : end]
+                method = structure.index("{", _OF_ONE_ELEMENT.search(structure).end())
+                constants = "".join(m.group(0) for m in _CONSTANT.finditer(structure[:method]))
+                self._functions[match.group(1)] = _Function(
+                    (), {}, constants + structure[method + 1 : _matching(structure, method) - 1], False
+                )
             for name, function in self._definitions(text, inside):
-                self._functions.setdefault(name, function)
+                (self._at_a_point if function.at_a_point else self._functions).setdefault(name, function)
 
     @staticmethod
     def _definitions(text, inside=()):
@@ -179,7 +250,8 @@ class KernelSources:
             if brace:
                 yield name, _Function(_parameter_names(declaration), _defaults(declaration),
                                       text[brace.end() : _matching(text, brace.end() - 1) - 1],
-                                      returned in ("T", "s_t"))
+                                      returned in ("T", "s_t"),
+                                      at_a_point="const %s *const" % _POINT in text[end:close])
 
     def names(self):
         return self._functions.keys()
@@ -201,6 +273,7 @@ class KernelSources:
                 except ValueError:
                     del bound[parameter]
         bound[""] = function.owner
+        bound[_POINT] = constants.get(_POINT, 0) or int("const %s at_q(" % _POINT in function.body)
         key = (id(function), tuple(sorted(bound.items(), key=str)), by_lanes, in_lane)
         if key not in self._memo:
             self._memo[key] = self._block(function.body, bound, by_lanes, in_lane)
@@ -227,9 +300,9 @@ class KernelSources:
             end = _statement_end(text, loop.end())
             body = text[loop.end() : end]
             first, bound, step = loop.group(2), loop.group(3), loop.group(4)
-            elements = bound in ("nelements", "element_end")
+            elements = bound in ("nelements", "element_end", "share.end")
             lanes = bound == "ne" or (elements and step.startswith("++"))
-            if lanes or elements or bound == "nsteps":
+            if lanes or elements or bound.startswith("nsteps"):
                 trips = (None,)
             else:
                 trips = range(_integer(first, constants), _integer(bound, constants))
@@ -264,7 +337,9 @@ class KernelSources:
                 else:
                     raise ValueError("no specialisation %s<%s>" % (name, ", ".join(arguments)))
             elif not method and name in self._functions:
-                total += self._call(self._functions[name], values, {}, by_lanes, in_lane)
+                point = {_POINT: constants[_POINT]}
+                function = self._at_a_point.get(name) if point[_POINT] else None
+                total += self._call(function or self._functions[name], values, point, by_lanes, in_lane)
             elif not method and (constants[""], name) in self._methods:
                 total += self._call(self._sibling(name, constants), values, constants, by_lanes, in_lane)
             elif not _WITHOUT_ARITHMETIC.fullmatch(name):
@@ -318,7 +393,9 @@ class KernelSources:
                 continue
             binary = previous and (previous[-1].isalnum() or previous[-1] in "_)]") and previous != "return"
             if character in "+-":
-                if text[index + 1 : index + 2] in ("=", character):
+                if text[index : index + 2] == "->":
+                    index += 1
+                elif text[index + 1 : index + 2] in ("=", character):
                     counts["add"] += text[index + 1] == "="
                     index += 1
                 elif binary:
@@ -332,11 +409,27 @@ class KernelSources:
         return total + Operations(**counts)
 
 
-#: The kernels a record describes, by geometry: a form's product, its energy at step lengths, and
-#: the kernel of a mixed space.
+#: The kernels a record describes, by geometry: a form's product and its energy at step lengths, as a
+#: walk or as a loop over the elements, and the kernel of a mixed space.
 _KERNELS = {
-    "affine": ("%s_a_msoa_impl", "%s_steps_a_msoa_impl", "%s_affine_mesh_mixed_impl"),
-    "isoparametric": ("%s_i_msoa_impl", "%s_steps_i_msoa_impl", "%s_isoparametric_mesh_mixed_impl"),
+    "affine": (
+        "%s_macro_a_msoa_impl",
+        "%s_steps_macro_a_msoa_impl",
+        "%s_a_msoa_impl",
+        "%s_steps_a_msoa_impl",
+        "%s_macro_a_msoa_kernel",
+        "%s_steps_macro_a_msoa_kernel",
+        "%s_affine_mesh_mixed_impl",
+    ),
+    "isoparametric": (
+        "%s_macro_i_msoa_impl",
+        "%s_steps_macro_i_msoa_impl",
+        "%s_i_msoa_impl",
+        "%s_steps_i_msoa_impl",
+        "%s_macro_i_msoa_kernel",
+        "%s_steps_macro_i_msoa_kernel",
+        "%s_isoparametric_mesh_mixed_impl",
+    ),
 }
 
 _RECORD = re.compile(r"static const KernelDiagnostics (\w+?)_e?soa_diagnostics_data = \{.*?\n\};", re.S)

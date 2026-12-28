@@ -1004,7 +1004,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         closed_form = local_source[local_source.index("generated_weak_neohookean_tri3_apply_block") :]
         self.assertNotIn("for (int shape", closed_form)
         self.assertNotIn("grad_ref_x", closed_form)
-        self.assertIn("const s_t grad_h_ref0 = -(weak_h_streams[0][lane]) + weak_h_streams[2][lane];", closed_form)
+        self.assertIn("const s_t grad_h_ref0 = -(h_streams[0][lane]) + h_streams[2][lane];", closed_form)
         self.assertIn(
             "gu_ref0_values[lane] += u_shape0[lane] * gref0;",
             local_source,
@@ -1026,8 +1026,8 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             local_source,
         )
         self.assertNotIn("generated_weak_neohookean_tri3_apply_soa_impl", operator_source)
-        self.assertIn("generated_weak_neohookean_tri3_apply_a_msoa_impl", operator_source)
-        self.assertNotIn("generated_weak_neohookean_tri3_apply_i_msoa_impl", operator_source)
+        self.assertIn("generated_weak_neohookean_tri3_apply_macro_a_msoa_impl", operator_source)
+        self.assertNotIn("generated_weak_neohookean_tri3_apply_macro_i_msoa_impl", operator_source)
 
         with tempfile.TemporaryDirectory(dir="/tmp") as tmpdir:
             for generated in generated_files:
@@ -1159,7 +1159,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertNotIn("generated_quad4_iso_objective_quad4_objective_i_soa_impl", operator_source)
         self.assertNotIn('extern "C" int generated_quad4_iso_objective_quad4_objective_i_soa', operator_source)
         section = operator_source.split(
-            "static SFEM_INLINE int generated_quad4_iso_objective_quad4_objective_steps_i_msoa_impl",
+            "static SFEM_INLINE int generated_quad4_iso_objective_quad4_objective_steps_macro_i_msoa_impl",
             1,
         )[1].split(
             'extern "C" int generated_quad4_iso_objective_quad4_objective_steps_i_msoa',
@@ -1204,8 +1204,8 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
             r"sfem::codegen::(?:ref|quad)_\w+<s_t>::q_weight_1d\(\)",
         )
         self.assertNotIn("generated_hex27_weak_neohookean_hex27_apply_soa_impl", operator_source)
-        self.assertIn("generated_hex27_weak_neohookean_hex27_apply_a_msoa_impl", operator_source)
-        self.assertIn("generated_hex27_weak_neohookean_hex27_apply_i_msoa_impl", operator_source)
+        self.assertIn("generated_hex27_weak_neohookean_hex27_apply_macro_a_msoa_impl", operator_source)
+        self.assertIn("generated_hex27_weak_neohookean_hex27_apply_macro_i_msoa_impl", operator_source)
         self.assertIn("static constexpr int NQ = 27;", operator_source)
         self.assertIn("static constexpr int NS = 27;", operator_source)
         self.assertIn("static constexpr int NQ1 = integer_root(NQ, 3);", local_source)
@@ -1273,11 +1273,11 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
                 operator_source,
             )
             self.assertIn(
-                "generated_neohookean_ogden_%s_apply_a_msoa_impl" % element_type.lower(),
+                "generated_neohookean_ogden_%s_apply_macro_a_msoa_impl" % element_type.lower(),
                 operator_source,
             )
             self.assertIn(
-                "generated_neohookean_ogden_%s_apply_i_msoa_impl" % element_type.lower(),
+                "generated_neohookean_ogden_%s_apply_macro_i_msoa_impl" % element_type.lower(),
                 operator_source,
             )
             operator_by_element[element_type] = operator_source
@@ -1456,31 +1456,23 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         )
         self.assertIn("idx_t **const RSTR elements", operator_source)
         self.assertIn("const geom_t *const RSTR g_adj0", operator_source)
-        self.assertIn("std::is_same<g_t, s_t>()", operator_source)
-        self.assertIn(
-            "ageom_stream<s_t, g_t, VS>",
-            operator_source,
-        )
         affine_mesh_source = operator_source.split(
-            "static SFEM_INLINE int %s_hex8_gradient_a_msoa_impl" % prefix,
+            "static SFEM_INLINE int %s_hex8_gradient_macro_a_msoa_impl" % prefix,
             1,
         )[1].split(
-            "static SFEM_INLINE int %s_hex8_gradient_i_msoa_impl"
+            "static SFEM_INLINE int %s_hex8_gradient_macro_i_msoa_impl"
             % prefix,
             1,
         )[0]
-        self.assertIn("s_t badj0_data[VS]", affine_mesh_source)
+        # The cached geometry in its own type, converted once per element.
+        self.assertIn("of_macro[k][lane] = s_t(from[lane]);", affine_mesh_source)
         self.assertNotIn("g_adj[(evb + lane)", affine_mesh_source)
-        self.assertIn(
-            "const g_t *const *const RSTR points",
-            operator_source,
-        )
         self.assertIn(
             "const geom_t *const *const RSTR points",
             operator_source,
         )
         self.assertIn(
-            "template <typename s_t, typename g_t, int VS>\nstatic SFEM_INLINE int %s_hex8_gradient_a_msoa_impl"
+            "template <typename Lattice, typename s_t>\nstatic SFEM_INLINE int %s_hex8_gradient_macro_a_msoa_impl"
             % prefix,
             operator_source,
         )
@@ -1490,16 +1482,16 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         )
         self.assertNotIn("%s_hex8_gradient_a_msoa_float" % prefix, operator_source)
         self.assertIn(
-            "%s_hex8_gradient_a_msoa_impl<double, geom_t, 8>" % prefix,
+            "%s_hex8_gradient_macro_a_msoa_impl<sfem::codegen::OneElement<8>, double>" % prefix,
             operator_source,
         )
         self.assertIn(
-            "%s_hex8_gradient_a_msoa_impl<float, geom_t, 8>" % prefix,
+            "%s_hex8_gradient_macro_a_msoa_impl<sfem::codegen::OneElement<8>, float>" % prefix,
             operator_source,
         )
         self.assertIn("#pragma omp atomic update", operator_source)
         mesh_impl_signature = operator_source.split(
-            "static SFEM_INLINE int %s_hex8_gradient_i_msoa_impl" % prefix,
+            "static SFEM_INLINE int %s_hex8_gradient_macro_i_msoa_impl" % prefix,
             1,
         )[1].split(") {", 1)[0]
         self.assertNotIn("shape_1d", mesh_impl_signature)
@@ -1515,7 +1507,7 @@ class NeoHookeanOgdenFrameworkTest(unittest.TestCase):
         self.assertNotIn("static const s_t data[4] = {s_t(", operator_source)
         self.assertIn('#include "line_p1_q2.hpp"', operator_source)
         isoparametric_mesh_source = operator_source.split(
-            "static SFEM_INLINE int %s_hex8_gradient_i_msoa_impl"
+            "static SFEM_INLINE int %s_hex8_gradient_macro_i_msoa_impl"
             % prefix,
             1,
         )[1].split(

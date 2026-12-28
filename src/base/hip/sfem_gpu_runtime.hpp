@@ -130,7 +130,13 @@ inline hipError_t sfem_func_set_attribute(Kernel* const kernel, const hipFuncAtt
     return hipFuncSetAttribute(reinterpret_cast<const void*>(kernel), attribute, value);
 }
 #define cudaFuncSetAttribute sfem_func_set_attribute
+template <typename Kernel>
+inline hipError_t sfem_func_get_attributes(hipFuncAttributes* const attributes, Kernel* const kernel) {
+    return hipFuncGetAttributes(attributes, reinterpret_cast<const void*>(kernel));
+}
+#define cudaFuncGetAttributes sfem_func_get_attributes
 #endif
+#define cudaFuncAttributes hipFuncAttributes
 #define cudaFuncAttributeMaxDynamicSharedMemorySize hipFuncAttributeMaxDynamicSharedMemorySize
 #define cudaLaunchCooperativeKernel hipLaunchCooperativeKernel
 

@@ -23,8 +23,9 @@ struct continued_mooney_rivlin_prony_tet4_inexact {
   static constexpr int max_quadrature_components = 6;
 
   // The tangent at one point, unweighted: `gu_ref` (and `gz_ref`, the previous state's) is the
-  // reference gradient there, `adjugate` and `determinant` the geometry's.
-  template <typename s_t>
+  // reference gradient there, `adjugate` and `determinant` the geometry's.  The entries of an array
+  // are STRIDE apart: an element of a block is read and written where it is.
+  template <typename s_t, int STRIDE = 1>
   static __host__ __device__ __forceinline__ void point(const s_t *const RSTR parameters,
                     const s_t *const RSTR gu_ref,
                     const s_t *const RSTR /*gz_ref*/,
@@ -38,25 +39,25 @@ struct continued_mooney_rivlin_prony_tet4_inexact {
     const s_t Jmin = parameters[3];
     const s_t K = parameters[4];
     const s_t iso_relaxation_gamma = parameters[5];
-    const s_t *const RSTR iso_history_qp = quadrature[0];
+    const s_t iso_history_qp[6] = {quadrature[0][0], quadrature[0][1 * STRIDE], quadrature[0][2 * STRIDE], quadrature[0][3 * STRIDE], quadrature[0][4 * STRIDE], quadrature[0][5 * STRIDE]};
     const s_t gu_ref_0_0 = gu_ref[0];
-    const s_t gu_ref_0_1 = gu_ref[1];
-    const s_t gu_ref_0_2 = gu_ref[2];
-    const s_t gu_ref_1_0 = gu_ref[3];
-    const s_t gu_ref_1_1 = gu_ref[4];
-    const s_t gu_ref_1_2 = gu_ref[5];
-    const s_t gu_ref_2_0 = gu_ref[6];
-    const s_t gu_ref_2_1 = gu_ref[7];
-    const s_t gu_ref_2_2 = gu_ref[8];
+    const s_t gu_ref_0_1 = gu_ref[1 * STRIDE];
+    const s_t gu_ref_0_2 = gu_ref[2 * STRIDE];
+    const s_t gu_ref_1_0 = gu_ref[3 * STRIDE];
+    const s_t gu_ref_1_1 = gu_ref[4 * STRIDE];
+    const s_t gu_ref_1_2 = gu_ref[5 * STRIDE];
+    const s_t gu_ref_2_0 = gu_ref[6 * STRIDE];
+    const s_t gu_ref_2_1 = gu_ref[7 * STRIDE];
+    const s_t gu_ref_2_2 = gu_ref[8 * STRIDE];
     const s_t adjugate0 = adjugate[0];
-    const s_t adjugate1 = adjugate[1];
-    const s_t adjugate2 = adjugate[2];
-    const s_t adjugate3 = adjugate[3];
-    const s_t adjugate4 = adjugate[4];
-    const s_t adjugate5 = adjugate[5];
-    const s_t adjugate6 = adjugate[6];
-    const s_t adjugate7 = adjugate[7];
-    const s_t adjugate8 = adjugate[8];
+    const s_t adjugate1 = adjugate[1 * STRIDE];
+    const s_t adjugate2 = adjugate[2 * STRIDE];
+    const s_t adjugate3 = adjugate[3 * STRIDE];
+    const s_t adjugate4 = adjugate[4 * STRIDE];
+    const s_t adjugate5 = adjugate[5 * STRIDE];
+    const s_t adjugate6 = adjugate[6 * STRIDE];
+    const s_t adjugate7 = adjugate[7 * STRIDE];
+    const s_t adjugate8 = adjugate[8 * STRIDE];
     const s_t gradient_t0 = pow_m1(determinant);
     const s_t gradient_t1 = gradient_t0*gu_ref_0_0;
     const s_t gradient_t2 = gradient_t0*gu_ref_0_1;
@@ -523,50 +524,50 @@ struct continued_mooney_rivlin_prony_tet4_inexact {
     const s_t tangent43 = tangent_t0*(tangent_t252*tangent_t378 + tangent_t253*tangent_t382 + tangent_t254*tangent_t373 + tangent_t255*tangent_t396 + tangent_t256*tangent_t397 + tangent_t257*tangent_t388 + tangent_t258*tangent_t392 + tangent_t259*tangent_t389 + tangent_t260*tangent_t393);
     const s_t tangent44 = tangent_t0*(tangent_t269*tangent_t378 + tangent_t270*tangent_t382 + tangent_t271*tangent_t373 + tangent_t272*tangent_t396 + tangent_t272*tangent_t397 + tangent_t273*tangent_t388 + tangent_t273*tangent_t389 + tangent_t274*tangent_t392 + tangent_t274*tangent_t393);
     tangent[0] = tangent0;
-    tangent[1] = tangent1;
-    tangent[2] = tangent2;
-    tangent[3] = tangent3;
-    tangent[4] = tangent4;
-    tangent[5] = tangent5;
-    tangent[6] = tangent6;
-    tangent[7] = tangent7;
-    tangent[8] = tangent8;
-    tangent[9] = tangent9;
-    tangent[10] = tangent10;
-    tangent[11] = tangent11;
-    tangent[12] = tangent12;
-    tangent[13] = tangent13;
-    tangent[14] = tangent14;
-    tangent[15] = tangent15;
-    tangent[16] = tangent16;
-    tangent[17] = tangent17;
-    tangent[18] = tangent18;
-    tangent[19] = tangent19;
-    tangent[20] = tangent20;
-    tangent[21] = tangent21;
-    tangent[22] = tangent22;
-    tangent[23] = tangent23;
-    tangent[24] = tangent24;
-    tangent[25] = tangent25;
-    tangent[26] = tangent26;
-    tangent[27] = tangent27;
-    tangent[28] = tangent28;
-    tangent[29] = tangent29;
-    tangent[30] = tangent30;
-    tangent[31] = tangent31;
-    tangent[32] = tangent32;
-    tangent[33] = tangent33;
-    tangent[34] = tangent34;
-    tangent[35] = tangent35;
-    tangent[36] = tangent36;
-    tangent[37] = tangent37;
-    tangent[38] = tangent38;
-    tangent[39] = tangent39;
-    tangent[40] = tangent40;
-    tangent[41] = tangent41;
-    tangent[42] = tangent42;
-    tangent[43] = tangent43;
-    tangent[44] = tangent44;
+    tangent[1 * STRIDE] = tangent1;
+    tangent[2 * STRIDE] = tangent2;
+    tangent[3 * STRIDE] = tangent3;
+    tangent[4 * STRIDE] = tangent4;
+    tangent[5 * STRIDE] = tangent5;
+    tangent[6 * STRIDE] = tangent6;
+    tangent[7 * STRIDE] = tangent7;
+    tangent[8 * STRIDE] = tangent8;
+    tangent[9 * STRIDE] = tangent9;
+    tangent[10 * STRIDE] = tangent10;
+    tangent[11 * STRIDE] = tangent11;
+    tangent[12 * STRIDE] = tangent12;
+    tangent[13 * STRIDE] = tangent13;
+    tangent[14 * STRIDE] = tangent14;
+    tangent[15 * STRIDE] = tangent15;
+    tangent[16 * STRIDE] = tangent16;
+    tangent[17 * STRIDE] = tangent17;
+    tangent[18 * STRIDE] = tangent18;
+    tangent[19 * STRIDE] = tangent19;
+    tangent[20 * STRIDE] = tangent20;
+    tangent[21 * STRIDE] = tangent21;
+    tangent[22 * STRIDE] = tangent22;
+    tangent[23 * STRIDE] = tangent23;
+    tangent[24 * STRIDE] = tangent24;
+    tangent[25 * STRIDE] = tangent25;
+    tangent[26 * STRIDE] = tangent26;
+    tangent[27 * STRIDE] = tangent27;
+    tangent[28 * STRIDE] = tangent28;
+    tangent[29 * STRIDE] = tangent29;
+    tangent[30 * STRIDE] = tangent30;
+    tangent[31 * STRIDE] = tangent31;
+    tangent[32 * STRIDE] = tangent32;
+    tangent[33 * STRIDE] = tangent33;
+    tangent[34 * STRIDE] = tangent34;
+    tangent[35 * STRIDE] = tangent35;
+    tangent[36 * STRIDE] = tangent36;
+    tangent[37 * STRIDE] = tangent37;
+    tangent[38 * STRIDE] = tangent38;
+    tangent[39 * STRIDE] = tangent39;
+    tangent[40 * STRIDE] = tangent40;
+    tangent[41 * STRIDE] = tangent41;
+    tangent[42 * STRIDE] = tangent42;
+    tangent[43 * STRIDE] = tangent43;
+    tangent[44 * STRIDE] = tangent44;
   }
 };
 

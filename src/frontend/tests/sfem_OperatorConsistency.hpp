@@ -71,6 +71,7 @@ namespace {
                                     "HEX27",
                                     "SSHEX8",
                                     "SSTET4",
+                                    "SSQUAD4",
                                     "MIXED",
                                     "TWOBLOCK",
                                     "SSTWOBLOCK"};
@@ -97,6 +98,8 @@ namespace {
         if (element == "HEX27") return smesh::promote_to(smesh::HEX27, M::create_hex8_cube(c, 2, 2, 2));
         if (element == "SSHEX8") return smesh::to_semistructured(2, M::create_hex8_cube(c, 2, 2, 2), true, false);
         if (element == "SSTET4") return smesh::to_semistructured(2, M::create_tet4_cube(c, 2, 2, 2), true, false);
+        if (element == "SSQUAD4")
+            return smesh::to_semistructured(2, M::create_quad4_square(c, 2, 2, 0, 0, 1, 1), true, false);
         if (element == "MIXED") return M::create_hex8_tet4_cube(c);
         if (element == "TWOBLOCK") return M::create_hex8_checkerboard_cube(c, 4, 4, 4);
         if (element == "SSTWOBLOCK")

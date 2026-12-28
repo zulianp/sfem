@@ -10,6 +10,7 @@
 #endif
 #include "kernel_math.cuh"
 #include "tensor_product_kernels.cuh"
+#include "tensor_product_diagonal.cuh"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -155,6 +156,120 @@ static __host__ __device__ __forceinline__ void laplace_d3_tensor_product_direct
       }
     }
   }
+}
+
+template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void laplace_d3_tensor_product_hex8_affine_hessian_block_diag_sym_block(
+        const s_t *const RSTR geom_metric0,
+        const s_t *const RSTR geom_metric1,
+        const s_t *const RSTR geom_metric2,
+        const s_t *const RSTR geom_metric3,
+        const s_t *const RSTR geom_metric4,
+        const s_t *const RSTR geom_metric5,
+        const s_t kappa,
+        s_t *const RSTR out_streams[NS * 1]
+) {
+  static_assert(NS == 8, "NS does not match the element");
+  {
+    const s_t metric_scale = kappa;
+    const s_t t_t0 = s_t(2)*metric_scale;
+    const s_t t00_00 = geom_metric0[0]*metric_scale;
+    const s_t t01_00 = geom_metric1[0]*t_t0;
+    const s_t t02_00 = geom_metric2[0]*t_t0;
+    const s_t t11_00 = geom_metric3[0]*metric_scale;
+    const s_t t12_00 = geom_metric4[0]*t_t0;
+    const s_t t22_00 = geom_metric5[0]*metric_scale;
+    const s_t d_t0 = ((s_t(1) / s_t(12)))*t01_00;
+    const s_t d_t1 = ((s_t(1) / s_t(12)))*t02_00;
+    const s_t d_t2 = ((s_t(1) / s_t(9)))*t00_00;
+    const s_t d_t3 = ((s_t(1) / s_t(9)))*t11_00;
+    const s_t d_t4 = ((s_t(1) / s_t(9)))*t22_00;
+    const s_t d_t5 = ((s_t(1) / s_t(12)))*t12_00;
+    const s_t d_t6 = d_t2 + d_t3 + d_t4 + d_t5;
+    const s_t d_t7 = d_t0 + d_t1 + d_t6;
+    const s_t d_t8 = -d_t0;
+    const s_t d_t9 = -d_t1;
+    const s_t d_t10 = d_t6 + d_t8 + d_t9;
+    const s_t d_t11 = d_t2 + d_t3 + d_t4 - d_t5;
+    const s_t d_t12 = d_t1 + d_t11 + d_t8;
+    const s_t d_t13 = d_t0 + d_t11 + d_t9;
+    out_streams[0][0] += d_t7;
+    out_streams[1][0] += d_t10;
+    out_streams[2][0] += d_t12;
+    out_streams[3][0] += d_t13;
+    out_streams[4][0] += d_t13;
+    out_streams[5][0] += d_t12;
+    out_streams[6][0] += d_t10;
+    out_streams[7][0] += d_t7;
+  }
+}
+
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void laplace_d3_tensor_product_hessian_block_diag_sym_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t kappa,
+        s_t *const RSTR out_streams[NS * 1]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NQ1 = integer_root(NQ, 3);
+  static constexpr int NO = 1;
+  static constexpr int NP = 6;
+  s_t pulled_back[NQ * NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = (q / NQ1) % NQ1;
+    const int qz = q / (NQ1 * NQ1);
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy] * q_weight_1d[qz];
+    s_t (*const RSTR to) = &pulled_back[q * NO * NP];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t tangent0_0 = kappa;
+      const s_t tangent1_1 = kappa;
+      const s_t tangent2_2 = kappa;
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0;
+      const s_t half_00_01 = adj_value1*tangent1_1;
+      const s_t half_00_02 = adj_value2*tangent2_2;
+      const s_t half_00_10 = adj_value3*tangent0_0;
+      const s_t half_00_11 = adj_value4*tangent1_1;
+      const s_t half_00_12 = adj_value5*tangent2_2;
+      const s_t half_00_20 = adj_value6*tangent0_0;
+      const s_t half_00_21 = adj_value7*tangent1_1;
+      const s_t half_00_22 = adj_value8*tangent2_2;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01 + adj_value2*half_00_02);
+      to[1] = weight2 * (adj_value3*half_00_00 + adj_value4*half_00_01 + adj_value5*half_00_02);
+      to[2] = weight2 * (adj_value6*half_00_00 + adj_value7*half_00_01 + adj_value8*half_00_02);
+      to[3] = weight1 * (adj_value3*half_00_10 + adj_value4*half_00_11 + adj_value5*half_00_12);
+      to[4] = weight2 * (adj_value6*half_00_10 + adj_value7*half_00_11 + adj_value8*half_00_12);
+      to[5] = weight1 * (adj_value6*half_00_20 + adj_value7*half_00_21 + adj_value8*half_00_22);
+    }
+  }
+  tensor_diagonal_3d<s_t, NQ, NS, NO>(shape_1d, grad_1d, pulled_back, out_streams);
 }
 
 } // namespace codegen

@@ -18,6 +18,15 @@
 
 namespace sfem {
 
+    /// A semi-structured domain handed over whole, to kernels that walk its macro elements.
+    struct MacroElements {
+        int  level{0};
+        bool affine{false};  ///< Whether the domain's `user_data` holds the geometry of the first micro element,
+                             ///< and that gives the others' (codegen::MacroHexahedron, codegen::MacroTetrahedron).
+    };
+
+    class NodeSharing;
+
     /**
      * @brief Represents a single domain within a multi-domain operator
      * 
@@ -34,6 +43,8 @@ namespace sfem {
         SharedParameters parameters;     ///< Domain-specific parameters
         std::shared_ptr<void> user_data; ///< User data for the domain
         int micro_element{-1};           ///< Which micro-element view of its block this is, -1 for the whole block
+        std::shared_ptr<const MacroElements> macro{};  ///< Of a semi-structured domain handed over whole, else null
+        std::shared_ptr<NodeSharing> sharing{};  ///< Of the whole block, a micro element's views' too: the nodes threads share
     };
 
     /// The micro elements of an element: L^3 of a semi-structured hexahedron or tetrahedron of level L,
@@ -82,18 +93,26 @@ namespace sfem {
          * @return SFEM_SUCCESS if all iterations succeed, first error code otherwise
          * 
          * The function should take a const OpDomain& parameter and return int.
+         *
+         * A semi-structured domain set_micro_elements splits comes as the views of its micro elements,
+         * or, where `whole` is given and takes it, once as it is: `OpDomain::macro` is then set,
+         * `block` is the semi-structured block, `element_type` its micro elements' type and
+         * `user_data` the geometry of the first shape.
          */
-        int iterate(const std::function<int(const OpDomain &)> &func);
+        int iterate(const std::function<int(const OpDomain &)>  &func,
+                    const std::function<bool(const OpDomain &)> &whole = nullptr);
         /// The views iterate() makes on first use (micro elements), made now: before the
         /// threads of a region iterate together (Op::team_prepare).
         void prepare_views();
+        /// The nodes the threads share, marked for every scope a team product may have (NodeSharing).
+        void prepare_sharing(const smesh::Mesh &mesh);
 
         /**
-         * @brief Hand a semi-structured hex or tet domain to `iterate` as its micro elements
+         * @brief Hand a semi-structured hex, tet or quad domain to `iterate` as its micro elements
          *
          * For an operator whose kernels are elements, not semi-structured macro elements (the
          * generated ones), on a space whose basis is micro-element (FunctionSpace::micro_elements).
-         * A level-L domain is then L^3 HEX8 or TET4 domains: one micro element of every macro
+         * A level-L domain is then L^3 HEX8 or TET4 or L^2 QUAD4 domains: one micro element of every macro
          * element at once, its node rows the macro connectivity's rows at the micro element's
          * corners -- views, nothing copied, on the device either (es) -- with the domain's parameters
          * and no user data but cache_geometry's: the kernels read their geometry from the micro
@@ -115,7 +134,7 @@ namespace sfem {
          * @brief What the domains keep of their elements' geometry, for the element types that need it
          *
          * `fill` is called for every whole block, and for the views of one per Jacobian: micro
-         * tetrahedra that are translates of each other have one where the macro elements are affine,
+         * elements that are translates of each other have one where the macro elements are affine,
          * and share what it sets. The mesh it gets for a view holds that view alone.
          */
         int cache_geometry(const std::shared_ptr<smesh::Mesh>         &mesh,
@@ -190,6 +209,8 @@ namespace sfem {
         /// The micro-element views of each semi-structured domain, built on first use.
         std::map<std::string, std::vector<OpDomain>> micro_views_;
         std::vector<OpDomain>                       &micro_views(const std::string &name, const OpDomain &domain);
+        /// The same domains as `iterate` hands them over whole, made with the views.
+        std::map<std::string, OpDomain> macro_views_;
     };
 
 } // namespace sfem 

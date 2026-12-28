@@ -29,16 +29,12 @@ extern "C" int cu_laplace_hex8_apply_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t h_stride,
         const void *const RSTR hx,
@@ -51,16 +47,12 @@ extern "C" int cu_laplace_proteus_hex8_apply_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t h_stride,
         const void *const RSTR hx,
@@ -73,16 +65,12 @@ extern "C" int cu_laplace_tet10_apply_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t h_stride,
         const void *const RSTR hx,
@@ -128,16 +116,12 @@ extern "C" int cu_laplace_hex8_gradient_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -150,16 +134,12 @@ extern "C" int cu_laplace_proteus_hex8_gradient_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -172,16 +152,12 @@ extern "C" int cu_laplace_tet10_gradient_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -212,11 +188,54 @@ extern "C" int cu_laplace_tri3_hessian_block_diag_sym_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_hex8_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_tet10_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         void *const RSTR values,
         void *const stream
@@ -226,16 +245,12 @@ extern "C" int cu_laplace_tet4_hessian_block_diag_sym_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         void *const RSTR values,
         void *const stream
@@ -246,11 +261,63 @@ extern "C" int cu_laplace_tri3_hessian_bsr_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_hex8_hessian_bsr_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_proteus_hex8_hessian_bsr_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_tet10_hessian_bsr_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
@@ -263,16 +330,12 @@ extern "C" int cu_laplace_tet4_hessian_bsr_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
@@ -295,6 +358,7 @@ extern "C" int cu_laplace_tri3_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_hex8_objective_steps_a_msoa(
@@ -302,16 +366,12 @@ extern "C" int cu_laplace_hex8_objective_steps_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -320,6 +380,7 @@ extern "C" int cu_laplace_hex8_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_proteus_hex8_objective_steps_a_msoa(
@@ -327,16 +388,12 @@ extern "C" int cu_laplace_proteus_hex8_objective_steps_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -345,6 +402,7 @@ extern "C" int cu_laplace_proteus_hex8_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_tet10_objective_steps_a_msoa(
@@ -352,16 +410,12 @@ extern "C" int cu_laplace_tet10_objective_steps_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
@@ -370,6 +424,7 @@ extern "C" int cu_laplace_tet10_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_tet4_objective_steps_a_msoa(
@@ -391,6 +446,7 @@ extern "C" int cu_laplace_tet4_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 
@@ -430,47 +486,6 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_apply_3d_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
-        const real_t kappa,
-        const ptrdiff_t h_stride,
-        const void *const RSTR hx,
-        const ptrdiff_t out_stride,
-        void *const RSTR outx,
-        void *const stream
-) {
-  const enum smesh::PrimitiveType resolved_real_type =
-      (real_type == smesh::SMESH_DEFAULT)
-          ? smesh::TypeToEnum<real_t>::value()
-          : real_type;
-  switch (element_type) {
-    case smesh::HEX8:
-      return cu_laplace_hex8_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, h_stride, hx, out_stride, outx, stream);
-    case smesh::PROTEUS_HEX8:
-      return cu_laplace_proteus_hex8_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, h_stride, hx, out_stride, outx, stream);
-    case smesh::TET10:
-      return cu_laplace_tet10_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, h_stride, hx, out_stride, outx, stream);
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch(
-      "laplace_apply_3d_a_msoa", (int)element_type, (int)real_type);
-}
-
-SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_apply_3d_a_met_msoa(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
         const geom_t *const RSTR g_met0,
         const geom_t *const RSTR g_met1,
         const geom_t *const RSTR g_met2,
@@ -489,13 +504,19 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_apply_3d_a_met_msoa(
           ? smesh::TypeToEnum<real_t>::value()
           : real_type;
   switch (element_type) {
+    case smesh::HEX8:
+      return cu_laplace_hex8_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, h_stride, hx, out_stride, outx, stream);
+    case smesh::PROTEUS_HEX8:
+      return cu_laplace_proteus_hex8_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, h_stride, hx, out_stride, outx, stream);
+    case smesh::TET10:
+      return cu_laplace_tet10_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, h_stride, hx, out_stride, outx, stream);
     case smesh::TET4:
       return cu_laplace_tet4_apply_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, h_stride, hx, out_stride, outx, stream);
     default:
       break;
   }
   return sfem::codegen::unsupported_dispatch(
-      "laplace_apply_3d_a_met_msoa", (int)element_type, (int)real_type);
+      "laplace_apply_3d_a_msoa", (int)element_type, (int)real_type);
 }
 
 SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_gradient_2d_a_msoa(
@@ -534,47 +555,6 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_gradient_3d_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
-        const real_t kappa,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const ptrdiff_t out_stride,
-        void *const RSTR outx,
-        void *const stream
-) {
-  const enum smesh::PrimitiveType resolved_real_type =
-      (real_type == smesh::SMESH_DEFAULT)
-          ? smesh::TypeToEnum<real_t>::value()
-          : real_type;
-  switch (element_type) {
-    case smesh::HEX8:
-      return cu_laplace_hex8_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, out_stride, outx, stream);
-    case smesh::PROTEUS_HEX8:
-      return cu_laplace_proteus_hex8_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, out_stride, outx, stream);
-    case smesh::TET10:
-      return cu_laplace_tet10_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, out_stride, outx, stream);
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch(
-      "laplace_gradient_3d_a_msoa", (int)element_type, (int)real_type);
-}
-
-SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_gradient_3d_a_met_msoa(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
         const geom_t *const RSTR g_met0,
         const geom_t *const RSTR g_met1,
         const geom_t *const RSTR g_met2,
@@ -593,13 +573,19 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_gradient_3d_a_met_msoa(
           ? smesh::TypeToEnum<real_t>::value()
           : real_type;
   switch (element_type) {
+    case smesh::HEX8:
+      return cu_laplace_hex8_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, out_stride, outx, stream);
+    case smesh::PROTEUS_HEX8:
+      return cu_laplace_proteus_hex8_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, out_stride, outx, stream);
+    case smesh::TET10:
+      return cu_laplace_tet10_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, out_stride, outx, stream);
     case smesh::TET4:
       return cu_laplace_tet4_gradient_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, out_stride, outx, stream);
     default:
       break;
   }
   return sfem::codegen::unsupported_dispatch(
-      "laplace_gradient_3d_a_met_msoa", (int)element_type, (int)real_type);
+      "laplace_gradient_3d_a_msoa", (int)element_type, (int)real_type);
 }
 
 SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_block_diag_sym_2d_a_msoa(
@@ -608,11 +594,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_block_diag_sym_2d_a_
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
         const real_t kappa,
         void *const RSTR values,
         void *const stream
@@ -623,7 +607,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_block_diag_sym_2d_a_
           : real_type;
   switch (element_type) {
     case smesh::TRI3:
-      return cu_laplace_tri3_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, kappa, values, stream);
+      return cu_laplace_tri3_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, kappa, values, stream);
     default:
       break;
   }
@@ -637,16 +621,12 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_block_diag_sym_3d_a_
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         void *const RSTR values,
         void *const stream
@@ -656,8 +636,14 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_block_diag_sym_3d_a_
           ? smesh::TypeToEnum<real_t>::value()
           : real_type;
   switch (element_type) {
+    case smesh::HEX8:
+      return cu_laplace_hex8_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, values, stream);
+    case smesh::PROTEUS_HEX8:
+      return cu_laplace_proteus_hex8_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, values, stream);
+    case smesh::TET10:
+      return cu_laplace_tet10_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, values, stream);
     case smesh::TET4:
-      return cu_laplace_tet4_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, values, stream);
+      return cu_laplace_tet4_hessian_block_diag_sym_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, values, stream);
     default:
       break;
   }
@@ -672,11 +658,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_bsr_2d_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
         const real_t kappa,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
@@ -693,7 +677,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_bsr_2d_a_msoa(
           : values_type;
   switch (element_type) {
     case smesh::TRI3:
-      return cu_laplace_tri3_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, kappa, rowptr, colidx, values, stream);
+      return cu_laplace_tri3_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, kappa, rowptr, colidx, values, stream);
     default:
       break;
   }
@@ -708,16 +692,12 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_bsr_3d_a_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        const geom_t *const RSTR g_met0,
+        const geom_t *const RSTR g_met1,
+        const geom_t *const RSTR g_met2,
+        const geom_t *const RSTR g_met3,
+        const geom_t *const RSTR g_met4,
+        const geom_t *const RSTR g_met5,
         const real_t kappa,
         const count_t *const RSTR rowptr,
         const idx_t *const RSTR colidx,
@@ -733,8 +713,14 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_bsr_3d_a_msoa(
           ? resolved_real_type
           : values_type;
   switch (element_type) {
+    case smesh::HEX8:
+      return cu_laplace_hex8_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, rowptr, colidx, values, stream);
+    case smesh::PROTEUS_HEX8:
+      return cu_laplace_proteus_hex8_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, rowptr, colidx, values, stream);
+    case smesh::TET10:
+      return cu_laplace_tet10_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, rowptr, colidx, values, stream);
     case smesh::TET4:
-      return cu_laplace_tet4_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, rowptr, colidx, values, stream);
+      return cu_laplace_tet4_hessian_bsr_a_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, rowptr, colidx, values, stream);
     default:
       break;
   }
@@ -759,6 +745,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_2d_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
@@ -767,7 +754,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_2d_a_msoa(
           : real_type;
   switch (element_type) {
     case smesh::TRI3:
-      return cu_laplace_tri3_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_tri3_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     default:
       break;
   }
@@ -776,50 +763,6 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_2d_a_msoa(
 }
 
 SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_3d_a_msoa(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
-        const real_t kappa,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const ptrdiff_t h_stride,
-        const void *const RSTR hx,
-        const int nsteps,
-        const void *const RSTR steps,
-        void *const RSTR value,
-        void *const stream
-) {
-  const enum smesh::PrimitiveType resolved_real_type =
-      (real_type == smesh::SMESH_DEFAULT)
-          ? smesh::TypeToEnum<real_t>::value()
-          : real_type;
-  switch (element_type) {
-    case smesh::HEX8:
-      return cu_laplace_hex8_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
-    case smesh::PROTEUS_HEX8:
-      return cu_laplace_proteus_hex8_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
-    case smesh::TET10:
-      return cu_laplace_tet10_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch(
-      "laplace_objective_steps_3d_a_msoa", (int)element_type, (int)real_type);
-}
-
-SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_3d_a_met_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
         const ptrdiff_t nelements,
@@ -839,6 +782,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_3d_a_met_mso
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
@@ -846,11 +790,17 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_3d_a_met_mso
           ? smesh::TypeToEnum<real_t>::value()
           : real_type;
   switch (element_type) {
+    case smesh::HEX8:
+      return cu_laplace_hex8_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
+    case smesh::PROTEUS_HEX8:
+      return cu_laplace_proteus_hex8_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
+    case smesh::TET10:
+      return cu_laplace_tet10_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     case smesh::TET4:
-      return cu_laplace_tet4_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_tet4_objective_steps_a_msoa((int)resolved_real_type, nelements, nnodes, elements, g_met0, g_met1, g_met2, g_met3, g_met4, g_met5, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     default:
       break;
   }
   return sfem::codegen::unsupported_dispatch(
-      "laplace_objective_steps_3d_a_met_msoa", (int)element_type, (int)real_type);
+      "laplace_objective_steps_3d_a_msoa", (int)element_type, (int)real_type);
 }

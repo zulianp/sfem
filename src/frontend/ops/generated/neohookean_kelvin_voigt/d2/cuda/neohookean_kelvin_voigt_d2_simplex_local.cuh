@@ -27,6 +27,83 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS>
+static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simplex_objective_at_state_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR q_weight,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      const s_t *const RSTR kv_rate_offset_q = kv_rate_offset + q * qp_stride;
+      s_t gu_ref0_values;
+      s_t gu_ref1_values;
+      s_t gu_ref2_values;
+      s_t gu_ref3_values;
+      {
+        gu_ref0_values = s_t(0);
+        gu_ref1_values = s_t(0);
+        gu_ref2_values = s_t(0);
+        gu_ref3_values = s_t(0);
+      }
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t gref0 = grad_ref_x[q * NS + shape];
+        const s_t gref1 = grad_ref_y[q * NS + shape];
+        const s_t *const RSTR u_shape0 = u_streams[2 * shape];
+        const s_t *const RSTR u_shape1 = u_streams[2 * shape + 1];
+        {
+          gu_ref0_values += u_shape0[0] * gref0;
+          gu_ref1_values += u_shape0[0] * gref1;
+          gu_ref2_values += u_shape1[0] * gref0;
+          gu_ref3_values += u_shape1[0] * gref1;
+        }
+      }
+      {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[0], kv_rate_offset_q[1 * NQ * qp_stride + 0], kv_rate_offset_q[2 * NQ * qp_stride + 0]};
+      const s_t gu_ref0 = gu_ref0_values;
+      const s_t gu_ref1 = gu_ref1_values;
+      const s_t gu_ref2 = gu_ref2_values;
+      const s_t gu_ref3 = gu_ref3_values;
+    const s_t idet = s_t(1) / det_value0;
+    const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value2) * idet;
+    const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value3) * idet;
+    const s_t gu2 = (gu_ref2 * adj_value0 + gu_ref3 * adj_value2) * idet;
+    const s_t gu3 = (gu_ref2 * adj_value1 + gu_ref3 * adj_value3) * idet;
+    const s_t weak_obj_tmp0 = sfem_log1p(gu0*gu3 + gu0 - gu1*gu2 + gu3);
+    const s_t weak_obj_tmp1 = pow_2(gu1);
+    const s_t weak_obj_tmp2 = pow_2(gu2);
+    const s_t weak_obj_tmp3 = ((s_t(1) / s_t(2)))*kv_shift;
+    const s_t weak_obj_tmp4 = gu0 + s_t(1);
+    const s_t weak_obj_tmp5 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + weak_obj_tmp2*weak_obj_tmp3 + weak_obj_tmp3*pow_2(weak_obj_tmp4);
+    const s_t weak_obj_tmp6 = gu3 + s_t(1);
+    const s_t weak_obj_tmp7 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + weak_obj_tmp1*weak_obj_tmp3 + weak_obj_tmp3*pow_2(weak_obj_tmp6);
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp0) - mu*weak_obj_tmp0 + ((s_t(1) / s_t(2)))*mu*(pow_2(gu0) + s_t(2)*gu0 + pow_2(gu3) + s_t(2)*gu3 + weak_obj_tmp1 + weak_obj_tmp2) + (eta_s*(pow_2(weak_obj_tmp5) + pow_2(weak_obj_tmp7) + s_t(2)*pow_2(gu1*weak_obj_tmp3*weak_obj_tmp4 + gu2*weak_obj_tmp3*weak_obj_tmp6 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[2])) + (((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s)*pow_2(weak_obj_tmp5 + weak_obj_tmp7))/kv_shift);
+      }
+    }
+}
+
+template <typename s_t, int NQ, int NS>
 static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simplex_objective_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -52,6 +129,10 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simpl
         s_t *const RSTR value
 ) {
   static_assert(NQ > 0, "NQ must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    neohookean_kelvin_voigt_d2_simplex_objective_at_state_block<s_t, NQ, NS>(geometry_stride, adj0, adj1, adj2, adj3, det0, grad_ref_x, grad_ref_y, q_weight, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset, qp_stride, u_streams, value);
+    return;
+  }
     for (int q = 0; q < NQ; ++q) {
       const s_t qw = q_weight[q];
       const s_t *const RSTR kv_rate_offset_q = kv_rate_offset + q * qp_stride;
@@ -143,6 +224,56 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simpl
 }
 
 template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simplex_tri3_objective_at_state_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+    {
+      const s_t qw = (s_t(1) / s_t(2));
+      const s_t *const RSTR kv_rate_offset_q = kv_rate_offset;
+      {
+      const ptrdiff_t goff = 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[0], kv_rate_offset_q[1 * qp_stride + 0], kv_rate_offset_q[2 * qp_stride + 0]};
+      const s_t gu_ref0 = -(u_streams[0][0]) + u_streams[2][0];
+      const s_t gu_ref1 = -(u_streams[0][0]) + u_streams[4][0];
+      const s_t gu_ref2 = -(u_streams[1][0]) + u_streams[3][0];
+      const s_t gu_ref3 = -(u_streams[1][0]) + u_streams[5][0];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t gu0 = (gu_ref0 * adj_value0 + gu_ref1 * adj_value2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_value1 + gu_ref1 * adj_value3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_value0 + gu_ref3 * adj_value2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_value1 + gu_ref3 * adj_value3) * idet;
+    const s_t weak_obj_tmp0 = sfem_log1p(gu0*gu3 + gu0 - gu1*gu2 + gu3);
+    const s_t weak_obj_tmp1 = pow_2(gu1);
+    const s_t weak_obj_tmp2 = pow_2(gu2);
+    const s_t weak_obj_tmp3 = ((s_t(1) / s_t(2)))*kv_shift;
+    const s_t weak_obj_tmp4 = gu0 + s_t(1);
+    const s_t weak_obj_tmp5 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + weak_obj_tmp2*weak_obj_tmp3 + weak_obj_tmp3*pow_2(weak_obj_tmp4);
+    const s_t weak_obj_tmp6 = gu3 + s_t(1);
+    const s_t weak_obj_tmp7 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + weak_obj_tmp1*weak_obj_tmp3 + weak_obj_tmp3*pow_2(weak_obj_tmp6);
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp0) - mu*weak_obj_tmp0 + ((s_t(1) / s_t(2)))*mu*(pow_2(gu0) + s_t(2)*gu0 + pow_2(gu3) + s_t(2)*gu3 + weak_obj_tmp1 + weak_obj_tmp2) + (eta_s*(pow_2(weak_obj_tmp5) + pow_2(weak_obj_tmp7) + s_t(2)*pow_2(gu1*weak_obj_tmp3*weak_obj_tmp4 + gu2*weak_obj_tmp3*weak_obj_tmp6 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[2])) + (((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s)*pow_2(weak_obj_tmp5 + weak_obj_tmp7))/kv_shift);
+      }
+    }
+}
+
+template <typename s_t, int NS>
 static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simplex_tri3_objective_block(
         const s_t *const RSTR adj0,
         const s_t *const RSTR adj1,
@@ -163,6 +294,10 @@ static __host__ __device__ __forceinline__ void neohookean_kelvin_voigt_d2_simpl
         const ptrdiff_t value_stride,
         s_t *const RSTR value
 ) {
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    neohookean_kelvin_voigt_d2_simplex_tri3_objective_at_state_block<s_t, NS>(adj0, adj1, adj2, adj3, det0, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset, qp_stride, u_streams, value);
+    return;
+  }
     {
       const s_t qw = (s_t(1) / s_t(2));
       const s_t *const RSTR kv_rate_offset_q = kv_rate_offset;

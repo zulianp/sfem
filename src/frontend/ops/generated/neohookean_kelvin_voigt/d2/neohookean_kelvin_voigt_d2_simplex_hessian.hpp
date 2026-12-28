@@ -503,6 +503,607 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_tri3_direct_hessian_e
   element_matrix[35] = hessian_tmp128;
 }
 
+template <typename s_t, int NS, int VS>
+static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_tri3_hessian_diag_block(
+        const int ne,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR out_streams[NS * 2]
+) {
+  static_assert(VS > 0, "VS must be positive");
+  const s_t qw = (s_t(1) / s_t(2));
+  const s_t *const RSTR kv_rate_offset_q = kv_rate_offset;
+  #pragma omp simd
+  for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[lane], kv_rate_offset_q[1 * qp_stride + lane], kv_rate_offset_q[2 * qp_stride + lane]};
+      const s_t gu_ref0 = -(u_streams[0][lane]) + u_streams[2][lane];
+      const s_t gu_ref1 = -(u_streams[0][lane]) + u_streams[4][lane];
+      const s_t gu_ref2 = -(u_streams[1][lane]) + u_streams[3][lane];
+      const s_t gu_ref3 = -(u_streams[1][lane]) + u_streams[5][lane];
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+      const s_t tangent_tmp0 = gu3 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = gu1*gu2;
+      const s_t tangent_tmp3 = gu0 + s_t(1);
+      const s_t tangent_tmp4 = pow_m2(tangent_tmp0*tangent_tmp3 - tangent_tmp2);
+      const s_t tangent_tmp5 = tangent_tmp1*tangent_tmp4;
+      const s_t tangent_tmp6 = lmbda*tangent_tmp5;
+      const s_t tangent_tmp7 = sfem_log1p(gu0*gu3 + gu0 + gu3 - tangent_tmp2);
+      const s_t tangent_tmp8 = pow_m1(kv_shift);
+      const s_t tangent_tmp9 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s;
+      const s_t tangent_tmp10 = pow_2(kv_shift);
+      const s_t tangent_tmp11 = pow_2(tangent_tmp3);
+      const s_t tangent_tmp12 = tangent_tmp10*tangent_tmp11;
+      const s_t tangent_tmp13 = s_t(2)*tangent_tmp12;
+      const s_t tangent_tmp14 = pow_2(gu1);
+      const s_t tangent_tmp15 = tangent_tmp10*tangent_tmp14;
+      const s_t tangent_tmp16 = pow_2(gu2);
+      const s_t tangent_tmp17 = ((s_t(1) / s_t(2)))*kv_shift;
+      const s_t tangent_tmp18 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + tangent_tmp11*tangent_tmp17 + tangent_tmp16*tangent_tmp17;
+      const s_t tangent_tmp19 = s_t(2)*kv_shift;
+      const s_t tangent_tmp20 = tangent_tmp18*tangent_tmp19;
+      const s_t tangent_tmp21 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + tangent_tmp1*tangent_tmp17 + tangent_tmp14*tangent_tmp17;
+      const s_t tangent_tmp22 = tangent_tmp19*tangent_tmp9*(tangent_tmp18 + tangent_tmp21);
+      const s_t tangent_tmp23 = gu2*tangent_tmp0;
+      const s_t tangent_tmp24 = tangent_tmp23*tangent_tmp4;
+      const s_t tangent_tmp25 = lmbda*tangent_tmp24;
+      const s_t tangent_tmp26 = gu1*tangent_tmp3;
+      const s_t tangent_tmp27 = tangent_tmp10*tangent_tmp26;
+      const s_t tangent_tmp28 = s_t(2)*tangent_tmp9;
+      const s_t tangent_tmp29 = tangent_tmp19*(((s_t(1) / s_t(2)))*kv_rate_offset_qp[2] + tangent_tmp17*tangent_tmp23 + tangent_tmp17*tangent_tmp26);
+      const s_t tangent_tmp30 = tangent_tmp16*tangent_tmp4;
+      const s_t tangent_tmp31 = lmbda*tangent_tmp30;
+      const s_t tangent_tmp32 = s_t(2)*tangent_tmp15;
+      const s_t tangent_tmp33 = tangent_tmp19*tangent_tmp21;
+      const s_t tangent_tmp34 = tangent_tmp14*tangent_tmp4;
+      const s_t tangent_tmp35 = lmbda*tangent_tmp34;
+      const s_t tangent_tmp36 = tangent_tmp10*tangent_tmp16;
+      const s_t tangent_tmp37 = s_t(2)*tangent_tmp36;
+      const s_t tangent_tmp38 = tangent_tmp1*tangent_tmp10;
+      const s_t tangent_tmp39 = tangent_tmp26*tangent_tmp4;
+      const s_t tangent_tmp40 = lmbda*tangent_tmp39;
+      const s_t tangent_tmp41 = tangent_tmp10*tangent_tmp23;
+      const s_t tangent_tmp42 = tangent_tmp11*tangent_tmp4;
+      const s_t tangent_tmp43 = lmbda*tangent_tmp42;
+      const s_t tangent_tmp44 = s_t(2)*tangent_tmp38;
+      const s_t tangent0_0 = mu*tangent_tmp5 + mu - tangent_tmp6*tangent_tmp7 + tangent_tmp6 + tangent_tmp8*(eta_s*(tangent_tmp13 + tangent_tmp15 + tangent_tmp20) + tangent_tmp13*tangent_tmp9 + tangent_tmp22);
+      const s_t tangent0_1 = -mu*tangent_tmp24 + tangent_tmp25*tangent_tmp7 - tangent_tmp25 + tangent_tmp8*(eta_s*(tangent_tmp27 + tangent_tmp29) + tangent_tmp27*tangent_tmp28);
+      const s_t tangent1_1 = mu*tangent_tmp30 + mu - tangent_tmp31*tangent_tmp7 + tangent_tmp31 + tangent_tmp8*(eta_s*(tangent_tmp12 + tangent_tmp32 + tangent_tmp33) + tangent_tmp22 + tangent_tmp32*tangent_tmp9);
+      const s_t tangent2_2 = mu*tangent_tmp34 + mu - tangent_tmp35*tangent_tmp7 + tangent_tmp35 + tangent_tmp8*(eta_s*(tangent_tmp20 + tangent_tmp37 + tangent_tmp38) + tangent_tmp22 + tangent_tmp37*tangent_tmp9);
+      const s_t tangent2_3 = -mu*tangent_tmp39 + tangent_tmp40*tangent_tmp7 - tangent_tmp40 + tangent_tmp8*(eta_s*(tangent_tmp29 + tangent_tmp41) + tangent_tmp28*tangent_tmp41);
+      const s_t tangent3_3 = mu*tangent_tmp42 + mu - tangent_tmp43*tangent_tmp7 + tangent_tmp43 + tangent_tmp8*(eta_s*(tangent_tmp33 + tangent_tmp36 + tangent_tmp44) + tangent_tmp22 + tangent_tmp44*tangent_tmp9);
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_lane0*tangent0_0 + adj_lane1*tangent0_1;
+      const s_t half_00_01 = adj_lane0*tangent0_1 + adj_lane1*tangent1_1;
+      const s_t half_00_10 = adj_lane2*tangent0_0 + adj_lane3*tangent0_1;
+      const s_t half_00_11 = adj_lane2*tangent0_1 + adj_lane3*tangent1_1;
+      const s_t half_11_00 = adj_lane0*tangent2_2 + adj_lane1*tangent2_3;
+      const s_t half_11_01 = adj_lane0*tangent2_3 + adj_lane1*tangent3_3;
+      const s_t half_11_10 = adj_lane2*tangent2_2 + adj_lane3*tangent2_3;
+      const s_t half_11_11 = adj_lane2*tangent2_3 + adj_lane3*tangent3_3;
+      const s_t pulled_back0 = weight1 * (adj_lane0*half_00_00 + adj_lane1*half_00_01);
+      const s_t pulled_back1 = weight2 * (adj_lane2*half_00_00 + adj_lane3*half_00_01);
+      const s_t pulled_back2 = weight1 * (adj_lane2*half_00_10 + adj_lane3*half_00_11);
+      const s_t pulled_back3 = weight1 * (adj_lane0*half_11_00 + adj_lane1*half_11_01);
+      const s_t pulled_back4 = weight2 * (adj_lane2*half_11_00 + adj_lane3*half_11_01);
+      const s_t pulled_back5 = weight1 * (adj_lane2*half_11_10 + adj_lane3*half_11_11);
+      out_streams[0][lane] += pulled_back0 + pulled_back1 + pulled_back2;
+      out_streams[1][lane] += pulled_back3 + pulled_back4 + pulled_back5;
+      out_streams[2][lane] += pulled_back0;
+      out_streams[3][lane] += pulled_back3;
+      out_streams[4][lane] += pulled_back2;
+      out_streams[5][lane] += pulled_back5;
+  }
+}
+
+template <typename s_t, int NQ, int NS, int VS>
+static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_hessian_diag_block(
+        const int ne,
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR q_weight,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR out_streams[NS * 2]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static_assert(VS > 0, "VS must be positive");
+  static constexpr int NC = 2;
+  static constexpr int ND = 2;
+  static constexpr int NO = 2;
+  static constexpr int NP = 3;
+  s_t pulled_back[NO * NP][VS];
+  for (int q = 0; q < NQ; ++q) {
+    const s_t qw = q_weight[q];
+    const s_t *const RSTR kv_rate_offset_q = kv_rate_offset + q * qp_stride;
+    s_t gu_ref_values[NC * ND][VS];
+    for (int k = 0; k < NC * ND; ++k) {
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+        gu_ref_values[k][lane] = s_t(0);
+      }
+    }
+    for (int shape = 0; shape < NS; ++shape) {
+      const s_t gref[ND] = {grad_ref_x[q * NS + shape], grad_ref_y[q * NS + shape]};
+      for (int c = 0; c < NC; ++c) {
+        const s_t *const RSTR u = u_streams[shape * NC + c];
+        for (int d = 0; d < ND; ++d) {
+          const int cd = c * ND + d;
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            gu_ref_values[cd][lane] += u[lane] * gref[d];
+          }
+        }
+      }
+    }
+    s_t (*const RSTR to)[VS] = &pulled_back[0];
+    #pragma omp simd
+    for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = q * geometry_stride + lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[lane], kv_rate_offset_q[1 * NQ * qp_stride + lane], kv_rate_offset_q[2 * NQ * qp_stride + lane]};
+      const s_t gu_ref0 = gu_ref_values[0][lane];
+      const s_t gu_ref1 = gu_ref_values[1][lane];
+      const s_t gu_ref2 = gu_ref_values[2][lane];
+      const s_t gu_ref3 = gu_ref_values[3][lane];
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+      const s_t tangent_tmp0 = gu3 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = gu1*gu2;
+      const s_t tangent_tmp3 = gu0 + s_t(1);
+      const s_t tangent_tmp4 = pow_m2(tangent_tmp0*tangent_tmp3 - tangent_tmp2);
+      const s_t tangent_tmp5 = tangent_tmp1*tangent_tmp4;
+      const s_t tangent_tmp6 = lmbda*tangent_tmp5;
+      const s_t tangent_tmp7 = sfem_log1p(gu0*gu3 + gu0 + gu3 - tangent_tmp2);
+      const s_t tangent_tmp8 = pow_m1(kv_shift);
+      const s_t tangent_tmp9 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s;
+      const s_t tangent_tmp10 = pow_2(kv_shift);
+      const s_t tangent_tmp11 = pow_2(tangent_tmp3);
+      const s_t tangent_tmp12 = tangent_tmp10*tangent_tmp11;
+      const s_t tangent_tmp13 = s_t(2)*tangent_tmp12;
+      const s_t tangent_tmp14 = pow_2(gu1);
+      const s_t tangent_tmp15 = tangent_tmp10*tangent_tmp14;
+      const s_t tangent_tmp16 = pow_2(gu2);
+      const s_t tangent_tmp17 = ((s_t(1) / s_t(2)))*kv_shift;
+      const s_t tangent_tmp18 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + tangent_tmp11*tangent_tmp17 + tangent_tmp16*tangent_tmp17;
+      const s_t tangent_tmp19 = s_t(2)*kv_shift;
+      const s_t tangent_tmp20 = tangent_tmp18*tangent_tmp19;
+      const s_t tangent_tmp21 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + tangent_tmp1*tangent_tmp17 + tangent_tmp14*tangent_tmp17;
+      const s_t tangent_tmp22 = tangent_tmp19*tangent_tmp9*(tangent_tmp18 + tangent_tmp21);
+      const s_t tangent_tmp23 = gu2*tangent_tmp0;
+      const s_t tangent_tmp24 = tangent_tmp23*tangent_tmp4;
+      const s_t tangent_tmp25 = lmbda*tangent_tmp24;
+      const s_t tangent_tmp26 = gu1*tangent_tmp3;
+      const s_t tangent_tmp27 = tangent_tmp10*tangent_tmp26;
+      const s_t tangent_tmp28 = s_t(2)*tangent_tmp9;
+      const s_t tangent_tmp29 = tangent_tmp19*(((s_t(1) / s_t(2)))*kv_rate_offset_qp[2] + tangent_tmp17*tangent_tmp23 + tangent_tmp17*tangent_tmp26);
+      const s_t tangent_tmp30 = tangent_tmp16*tangent_tmp4;
+      const s_t tangent_tmp31 = lmbda*tangent_tmp30;
+      const s_t tangent_tmp32 = s_t(2)*tangent_tmp15;
+      const s_t tangent_tmp33 = tangent_tmp19*tangent_tmp21;
+      const s_t tangent_tmp34 = tangent_tmp14*tangent_tmp4;
+      const s_t tangent_tmp35 = lmbda*tangent_tmp34;
+      const s_t tangent_tmp36 = tangent_tmp10*tangent_tmp16;
+      const s_t tangent_tmp37 = s_t(2)*tangent_tmp36;
+      const s_t tangent_tmp38 = tangent_tmp1*tangent_tmp10;
+      const s_t tangent_tmp39 = tangent_tmp26*tangent_tmp4;
+      const s_t tangent_tmp40 = lmbda*tangent_tmp39;
+      const s_t tangent_tmp41 = tangent_tmp10*tangent_tmp23;
+      const s_t tangent_tmp42 = tangent_tmp11*tangent_tmp4;
+      const s_t tangent_tmp43 = lmbda*tangent_tmp42;
+      const s_t tangent_tmp44 = s_t(2)*tangent_tmp38;
+      const s_t tangent0_0 = mu*tangent_tmp5 + mu - tangent_tmp6*tangent_tmp7 + tangent_tmp6 + tangent_tmp8*(eta_s*(tangent_tmp13 + tangent_tmp15 + tangent_tmp20) + tangent_tmp13*tangent_tmp9 + tangent_tmp22);
+      const s_t tangent0_1 = -mu*tangent_tmp24 + tangent_tmp25*tangent_tmp7 - tangent_tmp25 + tangent_tmp8*(eta_s*(tangent_tmp27 + tangent_tmp29) + tangent_tmp27*tangent_tmp28);
+      const s_t tangent1_1 = mu*tangent_tmp30 + mu - tangent_tmp31*tangent_tmp7 + tangent_tmp31 + tangent_tmp8*(eta_s*(tangent_tmp12 + tangent_tmp32 + tangent_tmp33) + tangent_tmp22 + tangent_tmp32*tangent_tmp9);
+      const s_t tangent2_2 = mu*tangent_tmp34 + mu - tangent_tmp35*tangent_tmp7 + tangent_tmp35 + tangent_tmp8*(eta_s*(tangent_tmp20 + tangent_tmp37 + tangent_tmp38) + tangent_tmp22 + tangent_tmp37*tangent_tmp9);
+      const s_t tangent2_3 = -mu*tangent_tmp39 + tangent_tmp40*tangent_tmp7 - tangent_tmp40 + tangent_tmp8*(eta_s*(tangent_tmp29 + tangent_tmp41) + tangent_tmp28*tangent_tmp41);
+      const s_t tangent3_3 = mu*tangent_tmp42 + mu - tangent_tmp43*tangent_tmp7 + tangent_tmp43 + tangent_tmp8*(eta_s*(tangent_tmp33 + tangent_tmp36 + tangent_tmp44) + tangent_tmp22 + tangent_tmp44*tangent_tmp9);
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_lane0*tangent0_0 + adj_lane1*tangent0_1;
+      const s_t half_00_01 = adj_lane0*tangent0_1 + adj_lane1*tangent1_1;
+      const s_t half_00_10 = adj_lane2*tangent0_0 + adj_lane3*tangent0_1;
+      const s_t half_00_11 = adj_lane2*tangent0_1 + adj_lane3*tangent1_1;
+      const s_t half_11_00 = adj_lane0*tangent2_2 + adj_lane1*tangent2_3;
+      const s_t half_11_01 = adj_lane0*tangent2_3 + adj_lane1*tangent3_3;
+      const s_t half_11_10 = adj_lane2*tangent2_2 + adj_lane3*tangent2_3;
+      const s_t half_11_11 = adj_lane2*tangent2_3 + adj_lane3*tangent3_3;
+      to[0][lane] = weight1 * (adj_lane0*half_00_00 + adj_lane1*half_00_01);
+      to[1][lane] = weight2 * (adj_lane2*half_00_00 + adj_lane3*half_00_01);
+      to[2][lane] = weight1 * (adj_lane2*half_00_10 + adj_lane3*half_00_11);
+      to[3][lane] = weight1 * (adj_lane0*half_11_00 + adj_lane1*half_11_01);
+      to[4][lane] = weight2 * (adj_lane2*half_11_00 + adj_lane3*half_11_01);
+      to[5][lane] = weight1 * (adj_lane2*half_11_10 + adj_lane3*half_11_11);
+    }
+    for (int shape = 0; shape < NS; ++shape) {
+      const s_t gref0 = grad_ref_x[q * NS + shape];
+      const s_t gref1 = grad_ref_y[q * NS + shape];
+      const s_t w0 = gref0 * gref0;
+      const s_t w1 = gref0 * gref1;
+      const s_t w2 = gref1 * gref1;
+      for (int o = 0; o < NO; ++o) {
+        s_t *const RSTR out = out_streams[shape * NO + o];
+        const int at0 = o * NP + 0;
+        const int at1 = o * NP + 1;
+        const int at2 = o * NP + 2;
+        #pragma omp simd
+        for (int lane = 0; lane < ne; ++lane) {
+          out[lane] += w0 * pulled_back[at0][lane] + w1 * pulled_back[at1][lane] + w2 * pulled_back[at2][lane];
+        }
+      }
+    }
+  }
+}
+
+template <typename s_t, int NS, int VS>
+static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_tri3_hessian_block_diag_sym_block(
+        const int ne,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(VS > 0, "VS must be positive");
+  const s_t qw = (s_t(1) / s_t(2));
+  const s_t *const RSTR kv_rate_offset_q = kv_rate_offset;
+  #pragma omp simd
+  for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[lane], kv_rate_offset_q[1 * qp_stride + lane], kv_rate_offset_q[2 * qp_stride + lane]};
+      const s_t gu_ref0 = -(u_streams[0][lane]) + u_streams[2][lane];
+      const s_t gu_ref1 = -(u_streams[0][lane]) + u_streams[4][lane];
+      const s_t gu_ref2 = -(u_streams[1][lane]) + u_streams[3][lane];
+      const s_t gu_ref3 = -(u_streams[1][lane]) + u_streams[5][lane];
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+      const s_t tangent_tmp0 = gu3 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = gu1*gu2;
+      const s_t tangent_tmp3 = gu0 + s_t(1);
+      const s_t tangent_tmp4 = tangent_tmp0*tangent_tmp3 - tangent_tmp2;
+      const s_t tangent_tmp5 = pow_m2(tangent_tmp4);
+      const s_t tangent_tmp6 = tangent_tmp1*tangent_tmp5;
+      const s_t tangent_tmp7 = lmbda*tangent_tmp6;
+      const s_t tangent_tmp8 = sfem_log1p(gu0*gu3 + gu0 + gu3 - tangent_tmp2);
+      const s_t tangent_tmp9 = pow_m1(kv_shift);
+      const s_t tangent_tmp10 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s;
+      const s_t tangent_tmp11 = pow_2(kv_shift);
+      const s_t tangent_tmp12 = pow_2(tangent_tmp3);
+      const s_t tangent_tmp13 = tangent_tmp11*tangent_tmp12;
+      const s_t tangent_tmp14 = s_t(2)*tangent_tmp13;
+      const s_t tangent_tmp15 = pow_2(gu1);
+      const s_t tangent_tmp16 = tangent_tmp11*tangent_tmp15;
+      const s_t tangent_tmp17 = pow_2(gu2);
+      const s_t tangent_tmp18 = ((s_t(1) / s_t(2)))*kv_shift;
+      const s_t tangent_tmp19 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + tangent_tmp12*tangent_tmp18 + tangent_tmp17*tangent_tmp18;
+      const s_t tangent_tmp20 = s_t(2)*kv_shift;
+      const s_t tangent_tmp21 = tangent_tmp19*tangent_tmp20;
+      const s_t tangent_tmp22 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + tangent_tmp1*tangent_tmp18 + tangent_tmp15*tangent_tmp18;
+      const s_t tangent_tmp23 = tangent_tmp10*tangent_tmp20*(tangent_tmp19 + tangent_tmp22);
+      const s_t tangent_tmp24 = gu2*tangent_tmp0;
+      const s_t tangent_tmp25 = tangent_tmp24*tangent_tmp5;
+      const s_t tangent_tmp26 = lmbda*tangent_tmp8;
+      const s_t tangent_tmp27 = gu1*tangent_tmp11;
+      const s_t tangent_tmp28 = tangent_tmp27*tangent_tmp3;
+      const s_t tangent_tmp29 = s_t(2)*tangent_tmp10;
+      const s_t tangent_tmp30 = gu1*tangent_tmp3;
+      const s_t tangent_tmp31 = tangent_tmp20*(((s_t(1) / s_t(2)))*kv_rate_offset_qp[2] + tangent_tmp18*tangent_tmp24 + tangent_tmp18*tangent_tmp30);
+      const s_t tangent_tmp32 = tangent_tmp17*tangent_tmp5;
+      const s_t tangent_tmp33 = lmbda*tangent_tmp32;
+      const s_t tangent_tmp34 = s_t(2)*tangent_tmp16;
+      const s_t tangent_tmp35 = tangent_tmp20*tangent_tmp22;
+      const s_t tangent_tmp36 = lmbda*tangent_tmp5;
+      const s_t tangent_tmp37 = gu1*tangent_tmp0;
+      const s_t tangent_tmp38 = mu*tangent_tmp5;
+      const s_t tangent_tmp39 = tangent_tmp26*tangent_tmp5;
+      const s_t tangent_tmp40 = gu2*tangent_tmp11;
+      const s_t tangent_tmp41 = tangent_tmp3*tangent_tmp40;
+      const s_t tangent_tmp42 = s_t(2)*tangent_tmp41;
+      const s_t tangent_tmp43 = tangent_tmp0*tangent_tmp27;
+      const s_t tangent_tmp44 = pow_m1(tangent_tmp4);
+      const s_t tangent_tmp45 = mu*tangent_tmp44;
+      const s_t tangent_tmp46 = tangent_tmp0*tangent_tmp3;
+      const s_t tangent_tmp47 = tangent_tmp26*tangent_tmp44;
+      const s_t tangent_tmp48 = eta_s*tangent_tmp11;
+      const s_t tangent_tmp49 = tangent_tmp11*tangent_tmp29;
+      const s_t tangent_tmp50 = gu2*tangent_tmp3;
+      const s_t tangent_tmp51 = s_t(2)*tangent_tmp43;
+      const s_t tangent_tmp52 = tangent_tmp15*tangent_tmp5;
+      const s_t tangent_tmp53 = tangent_tmp11*tangent_tmp17;
+      const s_t tangent_tmp54 = s_t(2)*tangent_tmp53;
+      const s_t tangent_tmp55 = tangent_tmp1*tangent_tmp11;
+      const s_t tangent_tmp56 = tangent_tmp0*tangent_tmp40;
+      const s_t tangent_tmp57 = tangent_tmp12*tangent_tmp5;
+      const s_t tangent_tmp58 = s_t(2)*tangent_tmp55;
+      const s_t tangent0_0 = mu*tangent_tmp6 + mu - tangent_tmp7*tangent_tmp8 + tangent_tmp7 + tangent_tmp9*(eta_s*(tangent_tmp14 + tangent_tmp16 + tangent_tmp21) + tangent_tmp10*tangent_tmp14 + tangent_tmp23);
+      const s_t tangent0_1 = -lmbda*tangent_tmp25 - mu*tangent_tmp25 + tangent_tmp25*tangent_tmp26 + tangent_tmp9*(eta_s*(tangent_tmp28 + tangent_tmp31) + tangent_tmp28*tangent_tmp29);
+      const s_t tangent1_1 = mu*tangent_tmp32 + mu - tangent_tmp33*tangent_tmp8 + tangent_tmp33 + tangent_tmp9*(eta_s*(tangent_tmp13 + tangent_tmp34 + tangent_tmp35) + tangent_tmp10*tangent_tmp34 + tangent_tmp23);
+      const s_t tangent0_2 = -tangent_tmp36*tangent_tmp37 - tangent_tmp37*tangent_tmp38 + tangent_tmp37*tangent_tmp39 + tangent_tmp9*(eta_s*(tangent_tmp42 + tangent_tmp43) + tangent_tmp10*tangent_tmp42);
+      const s_t tangent0_3 = tangent_tmp36*tangent_tmp46 + tangent_tmp38*tangent_tmp46 - tangent_tmp39*tangent_tmp46 - tangent_tmp45 + tangent_tmp47 + tangent_tmp9*(tangent_tmp2*tangent_tmp48 + tangent_tmp46*tangent_tmp49);
+      const s_t tangent1_2 = tangent_tmp2*tangent_tmp36 + tangent_tmp2*tangent_tmp38 - tangent_tmp2*tangent_tmp39 + tangent_tmp45 - tangent_tmp47 + tangent_tmp9*(tangent_tmp2*tangent_tmp49 + tangent_tmp46*tangent_tmp48);
+      const s_t tangent1_3 = -tangent_tmp36*tangent_tmp50 - tangent_tmp38*tangent_tmp50 + tangent_tmp39*tangent_tmp50 + tangent_tmp9*(eta_s*(tangent_tmp41 + tangent_tmp51) + tangent_tmp10*tangent_tmp51);
+      const s_t tangent2_2 = lmbda*tangent_tmp52 + mu*tangent_tmp52 + mu - tangent_tmp26*tangent_tmp52 + tangent_tmp9*(eta_s*(tangent_tmp21 + tangent_tmp54 + tangent_tmp55) + tangent_tmp10*tangent_tmp54 + tangent_tmp23);
+      const s_t tangent2_3 = -tangent_tmp30*tangent_tmp36 - tangent_tmp30*tangent_tmp38 + tangent_tmp30*tangent_tmp39 + tangent_tmp9*(eta_s*(tangent_tmp31 + tangent_tmp56) + tangent_tmp29*tangent_tmp56);
+      const s_t tangent3_3 = lmbda*tangent_tmp57 + mu*tangent_tmp57 + mu - tangent_tmp26*tangent_tmp57 + tangent_tmp9*(eta_s*(tangent_tmp35 + tangent_tmp53 + tangent_tmp58) + tangent_tmp10*tangent_tmp58 + tangent_tmp23);
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_lane0*tangent0_0 + adj_lane1*tangent0_1;
+      const s_t half_00_01 = adj_lane0*tangent0_1 + adj_lane1*tangent1_1;
+      const s_t half_00_10 = adj_lane2*tangent0_0 + adj_lane3*tangent0_1;
+      const s_t half_00_11 = adj_lane2*tangent0_1 + adj_lane3*tangent1_1;
+      const s_t half_01_00 = adj_lane0*tangent0_2 + adj_lane1*tangent1_2;
+      const s_t half_01_01 = adj_lane0*tangent0_3 + adj_lane1*tangent1_3;
+      const s_t half_01_10 = adj_lane2*tangent0_2 + adj_lane3*tangent1_2;
+      const s_t half_01_11 = adj_lane2*tangent0_3 + adj_lane3*tangent1_3;
+      const s_t half_11_00 = adj_lane0*tangent2_2 + adj_lane1*tangent2_3;
+      const s_t half_11_01 = adj_lane0*tangent2_3 + adj_lane1*tangent3_3;
+      const s_t half_11_10 = adj_lane2*tangent2_2 + adj_lane3*tangent2_3;
+      const s_t half_11_11 = adj_lane2*tangent2_3 + adj_lane3*tangent3_3;
+      const s_t pulled_back0 = weight1 * (adj_lane0*half_00_00 + adj_lane1*half_00_01);
+      const s_t pulled_back1 = weight2 * (adj_lane2*half_00_00 + adj_lane3*half_00_01);
+      const s_t pulled_back2 = weight1 * (adj_lane2*half_00_10 + adj_lane3*half_00_11);
+      const s_t pulled_back3 = weight1 * (adj_lane0*half_01_00 + adj_lane1*half_01_01);
+      const s_t pulled_back4 = weight1 * (adj_lane0*half_01_10 + adj_lane1*half_01_11 + adj_lane2*half_01_00 + adj_lane3*half_01_01);
+      const s_t pulled_back5 = weight1 * (adj_lane2*half_01_10 + adj_lane3*half_01_11);
+      const s_t pulled_back6 = weight1 * (adj_lane0*half_11_00 + adj_lane1*half_11_01);
+      const s_t pulled_back7 = weight2 * (adj_lane2*half_11_00 + adj_lane3*half_11_01);
+      const s_t pulled_back8 = weight1 * (adj_lane2*half_11_10 + adj_lane3*half_11_11);
+      out_streams[0][lane] += pulled_back0 + pulled_back1 + pulled_back2;
+      out_streams[1][lane] += pulled_back3 + pulled_back4 + pulled_back5;
+      out_streams[2][lane] += pulled_back6 + pulled_back7 + pulled_back8;
+      out_streams[3][lane] += pulled_back0;
+      out_streams[4][lane] += pulled_back3;
+      out_streams[5][lane] += pulled_back6;
+      out_streams[6][lane] += pulled_back2;
+      out_streams[7][lane] += pulled_back5;
+      out_streams[8][lane] += pulled_back8;
+  }
+}
+
+template <typename s_t, int NQ, int NS, int VS>
+static SFEM_INLINE void neohookean_kelvin_voigt_d2_simplex_hessian_block_diag_sym_block(
+        const int ne,
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR q_weight,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static_assert(VS > 0, "VS must be positive");
+  static constexpr int NC = 2;
+  static constexpr int ND = 2;
+  static constexpr int NO = 3;
+  static constexpr int NP = 3;
+  s_t pulled_back[NO * NP][VS];
+  for (int q = 0; q < NQ; ++q) {
+    const s_t qw = q_weight[q];
+    const s_t *const RSTR kv_rate_offset_q = kv_rate_offset + q * qp_stride;
+    s_t gu_ref_values[NC * ND][VS];
+    for (int k = 0; k < NC * ND; ++k) {
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+        gu_ref_values[k][lane] = s_t(0);
+      }
+    }
+    for (int shape = 0; shape < NS; ++shape) {
+      const s_t gref[ND] = {grad_ref_x[q * NS + shape], grad_ref_y[q * NS + shape]};
+      for (int c = 0; c < NC; ++c) {
+        const s_t *const RSTR u = u_streams[shape * NC + c];
+        for (int d = 0; d < ND; ++d) {
+          const int cd = c * ND + d;
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            gu_ref_values[cd][lane] += u[lane] * gref[d];
+          }
+        }
+      }
+    }
+    s_t (*const RSTR to)[VS] = &pulled_back[0];
+    #pragma omp simd
+    for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = q * geometry_stride + lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[lane], kv_rate_offset_q[1 * NQ * qp_stride + lane], kv_rate_offset_q[2 * NQ * qp_stride + lane]};
+      const s_t gu_ref0 = gu_ref_values[0][lane];
+      const s_t gu_ref1 = gu_ref_values[1][lane];
+      const s_t gu_ref2 = gu_ref_values[2][lane];
+      const s_t gu_ref3 = gu_ref_values[3][lane];
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+      const s_t tangent_tmp0 = gu3 + s_t(1);
+      const s_t tangent_tmp1 = pow_2(tangent_tmp0);
+      const s_t tangent_tmp2 = gu1*gu2;
+      const s_t tangent_tmp3 = gu0 + s_t(1);
+      const s_t tangent_tmp4 = tangent_tmp0*tangent_tmp3 - tangent_tmp2;
+      const s_t tangent_tmp5 = pow_m2(tangent_tmp4);
+      const s_t tangent_tmp6 = tangent_tmp1*tangent_tmp5;
+      const s_t tangent_tmp7 = lmbda*tangent_tmp6;
+      const s_t tangent_tmp8 = sfem_log1p(gu0*gu3 + gu0 + gu3 - tangent_tmp2);
+      const s_t tangent_tmp9 = pow_m1(kv_shift);
+      const s_t tangent_tmp10 = ((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s;
+      const s_t tangent_tmp11 = pow_2(kv_shift);
+      const s_t tangent_tmp12 = pow_2(tangent_tmp3);
+      const s_t tangent_tmp13 = tangent_tmp11*tangent_tmp12;
+      const s_t tangent_tmp14 = s_t(2)*tangent_tmp13;
+      const s_t tangent_tmp15 = pow_2(gu1);
+      const s_t tangent_tmp16 = tangent_tmp11*tangent_tmp15;
+      const s_t tangent_tmp17 = pow_2(gu2);
+      const s_t tangent_tmp18 = ((s_t(1) / s_t(2)))*kv_shift;
+      const s_t tangent_tmp19 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + tangent_tmp12*tangent_tmp18 + tangent_tmp17*tangent_tmp18;
+      const s_t tangent_tmp20 = s_t(2)*kv_shift;
+      const s_t tangent_tmp21 = tangent_tmp19*tangent_tmp20;
+      const s_t tangent_tmp22 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + tangent_tmp1*tangent_tmp18 + tangent_tmp15*tangent_tmp18;
+      const s_t tangent_tmp23 = tangent_tmp10*tangent_tmp20*(tangent_tmp19 + tangent_tmp22);
+      const s_t tangent_tmp24 = gu2*tangent_tmp0;
+      const s_t tangent_tmp25 = tangent_tmp24*tangent_tmp5;
+      const s_t tangent_tmp26 = lmbda*tangent_tmp8;
+      const s_t tangent_tmp27 = gu1*tangent_tmp11;
+      const s_t tangent_tmp28 = tangent_tmp27*tangent_tmp3;
+      const s_t tangent_tmp29 = s_t(2)*tangent_tmp10;
+      const s_t tangent_tmp30 = gu1*tangent_tmp3;
+      const s_t tangent_tmp31 = tangent_tmp20*(((s_t(1) / s_t(2)))*kv_rate_offset_qp[2] + tangent_tmp18*tangent_tmp24 + tangent_tmp18*tangent_tmp30);
+      const s_t tangent_tmp32 = tangent_tmp17*tangent_tmp5;
+      const s_t tangent_tmp33 = lmbda*tangent_tmp32;
+      const s_t tangent_tmp34 = s_t(2)*tangent_tmp16;
+      const s_t tangent_tmp35 = tangent_tmp20*tangent_tmp22;
+      const s_t tangent_tmp36 = lmbda*tangent_tmp5;
+      const s_t tangent_tmp37 = gu1*tangent_tmp0;
+      const s_t tangent_tmp38 = mu*tangent_tmp5;
+      const s_t tangent_tmp39 = tangent_tmp26*tangent_tmp5;
+      const s_t tangent_tmp40 = gu2*tangent_tmp11;
+      const s_t tangent_tmp41 = tangent_tmp3*tangent_tmp40;
+      const s_t tangent_tmp42 = s_t(2)*tangent_tmp41;
+      const s_t tangent_tmp43 = tangent_tmp0*tangent_tmp27;
+      const s_t tangent_tmp44 = pow_m1(tangent_tmp4);
+      const s_t tangent_tmp45 = mu*tangent_tmp44;
+      const s_t tangent_tmp46 = tangent_tmp0*tangent_tmp3;
+      const s_t tangent_tmp47 = tangent_tmp26*tangent_tmp44;
+      const s_t tangent_tmp48 = eta_s*tangent_tmp11;
+      const s_t tangent_tmp49 = tangent_tmp11*tangent_tmp29;
+      const s_t tangent_tmp50 = gu2*tangent_tmp3;
+      const s_t tangent_tmp51 = s_t(2)*tangent_tmp43;
+      const s_t tangent_tmp52 = tangent_tmp15*tangent_tmp5;
+      const s_t tangent_tmp53 = tangent_tmp11*tangent_tmp17;
+      const s_t tangent_tmp54 = s_t(2)*tangent_tmp53;
+      const s_t tangent_tmp55 = tangent_tmp1*tangent_tmp11;
+      const s_t tangent_tmp56 = tangent_tmp0*tangent_tmp40;
+      const s_t tangent_tmp57 = tangent_tmp12*tangent_tmp5;
+      const s_t tangent_tmp58 = s_t(2)*tangent_tmp55;
+      const s_t tangent0_0 = mu*tangent_tmp6 + mu - tangent_tmp7*tangent_tmp8 + tangent_tmp7 + tangent_tmp9*(eta_s*(tangent_tmp14 + tangent_tmp16 + tangent_tmp21) + tangent_tmp10*tangent_tmp14 + tangent_tmp23);
+      const s_t tangent0_1 = -lmbda*tangent_tmp25 - mu*tangent_tmp25 + tangent_tmp25*tangent_tmp26 + tangent_tmp9*(eta_s*(tangent_tmp28 + tangent_tmp31) + tangent_tmp28*tangent_tmp29);
+      const s_t tangent1_1 = mu*tangent_tmp32 + mu - tangent_tmp33*tangent_tmp8 + tangent_tmp33 + tangent_tmp9*(eta_s*(tangent_tmp13 + tangent_tmp34 + tangent_tmp35) + tangent_tmp10*tangent_tmp34 + tangent_tmp23);
+      const s_t tangent0_2 = -tangent_tmp36*tangent_tmp37 - tangent_tmp37*tangent_tmp38 + tangent_tmp37*tangent_tmp39 + tangent_tmp9*(eta_s*(tangent_tmp42 + tangent_tmp43) + tangent_tmp10*tangent_tmp42);
+      const s_t tangent0_3 = tangent_tmp36*tangent_tmp46 + tangent_tmp38*tangent_tmp46 - tangent_tmp39*tangent_tmp46 - tangent_tmp45 + tangent_tmp47 + tangent_tmp9*(tangent_tmp2*tangent_tmp48 + tangent_tmp46*tangent_tmp49);
+      const s_t tangent1_2 = tangent_tmp2*tangent_tmp36 + tangent_tmp2*tangent_tmp38 - tangent_tmp2*tangent_tmp39 + tangent_tmp45 - tangent_tmp47 + tangent_tmp9*(tangent_tmp2*tangent_tmp49 + tangent_tmp46*tangent_tmp48);
+      const s_t tangent1_3 = -tangent_tmp36*tangent_tmp50 - tangent_tmp38*tangent_tmp50 + tangent_tmp39*tangent_tmp50 + tangent_tmp9*(eta_s*(tangent_tmp41 + tangent_tmp51) + tangent_tmp10*tangent_tmp51);
+      const s_t tangent2_2 = lmbda*tangent_tmp52 + mu*tangent_tmp52 + mu - tangent_tmp26*tangent_tmp52 + tangent_tmp9*(eta_s*(tangent_tmp21 + tangent_tmp54 + tangent_tmp55) + tangent_tmp10*tangent_tmp54 + tangent_tmp23);
+      const s_t tangent2_3 = -tangent_tmp30*tangent_tmp36 - tangent_tmp30*tangent_tmp38 + tangent_tmp30*tangent_tmp39 + tangent_tmp9*(eta_s*(tangent_tmp31 + tangent_tmp56) + tangent_tmp29*tangent_tmp56);
+      const s_t tangent3_3 = lmbda*tangent_tmp57 + mu*tangent_tmp57 + mu - tangent_tmp26*tangent_tmp57 + tangent_tmp9*(eta_s*(tangent_tmp35 + tangent_tmp53 + tangent_tmp58) + tangent_tmp10*tangent_tmp58 + tangent_tmp23);
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_lane0*tangent0_0 + adj_lane1*tangent0_1;
+      const s_t half_00_01 = adj_lane0*tangent0_1 + adj_lane1*tangent1_1;
+      const s_t half_00_10 = adj_lane2*tangent0_0 + adj_lane3*tangent0_1;
+      const s_t half_00_11 = adj_lane2*tangent0_1 + adj_lane3*tangent1_1;
+      const s_t half_01_00 = adj_lane0*tangent0_2 + adj_lane1*tangent1_2;
+      const s_t half_01_01 = adj_lane0*tangent0_3 + adj_lane1*tangent1_3;
+      const s_t half_01_10 = adj_lane2*tangent0_2 + adj_lane3*tangent1_2;
+      const s_t half_01_11 = adj_lane2*tangent0_3 + adj_lane3*tangent1_3;
+      const s_t half_11_00 = adj_lane0*tangent2_2 + adj_lane1*tangent2_3;
+      const s_t half_11_01 = adj_lane0*tangent2_3 + adj_lane1*tangent3_3;
+      const s_t half_11_10 = adj_lane2*tangent2_2 + adj_lane3*tangent2_3;
+      const s_t half_11_11 = adj_lane2*tangent2_3 + adj_lane3*tangent3_3;
+      to[0][lane] = weight1 * (adj_lane0*half_00_00 + adj_lane1*half_00_01);
+      to[1][lane] = weight2 * (adj_lane2*half_00_00 + adj_lane3*half_00_01);
+      to[2][lane] = weight1 * (adj_lane2*half_00_10 + adj_lane3*half_00_11);
+      to[3][lane] = weight1 * (adj_lane0*half_01_00 + adj_lane1*half_01_01);
+      to[4][lane] = weight1 * (adj_lane0*half_01_10 + adj_lane1*half_01_11 + adj_lane2*half_01_00 + adj_lane3*half_01_01);
+      to[5][lane] = weight1 * (adj_lane2*half_01_10 + adj_lane3*half_01_11);
+      to[6][lane] = weight1 * (adj_lane0*half_11_00 + adj_lane1*half_11_01);
+      to[7][lane] = weight2 * (adj_lane2*half_11_00 + adj_lane3*half_11_01);
+      to[8][lane] = weight1 * (adj_lane2*half_11_10 + adj_lane3*half_11_11);
+    }
+    for (int shape = 0; shape < NS; ++shape) {
+      const s_t gref0 = grad_ref_x[q * NS + shape];
+      const s_t gref1 = grad_ref_y[q * NS + shape];
+      const s_t w0 = gref0 * gref0;
+      const s_t w1 = gref0 * gref1;
+      const s_t w2 = gref1 * gref1;
+      for (int o = 0; o < NO; ++o) {
+        s_t *const RSTR out = out_streams[shape * NO + o];
+        const int at0 = o * NP + 0;
+        const int at1 = o * NP + 1;
+        const int at2 = o * NP + 2;
+        #pragma omp simd
+        for (int lane = 0; lane < ne; ++lane) {
+          out[lane] += w0 * pulled_back[at0][lane] + w1 * pulled_back[at1][lane] + w2 * pulled_back[at2][lane];
+        }
+      }
+    }
+  }
+}
+
 } // namespace codegen
 } // namespace sfem
 

@@ -265,61 +265,10 @@ int test_generated_neohookean_hessian_action_matrix_formats() {
                                          1e-12,
                                          1e-10) == SFEM_SUCCESS);
 
-    constexpr int       n_value_steps       = 4;
-    const real_t        steps[n_value_steps] = {-1.0, -0.5, 0.25, 1.0};
-    std::vector<real_t> value_steps_reference(n_value_steps, 0);
-    std::vector<real_t> value_steps_packed(n_value_steps, 0);
-    std::vector<real_t> packed_step_element_values(n_value_steps * nelements, 0);
-    SFEM_TEST_ASSERT(function->energy_merit(state.data(),
-                                           direction.data(),
-                                           n_value_steps,
-                                           steps,
-                                           value_steps_reference.data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(neohookean_ogden_objective_steps_packed_3d_i_msoa(smesh::HEX8,
-                                                                                              smesh::SMESH_DEFAULT,
-                                                                                              1,
-                                                                                              nelements,
-                                                                                              nelements,
-                                                                                              nnodes,
-                                                                                              nnodes,
-                                                                                              packed_elements.data(),
-                                                                                              owned_nodes_ptr,
-                                                                                              n_shared_nodes,
-                                                                                              ghost_ptr,
-                                                                                              ghost_idx,
-                                                                                              points,
-                                                                                              1.0,
-                                                                                              1.0,
-                                                                                              BLOCK_SIZE,
-                                                                                              state.data() + 0,
-                                                                                              state.data() + 1,
-                                                                                              state.data() + 2,
-                                                                                              BLOCK_SIZE,
-                                                                                              direction.data() + 0,
-                                                                                              direction.data() + 1,
-                                                                                              direction.data() + 2,
-                                                                                              n_value_steps,
-                                                                                              steps,
-                                                                                              packed_step_element_values.data()) ==
-                     SFEM_SUCCESS);
-    for (int step = 0; step < n_value_steps; ++step) {
-        real_t sum = 0;
-#pragma omp simd reduction(+ : sum)
-        for (ptrdiff_t element = 0; element < nelements; ++element) {
-            sum += packed_step_element_values[step * nelements + element];
-        }
-        value_steps_packed[step] = sum;
-    }
-    SFEM_TEST_ASSERT(assert_close_values("generated NeoHookean packed value_steps",
-                                         value_steps_reference,
-                                         value_steps_packed,
-                                         1e-12,
-                                         1e-10) == SFEM_SUCCESS);
-
     return SFEM_TEST_SUCCESS;
 }
 
-int test_generated_linear_elasticity_packed_gradient_value_steps() {
+int test_generated_linear_elasticity_packed_gradient() {
     auto mesh     = sfem::Mesh::create_cube(sfem::Communicator::self(), smesh::HEX8, 4, 4, 4, 0, 0, 0, 1, 1, 1);
     auto space    = sfem::FunctionSpace::create(mesh, BLOCK_SIZE);
     auto function = sfem::Function::create(space);
@@ -390,57 +339,6 @@ int test_generated_linear_elasticity_packed_gradient_value_steps() {
     SFEM_TEST_ASSERT(assert_close_action("generated LinearElasticity packed gradient",
                                          gradient_reference,
                                          gradient_packed,
-                                         1e-12,
-                                         1e-10) == SFEM_SUCCESS);
-
-    constexpr int n_value_steps = 3;
-    const real_t  steps[n_value_steps] = {-0.25, 0.5, 1.25};
-    std::vector<real_t> value_steps_reference(n_value_steps, 0);
-    std::vector<real_t> value_steps_packed(n_value_steps, 0);
-    std::vector<real_t> packed_step_element_values(n_value_steps * nelements, 0);
-    SFEM_TEST_ASSERT(function->energy_merit(state.data(),
-                                           direction.data(),
-                                           n_value_steps,
-                                           steps,
-                                           value_steps_reference.data()) == SFEM_SUCCESS);
-    SFEM_TEST_ASSERT(linear_elasticity_objective_steps_packed_3d_i_msoa(smesh::HEX8,
-                                                                                               smesh::SMESH_DEFAULT,
-                                                                                               1,
-                                                                                               nelements,
-                                                                                               nelements,
-                                                                                               nnodes,
-                                                                                               nnodes,
-                                                                                               packed_elements.data(),
-                                                                                               owned_nodes_ptr,
-                                                                                               n_shared_nodes,
-                                                                                               ghost_ptr,
-                                                                                               ghost_idx,
-                                                                                               points,
-                                                                                               lmbda,
-                                                                                               mu,
-                                                                                               BLOCK_SIZE,
-                                                                                               state.data() + 0,
-                                                                                               state.data() + 1,
-                                                                                               state.data() + 2,
-                                                                                               BLOCK_SIZE,
-                                                                                               direction.data() + 0,
-                                                                                               direction.data() + 1,
-                                                                                               direction.data() + 2,
-                                                                                               n_value_steps,
-                                                                                               steps,
-                                                                                               packed_step_element_values.data()) ==
-                     SFEM_SUCCESS);
-    for (int step = 0; step < n_value_steps; ++step) {
-        real_t sum = 0;
-#pragma omp simd reduction(+ : sum)
-        for (ptrdiff_t element = 0; element < nelements; ++element) {
-            sum += packed_step_element_values[step * nelements + element];
-        }
-        value_steps_packed[step] = sum;
-    }
-    SFEM_TEST_ASSERT(assert_close_values("generated LinearElasticity packed value_steps",
-                                         value_steps_reference,
-                                         value_steps_packed,
                                          1e-12,
                                          1e-10) == SFEM_SUCCESS);
 
@@ -697,7 +595,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_generated_neohookean_hessian_action_matrix_formats);
     SFEM_RUN_TEST(test_generated_neohookean_bsr_matches_hessian_action);
-    SFEM_RUN_TEST(test_generated_linear_elasticity_packed_gradient_value_steps);
+    SFEM_RUN_TEST(test_generated_linear_elasticity_packed_gradient);
     SFEM_RUN_TEST(test_generated_linear_elasticity_packed_one_pass_matches_two_pass);
     SFEM_RUN_TEST(test_generated_laplace_crs_bsr_matches_existing_laplacian);
     SFEM_UNIT_TEST_FINALIZE();

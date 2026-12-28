@@ -21,15 +21,16 @@ rather than to its size; every sweep contains a derivative, which annihilates
 the constant.
 """
 
-from string import Template
 
 import sympy as sp
 
 from codegen.framework.emitters.cprinter import _sfem_ccode
+from codegen.framework.emitters.kernel_prologue import work_item_lines
 from codegen.framework.emitters.quadrature_codegen import (
     cpp_scalar_literal,
     reference_header_path,
 )
+from codegen.framework.plans.conventions import restrict_prelude
 from codegen.framework.plans.form_transformations import (
     kernel_arithmetic,
     stabilise_constant_cancellation,
@@ -120,34 +121,6 @@ def _simd():
     """The bound target's vectorisation pragma, or nothing."""
     pragma = current_target().vectorize_pragma()
     return [pragma] if pragma else []
-
-
-def _work_item_lines(lines):
-    """The stages' work item, as the bound target spells it.
-
-    The stages are written once, over the work item's placeholders: a lane of a
-    block of VS elements on the CPU (`${E}` the `[VS]` extent, `${L}` the `[lane]`
-    subscript, `${LOOP}` the vectorised lane loop, `${NE}`/`${NA}` the lane count
-    parameter and argument, `${W}`/`${V}` the width template parameter and
-    argument), the element itself on a device thread, where all of them are empty
-    and the loop is a plain scope.
-    """
-    target = current_target()
-    width = target.kernel_vector_width()
-    spelled = dict(
-        E=target.work_item_extent(),
-        L=target.work_item_subscript(),
-        W="".join(", int %s" % w for w in (width,) if w),
-        V="".join(", %s" % w for w in (width,) if w),
-        NE="".join("const int ne, " for _w in (width,) if _w),
-        NA="".join("ne, " for _w in (width,) if _w),
-    )
-    out = []
-    for line in lines:
-        indent = line[: len(line) - len(line.lstrip())]
-        loop = {"${LOOP}": lambda: list(target.work_item_loop_lines(indent))}
-        out += loop.get(line.strip(), lambda: [Template(line).substitute(spelled)])()
-    return out
 
 
 def _assignment_lines(assignments, prefix, indent="  "):
@@ -684,6 +657,8 @@ def element_header_source(plan):
         "#ifndef %s" % guard,
         "#define %s" % guard,
         "",
+        *restrict_prelude(current_target().restrict_definition() or ""),
+        "",
         "namespace sfem {",
         "namespace codegen {",
         "",
@@ -712,7 +687,7 @@ def element_header_source(plan):
     device = current_target().kernel_vector_width() is None
     lines += _SETUP_GRADIENTS.get((plan.setup_form, device), lambda plan: [])(plan)
     lines += _PAIRS_BY_KIND[plan.kind](plan)
-    lines += _work_item_lines(_STAGES_BY_FORM[plan.stage_form](plan) + _SETUP_STAGE_BY_DEVICE[device](plan))
+    lines += work_item_lines(_STAGES_BY_FORM[plan.stage_form](plan) + _SETUP_STAGE_BY_DEVICE[device](plan))
     lines += _FOLD_BY_FOLDABILITY[plan.foldable](plan)
     lines += _LINE_TABLES.get((plan.stage_form, device), lambda plan: [])(plan)
     lines += ["};", "", "}  // namespace codegen", "}  // namespace sfem", "", "#endif", ""]
@@ -780,7 +755,7 @@ def _lane_contraction_lines(dim, n_slots, slot, q):
     ]
     for mask in range(1 << dim):
         lines.append("      case %d: contract_lanes_masked<%d, t${V}>(${NA}S, G, Y); break;" % (mask, mask))
-    return _work_item_lines(lines + ["    }", "  }"])
+    return work_item_lines(lines + ["    }", "  }"])
 
 
 def _scalar_masked_contraction_lines(dim, n_slots, slot, q):
@@ -877,6 +852,11 @@ _INTEGRAND_PREFIX = {
 }
 
 
+def _stride_apart(index):
+    """Entry `index` of an argument whose entries are STRIDE apart: a lane of a block, or one point's own."""
+    return "%d * STRIDE" % index if index else "0"
+
+
 def _point_lines(plan, units, parameters, element_type):
     """The point tangent's body: the sum of the units' tangents at one point."""
     dim = plan.dim
@@ -895,8 +875,9 @@ def _point_lines(plan, units, parameters, element_type):
     for index, name in enumerate(parameters):
         lines.append("  const s_t %s = parameters[%d];" % (name, index))
     # An integration-point field's components at this point, as the forms name them.
-    for index, (name, _components) in enumerate(point_tangent_quadrature_fields(form for form, _ in units)):
-        lines.append("  const s_t *const RSTR %s_qp = quadrature[%d];" % (name, index))
+    for index, (name, components) in enumerate(point_tangent_quadrature_fields(form for form, _ in units)):
+        values = ", ".join("quadrature[%d][%s]" % (index, _stride_apart(k)) for k in range(components))
+        lines.append("  const s_t %s_qp[%d] = {%s};" % (name, components, values))
     stage = []
     for role, symbols, read in (
         ("gu", gradient_symbols, reads_state),
@@ -907,20 +888,20 @@ def _point_lines(plan, units, parameters, element_type):
         reference = reference_field_gradient_symbols(dim, role)
         for c in range(dim):
             for a in range(dim):
-                lines.append("  const s_t %s = %s_ref[%d];" % (reference[c][a], role, c * dim + a))
+                lines.append("  const s_t %s = %s_ref[%s];" % (reference[c][a], role, _stride_apart(c * dim + a)))
         stage.extend(
             physical_field_gradient_definitions(reference, symbols, adjugate, determinant, dim)
         )
     used = read_symbol_names(list(total) + [expression for _symbol, expression in stage])
     for index in range(dim * dim):
         if "adjugate%d" % index in used:
-            lines.append("  const s_t adjugate%d = adjugate[%d];" % (index, index))
+            lines.append("  const s_t adjugate%d = adjugate[%s];" % (index, _stride_apart(index)))
     lines.extend(_assignment_lines(stage, "gradient"))
     prefix = _INTEGRAND_PREFIX[evaluation_strategy(element_type)]
     names = [sp.Symbol("%s%d" % (prefix, slot)) for slot in range(plan.tangent_components)]
     lines.extend(_assignment_lines(list(zip(names, total)), prefix))
     lines.extend(
-        "  tangent[%d] = %s%d;" % (slot, prefix, slot) for slot in range(plan.tangent_components)
+        "  tangent[%s] = %s%d;" % (_stride_apart(slot), prefix, slot) for slot in range(plan.tangent_components)
     )
     # The arguments the body reads; the others stay unnamed.
     reads = {
@@ -994,9 +975,11 @@ def unit_header_source(unit_name, element_plan, units, parameters):
         "  static constexpr int max_quadrature_components = %d;" % max([c for _n, c in fields] + [1]),
         "",
         "  // The tangent at one point, unweighted: `gu_ref` (and `gz_ref`, the previous state's) is the",
-        "  // reference gradient there, `adjugate` and `determinant` the geometry's.",
-        "  template <typename s_t>",
-        "  %s void point(const s_t *const RSTR %s," % (q, argument("parameters")),
+        "  // reference gradient there, `adjugate` and `determinant` the geometry's.  The entries of an array",
+        "  // are STRIDE apart: an element of a block is read and written where it is.",
+        "  template <typename s_t, int STRIDE = 1>",
+        "  static %s void point(const s_t *const RSTR %s,"
+        % (current_target().lane_function_qualifier(), argument("parameters")),
         "                    const s_t *const RSTR %s," % argument("gu_ref"),
         "                    const s_t *const RSTR %s," % argument("gz_ref"),
         "                    const s_t *const RSTR %s," % argument("adjugate"),
@@ -1098,7 +1081,7 @@ def _host_store_file(element_plan, plan):
             "using layout = %s;" % layout,
             "",
             "template std::unique_ptr<InexactStore> inexact::create_tangent_store<layout>(",
-            "    const ptrdiff_t, const InexactOptions &, const inexact::TangentSetup<layout>);",
+            "    const ptrdiff_t, const int, const InexactOptions &, const inexact::TangentSetup<layout>);",
             "",
             "}  // namespace sfem",
             "",

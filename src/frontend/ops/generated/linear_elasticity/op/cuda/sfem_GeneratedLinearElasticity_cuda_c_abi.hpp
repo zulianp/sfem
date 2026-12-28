@@ -108,27 +108,6 @@ extern "C" int cu_linear_elasticity_apply_3d_a_msoa(
         void *const stream
 );
 
-extern "C" int cu_linear_elasticity_apply_3d_a_msoa_aos_unit(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj_aos,
-        const geom_t *const RSTR g_det0,
-        const real_t mu,
-        const real_t lmbda,
-        const ptrdiff_t h_stride,
-        const void *const RSTR hx,
-        const void *const RSTR hy,
-        const void *const RSTR hz,
-        const ptrdiff_t out_stride,
-        void *const RSTR outx,
-        void *const RSTR outy,
-        void *const RSTR outz,
-        void *const stream
-);
-
 extern "C" int cu_linear_elasticity_apply_3d_i_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -151,6 +130,48 @@ extern "C" int cu_linear_elasticity_apply_3d_i_msoa(
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_linear_elasticity_apply_3d_soa_diagnostics(
     const smesh::ElemType element_type);
+
+extern "C" int cu_linear_elasticity_apply_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_apply_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        void *const stream
+);
 
 extern "C" int cu_linear_elasticity_gradient_2d_a_msoa(
         const smesh::ElemType element_type,
@@ -224,27 +245,6 @@ extern "C" int cu_linear_elasticity_gradient_3d_a_msoa(
         void *const stream
 );
 
-extern "C" int cu_linear_elasticity_gradient_3d_a_msoa_aos_unit(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj_aos,
-        const geom_t *const RSTR g_det0,
-        const real_t mu,
-        const real_t lmbda,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        const void *const RSTR uz,
-        const ptrdiff_t out_stride,
-        void *const RSTR outx,
-        void *const RSTR outy,
-        void *const RSTR outz,
-        void *const stream
-);
-
 extern "C" int cu_linear_elasticity_gradient_3d_i_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -267,6 +267,48 @@ extern "C" int cu_linear_elasticity_gradient_3d_i_msoa(
 
 extern "C" const sfem::codegen::KernelDiagnostics *cu_linear_elasticity_gradient_3d_soa_diagnostics(
     const smesh::ElemType element_type);
+
+extern "C" int cu_linear_elasticity_gradient_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_gradient_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        void *const stream
+);
 
 extern "C" int cu_linear_elasticity_hessian_block_diag_sym_2d_a_msoa(
         const smesh::ElemType element_type,
@@ -330,6 +372,46 @@ extern "C" int cu_linear_elasticity_hessian_block_diag_sym_3d_i_msoa(
         const real_t lmbda,
         const real_t mu,
         void *const RSTR values,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_block_diag_sym_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        void *const RSTR out3,
+        void *const RSTR out4,
+        void *const RSTR out5,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_block_diag_sym_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        void *const RSTR out3,
+        void *const RSTR out4,
+        void *const RSTR out5,
         void *const stream
 );
 
@@ -410,6 +492,122 @@ extern "C" int cu_linear_elasticity_hessian_bsr_3d_i_msoa(
         void *const stream
 );
 
+extern "C" int cu_linear_elasticity_hessian_bsr_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const enum smesh::PrimitiveType values_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_diag_2d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        void *const RSTR values,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_diag_2d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        void *const RSTR values,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_diag_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        void *const RSTR values,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_diag_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        void *const RSTR values,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_diag_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_hessian_diag_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        void *const stream
+);
+
 extern "C" void linear_elasticity_hex27_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements);
 
 extern "C" const sfem_MatrixAssemblyDiagnostics *linear_elasticity_hex27_matrix_assembly_variant(const int variant);
@@ -450,6 +648,7 @@ extern "C" int cu_linear_elasticity_objective_steps_2d_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 
@@ -471,6 +670,7 @@ extern "C" int cu_linear_elasticity_objective_steps_2d_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 
@@ -503,6 +703,7 @@ extern "C" int cu_linear_elasticity_objective_steps_3d_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 
@@ -526,6 +727,57 @@ extern "C" int cu_linear_elasticity_objective_steps_3d_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_objective_steps_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
+        void *const stream
+);
+
+extern "C" int cu_linear_elasticity_objective_steps_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 

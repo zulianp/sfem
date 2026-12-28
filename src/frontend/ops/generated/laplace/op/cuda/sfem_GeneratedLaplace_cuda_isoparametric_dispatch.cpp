@@ -35,6 +35,19 @@ extern "C" int cu_laplace_quad4_apply_i_msoa(
         void *const RSTR outx,
         void *const stream
 );
+extern "C" int cu_laplace_tri6_apply_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+);
 extern "C" int cu_laplace_hex8_apply_i_msoa(
         const int scalar_bytes,
         const ptrdiff_t nelements,
@@ -88,6 +101,19 @@ extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa(
         void *const stream
 );
 extern "C" int cu_laplace_quad4_gradient_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const stream
+);
+extern "C" int cu_laplace_tri6_gradient_i_msoa(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -159,6 +185,16 @@ extern "C" int cu_laplace_quad4_hessian_block_diag_sym_i_msoa(
         void *const RSTR values,
         void *const stream
 );
+extern "C" int cu_laplace_tri6_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        void *const RSTR values,
+        void *const stream
+);
 extern "C" int cu_laplace_hex8_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
         const ptrdiff_t nelements,
@@ -203,6 +239,19 @@ extern "C" int cu_laplace_proteus_quad4_hessian_bsr_i_msoa(
         void *const stream
 );
 extern "C" int cu_laplace_quad4_hessian_bsr_i_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_laplace_tri6_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
         const ptrdiff_t nelements,
@@ -268,6 +317,7 @@ extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_quad4_objective_steps_i_msoa(
@@ -284,6 +334,24 @@ extern "C" int cu_laplace_quad4_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
+        void *const stream
+);
+extern "C" int cu_laplace_tri6_objective_steps_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t kappa,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const int nsteps,
+        const void *const RSTR steps,
+        void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_hex8_objective_steps_i_msoa(
@@ -300,6 +368,7 @@ extern "C" int cu_laplace_hex8_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_proteus_hex8_objective_steps_i_msoa(
@@ -316,6 +385,7 @@ extern "C" int cu_laplace_proteus_hex8_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_laplace_tet10_objective_steps_i_msoa(
@@ -332,6 +402,7 @@ extern "C" int cu_laplace_tet10_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 
@@ -358,6 +429,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_apply_2d_i_msoa(
       return cu_laplace_proteus_quad4_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, h_stride, hx, out_stride, outx, stream);
     case smesh::QUAD4:
       return cu_laplace_quad4_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, h_stride, hx, out_stride, outx, stream);
+    case smesh::TRI6:
+      return cu_laplace_tri6_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, h_stride, hx, out_stride, outx, stream);
     default:
       break;
   }
@@ -420,6 +493,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_gradient_2d_i_msoa(
       return cu_laplace_proteus_quad4_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, out_stride, outx, stream);
     case smesh::QUAD4:
       return cu_laplace_quad4_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, out_stride, outx, stream);
+    case smesh::TRI6:
+      return cu_laplace_tri6_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, out_stride, outx, stream);
     default:
       break;
   }
@@ -479,6 +554,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_block_diag_sym_2d_i_
       return cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, values, stream);
     case smesh::QUAD4:
       return cu_laplace_quad4_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, values, stream);
+    case smesh::TRI6:
+      return cu_laplace_tri6_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, values, stream);
     default:
       break;
   }
@@ -542,6 +619,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_hessian_bsr_2d_i_msoa(
       return cu_laplace_proteus_quad4_hessian_bsr_i_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, points, kappa, rowptr, colidx, values, stream);
     case smesh::QUAD4:
       return cu_laplace_quad4_hessian_bsr_i_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, points, kappa, rowptr, colidx, values, stream);
+    case smesh::TRI6:
+      return cu_laplace_tri6_hessian_bsr_i_msoa((int)resolved_real_type, (int)resolved_values_type, nelements, nnodes, elements, points, kappa, rowptr, colidx, values, stream);
     default:
       break;
   }
@@ -600,6 +679,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_2d_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
@@ -608,9 +688,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_2d_i_msoa(
           : real_type;
   switch (element_type) {
     case smesh::PROTEUS_QUAD4:
-      return cu_laplace_proteus_quad4_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_proteus_quad4_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     case smesh::QUAD4:
-      return cu_laplace_quad4_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_quad4_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
+    case smesh::TRI6:
+      return cu_laplace_tri6_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     default:
       break;
   }
@@ -633,6 +715,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_3d_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
@@ -641,11 +724,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_laplace_objective_steps_3d_i_msoa(
           : real_type;
   switch (element_type) {
     case smesh::HEX8:
-      return cu_laplace_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     case smesh::PROTEUS_HEX8:
-      return cu_laplace_proteus_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_proteus_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     case smesh::TET10:
-      return cu_laplace_tet10_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+      return cu_laplace_tet10_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, stream);
     default:
       break;
   }

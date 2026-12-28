@@ -164,6 +164,37 @@ extern "C" int mooney_rivlin_prony_tet10_apply_packed_i_msoa(
     void *const RSTR outy,
     void *const RSTR outz
 );
+extern "C" int mooney_rivlin_prony_tet4_apply_packed_i_msoa(
+    const int scalar_bytes,
+    const ptrdiff_t n_packs,
+    const ptrdiff_t n_elements_per_pack,
+    const ptrdiff_t nelements,
+    const ptrdiff_t nnodes,
+    const ptrdiff_t max_nodes_per_pack,
+    uint16_t **const RSTR elements,
+    const ptrdiff_t *const RSTR owned_nodes_ptr,
+    const ptrdiff_t *const RSTR n_shared_nodes,
+    const ptrdiff_t *const RSTR ghost_ptr,
+    const idx_t *const RSTR ghost_idx,
+    const geom_t *const *const RSTR points,
+    const real_t C01,
+    const real_t C10,
+    const real_t K,
+    const real_t iso_relaxation_gamma,
+    const void *const RSTR iso_history,
+    const ptrdiff_t u_stride,
+    const void *const RSTR ux,
+    const void *const RSTR uy,
+    const void *const RSTR uz,
+    const ptrdiff_t h_stride,
+    const void *const RSTR hx,
+    const void *const RSTR hy,
+    const void *const RSTR hz,
+    const ptrdiff_t out_stride,
+    void *const RSTR outx,
+    void *const RSTR outy,
+    void *const RSTR outz
+);
 extern "C" int mooney_rivlin_prony_hex27_apply_packed_i_msoa_team(
     const int scalar_bytes,
     const ptrdiff_t n_packs,
@@ -289,6 +320,37 @@ extern "C" int mooney_rivlin_prony_proteus_hex8_apply_packed_i_msoa_team(
     void *const RSTR outz
 );
 extern "C" int mooney_rivlin_prony_tet10_apply_packed_i_msoa_team(
+    const int scalar_bytes,
+    const ptrdiff_t n_packs,
+    const ptrdiff_t n_elements_per_pack,
+    const ptrdiff_t nelements,
+    const ptrdiff_t nnodes,
+    const ptrdiff_t max_nodes_per_pack,
+    uint16_t **const RSTR elements,
+    const ptrdiff_t *const RSTR owned_nodes_ptr,
+    const ptrdiff_t *const RSTR n_shared_nodes,
+    const ptrdiff_t *const RSTR ghost_ptr,
+    const idx_t *const RSTR ghost_idx,
+    const geom_t *const *const RSTR points,
+    const real_t C01,
+    const real_t C10,
+    const real_t K,
+    const real_t iso_relaxation_gamma,
+    const void *const RSTR iso_history,
+    const ptrdiff_t u_stride,
+    const void *const RSTR ux,
+    const void *const RSTR uy,
+    const void *const RSTR uz,
+    const ptrdiff_t h_stride,
+    const void *const RSTR hx,
+    const void *const RSTR hy,
+    const void *const RSTR hz,
+    const ptrdiff_t out_stride,
+    void *const RSTR outx,
+    void *const RSTR outy,
+    void *const RSTR outz
+);
+extern "C" int mooney_rivlin_prony_tet4_apply_packed_i_msoa_team(
     const int scalar_bytes,
     const ptrdiff_t n_packs,
     const ptrdiff_t n_elements_per_pack,
@@ -468,6 +530,43 @@ extern "C" int mooney_rivlin_prony_proteus_hex8_apply_packed_two_pass_i_msoa(
     void *const RSTR outz
 );
 extern "C" int mooney_rivlin_prony_tet10_apply_packed_two_pass_i_msoa(
+    const int scalar_bytes,
+    const ptrdiff_t n_packs,
+    const ptrdiff_t n_elements_per_pack,
+    const ptrdiff_t nelements,
+    const ptrdiff_t nnodes,
+    const ptrdiff_t max_nodes_per_pack,
+    uint16_t **const RSTR elements,
+    const ptrdiff_t *const RSTR owned_nodes_ptr,
+    const ptrdiff_t *const RSTR n_shared_nodes,
+    const ptrdiff_t *const RSTR ghost_ptr,
+    const idx_t *const RSTR ghost_idx,
+    const ptrdiff_t n_ghost_entries,
+    const ptrdiff_t n_ghost_reduce_rows,
+    const ptrdiff_t *const RSTR ghost_reduce_ptr,
+    const ptrdiff_t *const RSTR ghost_reduce_idx,
+    const idx_t *const RSTR ghost_reduce_dest,
+    void *const RSTR ghost_buf,
+    const geom_t *const *const RSTR points,
+    const real_t C01,
+    const real_t C10,
+    const real_t K,
+    const real_t iso_relaxation_gamma,
+    const void *const RSTR iso_history,
+    const ptrdiff_t u_stride,
+    const void *const RSTR ux,
+    const void *const RSTR uy,
+    const void *const RSTR uz,
+    const ptrdiff_t h_stride,
+    const void *const RSTR hx,
+    const void *const RSTR hy,
+    const void *const RSTR hz,
+    const ptrdiff_t out_stride,
+    void *const RSTR outx,
+    void *const RSTR outy,
+    void *const RSTR outz
+);
+extern "C" int mooney_rivlin_prony_tet4_apply_packed_two_pass_i_msoa(
     const int scalar_bytes,
     const ptrdiff_t n_packs,
     const ptrdiff_t n_elements_per_pack,
@@ -689,6 +788,43 @@ extern "C" int mooney_rivlin_prony_tet10_apply_packed_two_pass_i_msoa_team(
     void *const RSTR outy,
     void *const RSTR outz
 );
+extern "C" int mooney_rivlin_prony_tet4_apply_packed_two_pass_i_msoa_team(
+    const int scalar_bytes,
+    const ptrdiff_t n_packs,
+    const ptrdiff_t n_elements_per_pack,
+    const ptrdiff_t nelements,
+    const ptrdiff_t nnodes,
+    const ptrdiff_t max_nodes_per_pack,
+    uint16_t **const RSTR elements,
+    const ptrdiff_t *const RSTR owned_nodes_ptr,
+    const ptrdiff_t *const RSTR n_shared_nodes,
+    const ptrdiff_t *const RSTR ghost_ptr,
+    const idx_t *const RSTR ghost_idx,
+    const ptrdiff_t n_ghost_entries,
+    const ptrdiff_t n_ghost_reduce_rows,
+    const ptrdiff_t *const RSTR ghost_reduce_ptr,
+    const ptrdiff_t *const RSTR ghost_reduce_idx,
+    const idx_t *const RSTR ghost_reduce_dest,
+    void *const RSTR ghost_buf,
+    const geom_t *const *const RSTR points,
+    const real_t C01,
+    const real_t C10,
+    const real_t K,
+    const real_t iso_relaxation_gamma,
+    const void *const RSTR iso_history,
+    const ptrdiff_t u_stride,
+    const void *const RSTR ux,
+    const void *const RSTR uy,
+    const void *const RSTR uz,
+    const ptrdiff_t h_stride,
+    const void *const RSTR hx,
+    const void *const RSTR hy,
+    const void *const RSTR hz,
+    const ptrdiff_t out_stride,
+    void *const RSTR outx,
+    void *const RSTR outy,
+    void *const RSTR outz
+);
 extern "C" int mooney_rivlin_prony_hex27_gradient_packed_i_msoa(
     const int scalar_bytes,
     const ptrdiff_t n_packs,
@@ -798,6 +934,33 @@ extern "C" int mooney_rivlin_prony_proteus_hex8_gradient_packed_i_msoa(
     void *const RSTR outz
 );
 extern "C" int mooney_rivlin_prony_tet10_gradient_packed_i_msoa(
+    const int scalar_bytes,
+    const ptrdiff_t n_packs,
+    const ptrdiff_t n_elements_per_pack,
+    const ptrdiff_t nelements,
+    const ptrdiff_t nnodes,
+    const ptrdiff_t max_nodes_per_pack,
+    uint16_t **const RSTR elements,
+    const ptrdiff_t *const RSTR owned_nodes_ptr,
+    const ptrdiff_t *const RSTR n_shared_nodes,
+    const ptrdiff_t *const RSTR ghost_ptr,
+    const idx_t *const RSTR ghost_idx,
+    const geom_t *const *const RSTR points,
+    const real_t C01,
+    const real_t C10,
+    const real_t K,
+    const real_t iso_relaxation_gamma,
+    const void *const RSTR iso_history,
+    const ptrdiff_t u_stride,
+    const void *const RSTR ux,
+    const void *const RSTR uy,
+    const void *const RSTR uz,
+    const ptrdiff_t out_stride,
+    void *const RSTR outx,
+    void *const RSTR outy,
+    void *const RSTR outz
+);
+extern "C" int mooney_rivlin_prony_tet4_gradient_packed_i_msoa(
     const int scalar_bytes,
     const ptrdiff_t n_packs,
     const ptrdiff_t n_elements_per_pack,
@@ -989,7 +1152,7 @@ extern "C" int mooney_rivlin_prony_tet10_gradient_packed_two_pass_i_msoa(
     void *const RSTR outy,
     void *const RSTR outz
 );
-extern "C" int mooney_rivlin_prony_hex27_objective_steps_packed_i_msoa(
+extern "C" int mooney_rivlin_prony_tet4_gradient_packed_two_pass_i_msoa(
     const int scalar_bytes,
     const ptrdiff_t n_packs,
     const ptrdiff_t n_elements_per_pack,
@@ -1001,6 +1164,12 @@ extern "C" int mooney_rivlin_prony_hex27_objective_steps_packed_i_msoa(
     const ptrdiff_t *const RSTR n_shared_nodes,
     const ptrdiff_t *const RSTR ghost_ptr,
     const idx_t *const RSTR ghost_idx,
+    const ptrdiff_t n_ghost_entries,
+    const ptrdiff_t n_ghost_reduce_rows,
+    const ptrdiff_t *const RSTR ghost_reduce_ptr,
+    const ptrdiff_t *const RSTR ghost_reduce_idx,
+    const idx_t *const RSTR ghost_reduce_dest,
+    void *const RSTR ghost_buf,
     const geom_t *const *const RSTR points,
     const real_t C01,
     const real_t C10,
@@ -1011,133 +1180,10 @@ extern "C" int mooney_rivlin_prony_hex27_objective_steps_packed_i_msoa(
     const void *const RSTR ux,
     const void *const RSTR uy,
     const void *const RSTR uz,
-    const ptrdiff_t h_stride,
-    const void *const RSTR hx,
-    const void *const RSTR hy,
-    const void *const RSTR hz,
-    const int nsteps,
-    const void *const RSTR steps,
-    void *const RSTR value
-);
-extern "C" int mooney_rivlin_prony_hex8_objective_steps_packed_i_msoa(
-    const int scalar_bytes,
-    const ptrdiff_t n_packs,
-    const ptrdiff_t n_elements_per_pack,
-    const ptrdiff_t nelements,
-    const ptrdiff_t nnodes,
-    const ptrdiff_t max_nodes_per_pack,
-    uint16_t **const RSTR elements,
-    const ptrdiff_t *const RSTR owned_nodes_ptr,
-    const ptrdiff_t *const RSTR n_shared_nodes,
-    const ptrdiff_t *const RSTR ghost_ptr,
-    const idx_t *const RSTR ghost_idx,
-    const geom_t *const *const RSTR points,
-    const real_t C01,
-    const real_t C10,
-    const real_t K,
-    const real_t iso_relaxation_gamma,
-    const void *const RSTR iso_history,
-    const ptrdiff_t u_stride,
-    const void *const RSTR ux,
-    const void *const RSTR uy,
-    const void *const RSTR uz,
-    const ptrdiff_t h_stride,
-    const void *const RSTR hx,
-    const void *const RSTR hy,
-    const void *const RSTR hz,
-    const int nsteps,
-    const void *const RSTR steps,
-    void *const RSTR value
-);
-extern "C" int mooney_rivlin_prony_proteus_hex27_objective_steps_packed_i_msoa(
-    const int scalar_bytes,
-    const ptrdiff_t n_packs,
-    const ptrdiff_t n_elements_per_pack,
-    const ptrdiff_t nelements,
-    const ptrdiff_t nnodes,
-    const ptrdiff_t max_nodes_per_pack,
-    uint16_t **const RSTR elements,
-    const ptrdiff_t *const RSTR owned_nodes_ptr,
-    const ptrdiff_t *const RSTR n_shared_nodes,
-    const ptrdiff_t *const RSTR ghost_ptr,
-    const idx_t *const RSTR ghost_idx,
-    const geom_t *const *const RSTR points,
-    const real_t C01,
-    const real_t C10,
-    const real_t K,
-    const real_t iso_relaxation_gamma,
-    const void *const RSTR iso_history,
-    const ptrdiff_t u_stride,
-    const void *const RSTR ux,
-    const void *const RSTR uy,
-    const void *const RSTR uz,
-    const ptrdiff_t h_stride,
-    const void *const RSTR hx,
-    const void *const RSTR hy,
-    const void *const RSTR hz,
-    const int nsteps,
-    const void *const RSTR steps,
-    void *const RSTR value
-);
-extern "C" int mooney_rivlin_prony_proteus_hex8_objective_steps_packed_i_msoa(
-    const int scalar_bytes,
-    const ptrdiff_t n_packs,
-    const ptrdiff_t n_elements_per_pack,
-    const ptrdiff_t nelements,
-    const ptrdiff_t nnodes,
-    const ptrdiff_t max_nodes_per_pack,
-    uint16_t **const RSTR elements,
-    const ptrdiff_t *const RSTR owned_nodes_ptr,
-    const ptrdiff_t *const RSTR n_shared_nodes,
-    const ptrdiff_t *const RSTR ghost_ptr,
-    const idx_t *const RSTR ghost_idx,
-    const geom_t *const *const RSTR points,
-    const real_t C01,
-    const real_t C10,
-    const real_t K,
-    const real_t iso_relaxation_gamma,
-    const void *const RSTR iso_history,
-    const ptrdiff_t u_stride,
-    const void *const RSTR ux,
-    const void *const RSTR uy,
-    const void *const RSTR uz,
-    const ptrdiff_t h_stride,
-    const void *const RSTR hx,
-    const void *const RSTR hy,
-    const void *const RSTR hz,
-    const int nsteps,
-    const void *const RSTR steps,
-    void *const RSTR value
-);
-extern "C" int mooney_rivlin_prony_tet10_objective_steps_packed_i_msoa(
-    const int scalar_bytes,
-    const ptrdiff_t n_packs,
-    const ptrdiff_t n_elements_per_pack,
-    const ptrdiff_t nelements,
-    const ptrdiff_t nnodes,
-    const ptrdiff_t max_nodes_per_pack,
-    uint16_t **const RSTR elements,
-    const ptrdiff_t *const RSTR owned_nodes_ptr,
-    const ptrdiff_t *const RSTR n_shared_nodes,
-    const ptrdiff_t *const RSTR ghost_ptr,
-    const idx_t *const RSTR ghost_idx,
-    const geom_t *const *const RSTR points,
-    const real_t C01,
-    const real_t C10,
-    const real_t K,
-    const real_t iso_relaxation_gamma,
-    const void *const RSTR iso_history,
-    const ptrdiff_t u_stride,
-    const void *const RSTR ux,
-    const void *const RSTR uy,
-    const void *const RSTR uz,
-    const ptrdiff_t h_stride,
-    const void *const RSTR hx,
-    const void *const RSTR hy,
-    const void *const RSTR hz,
-    const int nsteps,
-    const void *const RSTR steps,
-    void *const RSTR value
+    const ptrdiff_t out_stride,
+    void *const RSTR outx,
+    void *const RSTR outy,
+    void *const RSTR outz
 );
 
 SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_apply_packed_3d_i_msoa(
@@ -1187,6 +1233,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_apply_packed_3d_i_m
       return mooney_rivlin_prony_proteus_hex8_apply_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     case smesh::TET10:
       return mooney_rivlin_prony_tet10_apply_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+    case smesh::TET4:
+      return mooney_rivlin_prony_tet4_apply_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     default:
       break;
   }
@@ -1241,6 +1289,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_apply_packed_3d_i_m
       return mooney_rivlin_prony_proteus_hex8_apply_packed_i_msoa_team((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     case smesh::TET10:
       return mooney_rivlin_prony_tet10_apply_packed_i_msoa_team((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+    case smesh::TET4:
+      return mooney_rivlin_prony_tet4_apply_packed_i_msoa_team((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     default:
       break;
   }
@@ -1301,6 +1351,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_apply_packed_two_pa
       return mooney_rivlin_prony_proteus_hex8_apply_packed_two_pass_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     case smesh::TET10:
       return mooney_rivlin_prony_tet10_apply_packed_two_pass_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+    case smesh::TET4:
+      return mooney_rivlin_prony_tet4_apply_packed_two_pass_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     default:
       break;
   }
@@ -1361,6 +1413,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_apply_packed_two_pa
       return mooney_rivlin_prony_proteus_hex8_apply_packed_two_pass_i_msoa_team((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     case smesh::TET10:
       return mooney_rivlin_prony_tet10_apply_packed_two_pass_i_msoa_team((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+    case smesh::TET4:
+      return mooney_rivlin_prony_tet4_apply_packed_two_pass_i_msoa_team((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
     default:
       break;
   }
@@ -1411,6 +1465,8 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_gradient_packed_3d_
       return mooney_rivlin_prony_proteus_hex8_gradient_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
     case smesh::TET10:
       return mooney_rivlin_prony_tet10_gradient_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+    case smesh::TET4:
+      return mooney_rivlin_prony_tet4_gradient_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
     default:
       break;
   }
@@ -1467,62 +1523,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_gradient_packed_two
       return mooney_rivlin_prony_proteus_hex8_gradient_packed_two_pass_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
     case smesh::TET10:
       return mooney_rivlin_prony_tet10_gradient_packed_two_pass_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+    case smesh::TET4:
+      return mooney_rivlin_prony_tet4_gradient_packed_two_pass_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, n_ghost_entries, n_ghost_reduce_rows, ghost_reduce_ptr, ghost_reduce_idx, ghost_reduce_dest, ghost_buf, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
     default:
       break;
   }
   return sfem::codegen::unsupported_dispatch(
       "mooney_rivlin_prony_gradient_packed_two_pass_3d_i_msoa", (int)element_type, (int)real_type);
-}
-
-SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int mooney_rivlin_prony_objective_steps_packed_3d_i_msoa(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t n_packs,
-        const ptrdiff_t n_elements_per_pack,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        const ptrdiff_t max_nodes_per_pack,
-        uint16_t **const RSTR elements,
-        const ptrdiff_t *const RSTR owned_nodes_ptr,
-        const ptrdiff_t *const RSTR n_shared_nodes,
-        const ptrdiff_t *const RSTR ghost_ptr,
-        const idx_t *const RSTR ghost_idx,
-        const geom_t *const *const RSTR points,
-        const real_t C01,
-        const real_t C10,
-        const real_t K,
-        const real_t iso_relaxation_gamma,
-        const void *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        const void *const RSTR uz,
-        const ptrdiff_t h_stride,
-        const void *const RSTR hx,
-        const void *const RSTR hy,
-        const void *const RSTR hz,
-        const int nsteps,
-        const void *const RSTR steps,
-        void *const RSTR value
-) {
-  const enum smesh::PrimitiveType resolved_real_type =
-      (real_type == smesh::SMESH_DEFAULT)
-          ? smesh::TypeToEnum<real_t>::value()
-          : real_type;
-  switch (element_type) {
-    case smesh::HEX27:
-      return mooney_rivlin_prony_hex27_objective_steps_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value);
-    case smesh::HEX8:
-      return mooney_rivlin_prony_hex8_objective_steps_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value);
-    case smesh::PROTEUS_HEX27:
-      return mooney_rivlin_prony_proteus_hex27_objective_steps_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value);
-    case smesh::PROTEUS_HEX8:
-      return mooney_rivlin_prony_proteus_hex8_objective_steps_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value);
-    case smesh::TET10:
-      return mooney_rivlin_prony_tet10_objective_steps_packed_i_msoa((int)resolved_real_type, n_packs, n_elements_per_pack, nelements, nnodes, max_nodes_per_pack, elements, owned_nodes_ptr, n_shared_nodes, ghost_ptr, ghost_idx, points, C01, C10, K, iso_relaxation_gamma, iso_history, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value);
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch(
-      "mooney_rivlin_prony_objective_steps_packed_3d_i_msoa", (int)element_type, (int)real_type);
 }

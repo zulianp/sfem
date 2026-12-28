@@ -25,7 +25,9 @@ extern "C" int neohookean_ogden_proteus_quad4_apply_i_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_quad4_apply_i_msoa(
         const int scalar_bytes,
@@ -43,7 +45,9 @@ extern "C" int neohookean_ogden_quad4_apply_i_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tri6_apply_i_msoa(
         const int scalar_bytes,
@@ -61,7 +65,9 @@ extern "C" int neohookean_ogden_tri6_apply_i_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_quad4_apply_i_msoa_team(
         const int scalar_bytes,
@@ -81,7 +87,9 @@ extern "C" int neohookean_ogden_proteus_quad4_apply_i_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_quad4_apply_i_msoa_team(
         const int scalar_bytes,
@@ -101,7 +109,9 @@ extern "C" int neohookean_ogden_quad4_apply_i_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tri6_apply_i_msoa_team(
         const int scalar_bytes,
@@ -121,7 +131,9 @@ extern "C" int neohookean_ogden_tri6_apply_i_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex27_apply_i_msoa(
         const int scalar_bytes,
@@ -142,7 +154,9 @@ extern "C" int neohookean_ogden_hex27_apply_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex8_apply_i_msoa(
         const int scalar_bytes,
@@ -163,7 +177,9 @@ extern "C" int neohookean_ogden_hex8_apply_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex27_apply_i_msoa(
         const int scalar_bytes,
@@ -184,7 +200,9 @@ extern "C" int neohookean_ogden_proteus_hex27_apply_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex8_apply_i_msoa(
         const int scalar_bytes,
@@ -205,7 +223,9 @@ extern "C" int neohookean_ogden_proteus_hex8_apply_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tet10_apply_i_msoa(
         const int scalar_bytes,
@@ -226,7 +246,9 @@ extern "C" int neohookean_ogden_tet10_apply_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex27_apply_i_msoa_team(
         const int scalar_bytes,
@@ -249,7 +271,9 @@ extern "C" int neohookean_ogden_hex27_apply_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex8_apply_i_msoa_team(
         const int scalar_bytes,
@@ -272,7 +296,9 @@ extern "C" int neohookean_ogden_hex8_apply_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex27_apply_i_msoa_team(
         const int scalar_bytes,
@@ -295,7 +321,9 @@ extern "C" int neohookean_ogden_proteus_hex27_apply_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex8_apply_i_msoa_team(
         const int scalar_bytes,
@@ -318,7 +346,9 @@ extern "C" int neohookean_ogden_proteus_hex8_apply_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tet10_apply_i_msoa_team(
         const int scalar_bytes,
@@ -341,7 +371,9 @@ extern "C" int neohookean_ogden_tet10_apply_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_quad4_gradient_i_msoa(
         const int scalar_bytes,
@@ -356,7 +388,9 @@ extern "C" int neohookean_ogden_proteus_quad4_gradient_i_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_quad4_gradient_i_msoa(
         const int scalar_bytes,
@@ -371,7 +405,9 @@ extern "C" int neohookean_ogden_quad4_gradient_i_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tri6_gradient_i_msoa(
         const int scalar_bytes,
@@ -386,7 +422,9 @@ extern "C" int neohookean_ogden_tri6_gradient_i_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex27_gradient_i_msoa(
         const int scalar_bytes,
@@ -403,7 +441,9 @@ extern "C" int neohookean_ogden_hex27_gradient_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex8_gradient_i_msoa(
         const int scalar_bytes,
@@ -420,7 +460,9 @@ extern "C" int neohookean_ogden_hex8_gradient_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex27_gradient_i_msoa(
         const int scalar_bytes,
@@ -437,7 +479,9 @@ extern "C" int neohookean_ogden_proteus_hex27_gradient_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex8_gradient_i_msoa(
         const int scalar_bytes,
@@ -454,7 +498,9 @@ extern "C" int neohookean_ogden_proteus_hex8_gradient_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tet10_gradient_i_msoa(
         const int scalar_bytes,
@@ -471,7 +517,9 @@ extern "C" int neohookean_ogden_tet10_gradient_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_quad4_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -484,7 +532,9 @@ extern "C" int neohookean_ogden_proteus_quad4_hessian_block_diag_sym_i_msoa(
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const void *const RSTR uy,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_quad4_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -497,7 +547,9 @@ extern "C" int neohookean_ogden_quad4_hessian_block_diag_sym_i_msoa(
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const void *const RSTR uy,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -510,7 +562,9 @@ extern "C" int neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa(
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const void *const RSTR uy,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex27_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -524,7 +578,9 @@ extern "C" int neohookean_ogden_hex27_hessian_block_diag_sym_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_hex8_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -538,7 +594,9 @@ extern "C" int neohookean_ogden_hex8_hessian_block_diag_sym_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -552,7 +610,9 @@ extern "C" int neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_hex8_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -566,7 +626,9 @@ extern "C" int neohookean_ogden_proteus_hex8_hessian_block_diag_sym_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_tet10_hessian_block_diag_sym_i_msoa(
         const int scalar_bytes,
@@ -580,7 +642,9 @@ extern "C" int neohookean_ogden_tet10_hessian_block_diag_sym_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_quad4_hessian_bsr_i_msoa(
         const int scalar_bytes,
@@ -730,6 +794,131 @@ extern "C" int neohookean_ogden_tet10_hessian_bsr_i_msoa(
         void *const RSTR values,
         const count_t *const RSTR n2e_ptr,
         const element_idx_t *const RSTR n2e_idx
+);
+extern "C" int neohookean_ogden_proteus_quad4_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_quad4_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_tri6_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_hex27_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_hex8_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_proteus_hex27_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_proteus_hex8_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+extern "C" int neohookean_ogden_tet10_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 extern "C" int neohookean_ogden_proteus_quad4_objective_steps_i_msoa(
         const int scalar_bytes,
@@ -903,7 +1092,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_2d_i_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -911,11 +1102,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_2d_i_msoa(
           : real_type;
   switch (element_type) {
     case smesh::PROTEUS_QUAD4:
-      return neohookean_ogden_proteus_quad4_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+      return neohookean_ogden_proteus_quad4_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     case smesh::QUAD4:
-      return neohookean_ogden_quad4_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+      return neohookean_ogden_quad4_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     case smesh::TRI6:
-      return neohookean_ogden_tri6_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+      return neohookean_ogden_tri6_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -942,7 +1133,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_2d_i_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -950,11 +1143,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_2d_i_msoa_team(
           : real_type;
   switch (element_type) {
     case smesh::PROTEUS_QUAD4:
-      return neohookean_ogden_proteus_quad4_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+      return neohookean_ogden_proteus_quad4_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     case smesh::QUAD4:
-      return neohookean_ogden_quad4_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+      return neohookean_ogden_quad4_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     case smesh::TRI6:
-      return neohookean_ogden_tri6_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+      return neohookean_ogden_tri6_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -982,7 +1175,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_3d_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -990,15 +1185,15 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_3d_i_msoa(
           : real_type;
   switch (element_type) {
     case smesh::HEX27:
-      return neohookean_ogden_hex27_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_hex27_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::HEX8:
-      return neohookean_ogden_hex8_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_hex8_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX27:
-      return neohookean_ogden_proteus_hex27_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_proteus_hex27_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX8:
-      return neohookean_ogden_proteus_hex8_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_proteus_hex8_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::TET10:
-      return neohookean_ogden_tet10_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_tet10_apply_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -1028,7 +1223,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_3d_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -1036,15 +1233,15 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_apply_3d_i_msoa_team(
           : real_type;
   switch (element_type) {
     case smesh::HEX27:
-      return neohookean_ogden_hex27_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_hex27_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::HEX8:
-      return neohookean_ogden_hex8_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_hex8_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX27:
-      return neohookean_ogden_proteus_hex27_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_proteus_hex27_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX8:
-      return neohookean_ogden_proteus_hex8_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_proteus_hex8_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::TET10:
-      return neohookean_ogden_tet10_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz);
+      return neohookean_ogden_tet10_apply_i_msoa_team((int)resolved_real_type, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -1066,7 +1263,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_gradient_2d_i_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -1074,11 +1273,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_gradient_2d_i_msoa(
           : real_type;
   switch (element_type) {
     case smesh::PROTEUS_QUAD4:
-      return neohookean_ogden_proteus_quad4_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy);
+      return neohookean_ogden_proteus_quad4_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy, sharing_threads, shared_nodes);
     case smesh::QUAD4:
-      return neohookean_ogden_quad4_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy);
+      return neohookean_ogden_quad4_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy, sharing_threads, shared_nodes);
     case smesh::TRI6:
-      return neohookean_ogden_tri6_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy);
+      return neohookean_ogden_tri6_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, out_stride, outx, outy, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -1102,7 +1301,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_gradient_3d_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -1110,15 +1311,15 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_gradient_3d_i_msoa(
           : real_type;
   switch (element_type) {
     case smesh::HEX27:
-      return neohookean_ogden_hex27_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+      return neohookean_ogden_hex27_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::HEX8:
-      return neohookean_ogden_hex8_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+      return neohookean_ogden_hex8_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX27:
-      return neohookean_ogden_proteus_hex27_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+      return neohookean_ogden_proteus_hex27_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX8:
-      return neohookean_ogden_proteus_hex8_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+      return neohookean_ogden_proteus_hex8_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     case smesh::TET10:
-      return neohookean_ogden_tet10_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz);
+      return neohookean_ogden_tet10_gradient_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, out_stride, outx, outy, outz, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -1138,7 +1339,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_block_diag_sym
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const void *const RSTR uy,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -1146,11 +1349,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_block_diag_sym
           : real_type;
   switch (element_type) {
     case smesh::PROTEUS_QUAD4:
-      return neohookean_ogden_proteus_quad4_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values);
+      return neohookean_ogden_proteus_quad4_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values, sharing_threads, shared_nodes);
     case smesh::QUAD4:
-      return neohookean_ogden_quad4_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values);
+      return neohookean_ogden_quad4_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values, sharing_threads, shared_nodes);
     case smesh::TRI6:
-      return neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values);
+      return neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -1171,7 +1374,9 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_block_diag_sym
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
       (real_type == smesh::SMESH_DEFAULT)
@@ -1179,15 +1384,15 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_block_diag_sym
           : real_type;
   switch (element_type) {
     case smesh::HEX27:
-      return neohookean_ogden_hex27_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
+      return neohookean_ogden_hex27_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
     case smesh::HEX8:
-      return neohookean_ogden_hex8_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
+      return neohookean_ogden_hex8_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX27:
-      return neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
+      return neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
     case smesh::PROTEUS_HEX8:
-      return neohookean_ogden_proteus_hex8_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
+      return neohookean_ogden_proteus_hex8_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
     case smesh::TET10:
-      return neohookean_ogden_tet10_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
+      return neohookean_ogden_tet10_hessian_block_diag_sym_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
     default:
       break;
   }
@@ -1280,6 +1485,79 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_bsr_3d_i_msoa(
   }
   return sfem::codegen::unsupported_dispatch(
       "neohookean_ogden_hessian_bsr_3d_i_msoa", (int)element_type, (int)real_type);
+}
+
+SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_diag_2d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  const enum smesh::PrimitiveType resolved_real_type =
+      (real_type == smesh::SMESH_DEFAULT)
+          ? smesh::TypeToEnum<real_t>::value()
+          : real_type;
+  switch (element_type) {
+    case smesh::PROTEUS_QUAD4:
+      return neohookean_ogden_proteus_quad4_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values, sharing_threads, shared_nodes);
+    case smesh::QUAD4:
+      return neohookean_ogden_quad4_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values, sharing_threads, shared_nodes);
+    case smesh::TRI6:
+      return neohookean_ogden_tri6_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, values, sharing_threads, shared_nodes);
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch(
+      "neohookean_ogden_hessian_diag_2d_i_msoa", (int)element_type, (int)real_type);
+}
+
+SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_hessian_diag_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  const enum smesh::PrimitiveType resolved_real_type =
+      (real_type == smesh::SMESH_DEFAULT)
+          ? smesh::TypeToEnum<real_t>::value()
+          : real_type;
+  switch (element_type) {
+    case smesh::HEX27:
+      return neohookean_ogden_hex27_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
+    case smesh::HEX8:
+      return neohookean_ogden_hex8_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
+    case smesh::PROTEUS_HEX27:
+      return neohookean_ogden_proteus_hex27_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
+    case smesh::PROTEUS_HEX8:
+      return neohookean_ogden_proteus_hex8_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
+    case smesh::TET10:
+      return neohookean_ogden_tet10_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch(
+      "neohookean_ogden_hessian_diag_3d_i_msoa", (int)element_type, (int)real_type);
 }
 
 SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int neohookean_ogden_objective_steps_2d_i_msoa(

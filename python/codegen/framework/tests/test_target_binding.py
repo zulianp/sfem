@@ -261,7 +261,7 @@ class HardcodedPragmaRatchetTest(unittest.TestCase):
     #: described above.
     BUDGET = {
         "residual_codegen.py": 3,
-        "energy_codegen.py": 7,
+        "energy_codegen.py": 5,
     }
 
     def _literal_pragmas(self, name):

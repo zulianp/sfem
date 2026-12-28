@@ -3,16 +3,19 @@
 #include "packed_thread_scratch.hpp"
 #include "smesh_env.hpp"
 
+#include "element_share.hpp"
 #include "sfem_fixed_chunks.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "sfem_NodeToElementMaps.hpp"
 #include "sfem_Parameters.hpp"
 #include "smesh_kernel_data.hpp"
 #include "smesh_mesh.hpp"
 #include "sfem_InexactStore.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "stable_neohookean_hex8_inexact.hpp"
 #include "stable_neohookean_proteus_hex8_inexact.hpp"
 #include "stable_neohookean_tet10_inexact.hpp"
@@ -206,7 +209,7 @@ namespace sfem {
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
-      if (domain.micro_element >= 0) return -1;
+      if (domain.micro_element >= 0 || domain.macro) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
         if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
@@ -217,16 +220,12 @@ namespace sfem {
 
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_soa;
-      std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_aos;
 
       //! The bytes of the layouts it built.
       std::size_t bytes() const {
         std::size_t total = 0;
         if (jacobian_soa) {
           total += jacobian_soa->jacobian_adjugate_SoA()->nbytes() + jacobian_soa->jacobian_determinant()->nbytes();
-        }
-        if (jacobian_aos) {
-          total += jacobian_aos->jacobian_adjugate_AoS()->nbytes() + jacobian_aos->jacobian_determinant()->nbytes();
         }
         return total;
       }
@@ -253,9 +252,6 @@ namespace sfem {
                                   MultiDomainOp &domains,
                                   const bool requested) {
       auto mesh = space->mesh();
-      const bool needs_jacobian_aos =
-          false ||
-          false;
       const auto needed = [&](const smesh::ElemType element_type) {
         return requested || geometry_is_forced_affine(element_type);
       };
@@ -267,13 +263,6 @@ namespace sfem {
             mesh, smesh::MEMORY_SPACE_HOST, block_id);
         if (!cache->jacobian_soa) {
           return SFEM_FAILURE;
-        }
-        if (needs_jacobian_aos) {
-          cache->jacobian_aos = smesh::JacobianAdjugateAndDeterminant::create_AoS(
-              mesh, smesh::MEMORY_SPACE_HOST, block_id);
-          if (!cache->jacobian_aos) {
-            return SFEM_FAILURE;
-          }
         }
         domain.user_data = std::static_pointer_cast<void>(cache);
         return SFEM_SUCCESS;
@@ -306,6 +295,17 @@ namespace sfem {
           SFEM_ERROR("unsupported spatial dimension %d for generated block size\n", dim);
           return 0;
       }
+    }
+
+    //! The geometry streams of a macro element: the adjugate and the determinant at most.
+    constexpr int MACRO_GEOMETRY_STREAMS = 10;
+
+    //! The adjugates and determinants of the first micro element of a domain's macro elements.
+    const geom_t *const *macro_jacobians(const OpDomain &domain, const geom_t **const out) {
+      const auto *const cache = static_cast<const AffineGeometryCache *>(domain.user_data.get());
+      for (int d = 0; d < 9; ++d) out[d] = reinterpret_cast<const geom_t *>(cache->jacobian_soa->adjugate_components()[d]);
+      out[9] = reinterpret_cast<const geom_t *>(cache->jacobian_soa->jacobian_determinant()->data());
+      return out;
     }
 
     // The graphs an assembly was last handed and found well formed: a few, as a stored
@@ -640,67 +640,52 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GeneratedStableNeoHookean affine gradient requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
             }
-      if ((impl_->gradient_uses_affine || domain.element_type == smesh::TET4) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
-          auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
-          auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
-            if (impl_->use_packed_two_pass) {
-              return stable_neohookean_gradient_packed_two_pass_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
-            }
-            return stable_neohookean_gradient_packed_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
-          }
+      if (domain.macro) {
+        if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return stable_neohookean_gradient_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_jacobians(domain, macro_geometry), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
+        return stable_neohookean_gradient_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
-      if (!(impl_->gradient_uses_affine || domain.element_type == smesh::TET4) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
-          auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
-          auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
+      const int dim = mesh->spatial_dimension();
+      if (dim == 3) {
+        if (impl_->space->has_packed_mesh()) {
+          auto packed = impl_->space->packed_mesh();
+          const int packed_block = packed_block_id_for_domain(*packed, domain);
+          if (packed_block >= 0) {
+            auto packed_elements = packed->elements(packed_block);
+            auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
+            auto n_shared_nodes = packed->n_shared(packed_block);
+            auto ghost_ptr = packed->ghost_ptr(packed_block);
+            auto ghost_idx = packed->ghost_idx(packed_block);
+            auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
+            auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
+            auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
+            if ((impl_->gradient_uses_affine) && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET10)) {
+              if (impl_->use_packed_two_pass) {
+                return stable_neohookean_gradient_packed_two_pass_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
+              }
+              return stable_neohookean_gradient_packed_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
+            }
             if (impl_->use_packed_two_pass) {
               return stable_neohookean_gradient_packed_two_pass_3d_i_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
             }
             return stable_neohookean_gradient_packed_3d_i_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
           }
         }
-      }
-      const int dim = mesh->spatial_dimension();
-      if (dim == 3) {
         if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) {
-          return stable_neohookean_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
+          return stable_neohookean_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
-        return stable_neohookean_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2);
+        return stable_neohookean_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
       SFEM_ERROR("stable_neohookean gradient does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GeneratedStableNeoHookean::team_apply(const Team &team,
@@ -730,15 +715,14 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GeneratedStableNeoHookean affine hessian action requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
             }
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return stable_neohookean_apply_macro_3d_a_msoa_team(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), macro_jacobians(domain, macro_geometry), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+        }
+        return stable_neohookean_apply_macro_3d_i_msoa_team(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+      }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if (impl_->apply_uses_affine) {
@@ -749,27 +733,6 @@ namespace sfem {
         return SFEM_FAILURE;
       }
       else if (dim == 3) {
-        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
-          if (scope == ElementScope::ALL && impl_->space->has_packed_mesh()) {
-            const auto &packed = impl_->space->packed_mesh();
-            const int packed_block = packed_block_id_for_domain(*packed, domain);
-            if (packed_block >= 0) {
-              const auto &packed_elements = packed->elements(packed_block);
-              const auto &owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-              const auto &n_shared_nodes = packed->n_shared(packed_block);
-              const auto &ghost_ptr = packed->ghost_ptr(packed_block);
-              const auto &ghost_idx = packed->ghost_idx(packed_block);
-              const auto &ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
-              const auto &ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
-              const auto &ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
-              if (impl_->use_packed_two_pass) {
-                return stable_neohookean_apply_packed_two_pass_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
-              }
-              return stable_neohookean_apply_packed_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
-            }
-          }
-          return stable_neohookean_apply_3d_a_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
-        }
         if (scope == ElementScope::ALL && impl_->space->has_packed_mesh()) {
           const auto &packed = impl_->space->packed_mesh();
           const int packed_block = packed_block_id_for_domain(*packed, domain);
@@ -782,17 +745,30 @@ namespace sfem {
             const auto &ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
             const auto &ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
             const auto &ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
+            if ((impl_->apply_uses_affine) && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET10)) {
+              if (impl_->use_packed_two_pass) {
+                return stable_neohookean_apply_packed_two_pass_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
+              }
+              return stable_neohookean_apply_packed_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
+            }
             if (impl_->use_packed_two_pass) {
               return stable_neohookean_apply_packed_two_pass_3d_i_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
             }
             return stable_neohookean_apply_packed_3d_i_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
           }
         }
-        return stable_neohookean_apply_3d_i_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return stable_neohookean_apply_3d_a_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+        }
+        return stable_neohookean_apply_3d_i_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, 3, out + 0, out + 1, out + 2, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
       }
       SFEM_ERROR("stable_neohookean apply does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GeneratedStableNeoHookean::apply(const real_t *const x,
@@ -811,6 +787,7 @@ namespace sfem {
 
   int GeneratedStableNeoHookean::team_prepare() {
     impl_->domains->prepare_views();
+    impl_->domains->prepare_sharing(*impl_->space->mesh());
     if (auto term = time_scheme_term(impl_->time_scheme)) {
       if (term->team_prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
     }
@@ -871,6 +848,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const ptrdiff_t nelements = domain.block->n_elements();
       const ptrdiff_t nvalues = (ptrdiff_t)nsteps * nelements;
+      ptrdiff_t n_energies = nelements;
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
             if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
@@ -891,37 +869,19 @@ namespace sfem {
         impl_->element_capacity = nvalues;
       }
       int status = SFEM_FAILURE;
-      if ((impl_->objective_uses_affine || domain.element_type == smesh::TET4) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
-            status = stable_neohookean_objective_steps_packed_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, steps, impl_->element_values.get());
-          }
+      if (domain.macro) {
+        n_energies = sfem::codegen::ElementShare::n_grains(nelements);
+        if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          status = stable_neohookean_objective_steps_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_jacobians(domain, macro_geometry), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, steps, impl_->element_values.get());
+        } else {
+          status = stable_neohookean_objective_steps_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, steps, impl_->element_values.get());
         }
+        if (status != SFEM_SUCCESS) return SFEM_FAILURE;
       }
-      if (!(impl_->objective_uses_affine || domain.element_type == smesh::TET4) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
-            status = stable_neohookean_objective_steps_packed_3d_i_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, steps, impl_->element_values.get());
-          }
-        }
-      }
+
       if (status == SFEM_FAILURE) {
+        n_energies = sfem::codegen::ElementShare::n_grains(nelements);
         const int dim = mesh->spatial_dimension();
         if (dim == 3) {
           if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
@@ -936,9 +896,13 @@ namespace sfem {
         }
       }
       if (status != SFEM_SUCCESS) return status;
-      add_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);
+      add_chunked_sums<real_t>(nsteps, n_energies, impl_->element_values.get(), out);
       return SFEM_SUCCESS;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GeneratedStableNeoHookean::hessian_crs(const real_t *const x,
@@ -1055,9 +1019,16 @@ namespace sfem {
     auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return stable_neohookean_hessian_block_diag_sym_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_jacobians(domain, macro_geometry), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 6, values + 0, values + 1, values + 2, values + 3, values + 4, values + 5, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        return stable_neohookean_hessian_block_diag_sym_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 6, values + 0, values + 1, values + 2, values + 3, values + 4, values + 5, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+      }
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4) {
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
         if (!cache || !cache->jacobian_soa) {
@@ -1075,14 +1046,74 @@ namespace sfem {
         return SFEM_FAILURE;
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          return stable_neohookean_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return stable_neohookean_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
-        return stable_neohookean_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values);
+        return stable_neohookean_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
       SFEM_ERROR("stable_neohookean hessian_block_diag_sym does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
+  }
+
+  int GeneratedStableNeoHookean::hessian_diag(const real_t *const x, real_t *const values) {
+    SFEM_TRACE_SCOPE("GeneratedStableNeoHookean::hessian_diag");
+    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (term->hessian_diag(x, values) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+    }
+    const real_t *const current = x;
+    if (!current) {
+      SFEM_ERROR("GeneratedStableNeoHookean::hessian_block_diag_sym requires a current state\n");
+      return SFEM_FAILURE;
+    }
+    auto mesh = impl_->space->mesh();
+    auto points = element_points(mesh);
+    return impl_->domains->iterate([&](const OpDomain &domain) {
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return stable_neohookean_hessian_diag_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_jacobians(domain, macro_geometry), domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, values + 0, values + 1, values + 2, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        return stable_neohookean_hessian_diag_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, x + 0, x + 1, x + 2, 3, values + 0, values + 1, values + 2, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+      }
+      const geom_t *const *adjugate = nullptr;
+      const geom_t *determinant = nullptr;
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+        auto cache = std::static_pointer_cast<AffineGeometryCache>(
+            domain.user_data);
+        if (!cache || !cache->jacobian_soa) {
+          SFEM_ERROR("stable_neohookean affine hessian_diag requires cached geometry\n");
+          return SFEM_FAILURE;
+        }
+        adjugate = reinterpret_cast<const geom_t *const *>(
+            cache->jacobian_soa->adjugate_components());
+        determinant = reinterpret_cast<const geom_t *>(
+            cache->jacobian_soa->jacobian_determinant()->data());
+      }
+      const int dim = mesh->spatial_dimension();
+      if (dim == 2) {
+        SFEM_ERROR("stable_neohookean hessian_diag 2d dispatch was not generated\n");
+        return SFEM_FAILURE;
+      }
+      else if (dim == 3) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return stable_neohookean_hessian_diag_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        return stable_neohookean_hessian_diag_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+      }
+      SFEM_ERROR("stable_neohookean hessian_diag does not support spatial dimension %d\n", dim);
+      return SFEM_FAILURE;
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   void GeneratedStableNeoHookean::set_option(const std::string &name, const bool val) {
@@ -1124,6 +1155,9 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
+    ret->impl_->objective_uses_affine = impl_->objective_uses_affine;
+    ret->impl_->gradient_uses_affine = impl_->gradient_uses_affine;
+    ret->impl_->apply_uses_affine = impl_->apply_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
@@ -1200,16 +1234,17 @@ namespace sfem {
     //! library's container for the options' encoding.
     std::unique_ptr<InexactStore> create_inexact_store(const smesh::ElemType element_type,
                                                        const ptrdiff_t nelements,
+                                                       const int level,
                                                        const InexactOptions &options) {
       switch (element_type) {
         case smesh::HEX8:
-          return inexact::create_store<codegen::stable_neohookean_hex8_inexact>(nelements, options);
+          return inexact::create_store<codegen::stable_neohookean_hex8_inexact>(nelements, level, options);
         case smesh::PROTEUS_HEX8:
-          return inexact::create_store<codegen::stable_neohookean_proteus_hex8_inexact>(nelements, options);
+          return inexact::create_store<codegen::stable_neohookean_proteus_hex8_inexact>(nelements, level, options);
         case smesh::TET10:
-          return inexact::create_store<codegen::stable_neohookean_tet10_inexact>(nelements, options);
+          return inexact::create_store<codegen::stable_neohookean_tet10_inexact>(nelements, level, options);
         case smesh::TET4:
-          return inexact::create_store<codegen::stable_neohookean_tet4_inexact>(nelements, options);
+          return inexact::create_store<codegen::stable_neohookean_tet4_inexact>(nelements, level, options);
         default:
           return nullptr;
       }
@@ -1231,7 +1266,7 @@ namespace sfem {
   bool GeneratedStableNeoHookean::inexact_supported() const {
     if (impl_->space->mesh()->spatial_dimension() != 3) return false;
     for (const auto &entry : impl_->domains->domains()) {
-      if (!inexact_element(entry.second.element_type)) return false;
+      if (!inexact_element(impl_->domains->iterated_type(entry.second))) return false;
     }
     return true;
   }
@@ -1263,7 +1298,8 @@ namespace sfem {
       }
       store->second->diagonal(domain.block->n_elements(), element_connectivity(domain), 3, diag);
       return SFEM_SUCCESS;
-    });
+    },
+    [&](const OpDomain &domain) { return domain.macro->affine || !(impl_->apply_uses_affine || geometry_is_forced_affine(domain.element_type)); });
   }
 
   bool GeneratedStableNeoHookean::set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) {
@@ -1293,7 +1329,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       auto &store = impl_->inexact.stores[domain.block.get()];
       if (!store) {
-        store = create_inexact_store(domain.element_type, domain.block->n_elements(), impl_->inexact.options);
+        store = create_inexact_store(domain.element_type, domain.block->n_elements(), domain.macro ? domain.macro->level : 0, impl_->inexact.options);
         if (!store) {
           SFEM_ERROR("GeneratedStableNeoHookean::inexact_update has no stored tangent for element %d\n", (int)domain.element_type);
           return SFEM_FAILURE;
@@ -1317,7 +1353,8 @@ namespace sfem {
       input.u = x;
       store->update(input);
       return SFEM_SUCCESS;
-    });
+    },
+    [&](const OpDomain &domain) { return domain.macro->affine || !(impl_->apply_uses_affine || geometry_is_forced_affine(domain.element_type)); });
   }
 
   int GeneratedStableNeoHookean::team_inexact_apply(const Team &team,
@@ -1366,10 +1403,13 @@ namespace sfem {
           packed = &view;
         }
       }
+      const auto marks = domain.sharing->of(range, mesh->n_nodes());
+      const inexact::SharedNodes shared{marks.threads, marks.shared};
       store->second->team_apply(
-          team, domain.block->n_elements(), range.begin, range.end, element_connectivity(domain), packed, 3, h, out);
+          team, domain.block->n_elements(), range.begin, range.end, element_connectivity(domain), packed, shared, 3, h, out);
       return SFEM_SUCCESS;
-    });
+    },
+    [&](const OpDomain &domain) { return domain.macro->affine || !(impl_->apply_uses_affine || geometry_is_forced_affine(domain.element_type)); });
   }
 
   int GeneratedStableNeoHookean::inexact_apply(const real_t *const h, real_t *const out) {

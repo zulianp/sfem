@@ -1,6 +1,13 @@
 #ifndef SFEM_CODEGEN_INEXACT_PROTEUS_HEX8_Q8_HPP
 #define SFEM_CODEGEN_INEXACT_PROTEUS_HEX8_Q8_HPP
 
+#ifndef SFEM_RESTRICT
+#define SFEM_RESTRICT
+#endif
+#ifndef RSTR
+#define RSTR SFEM_RESTRICT
+#endif
+
 namespace sfem {
 namespace codegen {
 

@@ -5,6 +5,7 @@
 #include "laplace_proteus_quad4_element.hpp"
 #include "laplace_quad4_element.hpp"
 #include "laplace_tri3_element.hpp"
+#include "laplace_tri6_element.hpp"
 #include "laplace_hex8_element.hpp"
 #include "laplace_proteus_hex8_element.hpp"
 #include "laplace_tet10_element.hpp"
@@ -27,6 +28,8 @@ static SFEM_INLINE int laplace_energy_2d_esoa(
       return laplace_tri3_energy_esoa<s_t, VS>(nelements, coords, kappa, u_streams, values);
     case 40:
       return laplace_quad4_energy_esoa<s_t, VS>(nelements, coords, kappa, u_streams, values);
+    case 6:
+      return laplace_tri6_energy_esoa<s_t, VS>(nelements, coords, kappa, u_streams, values);
     case 400000:
       return laplace_proteus_quad4_energy_esoa<s_t, VS>(nelements, coords, kappa, u_streams, values);
     default:
@@ -71,6 +74,8 @@ static SFEM_INLINE int laplace_energy_2d_ecoords_soa(
       return laplace_tri3_energy_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, values);
     case 40:
       return laplace_quad4_energy_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, values);
+    case 6:
+      return laplace_tri6_energy_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, values);
     case 400000:
       return laplace_proteus_quad4_energy_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, values);
     default:
@@ -116,6 +121,8 @@ static SFEM_INLINE int laplace_energy_2d_egeometry_soa(
       return laplace_tri3_energy_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, values);
     case 40:
       return laplace_quad4_energy_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, values);
+    case 6:
+      return laplace_tri6_energy_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, values);
     case 400000:
       return laplace_proteus_quad4_energy_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, values);
     default:
@@ -161,6 +168,8 @@ static SFEM_INLINE int laplace_gradient_2d_esoa(
       return laplace_tri3_gradient_esoa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
     case 40:
       return laplace_quad4_gradient_esoa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
+    case 6:
+      return laplace_tri6_gradient_esoa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
     case 400000:
       return laplace_proteus_quad4_gradient_esoa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
     default:
@@ -205,6 +214,8 @@ static SFEM_INLINE int laplace_gradient_2d_ecoords_soa(
       return laplace_tri3_gradient_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
     case 40:
       return laplace_quad4_gradient_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
+    case 6:
+      return laplace_tri6_gradient_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
     case 400000:
       return laplace_proteus_quad4_gradient_ecoords_soa<s_t, VS>(nelements, coords, kappa, u_streams, out_streams);
     default:
@@ -250,6 +261,8 @@ static SFEM_INLINE int laplace_gradient_2d_egeometry_soa(
       return laplace_tri3_gradient_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, out_streams);
     case 40:
       return laplace_quad4_gradient_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, out_streams);
+    case 6:
+      return laplace_tri6_gradient_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, out_streams);
     case 400000:
       return laplace_proteus_quad4_gradient_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, u_streams, out_streams);
     default:
@@ -294,6 +307,8 @@ static SFEM_INLINE int laplace_hessian_2d_esoa(
       return laplace_tri3_hessian_esoa<s_t, VS>(nelements, coords, kappa, matrix_streams);
     case 40:
       return laplace_quad4_hessian_esoa<s_t, VS>(nelements, coords, kappa, matrix_streams);
+    case 6:
+      return laplace_tri6_hessian_esoa<s_t, VS>(nelements, coords, kappa, matrix_streams);
     case 400000:
       return laplace_proteus_quad4_hessian_esoa<s_t, VS>(nelements, coords, kappa, matrix_streams);
     default:
@@ -336,6 +351,8 @@ static SFEM_INLINE int laplace_hessian_2d_ecoords_soa(
       return laplace_tri3_hessian_ecoords_soa<s_t, VS>(nelements, coords, kappa, matrix_streams);
     case 40:
       return laplace_quad4_hessian_ecoords_soa<s_t, VS>(nelements, coords, kappa, matrix_streams);
+    case 6:
+      return laplace_tri6_hessian_ecoords_soa<s_t, VS>(nelements, coords, kappa, matrix_streams);
     case 400000:
       return laplace_proteus_quad4_hessian_ecoords_soa<s_t, VS>(nelements, coords, kappa, matrix_streams);
     default:
@@ -379,6 +396,8 @@ static SFEM_INLINE int laplace_hessian_2d_egeometry_soa(
       return laplace_tri3_hessian_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, matrix_streams);
     case 40:
       return laplace_quad4_hessian_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, matrix_streams);
+    case 6:
+      return laplace_tri6_hessian_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, matrix_streams);
     case 400000:
       return laplace_proteus_quad4_hessian_egeometry_soa<s_t, VS>(nelements, adj, det, kappa, matrix_streams);
     default:

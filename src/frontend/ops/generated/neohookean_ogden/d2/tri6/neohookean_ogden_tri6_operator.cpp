@@ -14,7 +14,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include "packed_thread_scratch.hpp"
+#include "element_share.hpp"
+#include "macro_lattice.hpp"
 #include "owner_computes.hpp"
+#include "macro_assembly.hpp"
 
 namespace sfem {
 namespace codegen {
@@ -65,8 +68,8 @@ static const KernelDiagnostics neohookean_ogden_tri6_objective_soa_diagnostics_d
   0,
   1,
   1,
-  {576, 708, 6, 0, 0, 0, 6, 0},
-  {576, 708, 6, 0, 0, 0, 6, 0}
+  {577, 708, 6, 0, 0, 0, 6, 0},
+  {577, 708, 6, 0, 0, 0, 6, 0}
 };
 
 } // namespace codegen
@@ -77,148 +80,151 @@ extern "C" const sfem::codegen::KernelDiagnostics *neohookean_ogden_tri6_objecti
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int neohookean_ogden_tri6_objective_steps_i_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const *const RSTR points,
-        const s_t lmbda,
-        const s_t mu,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const int nsteps,
-        const s_t *const RSTR steps,
-        s_t *const RSTR value
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_ogden_tri6_objective_steps_macro_i_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR points,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t h_stride,
+    const s_t *const RSTR hx,
+    const s_t *const RSTR hy,
+    const int nsteps,
+    const s_t *const RSTR steps,
+    s_t *const RSTR value
 ) {
   static constexpr int NC = 2;
   static constexpr int ND = 2;
   static constexpr int NQ = 6;
   static constexpr int NS = 6;
-  const g_t *const RSTR x = points[0];
-  const g_t *const RSTR y = points[1];
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
   const s_t *const isoparametric_grad_ref_x = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_x();
   const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
   const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
 
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, nelements - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bh_data[NS * NC][VS];
-    s_t bcoordinate_data[NS * ND][VS];
-    s_t badj0[NQ * VS];
-    s_t badj1[NQ * VS];
-    s_t badj2[NQ * VS];
-    s_t badj3[NQ * VS];
-    s_t bdet0[NQ * VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
-    const g_t *const coordinate_components[ND] = {x, y};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < ND; ++d) {
-        s_t *const RSTR bcoordinate_row = bcoordinate_data[shape * ND + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          bcoordinate_row[lane] = coordinate_components[d][ev_shape[lane]];
-        }
-      }
-    }
-
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)n_macro_nodes * VS);
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
+    const int n_along = nsteps == 1 && steps[0] == s_t(0) ? 0 : VS;
+    s_t *const RSTR pk_h = n_along ? sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)n_macro_nodes * VS) : pk_u;
     const s_t *const h_components[NC] = {hx, hy};
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = bh_data[stream];
-    }
+    s_t *const RSTR pk_value = sfem::codegen::thread_scratch<s_t>(3, (size_t)nsteps * (size_t)1 * VS);
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        s_t *const RSTR bh_row = bh_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-          bh_row[lane] = h_components[d][node * h_stride];
+    const sfem::codegen::ElementShare share(0, nelements);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int d = 0; d < ND; ++d) {
+          s_t *const RSTR to = pk_coordinates + (k * ND + d) * VS;
+          #pragma omp simd
+          for (int lane = 0; lane < VS; ++lane) {
+            to[lane] = s_t(points[d][node[lane]]);
+          }
+        }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int lane = 0; lane < n_along; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * h_stride;
+          for (int d = 0; d < NC; ++d) pk_h[(k * NC + d) * VS + lane] = h_components[d][at];
+        }
+      }
+      for (int k = 0; k < nsteps * VS; ++k) pk_value[k] = s_t(0);
+
+      Lattice::shapes(level, [&](const auto shape) {
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS, pk_u + (at[3] * NC + 0) * VS, pk_u + (at[3] * NC + 1) * VS, pk_u + (at[4] * NC + 0) * VS, pk_u + (at[4] * NC + 1) * VS, pk_u + (at[5] * NC + 0) * VS, pk_u + (at[5] * NC + 1) * VS};
+          const s_t *bh_streams[NS * NC] = {pk_h + (at[0] * NC + 0) * VS, pk_h + (at[0] * NC + 1) * VS, pk_h + (at[1] * NC + 0) * VS, pk_h + (at[1] * NC + 1) * VS, pk_h + (at[2] * NC + 0) * VS, pk_h + (at[2] * NC + 1) * VS, pk_h + (at[3] * NC + 0) * VS, pk_h + (at[3] * NC + 1) * VS, pk_h + (at[4] * NC + 0) * VS, pk_h + (at[4] * NC + 1) * VS, pk_h + (at[5] * NC + 0) * VS, pk_h + (at[5] * NC + 1) * VS};
+          s_t bcoordinate_data[NS * ND][VS];
+          s_t badj0[NQ * VS];
+          s_t badj1[NQ * VS];
+          s_t badj2[NQ * VS];
+          s_t badj3[NQ * VS];
+          s_t bdet0[NQ * VS];
+          for (int shape_node = 0; shape_node < NS; ++shape_node) {
+            for (int d = 0; d < ND; ++d) {
+              const s_t *const RSTR from = pk_coordinates + (at[shape_node] * ND + d) * VS;
+              s_t *const RSTR to = bcoordinate_data[shape_node * ND + d];
+              #pragma omp simd
+              for (int lane = 0; lane < VS; ++lane) {
+                to[lane] = from[lane];
+              }
+            }
+          }
+
+          for (int q = 0; q < NQ; ++q) {
+          s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
+          s_t J00_values[VS];
+          s_t J01_values[VS];
+          s_t J10_values[VS];
+          s_t J11_values[VS];
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            J00_values[lane] = s_t(0);
+            J01_values[lane] = s_t(0);
+            J10_values[lane] = s_t(0);
+            J11_values[lane] = s_t(0);
+          }
+          for (int shape = 0; shape < NS; ++shape) {
+            const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
+            const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
+            const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
+            const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
+            #pragma omp simd
+            for (int lane = 0; lane < ne; ++lane) {
+              J00_values[lane] += coordinate_row0[lane] * g0;
+              J01_values[lane] += coordinate_row0[lane] * g1;
+              J10_values[lane] += coordinate_row1[lane] * g0;
+              J11_values[lane] += coordinate_row1[lane] * g1;
+            }
+          }
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            const s_t J00 = J00_values[lane];
+            const s_t J01 = J01_values[lane];
+            const s_t J10 = J10_values[lane];
+            const s_t J11 = J11_values[lane];
+            geometry_jacobian_adjugate_and_determinant_2<s_t>(
+                J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
+          }
+          }
+          neohookean_ogden_d2_simplex_objective_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bh_streams, nsteps, steps, VS, pk_value);
+        });
+      });
+
+      static constexpr int GRAIN = (int)sfem::codegen::ElementShare::GRAIN;
+      for (int step = 0; step < nsteps; ++step) {
+        s_t *const RSTR of_step = value + (ptrdiff_t)step * sfem::codegen::ElementShare::n_grains(nelements);
+        for (int first = 0; first < n_filled; first += GRAIN) {
+          s_t sum = 0;
+          for (int lane = first; lane < MIN(first + GRAIN, n_filled); ++lane) sum += pk_value[step * VS + lane];
+          of_step[(evb + first) / GRAIN] = sum;
         }
       }
     }
-
-    for (int q = 0; q < NQ; ++q) {
-      s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
-      s_t J00_values[VS];
-      s_t J01_values[VS];
-      s_t J10_values[VS];
-      s_t J11_values[VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        J00_values[lane] = s_t(0);
-        J01_values[lane] = s_t(0);
-        J10_values[lane] = s_t(0);
-        J11_values[lane] = s_t(0);
-      }
-      for (int shape = 0; shape < NS; ++shape) {
-        const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
-        const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
-        const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
-        const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          J00_values[lane] += coordinate_row0[lane] * g0;
-          J01_values[lane] += coordinate_row0[lane] * g1;
-          J10_values[lane] += coordinate_row1[lane] * g0;
-          J11_values[lane] += coordinate_row1[lane] * g1;
-        }
-      }
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        const s_t J00 = J00_values[lane];
-        const s_t J01 = J01_values[lane];
-        const s_t J10 = J10_values[lane];
-        const s_t J11 = J11_values[lane];
-        geometry_jacobian_adjugate_and_determinant_2<s_t>(
-            J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
-      }
-    }
-
-    for (int step = 0; step < nsteps; ++step) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        value[(ptrdiff_t)step * nelements + evb + lane] = s_t(0);
-      }
-    }
-
-    neohookean_ogden_d2_simplex_objective_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bh_streams, nsteps, steps, nelements, &value[evb]);
   }
-
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int neohookean_ogden_tri6_objective_steps_i_msoa(
         const int scalar_bytes,
@@ -240,10 +246,10 @@ extern "C" int neohookean_ogden_tri6_objective_steps_i_msoa(
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::neohookean_ogden_tri6_objective_steps_i_msoa_impl<double, geom_t, 16>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, nsteps, (const double *)steps, (double *)value);
+        return sfem::codegen::neohookean_ogden_tri6_objective_steps_macro_i_msoa_impl<sfem::codegen::OneElement<6>, double>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, nsteps, (const double *)steps, (double *)value);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::neohookean_ogden_tri6_objective_steps_i_msoa_impl<float, geom_t, 16>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, nsteps, (const float *)steps, (float *)value);
+        return sfem::codegen::neohookean_ogden_tri6_objective_steps_macro_i_msoa_impl<sfem::codegen::OneElement<6>, float>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, nsteps, (const float *)steps, (float *)value);
     }
     default:
       break;
@@ -285,156 +291,150 @@ extern "C" const sfem::codegen::KernelDiagnostics *neohookean_ogden_tri6_gradien
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int neohookean_ogden_tri6_gradient_i_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const *const RSTR points,
-        const s_t lmbda,
-        const s_t mu,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_ogden_tri6_gradient_macro_i_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR points,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR outx,
+    s_t *const RSTR outy,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
 ) {
   static constexpr int NC = 2;
   static constexpr int ND = 2;
   static constexpr int NQ = 6;
   static constexpr int NS = 6;
-  const g_t *const RSTR x = points[0];
-  const g_t *const RSTR y = points[1];
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
   const s_t *const isoparametric_grad_ref_x = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_x();
   const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
   const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
 
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, nelements - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bout_data[NS * NC][VS];
-    s_t bcoordinate_data[NS * ND][VS];
-    s_t badj0[NQ * VS];
-    s_t badj1[NQ * VS];
-    s_t badj2[NQ * VS];
-    s_t badj3[NQ * VS];
-    s_t bdet0[NQ * VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
-    const g_t *const coordinate_components[ND] = {x, y};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < ND; ++d) {
-        s_t *const RSTR bcoordinate_row = bcoordinate_data[shape * ND + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          bcoordinate_row[lane] = coordinate_components[d][ev_shape[lane]];
-        }
-      }
-    }
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)n_macro_nodes * VS);
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        bout_data[stream][lane] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = bout_data[stream];
-    }
-
-    for (int q = 0; q < NQ; ++q) {
-      s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
-      s_t J00_values[VS];
-      s_t J01_values[VS];
-      s_t J10_values[VS];
-      s_t J11_values[VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        J00_values[lane] = s_t(0);
-        J01_values[lane] = s_t(0);
-        J10_values[lane] = s_t(0);
-        J11_values[lane] = s_t(0);
-      }
-      for (int shape = 0; shape < NS; ++shape) {
-        const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
-        const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
-        const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
-        const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          J00_values[lane] += coordinate_row0[lane] * g0;
-          J01_values[lane] += coordinate_row0[lane] * g1;
-          J10_values[lane] += coordinate_row1[lane] * g0;
-          J11_values[lane] += coordinate_row1[lane] * g1;
-        }
-      }
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        const s_t J00 = J00_values[lane];
-        const s_t J01 = J01_values[lane];
-        const s_t J10 = J10_values[lane];
-        const s_t J11 = J11_values[lane];
-        geometry_jacobian_adjugate_and_determinant_2<s_t>(
-            J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
-      }
-    }
-
-    neohookean_ogden_d2_simplex_gradient_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bout_streams);
-
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NC * (size_t)n_macro_nodes * VS);
     s_t *const out_components[NC] = {outx, outy};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        const s_t *const RSTR bout_row = bout_data[shape * NC + d];
-        {
-          for (int scatter = 0; scatter < ne; ++scatter) {
-            #pragma omp atomic update
-            out_components[d][ev_shape[scatter] * out_stride] += bout_row[scatter];
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int d = 0; d < ND; ++d) {
+          s_t *const RSTR to = pk_coordinates + (k * ND + d) * VS;
+          #pragma omp simd
+          for (int lane = 0; lane < VS; ++lane) {
+            to[lane] = s_t(points[d][node[lane]]);
           }
         }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NC * VS; ++i) pk_out[k * NC * VS + i] = s_t(0);
       }
+
+      Lattice::shapes(level, [&](const auto shape) {
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS, pk_u + (at[3] * NC + 0) * VS, pk_u + (at[3] * NC + 1) * VS, pk_u + (at[4] * NC + 0) * VS, pk_u + (at[4] * NC + 1) * VS, pk_u + (at[5] * NC + 0) * VS, pk_u + (at[5] * NC + 1) * VS};
+          s_t *bout_streams[NS * NC] = {pk_out + (at[0] * NC + 0) * VS, pk_out + (at[0] * NC + 1) * VS, pk_out + (at[1] * NC + 0) * VS, pk_out + (at[1] * NC + 1) * VS, pk_out + (at[2] * NC + 0) * VS, pk_out + (at[2] * NC + 1) * VS, pk_out + (at[3] * NC + 0) * VS, pk_out + (at[3] * NC + 1) * VS, pk_out + (at[4] * NC + 0) * VS, pk_out + (at[4] * NC + 1) * VS, pk_out + (at[5] * NC + 0) * VS, pk_out + (at[5] * NC + 1) * VS};
+          s_t bcoordinate_data[NS * ND][VS];
+          s_t badj0[NQ * VS];
+          s_t badj1[NQ * VS];
+          s_t badj2[NQ * VS];
+          s_t badj3[NQ * VS];
+          s_t bdet0[NQ * VS];
+          for (int shape_node = 0; shape_node < NS; ++shape_node) {
+            for (int d = 0; d < ND; ++d) {
+              const s_t *const RSTR from = pk_coordinates + (at[shape_node] * ND + d) * VS;
+              s_t *const RSTR to = bcoordinate_data[shape_node * ND + d];
+              #pragma omp simd
+              for (int lane = 0; lane < VS; ++lane) {
+                to[lane] = from[lane];
+              }
+            }
+          }
+
+          for (int q = 0; q < NQ; ++q) {
+          s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
+          s_t J00_values[VS];
+          s_t J01_values[VS];
+          s_t J10_values[VS];
+          s_t J11_values[VS];
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            J00_values[lane] = s_t(0);
+            J01_values[lane] = s_t(0);
+            J10_values[lane] = s_t(0);
+            J11_values[lane] = s_t(0);
+          }
+          for (int shape = 0; shape < NS; ++shape) {
+            const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
+            const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
+            const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
+            const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
+            #pragma omp simd
+            for (int lane = 0; lane < ne; ++lane) {
+              J00_values[lane] += coordinate_row0[lane] * g0;
+              J01_values[lane] += coordinate_row0[lane] * g1;
+              J10_values[lane] += coordinate_row1[lane] * g0;
+              J11_values[lane] += coordinate_row1[lane] * g1;
+            }
+          }
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            const s_t J00 = J00_values[lane];
+            const s_t J01 = J01_values[lane];
+            const s_t J10 = J10_values[lane];
+            const s_t J11 = J11_values[lane];
+            geometry_jacobian_adjugate_and_determinant_2<s_t>(
+                J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
+          }
+          }
+          neohookean_ogden_d2_simplex_gradient_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NC * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NC; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NC; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
     }
   }
-
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int neohookean_ogden_tri6_gradient_i_msoa(
         const int scalar_bytes,
@@ -449,14 +449,16 @@ extern "C" int neohookean_ogden_tri6_gradient_i_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::neohookean_ogden_tri6_gradient_i_msoa_impl<double, geom_t, 16>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, out_stride, (double *)outx, (double *)outy);
+        return sfem::codegen::neohookean_ogden_tri6_gradient_macro_i_msoa_impl<sfem::codegen::OneElement<6>, double>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, out_stride, (double *)outx, (double *)outy, sharing_threads, shared_nodes);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::neohookean_ogden_tri6_gradient_i_msoa_impl<float, geom_t, 16>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, out_stride, (float *)outx, (float *)outy);
+        return sfem::codegen::neohookean_ogden_tri6_gradient_macro_i_msoa_impl<sfem::codegen::OneElement<6>, float>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, out_stride, (float *)outx, (float *)outy, sharing_threads, shared_nodes);
     }
     default:
       break;
@@ -498,169 +500,162 @@ extern "C" const sfem::codegen::KernelDiagnostics *neohookean_ogden_tri6_apply_s
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int neohookean_ogden_tri6_apply_i_msoa_impl(
-        const ptrdiff_t,
-        const ptrdiff_t element_begin,
-        const ptrdiff_t element_end,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const *const RSTR points,
-        const s_t lmbda,
-        const s_t mu,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_ogden_tri6_apply_macro_i_msoa_impl(
+    const int level,
+    const ptrdiff_t,
+    const ptrdiff_t element_begin,
+    const ptrdiff_t element_end,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR points,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t h_stride,
+    const s_t *const RSTR hx,
+    const s_t *const RSTR hy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR outx,
+    s_t *const RSTR outy,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
 ) {
   static constexpr int NC = 2;
   static constexpr int ND = 2;
   static constexpr int NQ = 6;
   static constexpr int NS = 6;
-  const g_t *const RSTR x = points[0];
-  const g_t *const RSTR y = points[1];
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
   const s_t *const isoparametric_grad_ref_x = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_x();
   const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
   const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
 
-#pragma omp for schedule(static)
-  for (ptrdiff_t evb = element_begin; evb < element_end; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, element_end - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bh_data[NS * NC][VS];
-    s_t bout_data[NS * NC][VS];
-    s_t bcoordinate_data[NS * ND][VS];
-    s_t badj0[NQ * VS];
-    s_t badj1[NQ * VS];
-    s_t badj2[NQ * VS];
-    s_t badj3[NQ * VS];
-    s_t bdet0[NQ * VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
-    const g_t *const coordinate_components[ND] = {x, y};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < ND; ++d) {
-        s_t *const RSTR bcoordinate_row = bcoordinate_data[shape * ND + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          bcoordinate_row[lane] = coordinate_components[d][ev_shape[lane]];
-        }
-      }
-    }
+  {
+    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)n_macro_nodes * VS);
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
+    s_t *const RSTR pk_h = sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const h_components[NC] = {hx, hy};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        s_t *const RSTR bh_row = bh_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-          bh_row[lane] = h_components[d][node * h_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        bout_data[stream][lane] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = bh_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = bout_data[stream];
-    }
-
-    for (int q = 0; q < NQ; ++q) {
-      s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
-      s_t J00_values[VS];
-      s_t J01_values[VS];
-      s_t J10_values[VS];
-      s_t J11_values[VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        J00_values[lane] = s_t(0);
-        J01_values[lane] = s_t(0);
-        J10_values[lane] = s_t(0);
-        J11_values[lane] = s_t(0);
-      }
-      for (int shape = 0; shape < NS; ++shape) {
-        const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
-        const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
-        const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
-        const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          J00_values[lane] += coordinate_row0[lane] * g0;
-          J01_values[lane] += coordinate_row0[lane] * g1;
-          J10_values[lane] += coordinate_row1[lane] * g0;
-          J11_values[lane] += coordinate_row1[lane] * g1;
-        }
-      }
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        const s_t J00 = J00_values[lane];
-        const s_t J01 = J01_values[lane];
-        const s_t J10 = J10_values[lane];
-        const s_t J11 = J11_values[lane];
-        geometry_jacobian_adjugate_and_determinant_2<s_t>(
-            J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
-      }
-    }
-
-    neohookean_ogden_d2_simplex_apply_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bh_streams, bout_streams);
-
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NC * (size_t)n_macro_nodes * VS);
     s_t *const out_components[NC] = {outx, outy};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        const s_t *const RSTR bout_row = bout_data[shape * NC + d];
-        {
-          for (int scatter = 0; scatter < ne; ++scatter) {
-            #pragma omp atomic update
-            out_components[d][ev_shape[scatter] * out_stride] += bout_row[scatter];
+    const sfem::codegen::ElementShare share(element_begin, element_end, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int d = 0; d < ND; ++d) {
+          s_t *const RSTR to = pk_coordinates + (k * ND + d) * VS;
+          #pragma omp simd
+          for (int lane = 0; lane < VS; ++lane) {
+            to[lane] = s_t(points[d][node[lane]]);
           }
         }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * h_stride;
+          for (int d = 0; d < NC; ++d) pk_h[(k * NC + d) * VS + lane] = h_components[d][at];
+        }
+        for (int i = 0; i < NC * VS; ++i) pk_out[k * NC * VS + i] = s_t(0);
       }
-    }
-  }
 
+      Lattice::shapes(level, [&](const auto shape) {
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS, pk_u + (at[3] * NC + 0) * VS, pk_u + (at[3] * NC + 1) * VS, pk_u + (at[4] * NC + 0) * VS, pk_u + (at[4] * NC + 1) * VS, pk_u + (at[5] * NC + 0) * VS, pk_u + (at[5] * NC + 1) * VS};
+          const s_t *bh_streams[NS * NC] = {pk_h + (at[0] * NC + 0) * VS, pk_h + (at[0] * NC + 1) * VS, pk_h + (at[1] * NC + 0) * VS, pk_h + (at[1] * NC + 1) * VS, pk_h + (at[2] * NC + 0) * VS, pk_h + (at[2] * NC + 1) * VS, pk_h + (at[3] * NC + 0) * VS, pk_h + (at[3] * NC + 1) * VS, pk_h + (at[4] * NC + 0) * VS, pk_h + (at[4] * NC + 1) * VS, pk_h + (at[5] * NC + 0) * VS, pk_h + (at[5] * NC + 1) * VS};
+          s_t *bout_streams[NS * NC] = {pk_out + (at[0] * NC + 0) * VS, pk_out + (at[0] * NC + 1) * VS, pk_out + (at[1] * NC + 0) * VS, pk_out + (at[1] * NC + 1) * VS, pk_out + (at[2] * NC + 0) * VS, pk_out + (at[2] * NC + 1) * VS, pk_out + (at[3] * NC + 0) * VS, pk_out + (at[3] * NC + 1) * VS, pk_out + (at[4] * NC + 0) * VS, pk_out + (at[4] * NC + 1) * VS, pk_out + (at[5] * NC + 0) * VS, pk_out + (at[5] * NC + 1) * VS};
+          s_t bcoordinate_data[NS * ND][VS];
+          s_t badj0[NQ * VS];
+          s_t badj1[NQ * VS];
+          s_t badj2[NQ * VS];
+          s_t badj3[NQ * VS];
+          s_t bdet0[NQ * VS];
+          for (int shape_node = 0; shape_node < NS; ++shape_node) {
+            for (int d = 0; d < ND; ++d) {
+              const s_t *const RSTR from = pk_coordinates + (at[shape_node] * ND + d) * VS;
+              s_t *const RSTR to = bcoordinate_data[shape_node * ND + d];
+              #pragma omp simd
+              for (int lane = 0; lane < VS; ++lane) {
+                to[lane] = from[lane];
+              }
+            }
+          }
+
+          for (int q = 0; q < NQ; ++q) {
+          s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
+          s_t J00_values[VS];
+          s_t J01_values[VS];
+          s_t J10_values[VS];
+          s_t J11_values[VS];
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            J00_values[lane] = s_t(0);
+            J01_values[lane] = s_t(0);
+            J10_values[lane] = s_t(0);
+            J11_values[lane] = s_t(0);
+          }
+          for (int shape = 0; shape < NS; ++shape) {
+            const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
+            const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
+            const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
+            const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
+            #pragma omp simd
+            for (int lane = 0; lane < ne; ++lane) {
+              J00_values[lane] += coordinate_row0[lane] * g0;
+              J01_values[lane] += coordinate_row0[lane] * g1;
+              J10_values[lane] += coordinate_row1[lane] * g0;
+              J11_values[lane] += coordinate_row1[lane] * g1;
+            }
+          }
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            const s_t J00 = J00_values[lane];
+            const s_t J01 = J01_values[lane];
+            const s_t J10 = J10_values[lane];
+            const s_t J11 = J11_values[lane];
+            geometry_jacobian_adjugate_and_determinant_2<s_t>(
+                J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
+          }
+          }
+          neohookean_ogden_d2_simplex_apply_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bh_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NC * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NC; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NC; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+#pragma omp barrier
+  }
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int neohookean_ogden_tri6_apply_i_msoa_team(
         const int scalar_bytes,
@@ -680,14 +675,16 @@ extern "C" int neohookean_ogden_tri6_apply_i_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::neohookean_ogden_tri6_apply_i_msoa_impl<double, geom_t, 16>(nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, out_stride, (double *)outx, (double *)outy);
+        return sfem::codegen::neohookean_ogden_tri6_apply_macro_i_msoa_impl<sfem::codegen::OneElement<6>, double>(1, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, out_stride, (double *)outx, (double *)outy, sharing_threads, shared_nodes);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::neohookean_ogden_tri6_apply_i_msoa_impl<float, geom_t, 16>(nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, out_stride, (float *)outx, (float *)outy);
+        return sfem::codegen::neohookean_ogden_tri6_apply_macro_i_msoa_impl<sfem::codegen::OneElement<6>, float>(1, nelements, element_begin, element_end, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, out_stride, (float *)outx, (float *)outy, sharing_threads, shared_nodes);
     }
     default:
       break;
@@ -711,7 +708,9 @@ extern "C" int neohookean_ogden_tri6_apply_i_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double):
@@ -723,13 +722,364 @@ extern "C" int neohookean_ogden_tri6_apply_i_msoa(
   int ret = SFEM_SUCCESS;
 #pragma omp parallel
   {
-    const int err = neohookean_ogden_tri6_apply_i_msoa_team(scalar_bytes, nelements, 0, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy);
+    const int err = neohookean_ogden_tri6_apply_i_msoa_team(scalar_bytes, nelements, 0, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     if (err != SFEM_SUCCESS) {
 #pragma omp atomic write
       ret = err;
     }
   }
   return ret;
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_ogden_tri6_hessian_diag_macro_i_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR points,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR out0,
+    s_t *const RSTR out1,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
+) {
+  static constexpr int NC = 2;
+  static constexpr int NO = 2;
+  static constexpr int ND = 2;
+  static constexpr int NQ = 6;
+  static constexpr int NS = 6;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
+  const s_t *const isoparametric_grad_ref_x = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_x();
+  const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
+  const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
+
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)n_macro_nodes * VS);
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
+    const s_t *const u_components[NC] = {ux, uy};
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NO * (size_t)n_macro_nodes * VS);
+    s_t *const out_components[NO] = {out0, out1};
+
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int d = 0; d < ND; ++d) {
+          s_t *const RSTR to = pk_coordinates + (k * ND + d) * VS;
+          #pragma omp simd
+          for (int lane = 0; lane < VS; ++lane) {
+            to[lane] = s_t(points[d][node[lane]]);
+          }
+        }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NO * VS; ++i) pk_out[k * NO * VS + i] = s_t(0);
+      }
+
+      Lattice::shapes(level, [&](const auto shape) {
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS, pk_u + (at[3] * NC + 0) * VS, pk_u + (at[3] * NC + 1) * VS, pk_u + (at[4] * NC + 0) * VS, pk_u + (at[4] * NC + 1) * VS, pk_u + (at[5] * NC + 0) * VS, pk_u + (at[5] * NC + 1) * VS};
+          s_t *bout_streams[NS * NO] = {pk_out + (at[0] * NO + 0) * VS, pk_out + (at[0] * NO + 1) * VS, pk_out + (at[1] * NO + 0) * VS, pk_out + (at[1] * NO + 1) * VS, pk_out + (at[2] * NO + 0) * VS, pk_out + (at[2] * NO + 1) * VS, pk_out + (at[3] * NO + 0) * VS, pk_out + (at[3] * NO + 1) * VS, pk_out + (at[4] * NO + 0) * VS, pk_out + (at[4] * NO + 1) * VS, pk_out + (at[5] * NO + 0) * VS, pk_out + (at[5] * NO + 1) * VS};
+          s_t bcoordinate_data[NS * ND][VS];
+          s_t badj0[NQ * VS];
+          s_t badj1[NQ * VS];
+          s_t badj2[NQ * VS];
+          s_t badj3[NQ * VS];
+          s_t bdet0[NQ * VS];
+          for (int shape_node = 0; shape_node < NS; ++shape_node) {
+            for (int d = 0; d < ND; ++d) {
+              const s_t *const RSTR from = pk_coordinates + (at[shape_node] * ND + d) * VS;
+              s_t *const RSTR to = bcoordinate_data[shape_node * ND + d];
+              #pragma omp simd
+              for (int lane = 0; lane < VS; ++lane) {
+                to[lane] = from[lane];
+              }
+            }
+          }
+
+          for (int q = 0; q < NQ; ++q) {
+          s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
+          s_t J00_values[VS];
+          s_t J01_values[VS];
+          s_t J10_values[VS];
+          s_t J11_values[VS];
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            J00_values[lane] = s_t(0);
+            J01_values[lane] = s_t(0);
+            J10_values[lane] = s_t(0);
+            J11_values[lane] = s_t(0);
+          }
+          for (int shape = 0; shape < NS; ++shape) {
+            const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
+            const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
+            const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
+            const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
+            #pragma omp simd
+            for (int lane = 0; lane < ne; ++lane) {
+              J00_values[lane] += coordinate_row0[lane] * g0;
+              J01_values[lane] += coordinate_row0[lane] * g1;
+              J10_values[lane] += coordinate_row1[lane] * g0;
+              J11_values[lane] += coordinate_row1[lane] * g1;
+            }
+          }
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            const s_t J00 = J00_values[lane];
+            const s_t J01 = J01_values[lane];
+            const s_t J10 = J10_values[lane];
+            const s_t J11 = J11_values[lane];
+            geometry_jacobian_adjugate_and_determinant_2<s_t>(
+                J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
+          }
+          }
+          neohookean_ogden_d2_simplex_hessian_diag_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NO * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NO; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NO; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+  }
+  return SFEM_SUCCESS;
+}
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int neohookean_ogden_tri6_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::neohookean_ogden_tri6_hessian_diag_macro_i_msoa_impl<sfem::codegen::OneElement<6>, double>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, 2, (double *)values + 0, (double *)values + 1, sharing_threads, shared_nodes);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::neohookean_ogden_tri6_hessian_diag_macro_i_msoa_impl<sfem::codegen::OneElement<6>, float>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, 2, (float *)values + 0, (float *)values + 1, sharing_threads, shared_nodes);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("neohookean_ogden_tri6_hessian_diag_i_msoa", -1, (int)scalar_bytes);
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int neohookean_ogden_tri6_hessian_block_diag_sym_macro_i_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR points,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR out0,
+    s_t *const RSTR out1,
+    s_t *const RSTR out2,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
+) {
+  static constexpr int NC = 2;
+  static constexpr int NO = 3;
+  static constexpr int ND = 2;
+  static constexpr int NQ = 6;
+  static constexpr int NS = 6;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
+  const s_t *const isoparametric_grad_ref_x = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_x();
+  const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
+  const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
+
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_coordinates = sfem::codegen::thread_scratch<s_t>(0, (size_t)ND * (size_t)n_macro_nodes * VS);
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
+    const s_t *const u_components[NC] = {ux, uy};
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NO * (size_t)n_macro_nodes * VS);
+    s_t *const out_components[NO] = {out0, out1, out2};
+
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int d = 0; d < ND; ++d) {
+          s_t *const RSTR to = pk_coordinates + (k * ND + d) * VS;
+          #pragma omp simd
+          for (int lane = 0; lane < VS; ++lane) {
+            to[lane] = s_t(points[d][node[lane]]);
+          }
+        }
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NO * VS; ++i) pk_out[k * NO * VS + i] = s_t(0);
+      }
+
+      Lattice::shapes(level, [&](const auto shape) {
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS, pk_u + (at[3] * NC + 0) * VS, pk_u + (at[3] * NC + 1) * VS, pk_u + (at[4] * NC + 0) * VS, pk_u + (at[4] * NC + 1) * VS, pk_u + (at[5] * NC + 0) * VS, pk_u + (at[5] * NC + 1) * VS};
+          s_t *bout_streams[NS * NO] = {pk_out + (at[0] * NO + 0) * VS, pk_out + (at[0] * NO + 1) * VS, pk_out + (at[0] * NO + 2) * VS, pk_out + (at[1] * NO + 0) * VS, pk_out + (at[1] * NO + 1) * VS, pk_out + (at[1] * NO + 2) * VS, pk_out + (at[2] * NO + 0) * VS, pk_out + (at[2] * NO + 1) * VS, pk_out + (at[2] * NO + 2) * VS, pk_out + (at[3] * NO + 0) * VS, pk_out + (at[3] * NO + 1) * VS, pk_out + (at[3] * NO + 2) * VS, pk_out + (at[4] * NO + 0) * VS, pk_out + (at[4] * NO + 1) * VS, pk_out + (at[4] * NO + 2) * VS, pk_out + (at[5] * NO + 0) * VS, pk_out + (at[5] * NO + 1) * VS, pk_out + (at[5] * NO + 2) * VS};
+          s_t bcoordinate_data[NS * ND][VS];
+          s_t badj0[NQ * VS];
+          s_t badj1[NQ * VS];
+          s_t badj2[NQ * VS];
+          s_t badj3[NQ * VS];
+          s_t bdet0[NQ * VS];
+          for (int shape_node = 0; shape_node < NS; ++shape_node) {
+            for (int d = 0; d < ND; ++d) {
+              const s_t *const RSTR from = pk_coordinates + (at[shape_node] * ND + d) * VS;
+              s_t *const RSTR to = bcoordinate_data[shape_node * ND + d];
+              #pragma omp simd
+              for (int lane = 0; lane < VS; ++lane) {
+                to[lane] = from[lane];
+              }
+            }
+          }
+
+          for (int q = 0; q < NQ; ++q) {
+          s_t *badj_streams[ND * ND] = {badj0, badj1, badj2, badj3};
+          s_t J00_values[VS];
+          s_t J01_values[VS];
+          s_t J10_values[VS];
+          s_t J11_values[VS];
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            J00_values[lane] = s_t(0);
+            J01_values[lane] = s_t(0);
+            J10_values[lane] = s_t(0);
+            J11_values[lane] = s_t(0);
+          }
+          for (int shape = 0; shape < NS; ++shape) {
+            const s_t g0 = isoparametric_grad_ref_x[q * NS + shape];
+            const s_t g1 = isoparametric_grad_ref_y[q * NS + shape];
+            const s_t *const RSTR coordinate_row0 = bcoordinate_data[2 * shape];
+            const s_t *const RSTR coordinate_row1 = bcoordinate_data[2 * shape + 1];
+            #pragma omp simd
+            for (int lane = 0; lane < ne; ++lane) {
+              J00_values[lane] += coordinate_row0[lane] * g0;
+              J01_values[lane] += coordinate_row0[lane] * g1;
+              J10_values[lane] += coordinate_row1[lane] * g0;
+              J11_values[lane] += coordinate_row1[lane] * g1;
+            }
+          }
+          #pragma omp simd
+          for (int lane = 0; lane < ne; ++lane) {
+            const s_t J00 = J00_values[lane];
+            const s_t J01 = J01_values[lane];
+            const s_t J10 = J10_values[lane];
+            const s_t J11 = J11_values[lane];
+            geometry_jacobian_adjugate_and_determinant_2<s_t>(
+                J00, J01, J10, J11, badj_streams, bdet0, q * VS + lane);
+          }
+          }
+          neohookean_ogden_d2_simplex_hessian_block_diag_sym_block<s_t, NQ, NS, VS>(ne, VS, badj0, badj1, badj2, badj3, bdet0, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_q_weight, lmbda, mu, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NO * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NO; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NO; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+  }
+  return SFEM_SUCCESS;
+}
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        return sfem::codegen::neohookean_ogden_tri6_hessian_block_diag_sym_macro_i_msoa_impl<sfem::codegen::OneElement<6>, double>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, 3, (double *)values + 0, (double *)values + 1, (double *)values + 2, sharing_threads, shared_nodes);
+    }
+    case (int)sizeof(float): {
+        return sfem::codegen::neohookean_ogden_tri6_hessian_block_diag_sym_macro_i_msoa_impl<sfem::codegen::OneElement<6>, float>(1, nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, 3, (float *)values + 0, (float *)values + 1, (float *)values + 2, sharing_threads, shared_nodes);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
 }
 
 
@@ -753,11 +1103,11 @@ static SFEM_INLINE void neohookean_ogden_tri6_hessian_i_msoa_find_cols(
   }
 }
 
-template <typename s_t, typename v_t>
+template <typename s_t, typename v_t, typename Owned>
 static SFEM_INLINE void neohookean_ogden_tri6_hessian_i_msoa_scatter_bsr(
     const idx_t *const RSTR ev,
     const s_t *const RSTR element_matrix,
-    const uint64_t owned,
+    const Owned &owned,
     const count_t *const RSTR rowptr,
     const idx_t *const RSTR colidx,
     v_t *const RSTR values) {
@@ -771,7 +1121,7 @@ static SFEM_INLINE void neohookean_ogden_tri6_hessian_i_msoa_scatter_bsr(
     const count_t row_begin = rowptr[dof_i];
     const int lenrow = (int)(rowptr[dof_i + 1] - row_begin);
     const idx_t *const RSTR cols = &colidx[row_begin];
-    has_row[i] = lenrow > 0 && ((owned >> i) & 1u);
+    has_row[i] = lenrow > 0 && owned(dof_i);
     neohookean_ogden_tri6_hessian_i_msoa_find_cols(ev, cols, lenrow, ks);
     for (int j = 0; j < NS; ++j) {
       entries[i * NS + j] = row_begin + ks[j];
@@ -788,29 +1138,6 @@ static SFEM_INLINE void neohookean_ogden_tri6_hessian_i_msoa_scatter_bsr(
             block[bi * NC + bj] += v_t(element_matrix[row * (NC * NS) + col]);
           }
         }
-      }
-    }
-  }
-}
-
-template <typename s_t>
-static SFEM_INLINE void neohookean_ogden_tri6_hessian_i_msoa_scatter_block_diag_sym(
-    const idx_t *const RSTR ev,
-    const s_t *const RSTR element_matrix,
-    s_t *const RSTR values) {
-  static constexpr int NC = 2;
-  static constexpr int NS = 6;
-  static constexpr int NDOFS = NC * NS;
-  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
-  for (int i = 0; i < NS; ++i) {
-    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
-    int sym = 0;
-    for (int bi = 0; bi < NC; ++bi) {
-      const int row = bi * NS + i;
-      for (int bj = bi; bj < NC; ++bj) {
-        const int col = bj * NS + i;
-#pragma omp atomic update
-        block[sym++] += element_matrix[row * NDOFS + col];
       }
     }
   }
@@ -849,9 +1176,9 @@ static int neohookean_ogden_tri6_hessian_i_msoa_assemble_impl(
   const s_t *const isoparametric_grad_ref_y = sfem::codegen::ref_tri6_q6<s_t>::grad_ref_y();
   const s_t *const isoparametric_q_weight = sfem::codegen::quad_tri_q6<s_t>::q_weight();
 
-  static_assert(FORMAT == 1 || FORMAT == 6,
+  static_assert(FORMAT == 1,
                 "this kernel has no scatter for the requested matrix format");
-  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
+  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const auto &owned) {
     idx_t ev[NS];
     s_t element_matrix[NDOFS * NDOFS];
     s_t bcoordinate_data[NS * ND];
@@ -908,16 +1235,14 @@ static int neohookean_ogden_tri6_hessian_i_msoa_assemble_impl(
 
     if constexpr (FORMAT == 1) {
       neohookean_ogden_tri6_hessian_i_msoa_scatter_bsr(ev, element_matrix, owned, rowptr, colidx, values);
-    } else if constexpr (FORMAT == 6) {
-      neohookean_ogden_tri6_hessian_i_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   };
   if constexpr (FORMAT == 1) {
-    sfem::codegen::owner_computes<NS>(nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);
+    sfem::codegen::owner_computes(NS, nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);
   } else {
 #pragma omp parallel for schedule(static)
   for (ptrdiff_t element = 0; element < nelements; ++element) {
-    assemble_element(element, ~uint64_t(0));
+    assemble_element(element, [](const ptrdiff_t) { return true; });
   }
   }
 
@@ -973,30 +1298,4 @@ extern "C" int neohookean_ogden_tri6_hessian_bsr_i_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("neohookean_ogden_tri6_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
-}
-
-extern "C" int neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa(
-        const int scalar_bytes,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const *const RSTR points,
-        const real_t lmbda,
-        const real_t mu,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        void *const RSTR values
-) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        return sfem::codegen::neohookean_ogden_tri6_hessian_i_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-    }
-    case (int)sizeof(float): {
-        return sfem::codegen::neohookean_ogden_tri6_hessian_i_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("neohookean_ogden_tri6_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
 }

@@ -1073,7 +1073,7 @@ namespace sfem {
 
             // Contact pairs
             if (!with_diagonal) return;
-            codegen::owner_computes<4>(n, cell, nrp, n2c_ptr.get(), n2c_idx.get(), [&](const ptrdiff_t c, const uint64_t owned) {
+            codegen::owner_computes(4, n, cell, nrp, n2c_ptr.get(), n2c_idx.get(), [&](const ptrdiff_t c, const auto &owned) {
                 if (c < ne) return;
 
                 idx_t nodes[4];
@@ -1081,7 +1081,7 @@ namespace sfem {
 
                 const ptrdiff_t pc = c - ne;
                 for (int a = 0; a < 4; ++a) {
-                    if (!((owned >> a) & 1) || fixed[nodes[a]]) continue;
+                    if (!owned(nodes[a]) || fixed[nodes[a]]) continue;
 
                     const idx_t na  = nodes[a];
                     const int   len = (int)(nrp[na + 1] - nrp[na]);

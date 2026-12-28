@@ -22,6 +22,9 @@ produced.
 """
 
 import re
+from string import Template
+
+from codegen.framework.targets import current_target
 
 
 class KernelConstant(str):
@@ -279,3 +282,31 @@ def retag_constants(lines):
             else line
         )
     return retagged
+
+
+def work_item_lines(lines):
+    """A kernel's work item, as the bound target spells it.
+
+    The kernel is written once, over the work item's placeholders: a lane of a
+    block of VS elements on the CPU (`${E}` the `[VS]` extent, `${L}` the `[lane]`
+    subscript, `${LOOP}` the vectorised lane loop, `${NE}`/`${NA}` the lane count
+    parameter and argument, `${W}`/`${V}` the width template parameter and
+    argument), the element itself on a device thread, where all of them are empty
+    and the loop is a plain scope.
+    """
+    target = current_target()
+    width = target.kernel_vector_width()
+    spelled = dict(
+        E=target.work_item_extent(),
+        L=target.work_item_subscript(),
+        W="".join(", int %s" % w for w in (width,) if w),
+        V="".join(", %s" % w for w in (width,) if w),
+        NE="".join("const int ne, " for _w in (width,) if _w),
+        NA="".join("ne, " for _w in (width,) if _w),
+    )
+    out = []
+    for line in lines:
+        indent = line[: len(line) - len(line.lstrip())]
+        loop = {"${LOOP}": lambda: list(target.work_item_loop_lines(indent))}
+        out += loop.get(line.strip(), lambda: [Template(line).substitute(spelled)])()
+    return out

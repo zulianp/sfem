@@ -253,6 +253,9 @@ def _assert_lane_loops_request_simd(test_case, path):
             re.search(r"\w\[[^\];]*\w\[[^\];]*\blane\][^;]*\]\s*\+=", text)
             for text in extent
         )
+        # The node read once, for all of its components.
+        for index_name in re.findall(r"const \w+ (\w+) = \w+\[[^\]]*\blane\];", "\n".join(extent)):
+            is_scatter |= any(re.search(r"\w\[[^\]]*\b%s\] \+=" % index_name, text) for text in extent)
         if is_scatter:
             test_case.assertNotEqual(
                 lines[previous].strip(),
@@ -1116,6 +1119,9 @@ class GenApiTest(unittest.TestCase):
                 "neohookean_ogden_objective_steps_2d_a_msoa",
                 source,
             )
+            # Its semi-structured quadrilaterals are walked whole, without an operator of three dimensions.
+            for operation in ("gradient", "apply", "objective_steps", "hessian_diag"):
+                self.assertIn("neohookean_ogden_%s_macro_2d_i_msoa" % operation, source)
             for private_function in (
                 "neohookean_ogden_tri3_objective_a_msoa",
                 "neohookean_ogden_tri3_objective_i_msoa",
@@ -1162,14 +1168,8 @@ class GenApiTest(unittest.TestCase):
                 source.index("read_affine_options(node"),
                 source.index("if (ret->initialize(block_names)"),
             )
-            self.assertIn(
-                "template <typename s_t, typename g_t, int VS>",
-                operator_source,
-            )
-            self.assertIn(
-                "ageom_stream<s_t, g_t, VS>",
-                operator_source,
-            )
+            self.assertIn("template <typename Lattice, typename s_t>", operator_source)
+            self.assertIn("whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);", operator_source)
             self.assertNotIn("generated_neohookean_ogden", source)
             c_abi = os.path.join(
                 out_dir,
@@ -1676,11 +1676,12 @@ int main() {
             self.assertNotIn("grad_ref_x[q * NS + shape]", block)
             self.assertNotIn("_ref0_values", block)
             self.assertNotIn("loperand0_values", block)
-        self.assertIn("linear_elasticity_d3_simplex_tet4_objective_block<", operator)
-        self.assertIn("linear_elasticity_d3_simplex_tet4_gradient_block<", operator)
-        self.assertIn("linear_elasticity_d3_simplex_tet4_apply_block<", operator)
+        # A linear material's own kernels are the closed form of the affine element.
+        self.assertIn("linear_elasticity_d3_simplex_tet4_affine_objective_block<", operator)
+        self.assertIn("linear_elasticity_d3_simplex_tet4_affine_gradient_block<", operator)
+        self.assertIn("linear_elasticity_d3_simplex_tet4_affine_apply_block<", operator)
         for call in re.findall(
-            r"linear_elasticity_d3_simplex_tet4_(?:objective|gradient|apply)_block<[^;]+;",
+            r"linear_elasticity_d3_simplex_tet4_(?:affine_)?(?:objective|gradient|apply)_block<[^;]+;",
             operator,
             flags=re.DOTALL,
         ):
@@ -1703,10 +1704,8 @@ int main() {
         self.assertIn("linear_elasticity_d3_simplex_tet4_gradient_block", local)
         self.assertIn("linear_elasticity_d3_simplex_apply_block", tet10_operator)
         self.assertNotIn("linear_elasticity_d3_simplex_tet4_apply_block", tet10_operator)
-        # The connectivity slice for this node is named above the lane loop;
-        # `ev` is still laid out node-major, which the two checks below pin.
-        self.assertIn("idx_t *const RSTR ev_node = &ev[element_node * VS];", tet10_operator)
-        self.assertIn("ev_node[lane] = element_shape[lane];", tet10_operator)
+        # A node at a time, the elements side by side.
+        self.assertIn("whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);", tet10_operator)
         self.assertNotIn("ev[lane * NS", tet10_operator)
         self.assertNotIn("ev[scatter * NS", tet10_operator)
 
@@ -2187,10 +2186,10 @@ int main() {
                 contents = stream.read()
 
         affine = contents.index(
-            "neohookean_ogden_tet10_gradient_a_msoa_impl"
+            "neohookean_ogden_tet10_gradient_macro_a_msoa_impl"
         )
         isoparametric = contents.index(
-            "neohookean_ogden_tet10_gradient_i_msoa_impl"
+            "neohookean_ogden_tet10_gradient_macro_i_msoa_impl"
         )
         # TET10: four points affine, eleven isoparametric.  The numbers are the
         # element's, not the point -- what is pinned is that the two modes do
@@ -2693,10 +2692,8 @@ int main() {
             # exactly.  Two spellings of one computation, split by target, and
             # the `Op`'s `value` calls the stepped dispatch on both: on the
             # device it found nothing to call.
-            self.assertIn(
-                "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
-                operator_source,
-            )
+            self.assertIn("struct neohookean_ogden_proteus_quad4_objective_steps_macro_i_msoa_kernel {", operator_source)
+            self.assertIn("cu_neohookean_ogden_proteus_quad4_objective_steps_i_msoa(", operator_source)
             self.assertIn("blockIdx.x * blockDim.x + threadIdx.x", operator_source)
             self.assertIn("atomicAdd", operator_source)
             self.assertNotIn("#pragma omp", operator_source)
@@ -2743,8 +2740,9 @@ int main() {
     def test_cuda_backend_assembles_the_symmetric_block_diagonal(self):
         # The block-Jacobi smoothers of SSMGC read the symmetric block diagonal, so a
         # material that plans it assembles it on the device too, on the caller's stream: a
-        # hexahedron by the tensor-product kernel of the diagonal blocks alone, a constant-P1
-        # tetrahedron by its element-matrix kernel, whose scatter adds with `atomicAdd`.
+        # walk of the micro elements (`macro_walk.cuh`) with the kernel of the diagonal blocks
+        # alone, by quadrature points on a hexahedron, in closed form on a constant-P1
+        # tetrahedron.
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(linear_elasticity, out_dir, elements=("HEX8", "TET4"), target="cuda")
 
@@ -2755,18 +2753,24 @@ int main() {
                 with open(path, encoding="utf-8") as input_file:
                     return input_file.read()
 
-            hexahedron = operator_source("proteus_hex8")
-            self.assertIn("sfem::tensor_product::cuda::block_diag_sym<", hexahedron)
-            self.assertIn('extern "C" int cu_linear_elasticity_proteus_hex8_hessian_block_diag_sym_i_msoa(', hexahedron)
-            simplex = operator_source("tet4")
-            self.assertIn(
-                "__host__ __device__ __forceinline__ void linear_elasticity_tet4_hessian_a_msoa_scatter_block_diag_sym(",
-                simplex,
-            )
-            self.assertIn("atomicAdd(&(block[sym++])", simplex)
-            self.assertIn('extern "C" int cu_linear_elasticity_tet4_hessian_block_diag_sym_a_msoa(', simplex)
-            self.assertIn("hessian_a_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>", simplex)
-            for source in (hexahedron, simplex):
+            for element, name, block in (
+                (
+                    "proteus_hex8",
+                    "linear_elasticity_proteus_hex8_hessian_block_diag_sym%s_i_msoa",
+                    "linear_elasticity_d3_tensor_product_hessian_block_diag_sym_block<s_t, NQ, NS>(",
+                ),
+                (
+                    "tet4",
+                    "linear_elasticity_tet4_hessian_block_diag_sym%s_a_msoa",
+                    "linear_elasticity_d3_simplex_tet4_affine_hessian_block_diag_sym_block<s_t, NS>(",
+                ),
+            ):
+                source = operator_source(element)
+                self.assertIn('extern "C" int cu_%s(' % (name % ""), source)
+                self.assertIn('extern "C" int cu_%s(' % (name % "_macro"), source)
+                kernel = source[source.index("struct %s_kernel {" % (name % "_macro")) :]
+                kernel = kernel[: kernel.index("\n};\n")]
+                self.assertIn(block, kernel)
                 self.assertNotIn("#pragma omp", source)
                 self.assertNotIn("SFEM_INLINE", source)
 
@@ -2819,10 +2823,8 @@ int main() {
             # exactly.  Two spellings of one computation, split by target, and
             # the `Op`'s `value` calls the stepped dispatch on both: on the
             # device it found nothing to call.
-            self.assertIn(
-                "__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) neohookean_ogden_proteus_quad4_objective_steps_i_msoa_impl",
-                operator_source,
-            )
+            self.assertIn("struct neohookean_ogden_proteus_quad4_objective_steps_macro_i_msoa_kernel {", operator_source)
+            self.assertIn("cu_neohookean_ogden_proteus_quad4_objective_steps_i_msoa(", operator_source)
             self.assertIn("blockIdx.x * blockDim.x + threadIdx.x", operator_source)
             self.assertIn("atomicAdd", operator_source)
             self.assertNotIn("#pragma omp", operator_source)
@@ -2896,8 +2898,10 @@ int main() {
                         # the device now as it always did on the host; the
                         # contract below is about the sources that have a mesh
                         # loop to get wrong.
+                        # A walk's loop is the shared one of `macro_walk.cuh`: the
+                        # source holds the element it is called with.
                         if "proteus_elements" not in source:
-                            self.assertIn("__global__ void", source)
+                            self.assertRegex(source, r"__global__ void|\w+_macro_\w+_kernel \{")
                         self.assertNotIn(
                             "for (ptrdiff_t element = 0; element < nelements;",
                             source,
@@ -3041,7 +3045,8 @@ int main() {
                 )
 
     def test_element_matrices_call_the_scalar_logarithm(self):
-        """The vectorizable one is for the loops over lanes: a TET4 assembly took 15 % longer with it."""
+        """The vectorizable one is for the loops over lanes, the diagonals' too: a TET4 assembly took
+        15 % longer with it."""
         with tempfile.TemporaryDirectory() as out_dir:
             gen.generate(neohookean_ogden, out_dir, elements=("TRI3", "QUAD4"))
             for family in ("simplex", "tensor_product"):
@@ -3051,8 +3056,11 @@ int main() {
                         matrices = source.read()
                     with open(header % (family, "local")) as source:
                         lanes = source.read()
+                    matrices, diagonals = matrices[: matrices.index("_hessian_diag_")], matrices[matrices.index("_hessian_diag_") :]
                     self.assertIn("sfem_log1p_scalar(", matrices)
                     self.assertNotIn("sfem_log1p(", matrices)
+                    self.assertIn("sfem_log1p(", diagonals)
+                    self.assertNotIn("sfem_log1p_scalar(", diagonals)
                     self.assertIn("sfem_log1p(", lanes)
                     self.assertNotIn("sfem_log1p_scalar(", lanes)
 
@@ -3109,8 +3117,8 @@ int main() {
             self.assertGreater(_assert_lane_loops_request_simd(self, source), 0)
         self.assertIn(
             "#pragma omp simd\n"
-            "      for (int lane = 0; lane < ne; ++lane) {\n"
-            "        value[(ptrdiff_t)step * nelements + evb + lane] = s_t(0);",
+            "          for (int lane = 0; lane < VS; ++lane) {\n"
+            "            to[lane] = s_t(points[d][node[lane]]);",
             contents,
         )
 
@@ -4874,41 +4882,15 @@ int main() {
             )
             with open(operator) as source:
                 operator_source = source.read()
-            affine_begin = operator_source.index(
-                "linear_elasticity_tet4_apply_a_msoa_impl"
-            )
-            affine_end = operator_source.index(
-                "linear_elasticity_tet4_apply_a_msoa("
-            )
-            affine_source = operator_source[affine_begin:affine_end]
             for name in ("objective", "gradient", "apply"):
                 self.assertIn(
-                    "linear_elasticity_d3_simplex_tet4_%s_block<" % name,
+                    "linear_elasticity_d3_simplex_tet4_affine_%s_block<" % name,
                     operator_source,
                 )
-            self.assertIn(
-                "linear_elasticity_tet4_gradient_a_msoa_aos_unit",
-                operator_source,
-            )
-            self.assertIn(
-                "linear_elasticity_tet4_apply_a_msoa_aos_unit",
-                operator_source,
-            )
-            fast_apply = _source_between(
-                operator_source,
-                "linear_elasticity_tet4_apply_a_msoa_aos_unit_impl",
-                'extern "C" int linear_elasticity_tet4_apply_a_msoa_aos_unit',
-            )
-            self.assertIn("g_adj_aos + element * 9", fast_apply)
-            self.assertIn("const s_t q0 = a0 * m5 + a1 * m1 + a2 * m2;", fast_apply)
-            self.assertNotIn("bh_data", fast_apply)
-            self.assertNotIn("linear_elasticity_d3_simplex_tet4_apply_block<", fast_apply)
-            self.assertIn(
-                "linear_elasticity_d3_simplex_tet4_apply_block<",
-                affine_source,
-            )
+            # One kernel, of the walk: none for a layout of its own.
+            self.assertNotIn("aos_unit", operator_source)
             for call in re.findall(
-                r"linear_elasticity_d3_simplex_tet4_(?:objective|gradient|apply)_block<[^;]+;",
+                r"linear_elasticity_d3_simplex_tet4_(?:affine_)?(?:objective|gradient|apply)_block<[^;]+;",
                 operator_source,
                 flags=re.DOTALL,
             ):
@@ -4922,16 +4904,10 @@ int main() {
             )
             with open(wrapper) as source:
                 wrapper_source = source.read()
-            self.assertIn("jacobian_aos", wrapper_source)
-            self.assertIn("jacobian_adjugate_AoS", wrapper_source)
-            self.assertIn(
-                "linear_elasticity_apply_3d_a_msoa",
-                wrapper_source,
-            )
-            self.assertIn(
-                'linear_elasticity_gradient_3d_a_msoa_aos_unit(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate_aos, determinant, domain.parameters->require_real_value("mu"), domain.parameters->require_real_value("lmbda"), 3, x + 0',
-                wrapper_source,
-            )
+            self.assertNotIn("jacobian_aos", wrapper_source)
+            self.assertIn("linear_elasticity_gradient_3d_a_msoa(", wrapper_source)
+            self.assertIn("linear_elasticity_apply_3d_a_msoa_team(", wrapper_source)
+            self.assertIn("domain.sharing->of(", wrapper_source)
             self.assertIn("domain.element_type", wrapper_source)
 
             subprocess.run(
@@ -5015,11 +4991,11 @@ int main() {
                 operator_source = source.read()
             for name in ("objective", "gradient", "apply"):
                 self.assertIn(
-                    "linear_elasticity_d2_simplex_tri3_%s_block<" % name,
+                    "linear_elasticity_d2_simplex_tri3_affine_%s_block<" % name,
                     operator_source,
                 )
             for call in re.findall(
-                r"linear_elasticity_d2_simplex_tri3_(?:objective|gradient|apply)_block<[^;]+;",
+                r"linear_elasticity_d2_simplex_tri3_(?:affine_)?(?:objective|gradient|apply)_block<[^;]+;",
                 operator_source,
                 flags=re.DOTALL,
             ):

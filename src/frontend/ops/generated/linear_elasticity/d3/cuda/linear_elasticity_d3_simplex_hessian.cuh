@@ -618,6 +618,1000 @@ static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_tet
   element_matrix[143] = hessian_tmp161;
 }
 
+template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_tet4_affine_hessian_diag_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t lmbda,
+        const s_t mu,
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(NS == 4, "NS does not match the element");
+  {
+    const s_t adj_value0 = adj0[0];
+    const s_t adj_value1 = adj1[0];
+    const s_t adj_value2 = adj2[0];
+    const s_t adj_value3 = adj3[0];
+    const s_t adj_value4 = adj4[0];
+    const s_t adj_value5 = adj5[0];
+    const s_t adj_value6 = adj6[0];
+    const s_t adj_value7 = adj7[0];
+    const s_t adj_value8 = adj8[0];
+    const s_t idet = pow_m1(det0[0]);
+    const s_t lmbda_idet = idet*lmbda;
+    const s_t mu_idet = idet*mu;
+    const s_t t_t0 = pow_2(adj_value1);
+    const s_t t_t1 = mu_idet*t_t0;
+    const s_t t_t2 = pow_2(adj_value2);
+    const s_t t_t3 = mu_idet*t_t2;
+    const s_t t_t4 = pow_2(adj_value0);
+    const s_t t_t5 = s_t(2)*mu_idet;
+    const s_t t_t6 = lmbda_idet + t_t5;
+    const s_t t_t7 = mu_idet*t_t4;
+    const s_t t_t8 = adj_value1*adj_value4;
+    const s_t t_t9 = t_t5*t_t8;
+    const s_t t_t10 = adj_value2*adj_value5;
+    const s_t t_t11 = t_t10*t_t5;
+    const s_t t_t12 = adj_value0*adj_value3;
+    const s_t t_t13 = s_t(2)*t_t6;
+    const s_t t_t14 = t_t12*t_t5;
+    const s_t t_t15 = adj_value1*adj_value7;
+    const s_t t_t16 = t_t15*t_t5;
+    const s_t t_t17 = adj_value2*adj_value8;
+    const s_t t_t18 = t_t17*t_t5;
+    const s_t t_t19 = adj_value0*adj_value6;
+    const s_t t_t20 = t_t19*t_t5;
+    const s_t t_t21 = pow_2(adj_value4);
+    const s_t t_t22 = mu_idet*t_t21;
+    const s_t t_t23 = pow_2(adj_value5);
+    const s_t t_t24 = mu_idet*t_t23;
+    const s_t t_t25 = pow_2(adj_value3);
+    const s_t t_t26 = mu_idet*t_t25;
+    const s_t t_t27 = adj_value4*adj_value7;
+    const s_t t_t28 = t_t27*t_t5;
+    const s_t t_t29 = adj_value5*adj_value8;
+    const s_t t_t30 = t_t29*t_t5;
+    const s_t t_t31 = adj_value3*adj_value6;
+    const s_t t_t32 = t_t31*t_t5;
+    const s_t t_t33 = pow_2(adj_value7);
+    const s_t t_t34 = mu_idet*t_t33;
+    const s_t t_t35 = pow_2(adj_value8);
+    const s_t t_t36 = mu_idet*t_t35;
+    const s_t t_t37 = pow_2(adj_value6);
+    const s_t t_t38 = mu_idet*t_t37;
+    const s_t t00_00 = t_t1 + t_t3 + t_t4*t_t6;
+    const s_t t00_11 = t_t0*t_t6 + t_t3 + t_t7;
+    const s_t t00_22 = t_t1 + t_t2*t_t6 + t_t7;
+    const s_t t01_00 = t_t11 + t_t12*t_t13 + t_t9;
+    const s_t t01_11 = t_t11 + t_t13*t_t8 + t_t14;
+    const s_t t01_22 = t_t10*t_t13 + t_t14 + t_t9;
+    const s_t t02_00 = t_t13*t_t19 + t_t16 + t_t18;
+    const s_t t02_11 = t_t13*t_t15 + t_t18 + t_t20;
+    const s_t t02_22 = t_t13*t_t17 + t_t16 + t_t20;
+    const s_t t11_00 = t_t22 + t_t24 + t_t25*t_t6;
+    const s_t t11_11 = t_t21*t_t6 + t_t24 + t_t26;
+    const s_t t11_22 = t_t22 + t_t23*t_t6 + t_t26;
+    const s_t t12_00 = t_t13*t_t31 + t_t28 + t_t30;
+    const s_t t12_11 = t_t13*t_t27 + t_t30 + t_t32;
+    const s_t t12_22 = t_t13*t_t29 + t_t28 + t_t32;
+    const s_t t22_00 = t_t34 + t_t36 + t_t37*t_t6;
+    const s_t t22_11 = t_t33*t_t6 + t_t36 + t_t38;
+    const s_t t22_22 = t_t34 + t_t35*t_t6 + t_t38;
+    const s_t d_t0 = ((s_t(1) / s_t(6)))*t00_00;
+    const s_t d_t1 = ((s_t(1) / s_t(6)))*t11_00;
+    const s_t d_t2 = ((s_t(1) / s_t(6)))*t22_00;
+    const s_t d_t3 = ((s_t(1) / s_t(6)))*t00_11;
+    const s_t d_t4 = ((s_t(1) / s_t(6)))*t11_11;
+    const s_t d_t5 = ((s_t(1) / s_t(6)))*t22_11;
+    const s_t d_t6 = ((s_t(1) / s_t(6)))*t00_22;
+    const s_t d_t7 = ((s_t(1) / s_t(6)))*t11_22;
+    const s_t d_t8 = ((s_t(1) / s_t(6)))*t22_22;
+    out_streams[0][0] += d_t0 + d_t1 + d_t2 + ((s_t(1) / s_t(6)))*t01_00 + ((s_t(1) / s_t(6)))*t02_00 + ((s_t(1) / s_t(6)))*t12_00;
+    out_streams[1][0] += d_t3 + d_t4 + d_t5 + ((s_t(1) / s_t(6)))*t01_11 + ((s_t(1) / s_t(6)))*t02_11 + ((s_t(1) / s_t(6)))*t12_11;
+    out_streams[2][0] += d_t6 + d_t7 + d_t8 + ((s_t(1) / s_t(6)))*t01_22 + ((s_t(1) / s_t(6)))*t02_22 + ((s_t(1) / s_t(6)))*t12_22;
+    out_streams[3][0] += d_t0;
+    out_streams[4][0] += d_t3;
+    out_streams[5][0] += d_t6;
+    out_streams[6][0] += d_t1;
+    out_streams[7][0] += d_t4;
+    out_streams[8][0] += d_t7;
+    out_streams[9][0] += d_t2;
+    out_streams[10][0] += d_t5;
+    out_streams[11][0] += d_t8;
+  }
+}
+
+template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_tet10_affine_hessian_diag_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t lmbda,
+        const s_t mu,
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(NS == 10, "NS does not match the element");
+  {
+    const s_t adj_value0 = adj0[0];
+    const s_t adj_value1 = adj1[0];
+    const s_t adj_value2 = adj2[0];
+    const s_t adj_value3 = adj3[0];
+    const s_t adj_value4 = adj4[0];
+    const s_t adj_value5 = adj5[0];
+    const s_t adj_value6 = adj6[0];
+    const s_t adj_value7 = adj7[0];
+    const s_t adj_value8 = adj8[0];
+    const s_t idet = pow_m1(det0[0]);
+    const s_t lmbda_idet = idet*lmbda;
+    const s_t mu_idet = idet*mu;
+    const s_t t_t0 = pow_2(adj_value1);
+    const s_t t_t1 = mu_idet*t_t0;
+    const s_t t_t2 = pow_2(adj_value2);
+    const s_t t_t3 = mu_idet*t_t2;
+    const s_t t_t4 = pow_2(adj_value0);
+    const s_t t_t5 = s_t(2)*mu_idet;
+    const s_t t_t6 = lmbda_idet + t_t5;
+    const s_t t_t7 = mu_idet*t_t4;
+    const s_t t_t8 = adj_value1*adj_value4;
+    const s_t t_t9 = t_t5*t_t8;
+    const s_t t_t10 = adj_value2*adj_value5;
+    const s_t t_t11 = t_t10*t_t5;
+    const s_t t_t12 = adj_value0*adj_value3;
+    const s_t t_t13 = s_t(2)*t_t6;
+    const s_t t_t14 = t_t12*t_t5;
+    const s_t t_t15 = adj_value1*adj_value7;
+    const s_t t_t16 = t_t15*t_t5;
+    const s_t t_t17 = adj_value2*adj_value8;
+    const s_t t_t18 = t_t17*t_t5;
+    const s_t t_t19 = adj_value0*adj_value6;
+    const s_t t_t20 = t_t19*t_t5;
+    const s_t t_t21 = pow_2(adj_value4);
+    const s_t t_t22 = mu_idet*t_t21;
+    const s_t t_t23 = pow_2(adj_value5);
+    const s_t t_t24 = mu_idet*t_t23;
+    const s_t t_t25 = pow_2(adj_value3);
+    const s_t t_t26 = mu_idet*t_t25;
+    const s_t t_t27 = adj_value4*adj_value7;
+    const s_t t_t28 = t_t27*t_t5;
+    const s_t t_t29 = adj_value5*adj_value8;
+    const s_t t_t30 = t_t29*t_t5;
+    const s_t t_t31 = adj_value3*adj_value6;
+    const s_t t_t32 = t_t31*t_t5;
+    const s_t t_t33 = pow_2(adj_value7);
+    const s_t t_t34 = mu_idet*t_t33;
+    const s_t t_t35 = pow_2(adj_value8);
+    const s_t t_t36 = mu_idet*t_t35;
+    const s_t t_t37 = pow_2(adj_value6);
+    const s_t t_t38 = mu_idet*t_t37;
+    const s_t t00_00 = t_t1 + t_t3 + t_t4*t_t6;
+    const s_t t00_11 = t_t0*t_t6 + t_t3 + t_t7;
+    const s_t t00_22 = t_t1 + t_t2*t_t6 + t_t7;
+    const s_t t01_00 = t_t11 + t_t12*t_t13 + t_t9;
+    const s_t t01_11 = t_t11 + t_t13*t_t8 + t_t14;
+    const s_t t01_22 = t_t10*t_t13 + t_t14 + t_t9;
+    const s_t t02_00 = t_t13*t_t19 + t_t16 + t_t18;
+    const s_t t02_11 = t_t13*t_t15 + t_t18 + t_t20;
+    const s_t t02_22 = t_t13*t_t17 + t_t16 + t_t20;
+    const s_t t11_00 = t_t22 + t_t24 + t_t25*t_t6;
+    const s_t t11_11 = t_t21*t_t6 + t_t24 + t_t26;
+    const s_t t11_22 = t_t22 + t_t23*t_t6 + t_t26;
+    const s_t t12_00 = t_t13*t_t31 + t_t28 + t_t30;
+    const s_t t12_11 = t_t13*t_t27 + t_t30 + t_t32;
+    const s_t t12_22 = t_t13*t_t29 + t_t28 + t_t32;
+    const s_t t22_00 = t_t34 + t_t36 + t_t37*t_t6;
+    const s_t t22_11 = t_t33*t_t6 + t_t36 + t_t38;
+    const s_t t22_22 = t_t34 + t_t35*t_t6 + t_t38;
+    const s_t d_t0 = ((s_t(1) / s_t(10)))*t00_00;
+    const s_t d_t1 = ((s_t(1) / s_t(10)))*t11_00;
+    const s_t d_t2 = ((s_t(1) / s_t(10)))*t22_00;
+    const s_t d_t3 = ((s_t(1) / s_t(10)))*t00_11;
+    const s_t d_t4 = ((s_t(1) / s_t(10)))*t11_11;
+    const s_t d_t5 = ((s_t(1) / s_t(10)))*t22_11;
+    const s_t d_t6 = ((s_t(1) / s_t(10)))*t00_22;
+    const s_t d_t7 = ((s_t(1) / s_t(10)))*t11_22;
+    const s_t d_t8 = ((s_t(1) / s_t(10)))*t22_22;
+    const s_t d_t9 = ((s_t(4) / s_t(15)))*t00_00;
+    const s_t d_t10 = ((s_t(4) / s_t(15)))*t11_00;
+    const s_t d_t11 = d_t10 + d_t9;
+    const s_t d_t12 = d_t11 + ((s_t(2) / s_t(15)))*t01_00;
+    const s_t d_t13 = ((s_t(4) / s_t(15)))*t22_00;
+    const s_t d_t14 = d_t13 + ((s_t(2) / s_t(15)))*t02_00;
+    const s_t d_t15 = ((s_t(4) / s_t(15)))*t00_11;
+    const s_t d_t16 = ((s_t(4) / s_t(15)))*t11_11;
+    const s_t d_t17 = d_t15 + d_t16;
+    const s_t d_t18 = d_t17 + ((s_t(2) / s_t(15)))*t01_11;
+    const s_t d_t19 = ((s_t(4) / s_t(15)))*t22_11;
+    const s_t d_t20 = d_t19 + ((s_t(2) / s_t(15)))*t02_11;
+    const s_t d_t21 = ((s_t(4) / s_t(15)))*t00_22;
+    const s_t d_t22 = ((s_t(4) / s_t(15)))*t11_22;
+    const s_t d_t23 = d_t21 + d_t22;
+    const s_t d_t24 = d_t23 + ((s_t(2) / s_t(15)))*t01_22;
+    const s_t d_t25 = ((s_t(4) / s_t(15)))*t22_22;
+    const s_t d_t26 = d_t25 + ((s_t(2) / s_t(15)))*t02_22;
+    const s_t d_t27 = ((s_t(2) / s_t(15)))*t12_00;
+    const s_t d_t28 = d_t13 + d_t27;
+    const s_t d_t29 = ((s_t(2) / s_t(15)))*t12_11;
+    const s_t d_t30 = d_t19 + d_t29;
+    const s_t d_t31 = ((s_t(2) / s_t(15)))*t12_22;
+    const s_t d_t32 = d_t25 + d_t31;
+    out_streams[0][0] += d_t0 + d_t1 + d_t2 + ((s_t(1) / s_t(10)))*t01_00 + ((s_t(1) / s_t(10)))*t02_00 + ((s_t(1) / s_t(10)))*t12_00;
+    out_streams[1][0] += d_t3 + d_t4 + d_t5 + ((s_t(1) / s_t(10)))*t01_11 + ((s_t(1) / s_t(10)))*t02_11 + ((s_t(1) / s_t(10)))*t12_11;
+    out_streams[2][0] += d_t6 + d_t7 + d_t8 + ((s_t(1) / s_t(10)))*t01_22 + ((s_t(1) / s_t(10)))*t02_22 + ((s_t(1) / s_t(10)))*t12_22;
+    out_streams[3][0] += d_t0;
+    out_streams[4][0] += d_t3;
+    out_streams[5][0] += d_t6;
+    out_streams[6][0] += d_t1;
+    out_streams[7][0] += d_t4;
+    out_streams[8][0] += d_t7;
+    out_streams[9][0] += d_t2;
+    out_streams[10][0] += d_t5;
+    out_streams[11][0] += d_t8;
+    out_streams[12][0] += d_t12 + d_t14 + ((s_t(4) / s_t(15)))*t12_00;
+    out_streams[13][0] += d_t18 + d_t20 + ((s_t(4) / s_t(15)))*t12_11;
+    out_streams[14][0] += d_t24 + d_t26 + ((s_t(4) / s_t(15)))*t12_22;
+    out_streams[15][0] += d_t12;
+    out_streams[16][0] += d_t18;
+    out_streams[17][0] += d_t24;
+    out_streams[18][0] += d_t12 + d_t28 + ((s_t(4) / s_t(15)))*t02_00;
+    out_streams[19][0] += d_t18 + d_t30 + ((s_t(4) / s_t(15)))*t02_11;
+    out_streams[20][0] += d_t24 + d_t32 + ((s_t(4) / s_t(15)))*t02_22;
+    out_streams[21][0] += d_t11 + d_t14 + d_t27 + ((s_t(4) / s_t(15)))*t01_00;
+    out_streams[22][0] += d_t17 + d_t20 + d_t29 + ((s_t(4) / s_t(15)))*t01_11;
+    out_streams[23][0] += d_t23 + d_t26 + d_t31 + ((s_t(4) / s_t(15)))*t01_22;
+    out_streams[24][0] += d_t14 + d_t9;
+    out_streams[25][0] += d_t15 + d_t20;
+    out_streams[26][0] += d_t21 + d_t26;
+    out_streams[27][0] += d_t10 + d_t28;
+    out_streams[28][0] += d_t16 + d_t30;
+    out_streams[29][0] += d_t22 + d_t32;
+  }
+}
+
+template <typename s_t, int NQ, int NS>
+static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_hessian_diag_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR grad_ref_z,
+        const s_t *const RSTR q_weight,
+        const s_t lmbda,
+        const s_t mu,
+        s_t *const RSTR out_streams[NS * 3]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NO = 3;
+  static constexpr int NP = 6;
+  s_t pulled_back[NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const s_t qw = q_weight[q];
+    s_t (*const RSTR to) = &pulled_back[0];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t tangent_tmp0 = lmbda + s_t(2)*mu;
+      const s_t tangent0_0 = tangent_tmp0;
+      const s_t tangent1_1 = mu;
+      const s_t tangent2_2 = mu;
+      const s_t tangent3_3 = mu;
+      const s_t tangent4_4 = tangent_tmp0;
+      const s_t tangent5_5 = mu;
+      const s_t tangent6_6 = mu;
+      const s_t tangent7_7 = mu;
+      const s_t tangent8_8 = tangent_tmp0;
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0;
+      const s_t half_00_01 = adj_value1*tangent1_1;
+      const s_t half_00_02 = adj_value2*tangent2_2;
+      const s_t half_00_10 = adj_value3*tangent0_0;
+      const s_t half_00_11 = adj_value4*tangent1_1;
+      const s_t half_00_12 = adj_value5*tangent2_2;
+      const s_t half_00_20 = adj_value6*tangent0_0;
+      const s_t half_00_21 = adj_value7*tangent1_1;
+      const s_t half_00_22 = adj_value8*tangent2_2;
+      const s_t half_11_00 = adj_value0*tangent3_3;
+      const s_t half_11_01 = adj_value1*tangent4_4;
+      const s_t half_11_02 = adj_value2*tangent5_5;
+      const s_t half_11_10 = adj_value3*tangent3_3;
+      const s_t half_11_11 = adj_value4*tangent4_4;
+      const s_t half_11_12 = adj_value5*tangent5_5;
+      const s_t half_11_20 = adj_value6*tangent3_3;
+      const s_t half_11_21 = adj_value7*tangent4_4;
+      const s_t half_11_22 = adj_value8*tangent5_5;
+      const s_t half_22_00 = adj_value0*tangent6_6;
+      const s_t half_22_01 = adj_value1*tangent7_7;
+      const s_t half_22_02 = adj_value2*tangent8_8;
+      const s_t half_22_10 = adj_value3*tangent6_6;
+      const s_t half_22_11 = adj_value4*tangent7_7;
+      const s_t half_22_12 = adj_value5*tangent8_8;
+      const s_t half_22_20 = adj_value6*tangent6_6;
+      const s_t half_22_21 = adj_value7*tangent7_7;
+      const s_t half_22_22 = adj_value8*tangent8_8;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01 + adj_value2*half_00_02);
+      to[1] = weight2 * (adj_value3*half_00_00 + adj_value4*half_00_01 + adj_value5*half_00_02);
+      to[2] = weight2 * (adj_value6*half_00_00 + adj_value7*half_00_01 + adj_value8*half_00_02);
+      to[3] = weight1 * (adj_value3*half_00_10 + adj_value4*half_00_11 + adj_value5*half_00_12);
+      to[4] = weight2 * (adj_value6*half_00_10 + adj_value7*half_00_11 + adj_value8*half_00_12);
+      to[5] = weight1 * (adj_value6*half_00_20 + adj_value7*half_00_21 + adj_value8*half_00_22);
+      to[6] = weight1 * (adj_value0*half_11_00 + adj_value1*half_11_01 + adj_value2*half_11_02);
+      to[7] = weight2 * (adj_value3*half_11_00 + adj_value4*half_11_01 + adj_value5*half_11_02);
+      to[8] = weight2 * (adj_value6*half_11_00 + adj_value7*half_11_01 + adj_value8*half_11_02);
+      to[9] = weight1 * (adj_value3*half_11_10 + adj_value4*half_11_11 + adj_value5*half_11_12);
+      to[10] = weight2 * (adj_value6*half_11_10 + adj_value7*half_11_11 + adj_value8*half_11_12);
+      to[11] = weight1 * (adj_value6*half_11_20 + adj_value7*half_11_21 + adj_value8*half_11_22);
+      to[12] = weight1 * (adj_value0*half_22_00 + adj_value1*half_22_01 + adj_value2*half_22_02);
+      to[13] = weight2 * (adj_value3*half_22_00 + adj_value4*half_22_01 + adj_value5*half_22_02);
+      to[14] = weight2 * (adj_value6*half_22_00 + adj_value7*half_22_01 + adj_value8*half_22_02);
+      to[15] = weight1 * (adj_value3*half_22_10 + adj_value4*half_22_11 + adj_value5*half_22_12);
+      to[16] = weight2 * (adj_value6*half_22_10 + adj_value7*half_22_11 + adj_value8*half_22_12);
+      to[17] = weight1 * (adj_value6*half_22_20 + adj_value7*half_22_21 + adj_value8*half_22_22);
+    }
+    for (int shape = 0; shape < NS; ++shape) {
+      const s_t gref0 = grad_ref_x[q * NS + shape];
+      const s_t gref1 = grad_ref_y[q * NS + shape];
+      const s_t gref2 = grad_ref_z[q * NS + shape];
+      const s_t w0 = gref0 * gref0;
+      const s_t w1 = gref0 * gref1;
+      const s_t w2 = gref0 * gref2;
+      const s_t w3 = gref1 * gref1;
+      const s_t w4 = gref1 * gref2;
+      const s_t w5 = gref2 * gref2;
+      for (int o = 0; o < NO; ++o) {
+        s_t *const RSTR out = out_streams[shape * NO + o];
+        const int at0 = o * NP + 0;
+        const int at1 = o * NP + 1;
+        const int at2 = o * NP + 2;
+        const int at3 = o * NP + 3;
+        const int at4 = o * NP + 4;
+        const int at5 = o * NP + 5;
+        {
+          out[0] += w0 * pulled_back[at0] + w1 * pulled_back[at1] + w2 * pulled_back[at2] + w3 * pulled_back[at3] + w4 * pulled_back[at4] + w5 * pulled_back[at5];
+        }
+      }
+    }
+  }
+}
+
+template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_tet4_affine_hessian_block_diag_sym_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t lmbda,
+        const s_t mu,
+        s_t *const RSTR out_streams[NS * 6]
+) {
+  static_assert(NS == 4, "NS does not match the element");
+  {
+    const s_t adj_value0 = adj0[0];
+    const s_t adj_value1 = adj1[0];
+    const s_t adj_value2 = adj2[0];
+    const s_t adj_value3 = adj3[0];
+    const s_t adj_value4 = adj4[0];
+    const s_t adj_value5 = adj5[0];
+    const s_t adj_value6 = adj6[0];
+    const s_t adj_value7 = adj7[0];
+    const s_t adj_value8 = adj8[0];
+    const s_t idet = pow_m1(det0[0]);
+    const s_t lmbda_idet = idet*lmbda;
+    const s_t mu_idet = idet*mu;
+    const s_t t_t0 = pow_2(adj_value1);
+    const s_t t_t1 = mu_idet*t_t0;
+    const s_t t_t2 = pow_2(adj_value2);
+    const s_t t_t3 = mu_idet*t_t2;
+    const s_t t_t4 = pow_2(adj_value0);
+    const s_t t_t5 = s_t(2)*mu_idet;
+    const s_t t_t6 = lmbda_idet + t_t5;
+    const s_t t_t7 = adj_value0*adj_value1;
+    const s_t t_t8 = adj_value0*adj_value2;
+    const s_t t_t9 = mu_idet*t_t4;
+    const s_t t_t10 = adj_value1*adj_value2;
+    const s_t t_t11 = adj_value1*adj_value4;
+    const s_t t_t12 = t_t11*t_t5;
+    const s_t t_t13 = adj_value2*adj_value5;
+    const s_t t_t14 = t_t13*t_t5;
+    const s_t t_t15 = adj_value0*adj_value3;
+    const s_t t_t16 = s_t(2)*t_t6;
+    const s_t t_t17 = adj_value0*adj_value4;
+    const s_t t_t18 = adj_value1*adj_value3;
+    const s_t t_t19 = adj_value0*adj_value5;
+    const s_t t_t20 = adj_value2*adj_value3;
+    const s_t t_t21 = t_t15*t_t5;
+    const s_t t_t22 = adj_value1*adj_value5;
+    const s_t t_t23 = adj_value2*adj_value4;
+    const s_t t_t24 = adj_value1*adj_value7;
+    const s_t t_t25 = t_t24*t_t5;
+    const s_t t_t26 = adj_value2*adj_value8;
+    const s_t t_t27 = t_t26*t_t5;
+    const s_t t_t28 = adj_value0*adj_value6;
+    const s_t t_t29 = adj_value0*adj_value7;
+    const s_t t_t30 = adj_value1*adj_value6;
+    const s_t t_t31 = adj_value0*adj_value8;
+    const s_t t_t32 = adj_value2*adj_value6;
+    const s_t t_t33 = t_t28*t_t5;
+    const s_t t_t34 = adj_value1*adj_value8;
+    const s_t t_t35 = adj_value2*adj_value7;
+    const s_t t_t36 = pow_2(adj_value4);
+    const s_t t_t37 = mu_idet*t_t36;
+    const s_t t_t38 = pow_2(adj_value5);
+    const s_t t_t39 = mu_idet*t_t38;
+    const s_t t_t40 = pow_2(adj_value3);
+    const s_t t_t41 = adj_value3*adj_value4;
+    const s_t t_t42 = adj_value3*adj_value5;
+    const s_t t_t43 = mu_idet*t_t40;
+    const s_t t_t44 = adj_value4*adj_value5;
+    const s_t t_t45 = adj_value4*adj_value7;
+    const s_t t_t46 = t_t45*t_t5;
+    const s_t t_t47 = adj_value5*adj_value8;
+    const s_t t_t48 = t_t47*t_t5;
+    const s_t t_t49 = adj_value3*adj_value6;
+    const s_t t_t50 = adj_value3*adj_value7;
+    const s_t t_t51 = adj_value4*adj_value6;
+    const s_t t_t52 = adj_value3*adj_value8;
+    const s_t t_t53 = adj_value5*adj_value6;
+    const s_t t_t54 = t_t49*t_t5;
+    const s_t t_t55 = adj_value4*adj_value8;
+    const s_t t_t56 = adj_value5*adj_value7;
+    const s_t t_t57 = pow_2(adj_value7);
+    const s_t t_t58 = mu_idet*t_t57;
+    const s_t t_t59 = pow_2(adj_value8);
+    const s_t t_t60 = mu_idet*t_t59;
+    const s_t t_t61 = pow_2(adj_value6);
+    const s_t t_t62 = adj_value6*adj_value7;
+    const s_t t_t63 = adj_value6*adj_value8;
+    const s_t t_t64 = mu_idet*t_t61;
+    const s_t t_t65 = adj_value7*adj_value8;
+    const s_t t00_00 = t_t1 + t_t3 + t_t4*t_t6;
+    const s_t t00_01 = lmbda_idet*t_t7 + mu_idet*t_t7;
+    const s_t t00_02 = lmbda_idet*t_t8 + mu_idet*t_t8;
+    const s_t t00_11 = t_t0*t_t6 + t_t3 + t_t9;
+    const s_t t00_12 = lmbda_idet*t_t10 + mu_idet*t_t10;
+    const s_t t00_22 = t_t1 + t_t2*t_t6 + t_t9;
+    const s_t t01_00 = t_t12 + t_t14 + t_t15*t_t16;
+    const s_t t01_01 = lmbda_idet*t_t17 + lmbda_idet*t_t18 + mu_idet*t_t17 + mu_idet*t_t18;
+    const s_t t01_02 = lmbda_idet*t_t19 + lmbda_idet*t_t20 + mu_idet*t_t19 + mu_idet*t_t20;
+    const s_t t01_11 = t_t11*t_t16 + t_t14 + t_t21;
+    const s_t t01_12 = lmbda_idet*t_t22 + lmbda_idet*t_t23 + mu_idet*t_t22 + mu_idet*t_t23;
+    const s_t t01_22 = t_t12 + t_t13*t_t16 + t_t21;
+    const s_t t02_00 = t_t16*t_t28 + t_t25 + t_t27;
+    const s_t t02_01 = lmbda_idet*t_t29 + lmbda_idet*t_t30 + mu_idet*t_t29 + mu_idet*t_t30;
+    const s_t t02_02 = lmbda_idet*t_t31 + lmbda_idet*t_t32 + mu_idet*t_t31 + mu_idet*t_t32;
+    const s_t t02_11 = t_t16*t_t24 + t_t27 + t_t33;
+    const s_t t02_12 = lmbda_idet*t_t34 + lmbda_idet*t_t35 + mu_idet*t_t34 + mu_idet*t_t35;
+    const s_t t02_22 = t_t16*t_t26 + t_t25 + t_t33;
+    const s_t t11_00 = t_t37 + t_t39 + t_t40*t_t6;
+    const s_t t11_01 = lmbda_idet*t_t41 + mu_idet*t_t41;
+    const s_t t11_02 = lmbda_idet*t_t42 + mu_idet*t_t42;
+    const s_t t11_11 = t_t36*t_t6 + t_t39 + t_t43;
+    const s_t t11_12 = lmbda_idet*t_t44 + mu_idet*t_t44;
+    const s_t t11_22 = t_t37 + t_t38*t_t6 + t_t43;
+    const s_t t12_00 = t_t16*t_t49 + t_t46 + t_t48;
+    const s_t t12_01 = lmbda_idet*t_t50 + lmbda_idet*t_t51 + mu_idet*t_t50 + mu_idet*t_t51;
+    const s_t t12_02 = lmbda_idet*t_t52 + lmbda_idet*t_t53 + mu_idet*t_t52 + mu_idet*t_t53;
+    const s_t t12_11 = t_t16*t_t45 + t_t48 + t_t54;
+    const s_t t12_12 = lmbda_idet*t_t55 + lmbda_idet*t_t56 + mu_idet*t_t55 + mu_idet*t_t56;
+    const s_t t12_22 = t_t16*t_t47 + t_t46 + t_t54;
+    const s_t t22_00 = t_t58 + t_t6*t_t61 + t_t60;
+    const s_t t22_01 = lmbda_idet*t_t62 + mu_idet*t_t62;
+    const s_t t22_02 = lmbda_idet*t_t63 + mu_idet*t_t63;
+    const s_t t22_11 = t_t57*t_t6 + t_t60 + t_t64;
+    const s_t t22_12 = lmbda_idet*t_t65 + mu_idet*t_t65;
+    const s_t t22_22 = t_t58 + t_t59*t_t6 + t_t64;
+    const s_t d_t0 = ((s_t(1) / s_t(6)))*t00_00;
+    const s_t d_t1 = ((s_t(1) / s_t(6)))*t11_00;
+    const s_t d_t2 = ((s_t(1) / s_t(6)))*t22_00;
+    const s_t d_t3 = ((s_t(1) / s_t(6)))*t00_01;
+    const s_t d_t4 = ((s_t(1) / s_t(6)))*t11_01;
+    const s_t d_t5 = ((s_t(1) / s_t(6)))*t22_01;
+    const s_t d_t6 = ((s_t(1) / s_t(6)))*t00_02;
+    const s_t d_t7 = ((s_t(1) / s_t(6)))*t11_02;
+    const s_t d_t8 = ((s_t(1) / s_t(6)))*t22_02;
+    const s_t d_t9 = ((s_t(1) / s_t(6)))*t00_11;
+    const s_t d_t10 = ((s_t(1) / s_t(6)))*t11_11;
+    const s_t d_t11 = ((s_t(1) / s_t(6)))*t22_11;
+    const s_t d_t12 = ((s_t(1) / s_t(6)))*t00_12;
+    const s_t d_t13 = ((s_t(1) / s_t(6)))*t11_12;
+    const s_t d_t14 = ((s_t(1) / s_t(6)))*t22_12;
+    const s_t d_t15 = ((s_t(1) / s_t(6)))*t00_22;
+    const s_t d_t16 = ((s_t(1) / s_t(6)))*t11_22;
+    const s_t d_t17 = ((s_t(1) / s_t(6)))*t22_22;
+    out_streams[0][0] += d_t0 + d_t1 + d_t2 + ((s_t(1) / s_t(6)))*t01_00 + ((s_t(1) / s_t(6)))*t02_00 + ((s_t(1) / s_t(6)))*t12_00;
+    out_streams[1][0] += d_t3 + d_t4 + d_t5 + ((s_t(1) / s_t(6)))*t01_01 + ((s_t(1) / s_t(6)))*t02_01 + ((s_t(1) / s_t(6)))*t12_01;
+    out_streams[2][0] += d_t6 + d_t7 + d_t8 + ((s_t(1) / s_t(6)))*t01_02 + ((s_t(1) / s_t(6)))*t02_02 + ((s_t(1) / s_t(6)))*t12_02;
+    out_streams[3][0] += d_t10 + d_t11 + d_t9 + ((s_t(1) / s_t(6)))*t01_11 + ((s_t(1) / s_t(6)))*t02_11 + ((s_t(1) / s_t(6)))*t12_11;
+    out_streams[4][0] += d_t12 + d_t13 + d_t14 + ((s_t(1) / s_t(6)))*t01_12 + ((s_t(1) / s_t(6)))*t02_12 + ((s_t(1) / s_t(6)))*t12_12;
+    out_streams[5][0] += d_t15 + d_t16 + d_t17 + ((s_t(1) / s_t(6)))*t01_22 + ((s_t(1) / s_t(6)))*t02_22 + ((s_t(1) / s_t(6)))*t12_22;
+    out_streams[6][0] += d_t0;
+    out_streams[7][0] += d_t3;
+    out_streams[8][0] += d_t6;
+    out_streams[9][0] += d_t9;
+    out_streams[10][0] += d_t12;
+    out_streams[11][0] += d_t15;
+    out_streams[12][0] += d_t1;
+    out_streams[13][0] += d_t4;
+    out_streams[14][0] += d_t7;
+    out_streams[15][0] += d_t10;
+    out_streams[16][0] += d_t13;
+    out_streams[17][0] += d_t16;
+    out_streams[18][0] += d_t2;
+    out_streams[19][0] += d_t5;
+    out_streams[20][0] += d_t8;
+    out_streams[21][0] += d_t11;
+    out_streams[22][0] += d_t14;
+    out_streams[23][0] += d_t17;
+  }
+}
+
+template <typename s_t, int NS>
+static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_tet10_affine_hessian_block_diag_sym_block(
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t lmbda,
+        const s_t mu,
+        s_t *const RSTR out_streams[NS * 6]
+) {
+  static_assert(NS == 10, "NS does not match the element");
+  {
+    const s_t adj_value0 = adj0[0];
+    const s_t adj_value1 = adj1[0];
+    const s_t adj_value2 = adj2[0];
+    const s_t adj_value3 = adj3[0];
+    const s_t adj_value4 = adj4[0];
+    const s_t adj_value5 = adj5[0];
+    const s_t adj_value6 = adj6[0];
+    const s_t adj_value7 = adj7[0];
+    const s_t adj_value8 = adj8[0];
+    const s_t idet = pow_m1(det0[0]);
+    const s_t lmbda_idet = idet*lmbda;
+    const s_t mu_idet = idet*mu;
+    const s_t t_t0 = pow_2(adj_value1);
+    const s_t t_t1 = mu_idet*t_t0;
+    const s_t t_t2 = pow_2(adj_value2);
+    const s_t t_t3 = mu_idet*t_t2;
+    const s_t t_t4 = pow_2(adj_value0);
+    const s_t t_t5 = s_t(2)*mu_idet;
+    const s_t t_t6 = lmbda_idet + t_t5;
+    const s_t t_t7 = adj_value0*adj_value1;
+    const s_t t_t8 = adj_value0*adj_value2;
+    const s_t t_t9 = mu_idet*t_t4;
+    const s_t t_t10 = adj_value1*adj_value2;
+    const s_t t_t11 = adj_value1*adj_value4;
+    const s_t t_t12 = t_t11*t_t5;
+    const s_t t_t13 = adj_value2*adj_value5;
+    const s_t t_t14 = t_t13*t_t5;
+    const s_t t_t15 = adj_value0*adj_value3;
+    const s_t t_t16 = s_t(2)*t_t6;
+    const s_t t_t17 = adj_value0*adj_value4;
+    const s_t t_t18 = adj_value1*adj_value3;
+    const s_t t_t19 = adj_value0*adj_value5;
+    const s_t t_t20 = adj_value2*adj_value3;
+    const s_t t_t21 = t_t15*t_t5;
+    const s_t t_t22 = adj_value1*adj_value5;
+    const s_t t_t23 = adj_value2*adj_value4;
+    const s_t t_t24 = adj_value1*adj_value7;
+    const s_t t_t25 = t_t24*t_t5;
+    const s_t t_t26 = adj_value2*adj_value8;
+    const s_t t_t27 = t_t26*t_t5;
+    const s_t t_t28 = adj_value0*adj_value6;
+    const s_t t_t29 = adj_value0*adj_value7;
+    const s_t t_t30 = adj_value1*adj_value6;
+    const s_t t_t31 = adj_value0*adj_value8;
+    const s_t t_t32 = adj_value2*adj_value6;
+    const s_t t_t33 = t_t28*t_t5;
+    const s_t t_t34 = adj_value1*adj_value8;
+    const s_t t_t35 = adj_value2*adj_value7;
+    const s_t t_t36 = pow_2(adj_value4);
+    const s_t t_t37 = mu_idet*t_t36;
+    const s_t t_t38 = pow_2(adj_value5);
+    const s_t t_t39 = mu_idet*t_t38;
+    const s_t t_t40 = pow_2(adj_value3);
+    const s_t t_t41 = adj_value3*adj_value4;
+    const s_t t_t42 = adj_value3*adj_value5;
+    const s_t t_t43 = mu_idet*t_t40;
+    const s_t t_t44 = adj_value4*adj_value5;
+    const s_t t_t45 = adj_value4*adj_value7;
+    const s_t t_t46 = t_t45*t_t5;
+    const s_t t_t47 = adj_value5*adj_value8;
+    const s_t t_t48 = t_t47*t_t5;
+    const s_t t_t49 = adj_value3*adj_value6;
+    const s_t t_t50 = adj_value3*adj_value7;
+    const s_t t_t51 = adj_value4*adj_value6;
+    const s_t t_t52 = adj_value3*adj_value8;
+    const s_t t_t53 = adj_value5*adj_value6;
+    const s_t t_t54 = t_t49*t_t5;
+    const s_t t_t55 = adj_value4*adj_value8;
+    const s_t t_t56 = adj_value5*adj_value7;
+    const s_t t_t57 = pow_2(adj_value7);
+    const s_t t_t58 = mu_idet*t_t57;
+    const s_t t_t59 = pow_2(adj_value8);
+    const s_t t_t60 = mu_idet*t_t59;
+    const s_t t_t61 = pow_2(adj_value6);
+    const s_t t_t62 = adj_value6*adj_value7;
+    const s_t t_t63 = adj_value6*adj_value8;
+    const s_t t_t64 = mu_idet*t_t61;
+    const s_t t_t65 = adj_value7*adj_value8;
+    const s_t t00_00 = t_t1 + t_t3 + t_t4*t_t6;
+    const s_t t00_01 = lmbda_idet*t_t7 + mu_idet*t_t7;
+    const s_t t00_02 = lmbda_idet*t_t8 + mu_idet*t_t8;
+    const s_t t00_11 = t_t0*t_t6 + t_t3 + t_t9;
+    const s_t t00_12 = lmbda_idet*t_t10 + mu_idet*t_t10;
+    const s_t t00_22 = t_t1 + t_t2*t_t6 + t_t9;
+    const s_t t01_00 = t_t12 + t_t14 + t_t15*t_t16;
+    const s_t t01_01 = lmbda_idet*t_t17 + lmbda_idet*t_t18 + mu_idet*t_t17 + mu_idet*t_t18;
+    const s_t t01_02 = lmbda_idet*t_t19 + lmbda_idet*t_t20 + mu_idet*t_t19 + mu_idet*t_t20;
+    const s_t t01_11 = t_t11*t_t16 + t_t14 + t_t21;
+    const s_t t01_12 = lmbda_idet*t_t22 + lmbda_idet*t_t23 + mu_idet*t_t22 + mu_idet*t_t23;
+    const s_t t01_22 = t_t12 + t_t13*t_t16 + t_t21;
+    const s_t t02_00 = t_t16*t_t28 + t_t25 + t_t27;
+    const s_t t02_01 = lmbda_idet*t_t29 + lmbda_idet*t_t30 + mu_idet*t_t29 + mu_idet*t_t30;
+    const s_t t02_02 = lmbda_idet*t_t31 + lmbda_idet*t_t32 + mu_idet*t_t31 + mu_idet*t_t32;
+    const s_t t02_11 = t_t16*t_t24 + t_t27 + t_t33;
+    const s_t t02_12 = lmbda_idet*t_t34 + lmbda_idet*t_t35 + mu_idet*t_t34 + mu_idet*t_t35;
+    const s_t t02_22 = t_t16*t_t26 + t_t25 + t_t33;
+    const s_t t11_00 = t_t37 + t_t39 + t_t40*t_t6;
+    const s_t t11_01 = lmbda_idet*t_t41 + mu_idet*t_t41;
+    const s_t t11_02 = lmbda_idet*t_t42 + mu_idet*t_t42;
+    const s_t t11_11 = t_t36*t_t6 + t_t39 + t_t43;
+    const s_t t11_12 = lmbda_idet*t_t44 + mu_idet*t_t44;
+    const s_t t11_22 = t_t37 + t_t38*t_t6 + t_t43;
+    const s_t t12_00 = t_t16*t_t49 + t_t46 + t_t48;
+    const s_t t12_01 = lmbda_idet*t_t50 + lmbda_idet*t_t51 + mu_idet*t_t50 + mu_idet*t_t51;
+    const s_t t12_02 = lmbda_idet*t_t52 + lmbda_idet*t_t53 + mu_idet*t_t52 + mu_idet*t_t53;
+    const s_t t12_11 = t_t16*t_t45 + t_t48 + t_t54;
+    const s_t t12_12 = lmbda_idet*t_t55 + lmbda_idet*t_t56 + mu_idet*t_t55 + mu_idet*t_t56;
+    const s_t t12_22 = t_t16*t_t47 + t_t46 + t_t54;
+    const s_t t22_00 = t_t58 + t_t6*t_t61 + t_t60;
+    const s_t t22_01 = lmbda_idet*t_t62 + mu_idet*t_t62;
+    const s_t t22_02 = lmbda_idet*t_t63 + mu_idet*t_t63;
+    const s_t t22_11 = t_t57*t_t6 + t_t60 + t_t64;
+    const s_t t22_12 = lmbda_idet*t_t65 + mu_idet*t_t65;
+    const s_t t22_22 = t_t58 + t_t59*t_t6 + t_t64;
+    const s_t d_t0 = ((s_t(1) / s_t(10)))*t00_00;
+    const s_t d_t1 = ((s_t(1) / s_t(10)))*t11_00;
+    const s_t d_t2 = ((s_t(1) / s_t(10)))*t22_00;
+    const s_t d_t3 = ((s_t(1) / s_t(10)))*t00_01;
+    const s_t d_t4 = ((s_t(1) / s_t(10)))*t11_01;
+    const s_t d_t5 = ((s_t(1) / s_t(10)))*t22_01;
+    const s_t d_t6 = ((s_t(1) / s_t(10)))*t00_02;
+    const s_t d_t7 = ((s_t(1) / s_t(10)))*t11_02;
+    const s_t d_t8 = ((s_t(1) / s_t(10)))*t22_02;
+    const s_t d_t9 = ((s_t(1) / s_t(10)))*t00_11;
+    const s_t d_t10 = ((s_t(1) / s_t(10)))*t11_11;
+    const s_t d_t11 = ((s_t(1) / s_t(10)))*t22_11;
+    const s_t d_t12 = ((s_t(1) / s_t(10)))*t00_12;
+    const s_t d_t13 = ((s_t(1) / s_t(10)))*t11_12;
+    const s_t d_t14 = ((s_t(1) / s_t(10)))*t22_12;
+    const s_t d_t15 = ((s_t(1) / s_t(10)))*t00_22;
+    const s_t d_t16 = ((s_t(1) / s_t(10)))*t11_22;
+    const s_t d_t17 = ((s_t(1) / s_t(10)))*t22_22;
+    const s_t d_t18 = ((s_t(4) / s_t(15)))*t00_00;
+    const s_t d_t19 = ((s_t(4) / s_t(15)))*t11_00;
+    const s_t d_t20 = d_t18 + d_t19;
+    const s_t d_t21 = d_t20 + ((s_t(2) / s_t(15)))*t01_00;
+    const s_t d_t22 = ((s_t(4) / s_t(15)))*t22_00;
+    const s_t d_t23 = d_t22 + ((s_t(2) / s_t(15)))*t02_00;
+    const s_t d_t24 = ((s_t(4) / s_t(15)))*t00_01;
+    const s_t d_t25 = ((s_t(4) / s_t(15)))*t11_01;
+    const s_t d_t26 = d_t24 + d_t25;
+    const s_t d_t27 = d_t26 + ((s_t(2) / s_t(15)))*t01_01;
+    const s_t d_t28 = ((s_t(4) / s_t(15)))*t22_01;
+    const s_t d_t29 = d_t28 + ((s_t(2) / s_t(15)))*t02_01;
+    const s_t d_t30 = ((s_t(4) / s_t(15)))*t00_02;
+    const s_t d_t31 = ((s_t(4) / s_t(15)))*t11_02;
+    const s_t d_t32 = d_t30 + d_t31;
+    const s_t d_t33 = d_t32 + ((s_t(2) / s_t(15)))*t01_02;
+    const s_t d_t34 = ((s_t(4) / s_t(15)))*t22_02;
+    const s_t d_t35 = d_t34 + ((s_t(2) / s_t(15)))*t02_02;
+    const s_t d_t36 = ((s_t(4) / s_t(15)))*t00_11;
+    const s_t d_t37 = ((s_t(4) / s_t(15)))*t11_11;
+    const s_t d_t38 = d_t36 + d_t37;
+    const s_t d_t39 = d_t38 + ((s_t(2) / s_t(15)))*t01_11;
+    const s_t d_t40 = ((s_t(4) / s_t(15)))*t22_11;
+    const s_t d_t41 = d_t40 + ((s_t(2) / s_t(15)))*t02_11;
+    const s_t d_t42 = ((s_t(4) / s_t(15)))*t00_12;
+    const s_t d_t43 = ((s_t(4) / s_t(15)))*t11_12;
+    const s_t d_t44 = d_t42 + d_t43;
+    const s_t d_t45 = d_t44 + ((s_t(2) / s_t(15)))*t01_12;
+    const s_t d_t46 = ((s_t(4) / s_t(15)))*t22_12;
+    const s_t d_t47 = d_t46 + ((s_t(2) / s_t(15)))*t02_12;
+    const s_t d_t48 = ((s_t(4) / s_t(15)))*t00_22;
+    const s_t d_t49 = ((s_t(4) / s_t(15)))*t11_22;
+    const s_t d_t50 = d_t48 + d_t49;
+    const s_t d_t51 = d_t50 + ((s_t(2) / s_t(15)))*t01_22;
+    const s_t d_t52 = ((s_t(4) / s_t(15)))*t22_22;
+    const s_t d_t53 = d_t52 + ((s_t(2) / s_t(15)))*t02_22;
+    const s_t d_t54 = ((s_t(2) / s_t(15)))*t12_00;
+    const s_t d_t55 = d_t22 + d_t54;
+    const s_t d_t56 = ((s_t(2) / s_t(15)))*t12_01;
+    const s_t d_t57 = d_t28 + d_t56;
+    const s_t d_t58 = ((s_t(2) / s_t(15)))*t12_02;
+    const s_t d_t59 = d_t34 + d_t58;
+    const s_t d_t60 = ((s_t(2) / s_t(15)))*t12_11;
+    const s_t d_t61 = d_t40 + d_t60;
+    const s_t d_t62 = ((s_t(2) / s_t(15)))*t12_12;
+    const s_t d_t63 = d_t46 + d_t62;
+    const s_t d_t64 = ((s_t(2) / s_t(15)))*t12_22;
+    const s_t d_t65 = d_t52 + d_t64;
+    out_streams[0][0] += d_t0 + d_t1 + d_t2 + ((s_t(1) / s_t(10)))*t01_00 + ((s_t(1) / s_t(10)))*t02_00 + ((s_t(1) / s_t(10)))*t12_00;
+    out_streams[1][0] += d_t3 + d_t4 + d_t5 + ((s_t(1) / s_t(10)))*t01_01 + ((s_t(1) / s_t(10)))*t02_01 + ((s_t(1) / s_t(10)))*t12_01;
+    out_streams[2][0] += d_t6 + d_t7 + d_t8 + ((s_t(1) / s_t(10)))*t01_02 + ((s_t(1) / s_t(10)))*t02_02 + ((s_t(1) / s_t(10)))*t12_02;
+    out_streams[3][0] += d_t10 + d_t11 + d_t9 + ((s_t(1) / s_t(10)))*t01_11 + ((s_t(1) / s_t(10)))*t02_11 + ((s_t(1) / s_t(10)))*t12_11;
+    out_streams[4][0] += d_t12 + d_t13 + d_t14 + ((s_t(1) / s_t(10)))*t01_12 + ((s_t(1) / s_t(10)))*t02_12 + ((s_t(1) / s_t(10)))*t12_12;
+    out_streams[5][0] += d_t15 + d_t16 + d_t17 + ((s_t(1) / s_t(10)))*t01_22 + ((s_t(1) / s_t(10)))*t02_22 + ((s_t(1) / s_t(10)))*t12_22;
+    out_streams[6][0] += d_t0;
+    out_streams[7][0] += d_t3;
+    out_streams[8][0] += d_t6;
+    out_streams[9][0] += d_t9;
+    out_streams[10][0] += d_t12;
+    out_streams[11][0] += d_t15;
+    out_streams[12][0] += d_t1;
+    out_streams[13][0] += d_t4;
+    out_streams[14][0] += d_t7;
+    out_streams[15][0] += d_t10;
+    out_streams[16][0] += d_t13;
+    out_streams[17][0] += d_t16;
+    out_streams[18][0] += d_t2;
+    out_streams[19][0] += d_t5;
+    out_streams[20][0] += d_t8;
+    out_streams[21][0] += d_t11;
+    out_streams[22][0] += d_t14;
+    out_streams[23][0] += d_t17;
+    out_streams[24][0] += d_t21 + d_t23 + ((s_t(4) / s_t(15)))*t12_00;
+    out_streams[25][0] += d_t27 + d_t29 + ((s_t(4) / s_t(15)))*t12_01;
+    out_streams[26][0] += d_t33 + d_t35 + ((s_t(4) / s_t(15)))*t12_02;
+    out_streams[27][0] += d_t39 + d_t41 + ((s_t(4) / s_t(15)))*t12_11;
+    out_streams[28][0] += d_t45 + d_t47 + ((s_t(4) / s_t(15)))*t12_12;
+    out_streams[29][0] += d_t51 + d_t53 + ((s_t(4) / s_t(15)))*t12_22;
+    out_streams[30][0] += d_t21;
+    out_streams[31][0] += d_t27;
+    out_streams[32][0] += d_t33;
+    out_streams[33][0] += d_t39;
+    out_streams[34][0] += d_t45;
+    out_streams[35][0] += d_t51;
+    out_streams[36][0] += d_t21 + d_t55 + ((s_t(4) / s_t(15)))*t02_00;
+    out_streams[37][0] += d_t27 + d_t57 + ((s_t(4) / s_t(15)))*t02_01;
+    out_streams[38][0] += d_t33 + d_t59 + ((s_t(4) / s_t(15)))*t02_02;
+    out_streams[39][0] += d_t39 + d_t61 + ((s_t(4) / s_t(15)))*t02_11;
+    out_streams[40][0] += d_t45 + d_t63 + ((s_t(4) / s_t(15)))*t02_12;
+    out_streams[41][0] += d_t51 + d_t65 + ((s_t(4) / s_t(15)))*t02_22;
+    out_streams[42][0] += d_t20 + d_t23 + d_t54 + ((s_t(4) / s_t(15)))*t01_00;
+    out_streams[43][0] += d_t26 + d_t29 + d_t56 + ((s_t(4) / s_t(15)))*t01_01;
+    out_streams[44][0] += d_t32 + d_t35 + d_t58 + ((s_t(4) / s_t(15)))*t01_02;
+    out_streams[45][0] += d_t38 + d_t41 + d_t60 + ((s_t(4) / s_t(15)))*t01_11;
+    out_streams[46][0] += d_t44 + d_t47 + d_t62 + ((s_t(4) / s_t(15)))*t01_12;
+    out_streams[47][0] += d_t50 + d_t53 + d_t64 + ((s_t(4) / s_t(15)))*t01_22;
+    out_streams[48][0] += d_t18 + d_t23;
+    out_streams[49][0] += d_t24 + d_t29;
+    out_streams[50][0] += d_t30 + d_t35;
+    out_streams[51][0] += d_t36 + d_t41;
+    out_streams[52][0] += d_t42 + d_t47;
+    out_streams[53][0] += d_t48 + d_t53;
+    out_streams[54][0] += d_t19 + d_t55;
+    out_streams[55][0] += d_t25 + d_t57;
+    out_streams[56][0] += d_t31 + d_t59;
+    out_streams[57][0] += d_t37 + d_t61;
+    out_streams[58][0] += d_t43 + d_t63;
+    out_streams[59][0] += d_t49 + d_t65;
+  }
+}
+
+template <typename s_t, int NQ, int NS>
+static __host__ __device__ __forceinline__ void linear_elasticity_d3_simplex_hessian_block_diag_sym_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR adj4,
+        const s_t *const RSTR adj5,
+        const s_t *const RSTR adj6,
+        const s_t *const RSTR adj7,
+        const s_t *const RSTR adj8,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR grad_ref_z,
+        const s_t *const RSTR q_weight,
+        const s_t lmbda,
+        const s_t mu,
+        s_t *const RSTR out_streams[NS * 6]
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NO = 6;
+  static constexpr int NP = 6;
+  s_t pulled_back[NO * NP];
+  for (int q = 0; q < NQ; ++q) {
+    const s_t qw = q_weight[q];
+    s_t (*const RSTR to) = &pulled_back[0];
+    {
+      const ptrdiff_t goff = q * geometry_stride + 0;
+      const s_t adj_value0 = adj0[goff];
+      const s_t adj_value1 = adj1[goff];
+      const s_t adj_value2 = adj2[goff];
+      const s_t adj_value3 = adj3[goff];
+      const s_t adj_value4 = adj4[goff];
+      const s_t adj_value5 = adj5[goff];
+      const s_t adj_value6 = adj6[goff];
+      const s_t adj_value7 = adj7[goff];
+      const s_t adj_value8 = adj8[goff];
+      const s_t det_value0 = det0[goff];
+      const s_t idet = s_t(1) / det_value0;
+      const s_t tangent_tmp0 = lmbda + s_t(2)*mu;
+      const s_t tangent0_0 = tangent_tmp0;
+      const s_t tangent1_1 = mu;
+      const s_t tangent2_2 = mu;
+      const s_t tangent0_4 = lmbda;
+      const s_t tangent1_3 = mu;
+      const s_t tangent0_8 = lmbda;
+      const s_t tangent2_6 = mu;
+      const s_t tangent3_3 = mu;
+      const s_t tangent4_4 = tangent_tmp0;
+      const s_t tangent5_5 = mu;
+      const s_t tangent4_8 = lmbda;
+      const s_t tangent5_7 = mu;
+      const s_t tangent6_6 = mu;
+      const s_t tangent7_7 = mu;
+      const s_t tangent8_8 = tangent_tmp0;
+      const s_t weight1 = qw * idet;
+      const s_t weight2 = s_t(2) * weight1;
+      const s_t half_00_00 = adj_value0*tangent0_0;
+      const s_t half_00_01 = adj_value1*tangent1_1;
+      const s_t half_00_02 = adj_value2*tangent2_2;
+      const s_t half_00_10 = adj_value3*tangent0_0;
+      const s_t half_00_11 = adj_value4*tangent1_1;
+      const s_t half_00_12 = adj_value5*tangent2_2;
+      const s_t half_00_20 = adj_value6*tangent0_0;
+      const s_t half_00_21 = adj_value7*tangent1_1;
+      const s_t half_00_22 = adj_value8*tangent2_2;
+      const s_t half_01_00 = adj_value1*tangent1_3;
+      const s_t half_01_01 = adj_value0*tangent0_4;
+      const s_t half_01_10 = adj_value4*tangent1_3;
+      const s_t half_01_11 = adj_value3*tangent0_4;
+      const s_t half_01_20 = adj_value7*tangent1_3;
+      const s_t half_01_21 = adj_value6*tangent0_4;
+      const s_t half_02_00 = adj_value2*tangent2_6;
+      const s_t half_02_02 = adj_value0*tangent0_8;
+      const s_t half_02_10 = adj_value5*tangent2_6;
+      const s_t half_02_12 = adj_value3*tangent0_8;
+      const s_t half_02_20 = adj_value8*tangent2_6;
+      const s_t half_02_22 = adj_value6*tangent0_8;
+      const s_t half_11_00 = adj_value0*tangent3_3;
+      const s_t half_11_01 = adj_value1*tangent4_4;
+      const s_t half_11_02 = adj_value2*tangent5_5;
+      const s_t half_11_10 = adj_value3*tangent3_3;
+      const s_t half_11_11 = adj_value4*tangent4_4;
+      const s_t half_11_12 = adj_value5*tangent5_5;
+      const s_t half_11_20 = adj_value6*tangent3_3;
+      const s_t half_11_21 = adj_value7*tangent4_4;
+      const s_t half_11_22 = adj_value8*tangent5_5;
+      const s_t half_12_01 = adj_value2*tangent5_7;
+      const s_t half_12_02 = adj_value1*tangent4_8;
+      const s_t half_12_11 = adj_value5*tangent5_7;
+      const s_t half_12_12 = adj_value4*tangent4_8;
+      const s_t half_12_21 = adj_value8*tangent5_7;
+      const s_t half_12_22 = adj_value7*tangent4_8;
+      const s_t half_22_00 = adj_value0*tangent6_6;
+      const s_t half_22_01 = adj_value1*tangent7_7;
+      const s_t half_22_02 = adj_value2*tangent8_8;
+      const s_t half_22_10 = adj_value3*tangent6_6;
+      const s_t half_22_11 = adj_value4*tangent7_7;
+      const s_t half_22_12 = adj_value5*tangent8_8;
+      const s_t half_22_20 = adj_value6*tangent6_6;
+      const s_t half_22_21 = adj_value7*tangent7_7;
+      const s_t half_22_22 = adj_value8*tangent8_8;
+      to[0] = weight1 * (adj_value0*half_00_00 + adj_value1*half_00_01 + adj_value2*half_00_02);
+      to[1] = weight2 * (adj_value3*half_00_00 + adj_value4*half_00_01 + adj_value5*half_00_02);
+      to[2] = weight2 * (adj_value6*half_00_00 + adj_value7*half_00_01 + adj_value8*half_00_02);
+      to[3] = weight1 * (adj_value3*half_00_10 + adj_value4*half_00_11 + adj_value5*half_00_12);
+      to[4] = weight2 * (adj_value6*half_00_10 + adj_value7*half_00_11 + adj_value8*half_00_12);
+      to[5] = weight1 * (adj_value6*half_00_20 + adj_value7*half_00_21 + adj_value8*half_00_22);
+      to[6] = weight1 * (adj_value0*half_01_00 + adj_value1*half_01_01);
+      to[7] = weight1 * (adj_value0*half_01_10 + adj_value1*half_01_11 + adj_value3*half_01_00 + adj_value4*half_01_01);
+      to[8] = weight1 * (adj_value0*half_01_20 + adj_value1*half_01_21 + adj_value6*half_01_00 + adj_value7*half_01_01);
+      to[9] = weight1 * (adj_value3*half_01_10 + adj_value4*half_01_11);
+      to[10] = weight1 * (adj_value3*half_01_20 + adj_value4*half_01_21 + adj_value6*half_01_10 + adj_value7*half_01_11);
+      to[11] = weight1 * (adj_value6*half_01_20 + adj_value7*half_01_21);
+      to[12] = weight1 * (adj_value0*half_02_00 + adj_value2*half_02_02);
+      to[13] = weight1 * (adj_value0*half_02_10 + adj_value2*half_02_12 + adj_value3*half_02_00 + adj_value5*half_02_02);
+      to[14] = weight1 * (adj_value0*half_02_20 + adj_value2*half_02_22 + adj_value6*half_02_00 + adj_value8*half_02_02);
+      to[15] = weight1 * (adj_value3*half_02_10 + adj_value5*half_02_12);
+      to[16] = weight1 * (adj_value3*half_02_20 + adj_value5*half_02_22 + adj_value6*half_02_10 + adj_value8*half_02_12);
+      to[17] = weight1 * (adj_value6*half_02_20 + adj_value8*half_02_22);
+      to[18] = weight1 * (adj_value0*half_11_00 + adj_value1*half_11_01 + adj_value2*half_11_02);
+      to[19] = weight2 * (adj_value3*half_11_00 + adj_value4*half_11_01 + adj_value5*half_11_02);
+      to[20] = weight2 * (adj_value6*half_11_00 + adj_value7*half_11_01 + adj_value8*half_11_02);
+      to[21] = weight1 * (adj_value3*half_11_10 + adj_value4*half_11_11 + adj_value5*half_11_12);
+      to[22] = weight2 * (adj_value6*half_11_10 + adj_value7*half_11_11 + adj_value8*half_11_12);
+      to[23] = weight1 * (adj_value6*half_11_20 + adj_value7*half_11_21 + adj_value8*half_11_22);
+      to[24] = weight1 * (adj_value1*half_12_01 + adj_value2*half_12_02);
+      to[25] = weight1 * (adj_value1*half_12_11 + adj_value2*half_12_12 + adj_value4*half_12_01 + adj_value5*half_12_02);
+      to[26] = weight1 * (adj_value1*half_12_21 + adj_value2*half_12_22 + adj_value7*half_12_01 + adj_value8*half_12_02);
+      to[27] = weight1 * (adj_value4*half_12_11 + adj_value5*half_12_12);
+      to[28] = weight1 * (adj_value4*half_12_21 + adj_value5*half_12_22 + adj_value7*half_12_11 + adj_value8*half_12_12);
+      to[29] = weight1 * (adj_value7*half_12_21 + adj_value8*half_12_22);
+      to[30] = weight1 * (adj_value0*half_22_00 + adj_value1*half_22_01 + adj_value2*half_22_02);
+      to[31] = weight2 * (adj_value3*half_22_00 + adj_value4*half_22_01 + adj_value5*half_22_02);
+      to[32] = weight2 * (adj_value6*half_22_00 + adj_value7*half_22_01 + adj_value8*half_22_02);
+      to[33] = weight1 * (adj_value3*half_22_10 + adj_value4*half_22_11 + adj_value5*half_22_12);
+      to[34] = weight2 * (adj_value6*half_22_10 + adj_value7*half_22_11 + adj_value8*half_22_12);
+      to[35] = weight1 * (adj_value6*half_22_20 + adj_value7*half_22_21 + adj_value8*half_22_22);
+    }
+    for (int shape = 0; shape < NS; ++shape) {
+      const s_t gref0 = grad_ref_x[q * NS + shape];
+      const s_t gref1 = grad_ref_y[q * NS + shape];
+      const s_t gref2 = grad_ref_z[q * NS + shape];
+      const s_t w0 = gref0 * gref0;
+      const s_t w1 = gref0 * gref1;
+      const s_t w2 = gref0 * gref2;
+      const s_t w3 = gref1 * gref1;
+      const s_t w4 = gref1 * gref2;
+      const s_t w5 = gref2 * gref2;
+      for (int o = 0; o < NO; ++o) {
+        s_t *const RSTR out = out_streams[shape * NO + o];
+        const int at0 = o * NP + 0;
+        const int at1 = o * NP + 1;
+        const int at2 = o * NP + 2;
+        const int at3 = o * NP + 3;
+        const int at4 = o * NP + 4;
+        const int at5 = o * NP + 5;
+        {
+          out[0] += w0 * pulled_back[at0] + w1 * pulled_back[at1] + w2 * pulled_back[at2] + w3 * pulled_back[at3] + w4 * pulled_back[at4] + w5 * pulled_back[at5];
+        }
+      }
+    }
+  }
+}
+
 } // namespace codegen
 } // namespace sfem
 

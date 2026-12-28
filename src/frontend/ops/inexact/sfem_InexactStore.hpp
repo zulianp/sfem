@@ -30,18 +30,20 @@ namespace sfem {
         template <class Layout>
         using TangentSetup = void (*)(TangentSink<Layout, HOST_VS> &store, const SetupInput &input);
 
-        /// The host store the options ask for, on `nelements` elements.  Defined in
+        /// The host store the options ask for, on `nelements` elements, the macro elements of a semi-structured
+        /// block where `level` is above 0.  Defined in
         /// sfem_InexactTangentStore.hpp and compiled once per layout, for all the materials, by the
         /// generated reference/inexact_<element>_<packing>_store.cpp.
         template <class Layout>
         std::unique_ptr<InexactStore> create_tangent_store(const ptrdiff_t            nelements,
+                                                           const int                  level,
                                                            const InexactOptions      &options,
                                                            const TangentSetup<Layout> setup);
 
         /// The same for a generated unit `M`.
         template <class M>
-        std::unique_ptr<InexactStore> create_store(const ptrdiff_t nelements, const InexactOptions &options) {
-            return create_tangent_store<LayoutOf<M>>(nelements, options, &setup<M, HOST_VS>);
+        std::unique_ptr<InexactStore> create_store(const ptrdiff_t nelements, const int level, const InexactOptions &options) {
+            return create_tangent_store<LayoutOf<M>>(nelements, level, options, &setup<M, HOST_VS>);
         }
 
         /// What a generated operator holds for its stored tangent: the options, one store per

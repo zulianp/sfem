@@ -31,6 +31,78 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS, int VS>
+static SFEM_INLINE void neohookean_kelvin_voigt_d2_tensor_product_objective_at_state_block(
+        const int ne,
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR shape_1d,
+        const s_t *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t eta_b,
+        const s_t eta_s,
+        const s_t kv_shift,
+        const s_t lmbda,
+        const s_t mu,
+        const s_t *const RSTR kv_rate_offset,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static_assert(VS > 0, "VS must be positive");
+  static constexpr int NQ1 = integer_root(NQ, 2);
+  static constexpr int NS1 = integer_root(NS, 2);
+  static_assert(ipow(NQ1, 2) == NQ, "NQ must be tensor-product compatible");
+  static_assert(ipow(NS1, 2) == NS, "NS must be tensor-product compatible");
+  s_t gu_ref_q[4 * NQ * VS];
+  tensor_gradient<s_t, NQ, NS, VS, 2, 2>(ne, shape_1d, grad_1d, u_streams, 0, &gu_ref_q[0]);
+  tensor_gradient<s_t, NQ, NS, VS, 2, 2>(ne, shape_1d, grad_1d, u_streams, 1, &gu_ref_q[2 * NQ * VS]);
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = q / NQ1;
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy];
+    const s_t *const RSTR gu_ref0 = &gu_ref_q[(2 * q) * VS];
+    const s_t *const RSTR gu_ref1 = &gu_ref_q[(2 * q + 1) * VS];
+    const s_t *const RSTR gu_ref2 = &gu_ref_q[(2 * (NQ + q)) * VS];
+    const s_t *const RSTR gu_ref3 = &gu_ref_q[(2 * (NQ + q) + 1) * VS];
+    const s_t *const RSTR adj_q0 = adj0 + q * geometry_stride;
+    const s_t *const RSTR adj_q1 = adj1 + q * geometry_stride;
+    const s_t *const RSTR adj_q2 = adj2 + q * geometry_stride;
+    const s_t *const RSTR adj_q3 = adj3 + q * geometry_stride;
+    const s_t *const RSTR det_q0 = det0 + q * geometry_stride;
+    const s_t *const RSTR kv_rate_offset_q = kv_rate_offset + q * qp_stride;
+    #pragma omp simd
+    for (int lane = 0; lane < ne; ++lane) {
+      const s_t adj_lane0 = adj_q0[lane];
+      const s_t adj_lane1 = adj_q1[lane];
+      const s_t adj_lane2 = adj_q2[lane];
+      const s_t adj_lane3 = adj_q3[lane];
+      const s_t det_lane0 = det_q0[lane];
+      const s_t kv_rate_offset_qp[3] = {kv_rate_offset_q[lane], kv_rate_offset_q[1 * NQ * qp_stride + lane], kv_rate_offset_q[2 * NQ * qp_stride + lane]};
+      s_t gu[4];
+      const s_t idet = s_t(1) / det_lane0;
+      gu[0] = (gu_ref0[lane] * adj_lane0 + gu_ref1[lane] * adj_lane2) * idet;
+      gu[1] = (gu_ref0[lane] * adj_lane1 + gu_ref1[lane] * adj_lane3) * idet;
+      gu[2] = (gu_ref2[lane] * adj_lane0 + gu_ref3[lane] * adj_lane2) * idet;
+      gu[3] = (gu_ref2[lane] * adj_lane1 + gu_ref3[lane] * adj_lane3) * idet;
+    const s_t weak_obj_tmp0 = sfem_log1p(gu[0]*gu[3] + gu[0] - gu[1]*gu[2] + gu[3]);
+    const s_t weak_obj_tmp1 = pow_2(gu[1]);
+    const s_t weak_obj_tmp2 = pow_2(gu[2]);
+    const s_t weak_obj_tmp3 = ((s_t(1) / s_t(2)))*kv_shift;
+    const s_t weak_obj_tmp4 = gu[0] + s_t(1);
+    const s_t weak_obj_tmp5 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[0] + weak_obj_tmp2*weak_obj_tmp3 + weak_obj_tmp3*pow_2(weak_obj_tmp4);
+    const s_t weak_obj_tmp6 = gu[3] + s_t(1);
+    const s_t weak_obj_tmp7 = ((s_t(1) / s_t(2)))*kv_rate_offset_qp[1] + weak_obj_tmp1*weak_obj_tmp3 + weak_obj_tmp3*pow_2(weak_obj_tmp6);
+    value[lane] += qw * det_lane0 * (((s_t(1) / s_t(2)))*lmbda*pow_2(weak_obj_tmp0) - mu*weak_obj_tmp0 + ((s_t(1) / s_t(2)))*mu*(pow_2(gu[0]) + s_t(2)*gu[0] + pow_2(gu[3]) + s_t(2)*gu[3] + weak_obj_tmp1 + weak_obj_tmp2) + (eta_s*(pow_2(weak_obj_tmp5) + pow_2(weak_obj_tmp7) + s_t(2)*pow_2(gu[1]*weak_obj_tmp3*weak_obj_tmp4 + gu[2]*weak_obj_tmp3*weak_obj_tmp6 + ((s_t(1) / s_t(2)))*kv_rate_offset_qp[2])) + (((s_t(1) / s_t(2)))*eta_b - (s_t(1) / s_t(2))*eta_s)*pow_2(weak_obj_tmp5 + weak_obj_tmp7))/kv_shift);
+    }
+  }
+}
+
+template <typename s_t, int NQ, int NS, int VS>
 static SFEM_INLINE void neohookean_kelvin_voigt_d2_tensor_product_objective_block(
         const int ne,
         const ptrdiff_t geometry_stride,
@@ -58,6 +130,10 @@ static SFEM_INLINE void neohookean_kelvin_voigt_d2_tensor_product_objective_bloc
 ) {
   static_assert(NQ > 0, "NQ must be positive");
   static_assert(VS > 0, "VS must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    neohookean_kelvin_voigt_d2_tensor_product_objective_at_state_block<s_t, NQ, NS, VS>(ne, geometry_stride, adj0, adj1, adj2, adj3, det0, shape_1d, grad_1d, q_weight_1d, eta_b, eta_s, kv_shift, lmbda, mu, kv_rate_offset, qp_stride, u_streams, value);
+    return;
+  }
   static constexpr int NQ1 = integer_root(NQ, 2);
   static constexpr int NS1 = integer_root(NS, 2);
   static_assert(ipow(NQ1, 2) == NQ, "NQ must be tensor-product compatible");

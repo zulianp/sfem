@@ -3,11 +3,13 @@
 #include "packed_thread_scratch.hpp"
 #include "smesh_env.hpp"
 
+#include "element_share.hpp"
 #include "sfem_fixed_chunks.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "sfem_NodeToElementMaps.hpp"
 #include "sfem_Parameters.hpp"
 #include "smesh_kernel_data.hpp"
@@ -175,7 +177,7 @@ namespace sfem {
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
-      if (domain.micro_element >= 0) return -1;
+      if (domain.micro_element >= 0 || domain.macro) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
         if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
@@ -186,7 +188,6 @@ namespace sfem {
 
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_soa;
-      std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_aos;
       std::shared_ptr<smesh::FFF> metric_soa;
 
       //! The bytes of the layouts it built.
@@ -194,9 +195,6 @@ namespace sfem {
         std::size_t total = 0;
         if (jacobian_soa) {
           total += jacobian_soa->jacobian_adjugate_SoA()->nbytes() + jacobian_soa->jacobian_determinant()->nbytes();
-        }
-        if (jacobian_aos) {
-          total += jacobian_aos->jacobian_adjugate_AoS()->nbytes() + jacobian_aos->jacobian_determinant()->nbytes();
         }
         if (metric_soa) total += metric_soa->fff_SoA()->nbytes();
         return total;
@@ -226,9 +224,6 @@ namespace sfem {
                                   MultiDomainOp &domains,
                                   const bool requested) {
       auto mesh = space->mesh();
-      const bool needs_jacobian_aos =
-          false ||
-          false;
       const auto needed = [&](const smesh::ElemType element_type) {
         return requested || geometry_is_forced_affine(element_type);
       };
@@ -240,13 +235,6 @@ namespace sfem {
             mesh, smesh::MEMORY_SPACE_HOST, block_id);
         if (!cache->jacobian_soa) {
           return SFEM_FAILURE;
-        }
-        if (needs_jacobian_aos) {
-          cache->jacobian_aos = smesh::JacobianAdjugateAndDeterminant::create_AoS(
-              mesh, smesh::MEMORY_SPACE_HOST, block_id);
-          if (!cache->jacobian_aos) {
-            return SFEM_FAILURE;
-          }
         }
         cache->metric_soa = smesh::FFF::create_SoA(
             mesh, smesh::MEMORY_SPACE_HOST, block_id);
@@ -285,6 +273,16 @@ namespace sfem {
           SFEM_ERROR("unsupported spatial dimension %d for generated block size\n", dim);
           return 0;
       }
+    }
+
+    //! The geometry streams of a macro element: the adjugate and the determinant at most.
+    constexpr int MACRO_GEOMETRY_STREAMS = 10;
+
+    //! The metrics of the first micro element of a domain's macro elements.
+    const geom_t *const *macro_metrics(const OpDomain &domain, const geom_t **const out) {
+      const auto *const cache = static_cast<const AffineGeometryCache *>(domain.user_data.get());
+      for (int d = 0; d < 6; ++d) out[d] = reinterpret_cast<const geom_t *>(cache->metric_soa->fff_SoA()->data()[d]);
+      return out;
     }
 
     // The graphs an assembly was last handed and found well formed: a few, as a stored
@@ -667,14 +665,6 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GeneratedLaplace affine gradient requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
         if (!cache->metric_soa) {
           SFEM_ERROR("GeneratedLaplace affine gradient requires cached metric geometry\n");
           return SFEM_FAILURE;
@@ -682,73 +672,61 @@ namespace sfem {
         geom_metric = reinterpret_cast<const geom_t *const *>(
             cache->metric_soa->fff_SoA()->data());
             }
-      if ((impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
-          auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
-          auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
-            if (domain.element_type == smesh::TET4) {
-              if (impl_->use_packed_two_pass) {
-                return laplace_gradient_packed_two_pass_3d_a_met_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-              }
-              return laplace_gradient_packed_3d_a_met_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-            }
-            if (impl_->use_packed_two_pass) {
-              return laplace_gradient_packed_two_pass_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-            }
-            return laplace_gradient_packed_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-          }
+      if (domain.macro) {
+        if (mesh->spatial_dimension() == 2) {
+          return laplace_gradient_macro_2d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
+        if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return laplace_gradient_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        return laplace_gradient_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
-      if (!(impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
-          auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
-          auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
+      const int dim = mesh->spatial_dimension();
+      if (dim == 2) {
+        if ((impl_->gradient_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
+          return laplace_gradient_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        return laplace_gradient_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+      }
+      else if (dim == 3) {
+        if (impl_->space->has_packed_mesh()) {
+          auto packed = impl_->space->packed_mesh();
+          const int packed_block = packed_block_id_for_domain(*packed, domain);
+          if (packed_block >= 0) {
+            auto packed_elements = packed->elements(packed_block);
+            auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
+            auto n_shared_nodes = packed->n_shared(packed_block);
+            auto ghost_ptr = packed->ghost_ptr(packed_block);
+            auto ghost_idx = packed->ghost_idx(packed_block);
+            auto ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
+            auto ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
+            auto ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
+            if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) {
+              if (impl_->use_packed_two_pass) {
+                return laplace_gradient_packed_two_pass_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
+              }
+              return laplace_gradient_packed_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
+            }
             if (impl_->use_packed_two_pass) {
               return laplace_gradient_packed_two_pass_3d_i_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
             }
             return laplace_gradient_packed_3d_i_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
           }
         }
-      }
-      const int dim = mesh->spatial_dimension();
-      if (dim == 2) {
-        if ((impl_->gradient_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-          return laplace_gradient_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-        }
-        return laplace_gradient_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-      }
-      else if (dim == 3) {
         if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) {
-          if (domain.element_type == smesh::TET4) {
-            return laplace_gradient_3d_a_met_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
-          }
-          return laplace_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
+          return laplace_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
-        return laplace_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0);
+        return laplace_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
       SFEM_ERROR("laplace gradient does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (domain.element_type == smesh::PROTEUS_QUAD4 || domain.element_type == smesh::QUAD4) return true;
+        if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GeneratedLaplace::team_apply(const Team &team,
@@ -779,14 +757,6 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GeneratedLaplace affine hessian action requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
         if (!cache->metric_soa) {
           SFEM_ERROR("GeneratedLaplace affine hessian action requires cached metric geometry\n");
           return SFEM_FAILURE;
@@ -794,44 +764,24 @@ namespace sfem {
         geom_metric = reinterpret_cast<const geom_t *const *>(
             cache->metric_soa->fff_SoA()->data());
             }
+      if (domain.macro) {
+        if (mesh->spatial_dimension() == 2) {
+          return laplace_apply_macro_2d_i_msoa_team(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+        }
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return laplace_apply_macro_3d_a_msoa_team(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+        }
+        return laplace_apply_macro_3d_i_msoa_team(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+      }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if ((impl_->apply_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-          return laplace_apply_2d_a_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
+          return laplace_apply_2d_a_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
         }
-        return laplace_apply_2d_i_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
+        return laplace_apply_2d_i_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
       }
       else if (dim == 3) {
-        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
-          if (scope == ElementScope::ALL && impl_->space->has_packed_mesh()) {
-            const auto &packed = impl_->space->packed_mesh();
-            const int packed_block = packed_block_id_for_domain(*packed, domain);
-            if (packed_block >= 0) {
-              const auto &packed_elements = packed->elements(packed_block);
-              const auto &owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-              const auto &n_shared_nodes = packed->n_shared(packed_block);
-              const auto &ghost_ptr = packed->ghost_ptr(packed_block);
-              const auto &ghost_idx = packed->ghost_idx(packed_block);
-              const auto &ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
-              const auto &ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
-              const auto &ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
-              if (domain.element_type == smesh::TET4) {
-                if (impl_->use_packed_two_pass) {
-                  return laplace_apply_packed_two_pass_3d_a_met_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
-                }
-                return laplace_apply_packed_3d_a_met_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
-              }
-              if (impl_->use_packed_two_pass) {
-                return laplace_apply_packed_two_pass_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
-              }
-              return laplace_apply_packed_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
-            }
-          }
-          if (domain.element_type == smesh::TET4) {
-            return laplace_apply_3d_a_met_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
-          }
-          return laplace_apply_3d_a_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
-        }
         if (scope == ElementScope::ALL && impl_->space->has_packed_mesh()) {
           const auto &packed = impl_->space->packed_mesh();
           const int packed_block = packed_block_id_for_domain(*packed, domain);
@@ -844,17 +794,31 @@ namespace sfem {
             const auto &ghost_reduce_ptr = packed->ghost_reduce_ptr(packed_block);
             const auto &ghost_reduce_idx = packed->ghost_reduce_idx(packed_block);
             const auto &ghost_reduce_dest = packed->ghost_reduce_dest(packed_block);
+            if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+              if (impl_->use_packed_two_pass) {
+                return laplace_apply_packed_two_pass_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
+              }
+              return laplace_apply_packed_3d_a_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
+            }
             if (impl_->use_packed_two_pass) {
               return laplace_apply_packed_two_pass_3d_i_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), packed->n_ghost_entries(packed_block), packed->n_ghost_reduce_rows(packed_block), ghost_reduce_ptr->data(), ghost_reduce_idx->data(), ghost_reduce_dest->data(), impl_->packed_ghost_buf[packed_block]->data(), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
             }
             return laplace_apply_packed_3d_i_msoa_team(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
           }
         }
-        return laplace_apply_3d_i_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return laplace_apply_3d_a_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
+        }
+        return laplace_apply_3d_i_msoa_team(domain.element_type, real_type, domain.block->n_elements(), range.begin, range.end, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, domain.sharing->of(range, mesh->n_nodes()).threads, domain.sharing->of(range, mesh->n_nodes()).shared);
       }
       SFEM_ERROR("laplace apply does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (domain.element_type == smesh::PROTEUS_QUAD4 || domain.element_type == smesh::QUAD4) return true;
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GeneratedLaplace::apply(const real_t *const x,
@@ -873,6 +837,7 @@ namespace sfem {
 
   int GeneratedLaplace::team_prepare() {
     impl_->domains->prepare_views();
+    impl_->domains->prepare_sharing(*impl_->space->mesh());
     if (auto term = time_scheme_term(impl_->time_scheme)) {
       if (term->team_prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
     }
@@ -925,6 +890,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const ptrdiff_t nelements = domain.block->n_elements();
       const ptrdiff_t nvalues = (ptrdiff_t)nsteps * nelements;
+      ptrdiff_t n_energies = nelements;
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
       const geom_t *const *geom_metric = nullptr;
@@ -952,37 +918,22 @@ namespace sfem {
         impl_->element_capacity = nvalues;
       }
       int status = SFEM_FAILURE;
-      if ((impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
-            status = laplace_objective_steps_packed_3d_a_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
-          }
+      if (domain.macro) {
+        n_energies = sfem::codegen::ElementShare::n_grains(nelements);
+        if (mesh->spatial_dimension() == 2) {
+          status = laplace_objective_steps_macro_2d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
+        } else
+        if (impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          status = laplace_objective_steps_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
+        } else {
+          status = laplace_objective_steps_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
         }
+        if (status != SFEM_SUCCESS) return SFEM_FAILURE;
       }
-      if (!(impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) && impl_->space->has_packed_mesh()) {
-        auto packed = impl_->space->packed_mesh();
-        const int packed_block = packed_block_id_for_domain(*packed, domain);
-        if (packed_block >= 0) {
-          auto packed_elements = packed->elements(packed_block);
-          auto owned_nodes_ptr = packed->owned_nodes_ptr(packed_block);
-          auto n_shared_nodes = packed->n_shared(packed_block);
-          auto ghost_ptr = packed->ghost_ptr(packed_block);
-          auto ghost_idx = packed->ghost_idx(packed_block);
-          const int dim = mesh->spatial_dimension();
-          if (dim == 3) {
-            status = laplace_objective_steps_packed_3d_i_msoa(domain.element_type, real_type, packed->n_packs(packed_block), packed->n_elements_per_pack(packed_block), domain.block->n_elements(), mesh->n_nodes(), packed->max_nodes_per_pack(), packed_elements->data(), owned_nodes_ptr->data(), n_shared_nodes->data(), ghost_ptr->data(), ghost_idx->data(), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
-          }
-        }
-      }
+
       if (status == SFEM_FAILURE) {
+        n_energies = sfem::codegen::ElementShare::n_grains(nelements);
         const int dim = mesh->spatial_dimension();
         if (dim == 2) {
           if ((impl_->objective_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
@@ -993,11 +944,7 @@ namespace sfem {
         }
         else if (dim == 3) {
           if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
-            if (domain.element_type == smesh::TET4) {
-              status = laplace_objective_steps_3d_a_met_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
-            } else {
-              status = laplace_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
-            }
+            status = laplace_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
           } else {
             status = laplace_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, steps, impl_->element_values.get());
           }
@@ -1008,59 +955,21 @@ namespace sfem {
         }
       }
       if (status != SFEM_SUCCESS) return status;
-      add_chunked_sums<real_t>(nsteps, nelements, impl_->element_values.get(), out);
+      add_chunked_sums<real_t>(nsteps, n_energies, impl_->element_values.get(), out);
       return SFEM_SUCCESS;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (domain.element_type == smesh::PROTEUS_QUAD4 || domain.element_type == smesh::QUAD4) return true;
+        if (impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GeneratedLaplace::hessian_crs(const real_t *const x,
               const count_t *const rowptr,
               const idx_t *const colidx,
               real_t *const values) {
-    SFEM_TRACE_SCOPE("GeneratedLaplace::hessian_crs");
-    if (check_graph(impl_->crs_graph, rowptr, colidx, impl_->space->n_dofs()) != SFEM_SUCCESS) {
-      SFEM_ERROR("GeneratedLaplace::hessian_crs: the graph is malformed; the assembly kernels assume it is not\n");
-      return SFEM_FAILURE;
-    }
-    if (auto term = time_scheme_term(impl_->time_scheme)) {
-      if (term->hessian_crs(x, rowptr, colidx, values) != SFEM_SUCCESS) {
-        return SFEM_FAILURE;
-      }
-    }
-
-    auto mesh = impl_->space->mesh();
-    auto points = element_points(mesh);
-    return impl_->domains->iterate([&](const OpDomain &domain) {
-      const geom_t *const *adjugate = nullptr;
-      const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
-        auto cache = std::static_pointer_cast<AffineGeometryCache>(
-            domain.user_data);
-        if (!cache || !cache->jacobian_soa) {
-          SFEM_ERROR("laplace affine hessian_crs requires cached geometry\n");
-          return SFEM_FAILURE;
-        }
-        adjugate = reinterpret_cast<const geom_t *const *>(
-            cache->jacobian_soa->adjugate_components());
-        determinant = reinterpret_cast<const geom_t *>(
-            cache->jacobian_soa->jacobian_determinant()->data());
-      }
-      const int dim = mesh->spatial_dimension();
-      if (dim == 2) {
-        if (domain.element_type == smesh::TRI3) {
-          return laplace_hessian_crs_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("kappa"), rowptr, colidx, values);
-        }
-        return laplace_hessian_crs_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), rowptr, colidx, values);
-      }
-      else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          return laplace_hessian_crs_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), rowptr, colidx, values);
-        }
-        return laplace_hessian_crs_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), rowptr, colidx, values);
-      }
-      SFEM_ERROR("laplace hessian_crs does not support spatial dimension %d\n", dim);
-      return SFEM_FAILURE;
-    });
+    return hessian_bsr(x, rowptr, colidx, values);
   }
 
   int GeneratedLaplace::hessian_bsr(const real_t *const x,
@@ -1089,9 +998,17 @@ namespace sfem {
     auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return laplace_hessian_bsr_macro_3d_a_msoa(domain.element_type, real_type, values_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+        }
+        return SFEM_FAILURE;
+      }
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+      const geom_t *const *geom_metric = nullptr;
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
         if (!cache || !cache->jacobian_soa) {
@@ -1102,23 +1019,33 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
+        if (!cache->metric_soa) {
+          SFEM_ERROR("laplace affine hessian_bsr requires cached metric geometry\n");
+          return SFEM_FAILURE;
+        }
+        geom_metric = reinterpret_cast<const geom_t *const *>(
+            cache->metric_soa->fff_SoA()->data());
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if (domain.element_type == smesh::TRI3) {
-          return laplace_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+          return laplace_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
         }
         return laplace_hessian_bsr_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          return laplace_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return laplace_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
         }
         return laplace_hessian_bsr_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
       }
       SFEM_ERROR("laplace hessian_bsr does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return false;
+      });
   }
 
 
@@ -1136,9 +1063,20 @@ namespace sfem {
     auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
+      if (domain.macro) {
+        if (mesh->spatial_dimension() == 2) {
+          return laplace_hessian_block_diag_sym_macro_2d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, values + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return laplace_hessian_block_diag_sym_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, values + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+        }
+        return laplace_hessian_block_diag_sym_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, values + 0, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
+      }
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+      const geom_t *const *geom_metric = nullptr;
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
         if (!cache || !cache->jacobian_soa) {
@@ -1149,23 +1087,34 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
+        if (!cache->metric_soa) {
+          SFEM_ERROR("laplace affine hessian_block_diag_sym requires cached metric geometry\n");
+          return SFEM_FAILURE;
+        }
+        geom_metric = reinterpret_cast<const geom_t *const *>(
+            cache->metric_soa->fff_SoA()->data());
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if (domain.element_type == smesh::TRI3) {
-          return laplace_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("kappa"), values);
+          return laplace_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
-        return laplace_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), values);
+        return laplace_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          return laplace_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), values);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return laplace_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
-        return laplace_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), values);
+        return laplace_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
       SFEM_ERROR("laplace hessian_block_diag_sym does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (domain.element_type == smesh::PROTEUS_QUAD4 || domain.element_type == smesh::QUAD4) return true;
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   void GeneratedLaplace::set_option(const std::string &name, const bool val) {
@@ -1207,6 +1156,9 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
+    ret->impl_->objective_uses_affine = impl_->objective_uses_affine;
+    ret->impl_->gradient_uses_affine = impl_->gradient_uses_affine;
+    ret->impl_->apply_uses_affine = impl_->apply_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {

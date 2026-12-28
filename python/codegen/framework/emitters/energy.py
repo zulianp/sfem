@@ -89,6 +89,10 @@ class OpenMPEnergySoASourceBuilder:
         pragma = self.target.worksharing_for_pragma(schedule)
         return () if pragma is None else (pragma,)
 
+    def team_barrier_lines(self):
+        pragma = self.target.team_barrier_pragma()
+        return () if pragma is None else (pragma,)
+
     def atomic_update_lines(self):
         """The atomic-update pragma, or nothing where the target has none.
 

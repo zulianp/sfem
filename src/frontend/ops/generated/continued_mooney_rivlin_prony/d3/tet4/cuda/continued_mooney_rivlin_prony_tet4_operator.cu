@@ -2,10 +2,15 @@
 #include <cuda_runtime.h>
 #include "continued_mooney_rivlin_prony_d3_simplex_local.cuh"
 #include "continued_mooney_rivlin_prony_d3_simplex_hessian.cuh"
+#include "quad_tet_q1.cuh"
+#include "tet4_q1.cuh"
 #include "geometry_kernels.cuh"
 #include "kernel_diagnostics.cuh"
 #include <cstdint>
 #include <cstdlib>
+#include "macro_walk.cuh"
+#include "pair_assembly.cuh"
+#include "trilinear_point.cuh"
 
 namespace sfem {
 namespace codegen {
@@ -63,124 +68,95 @@ extern "C" const sfem::codegen::KernelDiagnostics *cu_continued_mooney_rivlin_pr
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
-__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_adj4,
-        const g_t *const RSTR g_adj5,
-        const g_t *const RSTR g_adj6,
-        const g_t *const RSTR g_adj7,
-        const g_t *const RSTR g_adj8,
-        const g_t *const RSTR g_det0,
-        const s_t C01,
-        const s_t C10,
-        const s_t Jc,
-        const s_t Jmin,
-        const s_t K,
-        const s_t iso_relaxation_gamma,
-        const s_t *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const s_t *const RSTR uz,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const s_t *const RSTR hz,
-        const int nsteps,
-        const s_t *const RSTR steps,
-        s_t *const RSTR value
-) {
+template <typename Lattice, typename s_t, bool ALONG = true>
+struct continued_mooney_rivlin_prony_tet4_objective_steps_macro_a_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
   static constexpr int NC = 3;
   static constexpr int NS = 4;
+  static constexpr int NI = ALONG ? 6 : 3;
+  static constexpr int NO = 0;
+  static constexpr int NE = ALONG ? 0 : 1;
+  static constexpr int NG = 10;
+  static constexpr int SINGLE_LEVEL = ALONG ? 0 : 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
 
-  for (ptrdiff_t evb = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; evb < nelements; evb += (ptrdiff_t)blockDim.x * gridDim.x) {
-    idx_t ev[NS];
-    s_t bu_data[NS * NC];
-    s_t bh_data[NS * NC];
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *geometries[NG];
+  s_t C01;
+  s_t C10;
+  s_t Jc;
+  s_t Jmin;
+  s_t K;
+  s_t iso_relaxation_gamma;
+  const s_t *iso_history;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t h_stride;
+  const s_t *h[NC];
+  int nsteps;
+  const s_t *steps;
+  s_t *value;
+  s_t *sums;
 
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node];
-      {
-        ev_node[0] = element_shape[0];
-      }
-    }
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
 
-    const s_t *const u_components[NC] = {ux, uy, uz};
-    const s_t *const h_components[NC] = {hx, hy, hz};
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = &bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = &bh_data[stream];
-    }
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        {
-          const idx_t node = ev_shape[0];
-          bu_data[shape * NC + d] = u_components[d][node * u_stride];
-          bh_data[shape * NC + d] = h_components[d][node * h_stride];
-        }
-      }
-    }
-    s_t badj0_data;
-    const s_t *const badj0 = ageom_stream<s_t, g_t>(
-        g_adj0 + evb, &badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data;
-    const s_t *const badj1 = ageom_stream<s_t, g_t>(
-        g_adj1 + evb, &badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data;
-    const s_t *const badj2 = ageom_stream<s_t, g_t>(
-        g_adj2 + evb, &badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data;
-    const s_t *const badj3 = ageom_stream<s_t, g_t>(
-        g_adj3 + evb, &badj3_data, std::is_same<g_t, s_t>());
-    s_t badj4_data;
-    const s_t *const badj4 = ageom_stream<s_t, g_t>(
-        g_adj4 + evb, &badj4_data, std::is_same<g_t, s_t>());
-    s_t badj5_data;
-    const s_t *const badj5 = ageom_stream<s_t, g_t>(
-        g_adj5 + evb, &badj5_data, std::is_same<g_t, s_t>());
-    s_t badj6_data;
-    const s_t *const badj6 = ageom_stream<s_t, g_t>(
-        g_adj6 + evb, &badj6_data, std::is_same<g_t, s_t>());
-    s_t badj7_data;
-    const s_t *const badj7 = ageom_stream<s_t, g_t>(
-        g_adj7 + evb, &badj7_data, std::is_same<g_t, s_t>());
-    s_t badj8_data;
-    const s_t *const badj8 = ageom_stream<s_t, g_t>(
-        g_adj8 + evb, &badj8_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data;
-    const s_t *const bdet0 = ageom_stream<s_t, g_t>(
-        g_det0 + evb, &bdet0_data, std::is_same<g_t, s_t>());
-
-    for (int step = 0; step < nsteps; ++step) {
-      {
-        value[(ptrdiff_t)step * nelements + evb + 0] = s_t(0);
-      }
-    }
-
-    continued_mooney_rivlin_prony_d3_simplex_tet4_objective_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bh_streams, nsteps, steps, nelements, &value[evb]);
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+#pragma unroll
+    for (int k = 0; k < NG; ++k) g[k] = s_t(geometries[k][e]);
   }
 
-}
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[0 + d] = u[d][node * u_stride];
+    if constexpr (ALONG) {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[(ALONG ? 3 : 0) + d] = h[d][node * h_stride];
+    }
+  }
 
-} // namespace codegen
-} // namespace sfem
+  template <int S>
+  __device__ __forceinline__ void energies(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const to) const {
+    s_t of_other[NG][1];
+    const auto &of_shape = Lattice::geometry(shape_of, reinterpret_cast<const s_t(&)[NG][1]>(g), of_other);
+    const s_t *const badj0 = of_shape[0];
+    const s_t *const badj1 = of_shape[1];
+    const s_t *const badj2 = of_shape[2];
+    const s_t *const badj3 = of_shape[3];
+    const s_t *const badj4 = of_shape[4];
+    const s_t *const badj5 = of_shape[5];
+    const s_t *const badj6 = of_shape[6];
+    const s_t *const badj7 = of_shape[7];
+    const s_t *const badj8 = of_shape[8];
+    const s_t *const bdet0 = of_shape[9];
+    const s_t at_the_state[2] = {s_t(0), s_t(0)};
+    const s_t *bu_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bu_streams[shape * 3 + d] = &in[shape][0 + d];
+    }
+    const s_t *bh_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bh_streams[shape * 3 + d] = &in[shape][(ALONG ? 3 : 0) + d];
+    }
+    continued_mooney_rivlin_prony_d3_simplex_tet4_objective_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bh_streams, ALONG ? nsteps : 1, ALONG ? steps : at_the_state, ALONG ? (ptrdiff_t)blockDim.x : (ptrdiff_t)1, to);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int cu_continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa(
         const int scalar_bytes,
@@ -215,22 +191,154 @@ extern "C" int cu_continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, h_stride, (const double *)hx, (const double *)hy, (const double *)hz, nsteps, (const double *)steps, (double *)value);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa_impl");
+        if (!steps) {  // the state alone
+          sfem::codegen::continued_mooney_rivlin_prony_tet4_objective_steps_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, double, false> kernel{};
+          kernel.nelements = nelements;
+          kernel.elements = elements;
+          kernel.geometries[0] = g_adj0;
+          kernel.geometries[1] = g_adj1;
+          kernel.geometries[2] = g_adj2;
+          kernel.geometries[3] = g_adj3;
+          kernel.geometries[4] = g_adj4;
+          kernel.geometries[5] = g_adj5;
+          kernel.geometries[6] = g_adj6;
+          kernel.geometries[7] = g_adj7;
+          kernel.geometries[8] = g_adj8;
+          kernel.geometries[9] = g_det0;
+          kernel.C01 = C01;
+          kernel.C10 = C10;
+          kernel.Jc = Jc;
+          kernel.Jmin = Jmin;
+          kernel.K = K;
+          kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+          kernel.iso_history = (const double *)iso_history;
+          kernel.u_stride = u_stride;
+          kernel.u[0] = (const double *)ux;
+          kernel.u[1] = (const double *)uy;
+          kernel.u[2] = (const double *)uz;
+          kernel.h_stride = h_stride;
+          kernel.h[0] = (const double *)hx;
+          kernel.h[1] = (const double *)hy;
+          kernel.h[2] = (const double *)hz;
+          kernel.nsteps = nsteps;
+          kernel.steps = (const double *)steps;
+          kernel.value = (double *)value;
+          kernel.sums = (double *)sums;
+          sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+          return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa");
+        }
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_objective_steps_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const double *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.u[1] = (const double *)uy;
+        kernel.u[2] = (const double *)uz;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const double *)hx;
+        kernel.h[1] = (const double *)hy;
+        kernel.h[2] = (const double *)hz;
+        kernel.nsteps = nsteps;
+        kernel.steps = (const double *)steps;
+        kernel.value = (double *)value;
+        kernel.sums = (double *)sums;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa");
     }
     case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, h_stride, (const float *)hx, (const float *)hy, (const float *)hz, nsteps, (const float *)steps, (float *)value);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa_impl");
+        if (!steps) {  // the state alone
+          sfem::codegen::continued_mooney_rivlin_prony_tet4_objective_steps_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, float, false> kernel{};
+          kernel.nelements = nelements;
+          kernel.elements = elements;
+          kernel.geometries[0] = g_adj0;
+          kernel.geometries[1] = g_adj1;
+          kernel.geometries[2] = g_adj2;
+          kernel.geometries[3] = g_adj3;
+          kernel.geometries[4] = g_adj4;
+          kernel.geometries[5] = g_adj5;
+          kernel.geometries[6] = g_adj6;
+          kernel.geometries[7] = g_adj7;
+          kernel.geometries[8] = g_adj8;
+          kernel.geometries[9] = g_det0;
+          kernel.C01 = C01;
+          kernel.C10 = C10;
+          kernel.Jc = Jc;
+          kernel.Jmin = Jmin;
+          kernel.K = K;
+          kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+          kernel.iso_history = (const float *)iso_history;
+          kernel.u_stride = u_stride;
+          kernel.u[0] = (const float *)ux;
+          kernel.u[1] = (const float *)uy;
+          kernel.u[2] = (const float *)uz;
+          kernel.h_stride = h_stride;
+          kernel.h[0] = (const float *)hx;
+          kernel.h[1] = (const float *)hy;
+          kernel.h[2] = (const float *)hz;
+          kernel.nsteps = nsteps;
+          kernel.steps = (const float *)steps;
+          kernel.value = (float *)value;
+          kernel.sums = (float *)sums;
+          sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+          return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa");
+        }
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_objective_steps_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const float *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.u[1] = (const float *)uy;
+        kernel.u[2] = (const float *)uz;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const float *)hx;
+        kernel.h[1] = (const float *)hy;
+        kernel.h[2] = (const float *)hz;
+        kernel.nsteps = nsteps;
+        kernel.steps = (const float *)steps;
+        kernel.value = (float *)value;
+        kernel.sums = (float *)sums;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_objective_steps_a_msoa");
     }
     default:
       break;
@@ -260,8 +368,8 @@ static const KernelDiagnostics continued_mooney_rivlin_prony_tet4_gradient_soa_d
   6,
   12,
   12,
-  {259, 380, 17, 0, 8, 0, 0, 0},
-  {259, 380, 17, 0, 8, 0, 0, 0}
+  {247, 380, 17, 0, 8, 0, 0, 0},
+  {247, 380, 17, 0, 8, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -272,127 +380,90 @@ extern "C" const sfem::codegen::KernelDiagnostics *cu_continued_mooney_rivlin_pr
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
-__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) continued_mooney_rivlin_prony_tet4_gradient_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_adj4,
-        const g_t *const RSTR g_adj5,
-        const g_t *const RSTR g_adj6,
-        const g_t *const RSTR g_adj7,
-        const g_t *const RSTR g_adj8,
-        const g_t *const RSTR g_det0,
-        const s_t C01,
-        const s_t C10,
-        const s_t Jc,
-        const s_t Jmin,
-        const s_t K,
-        const s_t iso_relaxation_gamma,
-        const s_t *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const s_t *const RSTR uz,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy,
-        s_t *const RSTR outz
-) {
+template <typename Lattice, typename s_t>
+struct continued_mooney_rivlin_prony_tet4_gradient_macro_a_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
   static constexpr int NC = 3;
   static constexpr int NS = 4;
+  static constexpr int NI = 3;
+  static constexpr int NO = 3;
+  static constexpr int NG = 10;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
 
-  for (ptrdiff_t evb = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; evb < nelements; evb += (ptrdiff_t)blockDim.x * gridDim.x) {
-    idx_t ev[NS];
-    s_t bu_data[NS * NC];
-    s_t bout_data[NS * NC];
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *geometries[NG];
+  s_t C01;
+  s_t C10;
+  s_t Jc;
+  s_t Jmin;
+  s_t K;
+  s_t iso_relaxation_gamma;
+  const s_t *iso_history;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
 
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node];
-      {
-        ev_node[0] = element_shape[0];
-      }
-    }
-    const s_t *const u_components[NC] = {ux, uy, uz};
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        {
-          const idx_t node = ev_shape[0];
-          bu_data[shape * NC + d] = u_components[d][node * u_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      {
-        bout_data[stream] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = &bu_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = &bout_data[stream];
-    }
-    s_t badj0_data;
-    const s_t *const badj0 = ageom_stream<s_t, g_t>(
-        g_adj0 + evb, &badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data;
-    const s_t *const badj1 = ageom_stream<s_t, g_t>(
-        g_adj1 + evb, &badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data;
-    const s_t *const badj2 = ageom_stream<s_t, g_t>(
-        g_adj2 + evb, &badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data;
-    const s_t *const badj3 = ageom_stream<s_t, g_t>(
-        g_adj3 + evb, &badj3_data, std::is_same<g_t, s_t>());
-    s_t badj4_data;
-    const s_t *const badj4 = ageom_stream<s_t, g_t>(
-        g_adj4 + evb, &badj4_data, std::is_same<g_t, s_t>());
-    s_t badj5_data;
-    const s_t *const badj5 = ageom_stream<s_t, g_t>(
-        g_adj5 + evb, &badj5_data, std::is_same<g_t, s_t>());
-    s_t badj6_data;
-    const s_t *const badj6 = ageom_stream<s_t, g_t>(
-        g_adj6 + evb, &badj6_data, std::is_same<g_t, s_t>());
-    s_t badj7_data;
-    const s_t *const badj7 = ageom_stream<s_t, g_t>(
-        g_adj7 + evb, &badj7_data, std::is_same<g_t, s_t>());
-    s_t badj8_data;
-    const s_t *const badj8 = ageom_stream<s_t, g_t>(
-        g_adj8 + evb, &badj8_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data;
-    const s_t *const bdet0 = ageom_stream<s_t, g_t>(
-        g_det0 + evb, &bdet0_data, std::is_same<g_t, s_t>());
-
-    continued_mooney_rivlin_prony_d3_simplex_tet4_gradient_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bout_streams);
-
-    s_t *const out_components[NC] = {outx, outy, outz};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        atomicAdd(&(out_components[d][ev_shape[0] * out_stride]), bout_data[shape * NC + d]);
-      }
-    }
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+#pragma unroll
+    for (int k = 0; k < NG; ++k) g[k] = s_t(geometries[k][e]);
   }
 
-}
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[0 + d] = u[d][node * u_stride];
+  }
 
-} // namespace codegen
-} // namespace sfem
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    s_t of_other[NG][1];
+    const auto &of_shape = Lattice::geometry(shape_of, reinterpret_cast<const s_t(&)[NG][1]>(g), of_other);
+    const s_t *const badj0 = of_shape[0];
+    const s_t *const badj1 = of_shape[1];
+    const s_t *const badj2 = of_shape[2];
+    const s_t *const badj3 = of_shape[3];
+    const s_t *const badj4 = of_shape[4];
+    const s_t *const badj5 = of_shape[5];
+    const s_t *const badj6 = of_shape[6];
+    const s_t *const badj7 = of_shape[7];
+    const s_t *const badj8 = of_shape[8];
+    const s_t *const bdet0 = of_shape[9];
+    const s_t *bu_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bu_streams[shape * 3 + d] = &in[shape][0 + d];
+    }
+    s_t *bout_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bout_streams[shape * 3 + d] = &out[shape][d];
+    }
+    continued_mooney_rivlin_prony_d3_simplex_tet4_gradient_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bout_streams);
+  }
+
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int cu_continued_mooney_rivlin_prony_tet4_gradient_a_msoa(
         const int scalar_bytes,
@@ -426,20 +497,71 @@ extern "C" int cu_continued_mooney_rivlin_prony_tet4_gradient_a_msoa(
         void *const RSTR outz,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_gradient_a_msoa_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, out_stride, (double *)outx, (double *)outy, (double *)outz);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_gradient_a_msoa_impl");
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_gradient_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const double *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.u[1] = (const double *)uy;
+        kernel.u[2] = (const double *)uz;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (double *)outx;
+        kernel.out_components[1] = (double *)outy;
+        kernel.out_components[2] = (double *)outz;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_gradient_a_msoa");
     }
     case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_gradient_a_msoa_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, out_stride, (float *)outx, (float *)outy, (float *)outz);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_gradient_a_msoa_impl");
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_gradient_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const float *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.u[1] = (const float *)uy;
+        kernel.u[2] = (const float *)uz;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (float *)outx;
+        kernel.out_components[1] = (float *)outy;
+        kernel.out_components[2] = (float *)outz;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_gradient_a_msoa");
     }
     default:
       break;
@@ -469,8 +591,8 @@ static const KernelDiagnostics continued_mooney_rivlin_prony_tet4_apply_soa_diag
   6,
   12,
   12,
-  {779, 1136, 27, 0, 12, 0, 0, 0},
-  {779, 1136, 27, 0, 12, 0, 0, 0}
+  {767, 1136, 27, 0, 12, 0, 0, 0},
+  {767, 1136, 27, 0, 12, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -481,138 +603,100 @@ extern "C" const sfem::codegen::KernelDiagnostics *cu_continued_mooney_rivlin_pr
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
-__global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) continued_mooney_rivlin_prony_tet4_apply_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_adj4,
-        const g_t *const RSTR g_adj5,
-        const g_t *const RSTR g_adj6,
-        const g_t *const RSTR g_adj7,
-        const g_t *const RSTR g_adj8,
-        const g_t *const RSTR g_det0,
-        const s_t C01,
-        const s_t C10,
-        const s_t Jc,
-        const s_t Jmin,
-        const s_t K,
-        const s_t iso_relaxation_gamma,
-        const s_t *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const s_t *const RSTR uz,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const s_t *const RSTR hz,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy,
-        s_t *const RSTR outz
-) {
+template <typename Lattice, typename s_t>
+struct continued_mooney_rivlin_prony_tet4_apply_macro_a_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
   static constexpr int NC = 3;
   static constexpr int NS = 4;
+  static constexpr int NI = 6;
+  static constexpr int NO = 3;
+  static constexpr int NG = 10;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
 
-  for (ptrdiff_t evb = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; evb < nelements; evb += (ptrdiff_t)blockDim.x * gridDim.x) {
-    idx_t ev[NS];
-    s_t bu_data[NS * NC];
-    s_t bh_data[NS * NC];
-    s_t bout_data[NS * NC];
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *geometries[NG];
+  s_t C01;
+  s_t C10;
+  s_t Jc;
+  s_t Jmin;
+  s_t K;
+  s_t iso_relaxation_gamma;
+  const s_t *iso_history;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t h_stride;
+  const s_t *h[NC];
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
 
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node];
-      {
-        ev_node[0] = element_shape[0];
-      }
-    }
-    const s_t *const u_components[NC] = {ux, uy, uz};
-    const s_t *const h_components[NC] = {hx, hy, hz};
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        {
-          const idx_t node = ev_shape[0];
-          bu_data[shape * NC + d] = u_components[d][node * u_stride];
-          bh_data[shape * NC + d] = h_components[d][node * h_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      {
-        bout_data[stream] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = &bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = &bh_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = &bout_data[stream];
-    }
-    s_t badj0_data;
-    const s_t *const badj0 = ageom_stream<s_t, g_t>(
-        g_adj0 + evb, &badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data;
-    const s_t *const badj1 = ageom_stream<s_t, g_t>(
-        g_adj1 + evb, &badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data;
-    const s_t *const badj2 = ageom_stream<s_t, g_t>(
-        g_adj2 + evb, &badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data;
-    const s_t *const badj3 = ageom_stream<s_t, g_t>(
-        g_adj3 + evb, &badj3_data, std::is_same<g_t, s_t>());
-    s_t badj4_data;
-    const s_t *const badj4 = ageom_stream<s_t, g_t>(
-        g_adj4 + evb, &badj4_data, std::is_same<g_t, s_t>());
-    s_t badj5_data;
-    const s_t *const badj5 = ageom_stream<s_t, g_t>(
-        g_adj5 + evb, &badj5_data, std::is_same<g_t, s_t>());
-    s_t badj6_data;
-    const s_t *const badj6 = ageom_stream<s_t, g_t>(
-        g_adj6 + evb, &badj6_data, std::is_same<g_t, s_t>());
-    s_t badj7_data;
-    const s_t *const badj7 = ageom_stream<s_t, g_t>(
-        g_adj7 + evb, &badj7_data, std::is_same<g_t, s_t>());
-    s_t badj8_data;
-    const s_t *const badj8 = ageom_stream<s_t, g_t>(
-        g_adj8 + evb, &badj8_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data;
-    const s_t *const bdet0 = ageom_stream<s_t, g_t>(
-        g_det0 + evb, &bdet0_data, std::is_same<g_t, s_t>());
-
-    continued_mooney_rivlin_prony_d3_simplex_tet4_apply_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bh_streams, bout_streams);
-
-    s_t *const out_components[NC] = {outx, outy, outz};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape];
-      for (int d = 0; d < NC; ++d) {
-        atomicAdd(&(out_components[d][ev_shape[0] * out_stride]), bout_data[shape * NC + d]);
-      }
-    }
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+#pragma unroll
+    for (int k = 0; k < NG; ++k) g[k] = s_t(geometries[k][e]);
   }
 
-}
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[0 + d] = u[d][node * u_stride];
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[3 + d] = h[d][node * h_stride];
+  }
 
-} // namespace codegen
-} // namespace sfem
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    s_t of_other[NG][1];
+    const auto &of_shape = Lattice::geometry(shape_of, reinterpret_cast<const s_t(&)[NG][1]>(g), of_other);
+    const s_t *const badj0 = of_shape[0];
+    const s_t *const badj1 = of_shape[1];
+    const s_t *const badj2 = of_shape[2];
+    const s_t *const badj3 = of_shape[3];
+    const s_t *const badj4 = of_shape[4];
+    const s_t *const badj5 = of_shape[5];
+    const s_t *const badj6 = of_shape[6];
+    const s_t *const badj7 = of_shape[7];
+    const s_t *const badj8 = of_shape[8];
+    const s_t *const bdet0 = of_shape[9];
+    const s_t *bu_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bu_streams[shape * 3 + d] = &in[shape][0 + d];
+    }
+    const s_t *bh_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bh_streams[shape * 3 + d] = &in[shape][3 + d];
+    }
+    s_t *bout_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bout_streams[shape * 3 + d] = &out[shape][d];
+    }
+    continued_mooney_rivlin_prony_d3_simplex_tet4_apply_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bh_streams, bout_streams);
+  }
+
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int cu_continued_mooney_rivlin_prony_tet4_apply_a_msoa(
         const int scalar_bytes,
@@ -650,25 +734,464 @@ extern "C" int cu_continued_mooney_rivlin_prony_tet4_apply_a_msoa(
         void *const RSTR outz,
         void *const stream
 ) {
+  (void)nnodes;
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_apply_a_msoa_impl<double, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, h_stride, (const double *)hx, (const double *)hy, (const double *)hz, out_stride, (double *)outx, (double *)outy, (double *)outz);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_apply_a_msoa_impl");
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_apply_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const double *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.u[1] = (const double *)uy;
+        kernel.u[2] = (const double *)uz;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const double *)hx;
+        kernel.h[1] = (const double *)hy;
+        kernel.h[2] = (const double *)hz;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (double *)outx;
+        kernel.out_components[1] = (double *)outy;
+        kernel.out_components[2] = (double *)outz;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_apply_a_msoa");
     }
     case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_apply_a_msoa_impl<float, geom_t><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, h_stride, (const float *)hx, (const float *)hy, (const float *)hz, out_stride, (float *)outx, (float *)outy, (float *)outz);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_apply_a_msoa_impl");
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_apply_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const float *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.u[1] = (const float *)uy;
+        kernel.u[2] = (const float *)uz;
+        kernel.h_stride = h_stride;
+        kernel.h[0] = (const float *)hx;
+        kernel.h[1] = (const float *)hy;
+        kernel.h[2] = (const float *)hz;
+        kernel.out_stride = out_stride;
+        kernel.out_components[0] = (float *)outx;
+        kernel.out_components[1] = (float *)outy;
+        kernel.out_components[2] = (float *)outz;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_apply_a_msoa");
     }
     default:
       break;
   }
   return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_tet4_apply_a_msoa", -1, (int)scalar_bytes);
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+struct continued_mooney_rivlin_prony_tet4_hessian_diag_macro_a_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
+  static constexpr int NC = 3;
+  static constexpr int NS = 4;
+  static constexpr int NI = 3;
+  static constexpr int NO = 3;
+  static constexpr int NG = 10;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
+
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *geometries[NG];
+  s_t C01;
+  s_t C10;
+  s_t Jc;
+  s_t Jmin;
+  s_t K;
+  s_t iso_relaxation_gamma;
+  const s_t *iso_history;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
+
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
+
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+#pragma unroll
+    for (int k = 0; k < NG; ++k) g[k] = s_t(geometries[k][e]);
+  }
+
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[0 + d] = u[d][node * u_stride];
+  }
+
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    s_t of_other[NG][1];
+    const auto &of_shape = Lattice::geometry(shape_of, reinterpret_cast<const s_t(&)[NG][1]>(g), of_other);
+    const s_t *const badj0 = of_shape[0];
+    const s_t *const badj1 = of_shape[1];
+    const s_t *const badj2 = of_shape[2];
+    const s_t *const badj3 = of_shape[3];
+    const s_t *const badj4 = of_shape[4];
+    const s_t *const badj5 = of_shape[5];
+    const s_t *const badj6 = of_shape[6];
+    const s_t *const badj7 = of_shape[7];
+    const s_t *const badj8 = of_shape[8];
+    const s_t *const bdet0 = of_shape[9];
+    const s_t *bu_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bu_streams[shape * 3 + d] = &in[shape][0 + d];
+    }
+    s_t *bout_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bout_streams[shape * 3 + d] = &out[shape][d];
+    }
+    continued_mooney_rivlin_prony_d3_simplex_tet4_hessian_diag_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bout_streams);
+  }
+
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int cu_continued_mooney_rivlin_prony_tet4_hessian_diag_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_hessian_diag_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const double *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.u[1] = (const double *)uy;
+        kernel.u[2] = (const double *)uz;
+        kernel.out_stride = 3;
+        kernel.out_components[0] = (double *)values + 0;
+        kernel.out_components[1] = (double *)values + 1;
+        kernel.out_components[2] = (double *)values + 2;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_hessian_diag_a_msoa");
+    }
+    case (int)sizeof(float): {
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_hessian_diag_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const float *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.u[1] = (const float *)uy;
+        kernel.u[2] = (const float *)uz;
+        kernel.out_stride = 3;
+        kernel.out_components[0] = (float *)values + 0;
+        kernel.out_components[1] = (float *)values + 1;
+        kernel.out_components[2] = (float *)values + 2;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_hessian_diag_a_msoa");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_tet4_hessian_diag_a_msoa", -1, (int)scalar_bytes);
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+struct continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_macro_a_msoa_kernel {
+  using scalar = s_t;
+  using lattice = Lattice;
+  static constexpr int NC = 3;
+  static constexpr int NS = 4;
+  static constexpr int NI = 3;
+  static constexpr int NO = 6;
+  static constexpr int NG = 10;
+  static constexpr int SINGLE_LEVEL = 0;
+  static constexpr int NW = 0;
+  static constexpr bool UNIFORM = false;
+  static constexpr bool BY_CELLS = false;
+  static constexpr bool FIXED_LEVELS = false;
+
+  ptrdiff_t nelements;
+  idx_t *const *elements;
+  const geom_t *geometries[NG];
+  s_t C01;
+  s_t C10;
+  s_t Jc;
+  s_t Jmin;
+  s_t K;
+  s_t iso_relaxation_gamma;
+  const s_t *iso_history;
+  ptrdiff_t u_stride;
+  const s_t *u[NC];
+  ptrdiff_t out_stride;
+  s_t *out_components[NO];
+
+  // The place of a micro element's node k in the connectivity of a mesh of elements.
+  int place[NS] = {0, 1, 2, 3};
+
+  __device__ __forceinline__ void geometry(const ptrdiff_t e, s_t (&g)[NG + 1]) const {
+#pragma unroll
+    for (int k = 0; k < NG; ++k) g[k] = s_t(geometries[k][e]);
+  }
+
+  __device__ __forceinline__ void read(const idx_t node, s_t (&in)[NI + 1]) const {
+#pragma unroll
+    for (int d = 0; d < NC; ++d) in[0 + d] = u[d][node * u_stride];
+  }
+
+  template <int S>
+  __device__ __forceinline__ void element(const std::integral_constant<int, S> shape_of, const ptrdiff_t evb, const s_t (&g)[NG + 1], const s_t *const (&in)[NS], s_t *const (&out)[NS]) const {
+    s_t of_other[NG][1];
+    const auto &of_shape = Lattice::geometry(shape_of, reinterpret_cast<const s_t(&)[NG][1]>(g), of_other);
+    const s_t *const badj0 = of_shape[0];
+    const s_t *const badj1 = of_shape[1];
+    const s_t *const badj2 = of_shape[2];
+    const s_t *const badj3 = of_shape[3];
+    const s_t *const badj4 = of_shape[4];
+    const s_t *const badj5 = of_shape[5];
+    const s_t *const badj6 = of_shape[6];
+    const s_t *const badj7 = of_shape[7];
+    const s_t *const badj8 = of_shape[8];
+    const s_t *const bdet0 = of_shape[9];
+    const s_t *bu_streams[12];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 3; ++d) bu_streams[shape * 3 + d] = &in[shape][0 + d];
+    }
+    s_t *bout_streams[24];
+#pragma unroll
+    for (int shape = 0; shape < NS; ++shape) {
+#pragma unroll
+      for (int d = 0; d < 6; ++d) bout_streams[shape * 6 + d] = &out[shape][d];
+    }
+    continued_mooney_rivlin_prony_d3_simplex_tet4_hessian_block_diag_sym_block<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, iso_history + evb, nelements, bu_streams, bout_streams);
+  }
+
+  __device__ __forceinline__ void add(const idx_t node, const int c, const s_t x) const {
+    s_t *const to = out_components[c] + node * out_stride;
+    atomicAdd(to, x);
+  }
+};
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int cu_continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t C01,
+        const real_t C10,
+        const real_t Jc,
+        const real_t Jmin,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, double> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const double *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const double *)ux;
+        kernel.u[1] = (const double *)uy;
+        kernel.u[2] = (const double *)uz;
+        kernel.out_stride = 6;
+        kernel.out_components[0] = (double *)values + 0;
+        kernel.out_components[1] = (double *)values + 1;
+        kernel.out_components[2] = (double *)values + 2;
+        kernel.out_components[3] = (double *)values + 3;
+        kernel.out_components[4] = (double *)values + 4;
+        kernel.out_components[5] = (double *)values + 5;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_a_msoa");
+    }
+    case (int)sizeof(float): {
+        sfem::codegen::continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_macro_a_msoa_kernel<sfem::codegen::OneElement<4>, float> kernel{};
+        kernel.nelements = nelements;
+        kernel.elements = elements;
+        kernel.geometries[0] = g_adj0;
+        kernel.geometries[1] = g_adj1;
+        kernel.geometries[2] = g_adj2;
+        kernel.geometries[3] = g_adj3;
+        kernel.geometries[4] = g_adj4;
+        kernel.geometries[5] = g_adj5;
+        kernel.geometries[6] = g_adj6;
+        kernel.geometries[7] = g_adj7;
+        kernel.geometries[8] = g_adj8;
+        kernel.geometries[9] = g_det0;
+        kernel.C01 = C01;
+        kernel.C10 = C10;
+        kernel.Jc = Jc;
+        kernel.Jmin = Jmin;
+        kernel.K = K;
+        kernel.iso_relaxation_gamma = iso_relaxation_gamma;
+        kernel.iso_history = (const float *)iso_history;
+        kernel.u_stride = u_stride;
+        kernel.u[0] = (const float *)ux;
+        kernel.u[1] = (const float *)uy;
+        kernel.u[2] = (const float *)uz;
+        kernel.out_stride = 6;
+        kernel.out_components[0] = (float *)values + 0;
+        kernel.out_components[1] = (float *)values + 1;
+        kernel.out_components[2] = (float *)values + 2;
+        kernel.out_components[3] = (float *)values + 3;
+        kernel.out_components[4] = (float *)values + 4;
+        kernel.out_components[5] = (float *)values + 5;
+        sfem::codegen::walk(kernel, nelements, 1, (cudaStream_t)stream);
+        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_a_msoa");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }
 
 
@@ -933,56 +1456,6 @@ extern "C" int cu_continued_mooney_rivlin_prony_tet4_hessian_bsr_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("continued_mooney_rivlin_prony_tet4_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
-}
-
-extern "C" int cu_continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_a_msoa(
-        const int scalar_bytes,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
-        const real_t C01,
-        const real_t C10,
-        const real_t Jc,
-        const real_t Jmin,
-        const real_t K,
-        const real_t iso_relaxation_gamma,
-        const void *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        const void *const RSTR uz,
-        void *const RSTR values,
-        void *const stream
-) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_hessian_a_msoa_assemble_impl<double, double, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const double *)iso_history, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_hessian_a_msoa_assemble_impl");
-    }
-    case (int)sizeof(float): {
-        if (nelements <= 0) return SFEM_SUCCESS;
-        const int block_size = 256;
-        const int grid_size = (int)((nelements + block_size - 1) / block_size);
-        sfem::codegen::continued_mooney_rivlin_prony_tet4_hessian_a_msoa_assemble_impl<float, float, geom_t, 6><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, C01, C10, Jc, Jmin, K, iso_relaxation_gamma, (const float *)iso_history, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-        return sfem::codegen::launch_status("continued_mooney_rivlin_prony_tet4_hessian_a_msoa_assemble_impl");
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("continued_mooney_rivlin_prony_tet4_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }
 
 extern "C" int cu_continued_mooney_rivlin_prony_tet4_hessian_bsr_psd_a_msoa(

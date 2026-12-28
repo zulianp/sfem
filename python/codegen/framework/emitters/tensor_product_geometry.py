@@ -251,6 +251,23 @@ def _geometry_kernel_spellings(inline_qualifier, simd_lines, single_work_item):
     return lines
 
 
+#: The adjugate of a Jacobian `J<row><column>`, row by row.
+_ADJUGATE_OF_J = {
+    2: ("J11", "-J01", "-J10", "J00"),
+    3: (
+        "J11 * J22 - J12 * J21",
+        "J02 * J21 - J01 * J22",
+        "J01 * J12 - J02 * J11",
+        "J12 * J20 - J10 * J22",
+        "J00 * J22 - J02 * J20",
+        "J02 * J10 - J00 * J12",
+        "J10 * J21 - J11 * J20",
+        "J01 * J20 - J00 * J21",
+        "J00 * J11 - J01 * J10",
+    ),
+}
+
+
 def _geometry_free_helper_lines(inline_qualifier):
     return [
             "template <typename s_t>",
@@ -262,10 +279,7 @@ def _geometry_free_helper_lines(inline_qualifier):
             "    s_t *const *const RSTR adjugate,",
             "    s_t *const RSTR determinant,",
             "    const ptrdiff_t offset) {",
-            "  adjugate[0][offset] = J11;",
-            "  adjugate[1][offset] = -J01;",
-            "  adjugate[2][offset] = -J10;",
-            "  adjugate[3][offset] = J00;",
+            *("  adjugate[%d][offset] = %s;" % entry for entry in enumerate(_ADJUGATE_OF_J[2])),
             "  determinant[offset] = J00 * J11 - J01 * J10;",
             "}",
             "",
@@ -283,15 +297,7 @@ def _geometry_free_helper_lines(inline_qualifier):
             "    s_t *const *const RSTR adjugate,",
             "    s_t *const RSTR determinant,",
             "    const ptrdiff_t offset) {",
-            "  adjugate[0][offset] = J11 * J22 - J12 * J21;",
-            "  adjugate[1][offset] = J02 * J21 - J01 * J22;",
-            "  adjugate[2][offset] = J01 * J12 - J02 * J11;",
-            "  adjugate[3][offset] = J12 * J20 - J10 * J22;",
-            "  adjugate[4][offset] = J00 * J22 - J02 * J20;",
-            "  adjugate[5][offset] = J02 * J10 - J00 * J12;",
-            "  adjugate[6][offset] = J10 * J21 - J11 * J20;",
-            "  adjugate[7][offset] = J01 * J20 - J00 * J21;",
-            "  adjugate[8][offset] = J00 * J11 - J01 * J10;",
+            *("  adjugate[%d][offset] = %s;" % entry for entry in enumerate(_ADJUGATE_OF_J[3])),
             "  determinant[offset] = J00 * (J11 * J22 - J12 * J21)",
             "      - J01 * (J10 * J22 - J12 * J20)",
             "      + J02 * (J10 * J21 - J11 * J20);",

@@ -22,9 +22,10 @@ struct __attribute__((visibility("hidden"))) linear_elasticity_tet10_inexact {
   static constexpr int max_quadrature_components = 1;
 
   // The tangent at one point, unweighted: `gu_ref` (and `gz_ref`, the previous state's) is the
-  // reference gradient there, `adjugate` and `determinant` the geometry's.
-  template <typename s_t>
-  static SFEM_INLINE void point(const s_t *const RSTR parameters,
+  // reference gradient there, `adjugate` and `determinant` the geometry's.  The entries of an array
+  // are STRIDE apart: an element of a block is read and written where it is.
+  template <typename s_t, int STRIDE = 1>
+  static inline __attribute__((always_inline)) void point(const s_t *const RSTR parameters,
                     const s_t *const RSTR /*gu_ref*/,
                     const s_t *const RSTR /*gz_ref*/,
                     const s_t *const RSTR adjugate,
@@ -34,14 +35,14 @@ struct __attribute__((visibility("hidden"))) linear_elasticity_tet10_inexact {
     const s_t lmbda = parameters[0];
     const s_t mu = parameters[1];
     const s_t adjugate0 = adjugate[0];
-    const s_t adjugate1 = adjugate[1];
-    const s_t adjugate2 = adjugate[2];
-    const s_t adjugate3 = adjugate[3];
-    const s_t adjugate4 = adjugate[4];
-    const s_t adjugate5 = adjugate[5];
-    const s_t adjugate6 = adjugate[6];
-    const s_t adjugate7 = adjugate[7];
-    const s_t adjugate8 = adjugate[8];
+    const s_t adjugate1 = adjugate[1 * STRIDE];
+    const s_t adjugate2 = adjugate[2 * STRIDE];
+    const s_t adjugate3 = adjugate[3 * STRIDE];
+    const s_t adjugate4 = adjugate[4 * STRIDE];
+    const s_t adjugate5 = adjugate[5 * STRIDE];
+    const s_t adjugate6 = adjugate[6 * STRIDE];
+    const s_t adjugate7 = adjugate[7 * STRIDE];
+    const s_t adjugate8 = adjugate[8 * STRIDE];
     const s_t integrand_t0 = pow_m1(determinant);
     const s_t integrand_t1 = pow_2(adjugate1);
     const s_t integrand_t2 = integrand_t1*mu;
@@ -134,50 +135,50 @@ struct __attribute__((visibility("hidden"))) linear_elasticity_tet10_inexact {
     const s_t integrand43 = integrand_t0*(adjugate5*adjugate8*integrand_t6 + integrand_t21 + integrand_t41);
     const s_t integrand44 = integrand_t0*(integrand_t27 + integrand_t28*integrand_t6 + integrand_t43);
     tangent[0] = integrand0;
-    tangent[1] = integrand1;
-    tangent[2] = integrand2;
-    tangent[3] = integrand3;
-    tangent[4] = integrand4;
-    tangent[5] = integrand5;
-    tangent[6] = integrand6;
-    tangent[7] = integrand7;
-    tangent[8] = integrand8;
-    tangent[9] = integrand9;
-    tangent[10] = integrand10;
-    tangent[11] = integrand11;
-    tangent[12] = integrand12;
-    tangent[13] = integrand13;
-    tangent[14] = integrand14;
-    tangent[15] = integrand15;
-    tangent[16] = integrand16;
-    tangent[17] = integrand17;
-    tangent[18] = integrand18;
-    tangent[19] = integrand19;
-    tangent[20] = integrand20;
-    tangent[21] = integrand21;
-    tangent[22] = integrand22;
-    tangent[23] = integrand23;
-    tangent[24] = integrand24;
-    tangent[25] = integrand25;
-    tangent[26] = integrand26;
-    tangent[27] = integrand27;
-    tangent[28] = integrand28;
-    tangent[29] = integrand29;
-    tangent[30] = integrand30;
-    tangent[31] = integrand31;
-    tangent[32] = integrand32;
-    tangent[33] = integrand33;
-    tangent[34] = integrand34;
-    tangent[35] = integrand35;
-    tangent[36] = integrand36;
-    tangent[37] = integrand37;
-    tangent[38] = integrand38;
-    tangent[39] = integrand39;
-    tangent[40] = integrand40;
-    tangent[41] = integrand41;
-    tangent[42] = integrand42;
-    tangent[43] = integrand43;
-    tangent[44] = integrand44;
+    tangent[1 * STRIDE] = integrand1;
+    tangent[2 * STRIDE] = integrand2;
+    tangent[3 * STRIDE] = integrand3;
+    tangent[4 * STRIDE] = integrand4;
+    tangent[5 * STRIDE] = integrand5;
+    tangent[6 * STRIDE] = integrand6;
+    tangent[7 * STRIDE] = integrand7;
+    tangent[8 * STRIDE] = integrand8;
+    tangent[9 * STRIDE] = integrand9;
+    tangent[10 * STRIDE] = integrand10;
+    tangent[11 * STRIDE] = integrand11;
+    tangent[12 * STRIDE] = integrand12;
+    tangent[13 * STRIDE] = integrand13;
+    tangent[14 * STRIDE] = integrand14;
+    tangent[15 * STRIDE] = integrand15;
+    tangent[16 * STRIDE] = integrand16;
+    tangent[17 * STRIDE] = integrand17;
+    tangent[18 * STRIDE] = integrand18;
+    tangent[19 * STRIDE] = integrand19;
+    tangent[20 * STRIDE] = integrand20;
+    tangent[21 * STRIDE] = integrand21;
+    tangent[22 * STRIDE] = integrand22;
+    tangent[23 * STRIDE] = integrand23;
+    tangent[24 * STRIDE] = integrand24;
+    tangent[25 * STRIDE] = integrand25;
+    tangent[26 * STRIDE] = integrand26;
+    tangent[27 * STRIDE] = integrand27;
+    tangent[28 * STRIDE] = integrand28;
+    tangent[29 * STRIDE] = integrand29;
+    tangent[30 * STRIDE] = integrand30;
+    tangent[31 * STRIDE] = integrand31;
+    tangent[32 * STRIDE] = integrand32;
+    tangent[33 * STRIDE] = integrand33;
+    tangent[34 * STRIDE] = integrand34;
+    tangent[35 * STRIDE] = integrand35;
+    tangent[36 * STRIDE] = integrand36;
+    tangent[37 * STRIDE] = integrand37;
+    tangent[38 * STRIDE] = integrand38;
+    tangent[39 * STRIDE] = integrand39;
+    tangent[40 * STRIDE] = integrand40;
+    tangent[41 * STRIDE] = integrand41;
+    tangent[42 * STRIDE] = integrand42;
+    tangent[43 * STRIDE] = integrand43;
+    tangent[44 * STRIDE] = integrand44;
   }
 };
 

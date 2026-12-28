@@ -32,7 +32,7 @@ namespace sfem {
         /// pointers, the vectors device vectors; `parameters` is on the host.
         struct SetupInput {
             ptrdiff_t                nelements{0};
-            const idx_t *const      *elements{nullptr};     // [node][element], mesh order
+            const idx_t *const      *elements{nullptr};     // [node][element], mesh order; of a semi-structured block, the lattice's
             const geom_t *const     *adjugate{nullptr};     // [9][element], affine
             const geom_t            *determinant{nullptr};  // [element], affine
             const geom_t *const     *points{nullptr};       // [3][node], isoparametric
@@ -46,6 +46,13 @@ namespace sfem {
             ptrdiff_t                quadrature_stride{0};
             // Every point's tangent projected to positive semidefinite (Op::set_tangent_projection).
             bool                     project{false};
+        };
+
+        /// The nodes the threads share when they split a block's elements as codegen::ElementShare does, a byte
+        /// per node, for a region of `threads` threads (NodeSharing::View); without marks any node may be.
+        struct SharedNodes {
+            int            threads{0};
+            const uint8_t *marks{nullptr};
         };
 
         /// One block of the packed mesh, as the two-pass traversal reads it (`smesh::PackedMesh`).
@@ -161,10 +168,12 @@ namespace sfem {
         virtual void update(const inexact::SetupInput &input) = 0;
 
         /// `out += A h`, interleaved vectors of `stride` components.  Packed when `packed` is
-        /// given and the options allow it, atomic otherwise.
+        /// given and the options allow it, otherwise by elements, with atomic additions at the nodes the
+        /// threads share.
         virtual void apply(const ptrdiff_t                  nelements,
                            const idx_t *const *const        elements,
                            const inexact::PackedView *const packed,
+                           const inexact::SharedNodes      &shared,
                            const ptrdiff_t                  stride,
                            const real_t *const              h,
                            real_t *const                    out) const = 0;
@@ -172,7 +181,8 @@ namespace sfem {
         /// The same, by the threads of a region, over the elements [element_begin, element_end)
         /// (a distributed product's interior or interface, sfem_ElementScope.hpp): on return the
         /// calling thread's share of the rows, team's of the space's `stride` n entries, is
-        /// complete. The packed traversal walks the whole block, so a part of it goes atomic.
+        /// complete. The packed traversal walks the whole block, so a part of it goes by elements;
+        /// `shared` is marked for that range.
         /// The host's.
         virtual void team_apply(const Team                      &team,
                                 const ptrdiff_t                  nelements,
@@ -180,11 +190,12 @@ namespace sfem {
                                 const ptrdiff_t                  element_end,
                                 const idx_t *const *const        elements,
                                 const inexact::PackedView *const packed,
+                                const inexact::SharedNodes      &shared,
                                 const ptrdiff_t                  stride,
                                 const real_t *const              h,
                                 real_t *const                    out) const {
-            (void)team, (void)nelements, (void)element_begin, (void)element_end, (void)elements, (void)packed, (void)stride,
-                    (void)h, (void)out;
+            (void)team, (void)nelements, (void)element_begin, (void)element_end, (void)elements, (void)packed, (void)shared,
+                    (void)stride, (void)h, (void)out;
             SFEM_ERROR("inexact: this store has no team apply\n");
         }
 

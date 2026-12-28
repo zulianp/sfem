@@ -65,7 +65,9 @@ extern "C" int stable_neohookean_apply_3d_a_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int stable_neohookean_apply_3d_a_msoa_team(
@@ -99,7 +101,9 @@ extern "C" int stable_neohookean_apply_3d_a_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int stable_neohookean_apply_3d_i_msoa(
@@ -122,7 +126,9 @@ extern "C" int stable_neohookean_apply_3d_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int stable_neohookean_apply_3d_i_msoa_team(
@@ -147,11 +153,121 @@ extern "C" int stable_neohookean_apply_3d_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" const sfem::codegen::KernelDiagnostics *stable_neohookean_apply_3d_soa_diagnostics(
     const smesh::ElemType element_type);
+
+extern "C" int stable_neohookean_apply_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_apply_macro_3d_a_msoa_team(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t element_begin,
+        const ptrdiff_t element_end,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_apply_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_apply_macro_3d_i_msoa_team(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t element_begin,
+        const ptrdiff_t element_end,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t h_stride,
+        const void *const RSTR hx,
+        const void *const RSTR hy,
+        const void *const RSTR hz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
 
 extern "C" int stable_neohookean_apply_packed_3d_a_msoa(
         const smesh::ElemType element_type,
@@ -478,7 +594,9 @@ extern "C" int stable_neohookean_gradient_3d_a_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int stable_neohookean_gradient_3d_i_msoa(
@@ -497,11 +615,57 @@ extern "C" int stable_neohookean_gradient_3d_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" const sfem::codegen::KernelDiagnostics *stable_neohookean_gradient_3d_soa_diagnostics(
     const smesh::ElemType element_type);
+
+extern "C" int stable_neohookean_gradient_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_gradient_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR outx,
+        void *const RSTR outy,
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
 
 extern "C" int stable_neohookean_gradient_packed_3d_a_msoa(
         const smesh::ElemType element_type,
@@ -659,7 +823,9 @@ extern "C" int stable_neohookean_hessian_block_diag_sym_3d_a_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int stable_neohookean_hessian_block_diag_sym_3d_i_msoa(
@@ -675,7 +841,59 @@ extern "C" int stable_neohookean_hessian_block_diag_sym_3d_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_hessian_block_diag_sym_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        void *const RSTR out3,
+        void *const RSTR out4,
+        void *const RSTR out5,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_hessian_block_diag_sym_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        void *const RSTR out3,
+        void *const RSTR out4,
+        void *const RSTR out5,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int stable_neohookean_hessian_bsr_3d_a_msoa(
@@ -727,6 +945,95 @@ extern "C" int stable_neohookean_hessian_bsr_3d_i_msoa(
         void *const RSTR values,
         const count_t *const RSTR n2e_ptr,
         const element_idx_t *const RSTR n2e_idx
+);
+
+extern "C" int stable_neohookean_hessian_diag_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_hessian_diag_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_hessian_diag_macro_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int stable_neohookean_hessian_diag_macro_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const int level,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const ptrdiff_t out_stride,
+        void *const RSTR out0,
+        void *const RSTR out1,
+        void *const RSTR out2,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" void stable_neohookean_hex8_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements);
@@ -791,29 +1098,14 @@ extern "C" int stable_neohookean_objective_steps_3d_i_msoa(
         void *const RSTR value
 );
 
-extern "C" int stable_neohookean_objective_steps_packed_3d_a_msoa(
+extern "C" int stable_neohookean_objective_steps_macro_3d_a_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t n_packs,
-        const ptrdiff_t n_elements_per_pack,
+        const int level,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
-        const ptrdiff_t max_nodes_per_pack,
-        uint16_t **const RSTR elements,
-        const ptrdiff_t *const RSTR owned_nodes_ptr,
-        const ptrdiff_t *const RSTR n_shared_nodes,
-        const ptrdiff_t *const RSTR ghost_ptr,
-        const idx_t *const RSTR ghost_idx,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
+        idx_t **const RSTR macro_elements,
+        const geom_t *const *const RSTR g_jacs,
         const real_t lmbda,
         const real_t mu,
         const ptrdiff_t u_stride,
@@ -829,19 +1121,13 @@ extern "C" int stable_neohookean_objective_steps_packed_3d_a_msoa(
         void *const RSTR value
 );
 
-extern "C" int stable_neohookean_objective_steps_packed_3d_i_msoa(
+extern "C" int stable_neohookean_objective_steps_macro_3d_i_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t n_packs,
-        const ptrdiff_t n_elements_per_pack,
+        const int level,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
-        const ptrdiff_t max_nodes_per_pack,
-        uint16_t **const RSTR elements,
-        const ptrdiff_t *const RSTR owned_nodes_ptr,
-        const ptrdiff_t *const RSTR n_shared_nodes,
-        const ptrdiff_t *const RSTR ghost_ptr,
-        const idx_t *const RSTR ghost_idx,
+        idx_t **const RSTR macro_elements,
         const geom_t *const *const RSTR points,
         const real_t lmbda,
         const real_t mu,

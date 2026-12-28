@@ -27,7 +27,78 @@ typedef double geom_t;
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
+static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_objective_at_state_block(
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
+        const s_t *const RSTR q_weight_1d,
+        const s_t C01,
+        const s_t C10,
+        const s_t K,
+        const s_t iso_relaxation_gamma,
+        const s_t *const RSTR iso_history,
+        const ptrdiff_t qp_stride,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static constexpr int NQ1 = integer_root(NQ, 2);
+  static constexpr int NS1 = integer_root(NS, 2);
+  static_assert(ipow(NQ1, 2) == NQ, "NQ must be tensor-product compatible");
+  static_assert(ipow(NS1, 2) == NS, "NS must be tensor-product compatible");
+  s_t gu_ref_q[4 * NQ];
+  tensor_gradient_scalar<s_t, NQ, NS, 2, 2>(shape_1d, grad_1d, u_streams, 0, &gu_ref_q[0]);
+  tensor_gradient_scalar<s_t, NQ, NS, 2, 2>(shape_1d, grad_1d, u_streams, 1, &gu_ref_q[2 * NQ]);
+  for (int q = 0; q < NQ; ++q) {
+    const int qx = q % NQ1;
+    const int qy = q / NQ1;
+    const s_t qw = q_weight_1d[qx] * q_weight_1d[qy];
+    const s_t *const RSTR gu_ref0 = &gu_ref_q[(2 * q)];
+    const s_t *const RSTR gu_ref1 = &gu_ref_q[(2 * q + 1)];
+    const s_t *const RSTR gu_ref2 = &gu_ref_q[(2 * (NQ + q))];
+    const s_t *const RSTR gu_ref3 = &gu_ref_q[(2 * (NQ + q) + 1)];
+    const s_t *const RSTR adj_q0 = adj0 + q * geometry_stride;
+    const s_t *const RSTR adj_q1 = adj1 + q * geometry_stride;
+    const s_t *const RSTR adj_q2 = adj2 + q * geometry_stride;
+    const s_t *const RSTR adj_q3 = adj3 + q * geometry_stride;
+    const s_t *const RSTR det_q0 = det0 + q * geometry_stride;
+    const s_t *const RSTR iso_history_q = iso_history + q * qp_stride;
+    {
+      const s_t adj_value0 = adj_q0[0];
+      const s_t adj_value1 = adj_q1[0];
+      const s_t adj_value2 = adj_q2[0];
+      const s_t adj_value3 = adj_q3[0];
+      const s_t det_value0 = det_q0[0];
+      const s_t iso_history_qp[3] = {iso_history_q[0], iso_history_q[1 * NQ * qp_stride + 0], iso_history_q[2 * NQ * qp_stride + 0]};
+      s_t gu[4];
+      const s_t idet = s_t(1) / det_value0;
+      gu[0] = (gu_ref0[0] * adj_value0 + gu_ref1[0] * adj_value2) * idet;
+      gu[1] = (gu_ref0[0] * adj_value1 + gu_ref1[0] * adj_value3) * idet;
+      gu[2] = (gu_ref2[0] * adj_value0 + gu_ref3[0] * adj_value2) * idet;
+      gu[3] = (gu_ref2[0] * adj_value1 + gu_ref3[0] * adj_value3) * idet;
+    const s_t weak_obj_tmp0 = pow_2(gu[2]);
+    const s_t weak_obj_tmp1 = pow_2(gu[1]);
+    const s_t weak_obj_tmp2 = gu[0] + s_t(1);
+    const s_t weak_obj_tmp3 = gu[3] + s_t(1);
+    const s_t weak_obj_tmp4 = gu[1]*weak_obj_tmp2 + gu[2]*weak_obj_tmp3;
+    const s_t weak_obj_tmp5 = gu[1]*gu[2];
+    const s_t weak_obj_tmp6 = weak_obj_tmp2*weak_obj_tmp3 - weak_obj_tmp5;
+    const s_t weak_obj_tmp7 = sfem_rcbrt(weak_obj_tmp6);
+    const s_t weak_obj_tmp8 = weak_obj_tmp1 + pow_2(weak_obj_tmp3);
+    const s_t weak_obj_tmp9 = weak_obj_tmp0 + pow_2(weak_obj_tmp2);
+    const s_t weak_obj_tmp10 = weak_obj_tmp8 + weak_obj_tmp9;
+    value[0] += qw * det_value0 * (((s_t(1) / s_t(2)))*K*pow_2(gu[0]*gu[3] + gu[0] + gu[3] - weak_obj_tmp5) + ((s_t(1) / s_t(2)))*iso_history_qp[0]*(pow_2(gu[0]) + s_t(2)*gu[0] + weak_obj_tmp0) + ((s_t(1) / s_t(2)))*iso_history_qp[1]*(pow_2(gu[3]) + s_t(2)*gu[3] + weak_obj_tmp1) + iso_history_qp[2]*weak_obj_tmp4 + iso_relaxation_gamma*(C01*(s_t(-3) + weak_obj_tmp7*(((s_t(1) / s_t(2)))*pow_2(weak_obj_tmp10) + weak_obj_tmp10 - pow_2(weak_obj_tmp4) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp8) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp9))/weak_obj_tmp6) + C10*(pow_2(weak_obj_tmp7)*(weak_obj_tmp10 + s_t(1)) + s_t(-3))));
+    }
+  }
+}
+
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_objective_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -35,8 +106,8 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
         const s_t *const RSTR adj2,
         const s_t *const RSTR adj3,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t *const RSTR q_weight_1d,
         const s_t C01,
         const s_t C10,
@@ -52,6 +123,10 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
         s_t *const RSTR value
 ) {
   static_assert(NQ > 0, "NQ must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    mooney_rivlin_prony_d2_tensor_product_objective_at_state_block<s_t, NQ, NS>(geometry_stride, adj0, adj1, adj2, adj3, det0, shape_1d, grad_1d, q_weight_1d, C01, C10, K, iso_relaxation_gamma, iso_history, qp_stride, u_streams, value);
+    return;
+  }
   static constexpr int NQ1 = integer_root(NQ, 2);
   static constexpr int NS1 = integer_root(NS, 2);
   static_assert(ipow(NQ1, 2) == NQ, "NQ must be tensor-product compatible");
@@ -125,7 +200,7 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
   }
 }
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_gradient_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -133,8 +208,8 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
         const s_t *const RSTR adj2,
         const s_t *const RSTR adj3,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t *const RSTR q_weight_1d,
         const s_t C01,
         const s_t C10,
@@ -223,7 +298,7 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
   tensor_test_scalar<s_t, NQ, NS, 2, 2>(shape_1d, grad_1d, &loperand_q[2 * NQ], out_streams, 1);
 }
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_apply_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -231,8 +306,8 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
         const s_t *const RSTR adj2,
         const s_t *const RSTR adj3,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t *const RSTR q_weight_1d,
         const s_t C01,
         const s_t C10,
@@ -370,7 +445,7 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
   tensor_test_scalar<s_t, NQ, NS, 2, 2>(shape_1d, grad_1d, &loperand_q[2 * NQ], out_streams, 1);
 }
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, typename B>
 static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_product_quadrature_output_block(
         const ptrdiff_t geometry_stride,
         const s_t *const RSTR adj0,
@@ -378,8 +453,8 @@ static __host__ __device__ __forceinline__ void mooney_rivlin_prony_d2_tensor_pr
         const s_t *const RSTR adj2,
         const s_t *const RSTR adj3,
         const s_t *const RSTR det0,
-        const s_t *const RSTR shape_1d,
-        const s_t *const RSTR grad_1d,
+        const B *const RSTR shape_1d,
+        const B *const RSTR grad_1d,
         const s_t C01,
         const s_t C10,
         s_t *const RSTR iso_stress,

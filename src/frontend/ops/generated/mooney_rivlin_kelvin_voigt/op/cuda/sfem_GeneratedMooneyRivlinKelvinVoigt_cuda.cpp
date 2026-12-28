@@ -11,6 +11,7 @@
 #include "smesh_kernel_data.hpp"
 #include "smesh_mesh.hpp"
 #include "sfem_InexactStore.hpp"
+#include "sfem_NodeSharing.hpp"
 
 namespace sfem {
   namespace codegen {
@@ -808,6 +809,8 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
+    ret->impl_->residual_uses_affine = impl_->residual_uses_affine;
+    ret->impl_->jacobian_action_uses_affine = impl_->jacobian_action_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
@@ -1060,7 +1063,7 @@ namespace sfem {
   bool GPUGeneratedMooneyRivlinKelvinVoigt::inexact_supported() const {
     if (impl_->space->mesh()->spatial_dimension() != 3) return false;
     for (const auto &entry : impl_->domains->domains()) {
-      if (!inexact_element(entry.second.element_type)) return false;
+      if (!inexact_element(impl_->domains->iterated_type(entry.second))) return false;
     }
     return true;
   }
@@ -1180,7 +1183,8 @@ namespace sfem {
         return SFEM_FAILURE;
       }
       const inexact::PackedView *const packed = nullptr;
-      store->second->apply(domain.block->n_elements(), element_connectivity(domain), packed, 3, h, out);
+      const inexact::SharedNodes shared;
+      store->second->apply(domain.block->n_elements(), element_connectivity(domain), packed, shared, 3, h, out);
       return SFEM_SUCCESS;
     });
   }

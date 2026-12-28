@@ -102,12 +102,6 @@ namespace sfem {
                         const idx_t *const   colidx,
                         real_t *const        values) override;
 
-        int hessian_crs_sym(const real_t *const  x,
-                            const count_t *const rowptr,
-                            const idx_t *const   colidx,
-                            real_t *const        diag_values,
-                            real_t *const        off_diag_values) override;
-
         int hessian_diag(const real_t *const /*x*/, real_t *const values) override;
 
         // Vector operations

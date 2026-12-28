@@ -35,7 +35,7 @@ _OPERATORS = (
 
 _RECORD = re.compile(r"KernelDiagnostics (\w+?)_(e?soa_diagnostics_data) = \{")
 _KERNEL = re.compile(
-    r"template <([^>]*)>\s*static SFEM_INLINE int (\w+?)(?:_steps)?"
+    r"template <([^>]*)>\s*static SFEM_INLINE int (\w+?)(?:_steps)?(?:_macro)?"
     r"_(a_msoa|i_msoa|affine_mesh_mixed|isoparametric_mesh_mixed)_impl\(\s*(.*?)\n\) \{",
     re.S,
 )
@@ -45,9 +45,12 @@ _ARGUMENTS = (
     (r"const ptrdiff_t", "64"),
     (r"const ptrdiff_t (nelements|element_end)", "n"),
     (r"const ptrdiff_t element_begin", "0"),
+    (r"const int", "1"),
     (r"const (ptrdiff_t|int) \w+", "1"),
-    (r"idx_t \*\*const RSTR elements", "elements"),
+    (r"const uint8_t \*const RSTR \w+", "nullptr"),
+    (r"idx_t \*\*const RSTR (macro_)?elements", "elements"),
     (r"const g_t \*const \*const RSTR \w+", "float_points"),
+    (r"const geom_t \*const \*const RSTR g_\w+", "geometry_streams"),
     (r"const geom_t \*const \*const RSTR \w+", "points"),
     (r"const g_t \*const RSTR \w+", "geometry"),
     (r"const s_t \w+", "scalar"),
@@ -73,12 +76,17 @@ def _program(source):
     for parameters, name, kind, arguments in _KERNEL.findall(source):
         if name not in records:
             continue
-        types = ("Counted" if "s_t" in p else "float" if "typename" in p else "2" for p in parameters.split(","))
+        kernel = re.search(r"\b%s(_steps)?(_macro)?_%s_impl\b" % (name, kind), source).group(0)
+        elements = re.search(r"\b%s<(sfem::codegen::OneElement<\d+>), " % kernel, source)
+        types = (
+            elements.group(1) if "Lattice" in p else "Counted" if "s_t" in p else "float" if "typename" in p else "2"
+            for p in parameters.split(",")
+        )
         calls.append(
-            '  failed += compare("%s_%s", %s.%s_operations, [](const ptrdiff_t n) { %s<%s>(%s); });'
+            '  failed += compare("%s_%s", %s.%s_operations, %s, [](const ptrdiff_t n) { %s<%s>(%s); });'
             % (
                 name, kind, records[name], "affine" if kind.startswith("a") else "isoparametric",
-                re.search(r"\b%s(_steps)?_%s_impl\b" % (name, kind), source).group(0),
+                "WALK_LANES" if "_macro_" in kernel else "1", kernel,
                 ", ".join(types), ", ".join(map(_argument, arguments.split(","))),
             )
         )

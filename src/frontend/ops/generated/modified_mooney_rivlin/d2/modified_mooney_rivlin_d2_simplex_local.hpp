@@ -31,6 +31,82 @@ namespace sfem {
 namespace codegen {
 
 template <typename s_t, int NQ, int NS, int VS>
+static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_objective_at_state_block(
+        const int ne,
+        const ptrdiff_t geometry_stride,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t *const RSTR grad_ref_x,
+        const s_t *const RSTR grad_ref_y,
+        const s_t *const RSTR q_weight,
+        const s_t c1,
+        const s_t c2,
+        const s_t kappa,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+  static_assert(NQ > 0, "NQ must be positive");
+  static_assert(VS > 0, "VS must be positive");
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      s_t gu_ref0_values[VS];
+      s_t gu_ref1_values[VS];
+      s_t gu_ref2_values[VS];
+      s_t gu_ref3_values[VS];
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+        gu_ref0_values[lane] = s_t(0);
+        gu_ref1_values[lane] = s_t(0);
+        gu_ref2_values[lane] = s_t(0);
+        gu_ref3_values[lane] = s_t(0);
+      }
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t gref0 = grad_ref_x[q * NS + shape];
+        const s_t gref1 = grad_ref_y[q * NS + shape];
+        const s_t *const RSTR u_shape0 = u_streams[2 * shape];
+        const s_t *const RSTR u_shape1 = u_streams[2 * shape + 1];
+        #pragma omp simd
+        for (int lane = 0; lane < ne; ++lane) {
+          gu_ref0_values[lane] += u_shape0[lane] * gref0;
+          gu_ref1_values[lane] += u_shape0[lane] * gref1;
+          gu_ref2_values[lane] += u_shape1[lane] * gref0;
+          gu_ref3_values[lane] += u_shape1[lane] * gref1;
+        }
+      }
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = q * geometry_stride + lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t gu_ref0 = gu_ref0_values[lane];
+      const s_t gu_ref1 = gu_ref1_values[lane];
+      const s_t gu_ref2 = gu_ref2_values[lane];
+      const s_t gu_ref3 = gu_ref3_values[lane];
+    const s_t idet = s_t(1) / det_lane0;
+    const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+    const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+    const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+    const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+    const s_t weak_obj_tmp0 = gu1*gu2;
+    const s_t weak_obj_tmp1 = gu0 + s_t(1);
+    const s_t weak_obj_tmp2 = gu3 + s_t(1);
+    const s_t weak_obj_tmp3 = -weak_obj_tmp0 + weak_obj_tmp1*weak_obj_tmp2;
+    const s_t weak_obj_tmp4 = sfem_rcbrt(weak_obj_tmp3);
+    const s_t weak_obj_tmp5 = pow_2(gu1) + pow_2(weak_obj_tmp2);
+    const s_t weak_obj_tmp6 = pow_2(gu2) + pow_2(weak_obj_tmp1);
+    const s_t weak_obj_tmp7 = weak_obj_tmp5 + weak_obj_tmp6;
+    value[lane] += qw * det_lane0 * (c1*(pow_2(weak_obj_tmp4)*(weak_obj_tmp7 + s_t(1)) + s_t(-3)) + c2*(s_t(-3) + weak_obj_tmp4*(-(s_t(1) / s_t(2))*pow_2(weak_obj_tmp5) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp6) + ((s_t(1) / s_t(2)))*pow_2(weak_obj_tmp7) + weak_obj_tmp7 - pow_2(gu1*weak_obj_tmp1 + gu2*weak_obj_tmp2))/weak_obj_tmp3) + ((s_t(1) / s_t(2)))*kappa*pow_2(sfem_log1p(gu0*gu3 + gu0 + gu3 - weak_obj_tmp0)));
+      }
+    }
+}
+
+template <typename s_t, int NQ, int NS, int VS>
 static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_objective_block(
         const int ne,
         const ptrdiff_t geometry_stride,
@@ -54,6 +130,10 @@ static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_objective_block(
 ) {
   static_assert(NQ > 0, "NQ must be positive");
   static_assert(VS > 0, "VS must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    modified_mooney_rivlin_d2_simplex_objective_at_state_block<s_t, NQ, NS, VS>(ne, geometry_stride, adj0, adj1, adj2, adj3, det0, grad_ref_x, grad_ref_y, q_weight, c1, c2, kappa, u_streams, value);
+    return;
+  }
     for (int q = 0; q < NQ; ++q) {
       const s_t qw = q_weight[q];
       s_t gu_ref0_values[VS];
@@ -147,6 +227,53 @@ static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_objective_block(
 }
 
 template <typename s_t, int NS, int VS>
+static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_tri3_objective_at_state_block(
+        const int ne,
+        const s_t *const RSTR adj0,
+        const s_t *const RSTR adj1,
+        const s_t *const RSTR adj2,
+        const s_t *const RSTR adj3,
+        const s_t *const RSTR det0,
+        const s_t c1,
+        const s_t c2,
+        const s_t kappa,
+        const s_t *const RSTR u_streams[NS * 2],
+        s_t *const RSTR value
+) {
+  static_assert(VS > 0, "VS must be positive");
+    {
+      const s_t qw = (s_t(1) / s_t(2));
+      #pragma omp simd
+      for (int lane = 0; lane < ne; ++lane) {
+      const ptrdiff_t goff = lane;
+      const s_t adj_lane0 = adj0[goff];
+      const s_t adj_lane1 = adj1[goff];
+      const s_t adj_lane2 = adj2[goff];
+      const s_t adj_lane3 = adj3[goff];
+      const s_t det_lane0 = det0[goff];
+      const s_t gu_ref0 = -(u_streams[0][lane]) + u_streams[2][lane];
+      const s_t gu_ref1 = -(u_streams[0][lane]) + u_streams[4][lane];
+      const s_t gu_ref2 = -(u_streams[1][lane]) + u_streams[3][lane];
+      const s_t gu_ref3 = -(u_streams[1][lane]) + u_streams[5][lane];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+    const s_t weak_obj_tmp0 = gu1*gu2;
+    const s_t weak_obj_tmp1 = gu0 + s_t(1);
+    const s_t weak_obj_tmp2 = gu3 + s_t(1);
+    const s_t weak_obj_tmp3 = -weak_obj_tmp0 + weak_obj_tmp1*weak_obj_tmp2;
+    const s_t weak_obj_tmp4 = sfem_rcbrt(weak_obj_tmp3);
+    const s_t weak_obj_tmp5 = pow_2(gu1) + pow_2(weak_obj_tmp2);
+    const s_t weak_obj_tmp6 = pow_2(gu2) + pow_2(weak_obj_tmp1);
+    const s_t weak_obj_tmp7 = weak_obj_tmp5 + weak_obj_tmp6;
+    value[lane] += qw * det_lane0 * (c1*(pow_2(weak_obj_tmp4)*(weak_obj_tmp7 + s_t(1)) + s_t(-3)) + c2*(s_t(-3) + weak_obj_tmp4*(-(s_t(1) / s_t(2))*pow_2(weak_obj_tmp5) - (s_t(1) / s_t(2))*pow_2(weak_obj_tmp6) + ((s_t(1) / s_t(2)))*pow_2(weak_obj_tmp7) + weak_obj_tmp7 - pow_2(gu1*weak_obj_tmp1 + gu2*weak_obj_tmp2))/weak_obj_tmp3) + ((s_t(1) / s_t(2)))*kappa*pow_2(sfem_log1p(gu0*gu3 + gu0 + gu3 - weak_obj_tmp0)));
+      }
+    }
+}
+
+template <typename s_t, int NS, int VS>
 static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_tri3_objective_block(
         const int ne,
         const s_t *const RSTR adj0,
@@ -165,6 +292,10 @@ static SFEM_INLINE void modified_mooney_rivlin_d2_simplex_tri3_objective_block(
         s_t *const RSTR value
 ) {
   static_assert(VS > 0, "VS must be positive");
+  if (nsteps == 1 && steps[0] == s_t(0)) {
+    modified_mooney_rivlin_d2_simplex_tri3_objective_at_state_block<s_t, NS, VS>(ne, adj0, adj1, adj2, adj3, det0, c1, c2, kappa, u_streams, value);
+    return;
+  }
     {
       const s_t qw = (s_t(1) / s_t(2));
       s_t gu_base_v[4 * VS];

@@ -49,8 +49,10 @@ namespace {
 #ifdef _OPENMP
         omp_set_num_threads(nthreads);
 #endif
-        codegen::owner_computes<NS>(
-                map.nnodes, elements, rowptr.data(), map.ptr, map.idx, [&](const ptrdiff_t e, const uint64_t owned) {
+        codegen::owner_computes(
+                NS, map.nnodes, elements, rowptr.data(), map.ptr, map.idx, [&](const ptrdiff_t e, const auto &is_owned) {
+                    uint64_t owned = 0;
+                    for (int a = 0; a < NS; ++a) owned |= uint64_t(is_owned(elements[a][e])) << a;
                     int t = 0;
 #ifdef _OPENMP
                     t = omp_get_thread_num();

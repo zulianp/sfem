@@ -137,14 +137,15 @@ def _validate_cuda_source_contract(files):
     if not operator_sources:
         raise RuntimeError("CUDA SoA backend did not emit a CUDA mesh operator")
     for operator in operator_sources:
-        if "__global__ void" not in operator.source:
+        # Its own kernels, or the shared walk's (`macro_walk.cuh`), which it instantiates.
+        if "__global__ void" not in operator.source and "sfem::codegen::walk(" not in operator.source:
             raise RuntimeError("CUDA operator '%s' does not emit CUDA kernels" % operator.path)
         if "#pragma omp" in operator.source:
             raise RuntimeError("CUDA operator '%s' contains OpenMP pragmas" % operator.path)
     for file in files:
         if "#pragma omp" in file.source:
             raise RuntimeError("CUDA file '%s' contains OpenMP pragmas" % file.path)
-        if "lane" in file.source:
+        if re.search(r"\blanes?\b", file.source):
             raise RuntimeError("CUDA file '%s' contains vector-lane lowering" % file.path)
         if "const ptrdiff_t thread = 0" in file.source:
             raise RuntimeError("CUDA file '%s' contains fake thread lowering" % file.path)

@@ -174,7 +174,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
         # FORMAT names a scatter it does not have.  No runtime flag, and above
         # all no reduction clause on the element loop.
         self.assertIn(
-            'static_assert(FORMAT == 1 || FORMAT == 6,\n'
+            'static_assert(FORMAT == 1,\n'
             '                "this kernel has no scatter for the requested matrix format");',
             source,
         )
@@ -275,14 +275,11 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
                     # no isoparametric one: its Jacobian is constant and the
                     # affine kernel computes the same numbers from the cached
                     # adjugate instead of rebuilding it from the coordinates.
-                    assembly_base = "%s_tet4_hessian_a_msoa" % material_name
+                    # The nodes' blocks are a nodal output of their own kernel: no element matrix.
                     public_name = "%s_hessian_block_diag_sym_3d_a_msoa" % material_name
-                    self.assertIn("%s_scatter_block_diag_sym" % assembly_base, source)
-                    self.assertIn("static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;", source)
-                    self.assertIn("values[(ptrdiff_t)ev[i] * SYM_DIM]", source)
-                    self.assertIn("for (int bj = bi; bj < NC; ++bj)", source)
-                    self.assertIn("block[sym++] += element_matrix[row * NDOFS + col];", source)
-                    self.assertNotIn("%s_scatter_bsr" % assembly_base, source)
+                    self.assertIn("%s_tet4_hessian_block_diag_sym_macro_a_msoa_impl(" % material_name, source)
+                    self.assertIn("static constexpr int NO = 6;", source)
+                    self.assertNotIn("element_matrix", source)
                     self.assertIn(public_name, c_abi_header)
                     self.assertIn("real_t *const values) override", wrapper_header)
                     self.assertIn("%s::hessian_block_diag_sym" % op_name, wrapper_source)

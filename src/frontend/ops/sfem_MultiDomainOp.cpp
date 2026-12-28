@@ -1,9 +1,12 @@
 #include "sfem_MultiDomainOp.hpp"
 
 #include "sfem_FunctionSpace.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "hierarchy/sstet4/smesh_sstet4_transfer.impl.hpp"
+#include "macro_lattice.hpp"
 #include "smesh_mesh.hpp"
 #include "smesh_sshex8.hpp"
+#include "smesh_ssquad4.hpp"
 #include "smesh_sstet4.hpp"
 #include "sfem_logger.hpp"
 
@@ -27,6 +30,7 @@ namespace sfem {
             for (auto &other : space->mesh()->blocks()) n_named += other->name() == block->name();
             if (n_named > 1) SFEM_ERROR("%d blocks of the mesh are named '%s': an operator needs a name for each\n", n_named, block->name().c_str());
             domains_[block->name()] = OpDomain{block->element_type(), block, std::make_shared<Parameters>(), nullptr};
+            domains_[block->name()].sharing = std::make_shared<NodeSharing>(block);
         };
         if (block_names.empty()) {
             for (auto &block : space->mesh()->blocks()) add(block);
@@ -49,9 +53,11 @@ namespace sfem {
             int               nxe{0}, n{0};
             SharedBuffer<int> rows;  ///< nxe rows per micro element, in the node order of `type`
             /// Per micro element the first one it is a translate of, with the nodes in the same order: on an
-            /// affine element they have one Jacobian. A micro hexahedron stands for itself: that of a trilinear
-            /// element depends on where it is.
+            /// affine element they have one Jacobian.
             SharedBuffer<int> shape;
+            /// The first one the kernels of macro elements walk (macro_lattice.hpp), corner by corner in the
+            /// same order.
+            int first{0};
         };
 
         MicroElements micro_hexahedra(const int level) {
@@ -65,7 +71,22 @@ namespace sfem {
                     ret.rows->data()[8 * m + c] =
                             smesh::sshex8_lidx(level, x + corners[c][0], y + corners[c][1], z + corners[c][2]);
                 }
-                ret.shape->data()[m] = m;
+                ret.shape->data()[m] = 0;
+            }
+            return ret;
+        }
+
+        MicroElements micro_quadrilaterals(const int level) {
+            const int     corners[4][2] = {{0, 0}, {1, 0}, {1, 1}, {0, 1}};
+            MicroElements ret{smesh::QUAD4, 4, level * level, nullptr, nullptr};
+            ret.rows  = create_host_buffer<int>(ret.nxe * ret.n);
+            ret.shape = create_host_buffer<int>(ret.n);
+            for (int m = 0; m < ret.n; ++m) {
+                const int x = m % level, y = m / level;
+                for (int c = 0; c < 4; ++c) {
+                    ret.rows->data()[4 * m + c] = smesh::ssquad4_lidx(level, x + corners[c][0], y + corners[c][1]);
+                }
+                ret.shape->data()[m] = 0;
             }
             return ret;
         }
@@ -107,14 +128,22 @@ namespace sfem {
                 while (m < n && (ret.shape->data()[m] != m || !translate(m))) ++m;
                 ret.shape->data()[n++] = m;
             });
+
+            ret.first = n;
+            codegen::MacroTetrahedron::elements(level, 0, [&](const int *const at) {
+                for (int m = 0; m < n && ret.first == n; ++m) {
+                    if (std::equal(at, at + 4, &ret.rows->data()[4 * m])) ret.first = m;
+                }
+            });
+            if (ret.first == n) SFEM_ERROR("MultiDomainOp: no first micro tetrahedron at level %d\n", level);
             return ret;
         }
 
-        /// Of a semi-structured hexahedron or tetrahedron; none of another element. Made once per type.
+        /// Of a semi-structured hexahedron, tetrahedron or quadrilateral; none of another element. Made once per type.
         const MicroElements *micro_elements_of(const smesh::ElemType type) {
             if (!smesh::is_semistructured_type(type)) return nullptr;
-            const bool hex = smesh::is_hex_ss_family(type);
-            if (!hex && !smesh::is_tet_ss_family(type)) return nullptr;
+            const bool hex = smesh::is_hex_ss_family(type), quad = smesh::is_quad_ss_family(type);
+            if (!hex && !quad && !smesh::is_tet_ss_family(type)) return nullptr;
 
             static std::mutex                               mutex;
             static std::map<smesh::ElemType, MicroElements> made;
@@ -122,7 +151,11 @@ namespace sfem {
             auto                                            it = made.find(type);
             if (it == made.end()) {
                 const int level = smesh::semistructured_level(type);
-                it              = made.emplace(type, hex ? micro_hexahedra(level) : micro_tetrahedra(level)).first;
+                it              = made.emplace(type,
+                                  hex    ? micro_hexahedra(level)
+                                  : quad ? micro_quadrilaterals(level)
+                                         : micro_tetrahedra(level))
+                             .first;
             }
             return &it->second;
         }
@@ -157,7 +190,8 @@ namespace sfem {
         /// Whether the nodes of every macro element, hexahedron or tetrahedron, are where the affine map of its
         /// corners puts them, to the precision of the coordinates: only then have the translates among its
         /// micro elements one Jacobian. A mesh whose nodes were moved after the refinement has others, and so
-        /// has a hexahedron that is no parallelepiped.
+        /// has a hexahedron that is no parallelepiped. Nor is it asked of a quadrilateral, whose kernels have no
+        /// affine form.
         bool affine_elements(const smesh::Mesh &mesh, const smesh::Mesh::Block &block) {
             const auto type = block.element_type();
             if (!smesh::is_semistructured_type(type)) return false;
@@ -245,6 +279,7 @@ namespace sfem {
         micro_ = micro;
         es_    = es;
         micro_views_.clear();
+        macro_views_.clear();
     }
 
     std::vector<OpDomain> &MultiDomainOp::micro_views(const std::string &name, const OpDomain &domain) {
@@ -263,8 +298,11 @@ namespace sfem {
                 block->set_device_elements_SoA(micro_element_rows(micro, m, domain.block->device_elements_SoA()));
             }
 #endif
-            views.push_back(OpDomain{micro.type, block, domain.parameters, nullptr, m});
+            views.push_back(OpDomain{micro.type, block, domain.parameters, nullptr, m, nullptr, domain.sharing});
         }
+        auto macro   = std::make_shared<MacroElements>();
+        macro->level = smesh::semistructured_level(domain.element_type);
+        macro_views_[name] = OpDomain{micro.type, domain.block, domain.parameters, nullptr, -1, macro, domain.sharing};
         return micro_views_[name] = std::move(views);
     }
 
@@ -289,8 +327,9 @@ namespace sfem {
                 if (fill(domain, mesh, block_id_of(*mesh, *domain.block)) != SFEM_SUCCESS) return SFEM_FAILURE;
                 continue;
             }
-            const int *const shape  = micro_elements_of(domain.element_type)->shape->data();
-            const bool       shares = smesh::is_tet_ss_family(domain.element_type) && affine_elements(*mesh, *domain.block);
+            const auto      &micro  = *micro_elements_of(domain.element_type);
+            const int *const shape  = micro.shape->data();
+            const bool       shares = affine_elements(*mesh, *domain.block);
             auto            &views  = micro_views(entry.first, domain);
             for (auto &view : views) {
                 if (shares && shape[view.micro_element] != view.micro_element) {
@@ -301,6 +340,13 @@ namespace sfem {
                         Communicator::self(), std::vector<OpDomain::SharedBlock>{view.block}, mesh->points());
                 if (fill(view, alone, 0) != SFEM_SUCCESS) return SFEM_FAILURE;
             }
+            if (!shares) continue;
+            auto macro    = std::make_shared<MacroElements>();
+            macro->level  = smesh::semistructured_level(domain.element_type);
+            macro->affine = true;
+            auto &whole     = macro_views_.at(entry.first);
+            whole.macro     = macro;
+            whole.user_data = views[micro.first].user_data;
         }
         return SFEM_SUCCESS;
     }
@@ -325,10 +371,25 @@ namespace sfem {
         }
     }
 
-    int MultiDomainOp::iterate(const std::function<int(const OpDomain &)> &func) {
+    void MultiDomainOp::prepare_sharing(const smesh::Mesh &mesh) {
+        for (auto &domain : domains_) {
+            for (const auto scope : {ElementScope::ALL, ElementScope::OWNED_NOT_SHARED, ElementScope::SHARED_AND_AURA}) {
+                domain.second.sharing->of(element_range(mesh, *domain.second.block, scope), mesh.n_nodes());
+            }
+        }
+    }
+
+    int MultiDomainOp::iterate(const std::function<int(const OpDomain &)>  &func,
+                               const std::function<bool(const OpDomain &)> &whole) {
         for (auto &domain : domains_) {
             if (splits(domain.second)) {
-                for (const auto &view : micro_views(domain.first, domain.second)) {
+                const auto &views = micro_views(domain.first, domain.second);
+                if (whole && whole(macro_views_.at(domain.first))) {
+                    const int err = func(macro_views_.at(domain.first));
+                    if (err != SFEM_SUCCESS) return err;
+                    continue;
+                }
+                for (const auto &view : views) {
                     const int err = func(view);
                     if (err != SFEM_SUCCESS) return err;
                 }
@@ -374,6 +435,7 @@ namespace sfem {
 
     void MultiDomainOp::override_element_types(const std::vector<smesh::ElemType> &element_types) {
         micro_views_.clear();
+        macro_views_.clear();
         size_t i = 0;
         for (auto &domain : domains_) {
             assert(i < element_types.size());

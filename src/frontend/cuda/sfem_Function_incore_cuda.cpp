@@ -959,32 +959,6 @@ namespace sfem {
             });
         }
 
-        int hessian_crs_sym(const real_t *const /*x*/,
-                            const count_t *const rowptr,
-                            const idx_t *const   colidx,
-                            real_t *const        diag_values,
-                            real_t *const        off_diag_values) override {
-            return iterate([&](const OpDomain &domain) {
-                auto op_data = std::static_pointer_cast<GPULaplacianOpData>(domain.user_data);
-                if (is_semistructured_type(domain.element_type)) {
-                    SFEM_IMPLEMENT_ME();
-                    return SFEM_FAILURE;
-                }
-
-                return cu_laplacian_crs_sym(domain.element_type,
-                                            op_data->n_elements(),
-                                            op_data->elements->data(),
-                                            op_data->n_elements(),
-                                            op_data->fff_data(),
-                                            rowptr,
-                                            colidx,
-                                            real_type,
-                                            diag_values,
-                                            off_diag_values,
-                                            stream);
-            });
-        }
-
 #ifdef SFEM_ENABLE_RYAML
         std::shared_ptr<Op> create_from_yaml(const std::shared_ptr<FunctionSpace> &function_space,
                                              const ryml::ConstNodeRef             &node) override {

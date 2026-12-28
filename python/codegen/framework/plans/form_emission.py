@@ -22,7 +22,7 @@ asking -- but it makes the question one the form layer answers, which is the
 precondition for answering it in a table instead.
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from enum import Enum
 
 from codegen.framework.forms.forms import FormOrder
@@ -346,7 +346,14 @@ def publishes_objective_steps(form):
     return (
         form_accumulation(form) is FormAccumulation.SCALAR
         and form_contraction(form) is FormContraction.DEFERRED_FLUX
+        and getattr(form, "stepped", True)
     )
+
+
+def at_the_state(form):
+    """The forms whose body a stepped one hands a single step of zero to: its energy at the state, which
+    reads no direction (`Op::value` asks for it that way).  None for a form without steps."""
+    return (replace(form, stepped=False),) if publishes_objective_steps(form) else ()
 
 
 class FormReduction(Enum):

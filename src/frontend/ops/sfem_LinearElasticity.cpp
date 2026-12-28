@@ -302,7 +302,9 @@ namespace sfem {
                                                                      &u[1],
                                                                      2,
                                                                      &values[0],
-                                                                     &values[1]);
+                                                                     &values[1],
+                                                                     0,
+                                                                     nullptr);
         }
 
         template <typename Scalar>
@@ -329,7 +331,9 @@ namespace sfem {
                     pts,
                     lambda,
                     mu,
-                    values);
+                    values,
+                    0,
+                    nullptr);
         }
 
         /// out += A h over the domain's elements in `range_in`: by the threads of the caller's
@@ -673,7 +677,9 @@ namespace sfem {
                                                                           const_cast<const geom_t *const *>(mesh->points()->data()),
                                                                           lambda,
                                                                           mu,
-                                                                          values);
+                                                                          values,
+                                                                          0,
+                                                                          nullptr);
             }
 
             return linear_elasticity_block_diag_sym_aos(element_type,

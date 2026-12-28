@@ -8,11 +8,13 @@
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "sfem_NodeToElementMaps.hpp"
 #include "sfem_Parameters.hpp"
 #include "smesh_kernel_data.hpp"
 #include "smesh_mesh.hpp"
 #include "sfem_InexactStore.hpp"
+#include "sfem_NodeSharing.hpp"
 
 namespace sfem {
   namespace codegen {
@@ -235,16 +237,12 @@ namespace sfem {
 
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_soa;
-      std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_aos;
 
       //! The bytes of the layouts it built.
       std::size_t bytes() const {
         std::size_t total = 0;
         if (jacobian_soa) {
           total += jacobian_soa->jacobian_adjugate_SoA()->nbytes() + jacobian_soa->jacobian_determinant()->nbytes();
-        }
-        if (jacobian_aos) {
-          total += jacobian_aos->jacobian_adjugate_AoS()->nbytes() + jacobian_aos->jacobian_determinant()->nbytes();
         }
         return total;
       }
@@ -273,9 +271,6 @@ namespace sfem {
                                   MultiDomainOp &domains,
                                   const bool requested) {
       auto mesh = space->mesh();
-      const bool needs_jacobian_aos =
-          false ||
-          false;
       const auto needed = [&](const smesh::ElemType element_type) {
         return requested || geometry_is_forced_affine(element_type);
       };
@@ -287,13 +282,6 @@ namespace sfem {
             mesh, smesh::MEMORY_SPACE_DEVICE, block_id);
         if (!cache->jacobian_soa) {
           return SFEM_FAILURE;
-        }
-        if (needs_jacobian_aos) {
-          cache->jacobian_aos = smesh::JacobianAdjugateAndDeterminant::create_AoS(
-              mesh, smesh::MEMORY_SPACE_DEVICE, block_id);
-          if (!cache->jacobian_aos) {
-            return SFEM_FAILURE;
-          }
         }
         domain.user_data = std::static_pointer_cast<void>(cache);
         return SFEM_SUCCESS;
@@ -416,7 +404,7 @@ namespace sfem {
     std::shared_ptr<TimeScheme> time_scheme;
     std::shared_ptr<RelaxationGroups> relaxation;
     SharedBuffer<real_t> element_values;
-    SharedBuffer<real_t> element_ones;
+    std::vector<real_t> step_energies;
     ptrdiff_t element_capacity{0};
     SharedBuffer<real_t> step_values;
     int step_capacity{0};
@@ -681,9 +669,7 @@ namespace sfem {
     }
     impl_->relaxation->set_stress_evaluation(
         [this](const real_t *const state, const int slot) { return quadrature_output(state, slot); });
-    impl_->element_values = create_buffer<real_t>(impl_->element_capacity, EXECUTION_SPACE_DEVICE);
-    impl_->element_ones = create_buffer<real_t>(impl_->element_capacity, EXECUTION_SPACE_DEVICE);
-    sfem::blas<real_t>(EXECUTION_SPACE_DEVICE)->values(impl_->element_capacity, real_t(1), impl_->element_ones->data());
+    impl_->element_values = create_buffer<real_t>(2 * (impl_->element_capacity), EXECUTION_SPACE_DEVICE);
 
     return SFEM_SUCCESS;
   }
@@ -791,16 +777,7 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GPUGeneratedMooneyRivlinProny affine gradient requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
             }
-
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if ((impl_->gradient_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
@@ -844,14 +821,6 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GPUGeneratedMooneyRivlinProny affine hessian action requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
             }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
@@ -917,6 +886,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const ptrdiff_t nelements = domain.block->n_elements();
       const ptrdiff_t nvalues = (ptrdiff_t)nsteps * nelements;
+      if (nelements == 0) return SFEM_SUCCESS;
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
             if (impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
@@ -931,34 +901,35 @@ namespace sfem {
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
             }
-      if (nsteps > impl_->step_capacity) {
-        impl_->step_values = create_buffer<real_t>(nsteps, EXECUTION_SPACE_DEVICE);
-        impl_->step_capacity = nsteps;
+      real_t *step_values = nullptr;
+      if (nsteps > 1 || steps[0] != 0) {  // A step of length zero is the state alone.
+        if (nsteps > impl_->step_capacity) {
+          impl_->step_values = create_buffer<real_t>(nsteps, EXECUTION_SPACE_DEVICE);
+          impl_->step_capacity = nsteps;
+        }
+        copy_host_to_device(nsteps * sizeof(real_t), steps, impl_->step_values->data());
+        step_values = impl_->step_values->data();
       }
-      copy_host_to_device(nsteps * sizeof(real_t), steps, impl_->step_values->data());
       if (nvalues > impl_->element_capacity) {
-        impl_->element_values = create_buffer<real_t>(nvalues, EXECUTION_SPACE_DEVICE);
-        impl_->element_ones = create_buffer<real_t>(nvalues, EXECUTION_SPACE_DEVICE);
-        sfem::blas<real_t>(EXECUTION_SPACE_DEVICE)->values(nvalues, real_t(1), impl_->element_ones->data());
+        impl_->element_values = create_buffer<real_t>(2 * (nvalues), EXECUTION_SPACE_DEVICE);
         impl_->element_capacity = nvalues;
       }
-      sfem::blas<real_t>(EXECUTION_SPACE_DEVICE)->zeros(nvalues, impl_->element_values->data());
       int status = SFEM_FAILURE;
 
       if (status == SFEM_FAILURE) {
         const int dim = mesh->spatial_dimension();
         if (dim == 2) {
           if ((impl_->objective_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-            status = cu_mooney_rivlin_prony_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_mooney_rivlin_prony_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           } else {
-            status = cu_mooney_rivlin_prony_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_mooney_rivlin_prony_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, x + 0, x + 1, 2, h + 0, h + 1, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           }
         }
         else if (dim == 3) {
           if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
-            status = cu_mooney_rivlin_prony_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_mooney_rivlin_prony_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           } else {
-            status = cu_mooney_rivlin_prony_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_mooney_rivlin_prony_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, x + 0, x + 1, x + 2, 3, h + 0, h + 1, h + 2, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           }
         }
         if (dim != 2 && dim != 3) {
@@ -968,12 +939,9 @@ namespace sfem {
       }
       if (status != SFEM_SUCCESS) return status;
       sfem::device_synchronize();
-      auto element_blas = sfem::blas<real_t>(EXECUTION_SPACE_DEVICE);
-      for (int step = 0; step < nsteps; ++step) {
-        out[step] += element_blas->dot(nelements,
-            impl_->element_values->data() + (ptrdiff_t)step * nelements,
-            impl_->element_ones->data());
-      }
+      impl_->step_energies.resize(nsteps);
+      copy_device_to_host(nsteps * sizeof(real_t), impl_->element_values->data() + nvalues, impl_->step_energies.data());
+      for (int step = 0; step < nsteps; ++step) out[step] += impl_->step_energies[step];
       return SFEM_SUCCESS;
     });
   }
@@ -1059,26 +1027,26 @@ namespace sfem {
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
-        if (domain.element_type == smesh::TRI3) {
-          if (impl_->project_tangent) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TRI3) {
             return cu_mooney_rivlin_prony_hessian_bsr_psd_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, rowptr, colidx, values, stream);
           }
-          return cu_mooney_rivlin_prony_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, rowptr, colidx, values, stream);
-        }
-        if (impl_->project_tangent) {
           return cu_mooney_rivlin_prony_hessian_bsr_psd_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, rowptr, colidx, values, stream);
+        }
+        if (domain.element_type == smesh::TRI3) {
+          return cu_mooney_rivlin_prony_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, rowptr, colidx, values, stream);
         }
         return cu_mooney_rivlin_prony_hessian_bsr_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, rowptr, colidx, values, stream);
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          if (impl_->project_tangent) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TET4) {
             return cu_mooney_rivlin_prony_hessian_bsr_psd_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
           }
-          return cu_mooney_rivlin_prony_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
-        }
-        if (impl_->project_tangent) {
           return cu_mooney_rivlin_prony_hessian_bsr_psd_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
+        }
+        if (domain.element_type == smesh::TET4) {
+          return cu_mooney_rivlin_prony_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
         }
         return cu_mooney_rivlin_prony_hessian_bsr_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, stream);
       }
@@ -1108,7 +1076,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
         if (!cache || !cache->jacobian_soa) {
@@ -1122,30 +1090,92 @@ namespace sfem {
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
-        if (domain.element_type == smesh::TRI3) {
-          if (impl_->project_tangent) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TRI3) {
             return cu_mooney_rivlin_prony_hessian_block_diag_sym_psd_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
           }
-          return cu_mooney_rivlin_prony_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
-        }
-        if (impl_->project_tangent) {
           return cu_mooney_rivlin_prony_hessian_block_diag_sym_psd_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
+        }
+        if (domain.element_type == smesh::TRI3) {
+          return cu_mooney_rivlin_prony_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
         }
         return cu_mooney_rivlin_prony_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          if (impl_->project_tangent) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TET4) {
             return cu_mooney_rivlin_prony_hessian_block_diag_sym_psd_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
           }
-          return cu_mooney_rivlin_prony_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
-        }
-        if (impl_->project_tangent) {
           return cu_mooney_rivlin_prony_hessian_block_diag_sym_psd_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
+        }
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return cu_mooney_rivlin_prony_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
         }
         return cu_mooney_rivlin_prony_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
       }
       SFEM_ERROR("mooney_rivlin_prony hessian_block_diag_sym does not support spatial dimension %d\n", dim);
+      return SFEM_FAILURE;
+    });
+  }
+
+  int GPUGeneratedMooneyRivlinProny::hessian_diag(const real_t *const x, real_t *const values) {
+    SFEM_TRACE_SCOPE("GPUGeneratedMooneyRivlinProny::hessian_diag");
+    if (impl_->project_tangent) {
+      const int n = impl_->space->block_size();
+      const int n_entries = n * (n + 1) / 2;
+      const ptrdiff_t n_nodes = impl_->space->mesh()->n_nodes();
+      auto blocks = create_host_buffer<real_t>(n_nodes * n_entries);
+      if (hessian_block_diag_sym(x, blocks->data()) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+      const real_t *const b = blocks->data();
+#pragma omp parallel for
+      for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+        for (int c = 0, entry = 0; c < n; entry += n - c, ++c) values[i * n + c] += b[i * n_entries + entry];
+      }
+      return SFEM_SUCCESS;
+    }
+    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (term->hessian_diag(x, values) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+    }
+    const real_t *const current = x;
+    if (!current) {
+      SFEM_ERROR("GPUGeneratedMooneyRivlinProny::hessian_block_diag_sym requires a current state\n");
+      return SFEM_FAILURE;
+    }
+    auto mesh = impl_->space->mesh();
+    auto points = element_points(mesh);
+    return impl_->domains->iterate([&](const OpDomain &domain) {
+      const geom_t *const *adjugate = nullptr;
+      const geom_t *determinant = nullptr;
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+        auto cache = std::static_pointer_cast<AffineGeometryCache>(
+            domain.user_data);
+        if (!cache || !cache->jacobian_soa) {
+          SFEM_ERROR("mooney_rivlin_prony affine hessian_diag requires cached geometry\n");
+          return SFEM_FAILURE;
+        }
+        adjugate = reinterpret_cast<const geom_t *const *>(
+            cache->jacobian_soa->adjugate_components());
+        determinant = reinterpret_cast<const geom_t *>(
+            cache->jacobian_soa->jacobian_determinant()->data());
+      }
+      const int dim = mesh->spatial_dimension();
+      if (dim == 2) {
+        if (domain.element_type == smesh::TRI3) {
+          return cu_mooney_rivlin_prony_hessian_diag_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
+        }
+        return cu_mooney_rivlin_prony_hessian_diag_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 2, current + 0, current + 1, values, stream);
+      }
+      else if (dim == 3) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return cu_mooney_rivlin_prony_hessian_diag_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
+        }
+        return cu_mooney_rivlin_prony_hessian_diag_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("C01"), domain.parameters->require_real_value("C10"), domain.parameters->require_real_value("K"), impl_->relaxation->gamma(domain.block->name(), "iso"), impl_->relaxation->history(domain.block->name(), "iso_history", domain.micro_element), 3, current + 0, current + 1, current + 2, values, stream);
+      }
+      SFEM_ERROR("mooney_rivlin_prony hessian_diag does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
     });
   }
@@ -1189,6 +1219,9 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
+    ret->impl_->objective_uses_affine = impl_->objective_uses_affine;
+    ret->impl_->gradient_uses_affine = impl_->gradient_uses_affine;
+    ret->impl_->apply_uses_affine = impl_->apply_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
@@ -1306,7 +1339,7 @@ namespace sfem {
   bool GPUGeneratedMooneyRivlinProny::inexact_supported() const {
     if (impl_->space->mesh()->spatial_dimension() != 3) return false;
     for (const auto &entry : impl_->domains->domains()) {
-      if (!inexact_element(entry.second.element_type)) return false;
+      if (!inexact_element(impl_->domains->iterated_type(entry.second))) return false;
     }
     return true;
   }
@@ -1428,7 +1461,8 @@ namespace sfem {
         return SFEM_FAILURE;
       }
       const inexact::PackedView *const packed = nullptr;
-      store->second->apply(domain.block->n_elements(), element_connectivity(domain), packed, 3, h, out);
+      const inexact::SharedNodes shared;
+      store->second->apply(domain.block->n_elements(), element_connectivity(domain), packed, shared, 3, h, out);
       return SFEM_SUCCESS;
     });
   }

@@ -316,34 +316,6 @@ namespace sfem {
         });
     }
 
-    int Laplacian::hessian_crs_sym(const real_t *const  /*x*/,
-                                   const count_t *const rowptr,
-                                   const idx_t *const   colidx,
-                                   real_t *const        diag_values,
-                                   real_t *const        off_diag_values) {
-        SFEM_TRACE_SCOPE("Laplacian::hessian_crs_sym");
-
-        auto mesh = impl_->space->mesh();
-
-        return impl_->iterate([&](const OpDomain &domain) {
-            const real_t    k = domain_diffusion(domain);
-            const ptrdiff_t n = mesh->n_nodes();
-            return add_scaled(k, n, diag_values, [&](real_t *const diag) {
-                return add_scaled(k, rowptr[n], off_diag_values, [&](real_t *const off_diag) {
-                    return laplacian_crs_sym(domain.element_type,
-                                             domain.block->n_elements(),
-                                             n,
-                                             domain.block->elements()->data(),
-                                             mesh->points()->data(),
-                                             rowptr,
-                                             colidx,
-                                             diag,
-                                             off_diag);
-                });
-            });
-        });
-    }
-
     int Laplacian::hessian_diag(const real_t *const /*x*/, real_t *const values) {
         SFEM_TRACE_SCOPE("Laplacian::hessian_diag");
 

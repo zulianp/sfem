@@ -18,12 +18,12 @@
 namespace sfem {
 namespace codegen {
 
-// body(element, owned): owned has bit a set where node a of the element is a row of the calling thread.
+// body(element, owned): owned(node) is whether that node is a row of the calling thread. The elements have
+// ns nodes.
 // The elements of a node are ascending in n2e_idx, one that has the node twice (a wedge as HEX8) is there twice.
-template <int NS, typename C, typename I, typename E, typename Body>
-inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, const C *const RSTR rowptr,
+template <typename C, typename I, typename E, typename Body>
+inline void owner_computes(const int ns, const ptrdiff_t nnodes, I **const RSTR elements, const C *const RSTR rowptr,
                            const C *const RSTR n2e_ptr, const E *const RSTR n2e_idx, Body &&body) {
-  static_assert(NS <= 64, "an element's nodes as the bits of one word");
   // The rows with blocks lie in [r0, r1), their first elements in [begin, end).
   const ptrdiff_t r0 = std::upper_bound(rowptr, rowptr + nnodes + 1, rowptr[0]) - rowptr - 1;
   const ptrdiff_t r1 = std::lower_bound(rowptr, rowptr + nnodes + 1, rowptr[nnodes]) - rowptr;
@@ -68,7 +68,7 @@ inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, cons
       for (ptrdiff_t b = 0; b < nbuckets; ++b) {
         int64_t sum = 0;
         for (int k = 0; k < nt; ++k) sum += counts[k * nbuckets + b];
-        counts[b] = NS * std::min(sum, int64_t(1) << shift) + 3 * sum;
+        counts[b] = ns * std::min(sum, int64_t(1) << shift) + 3 * sum;
       }
 #pragma omp single
       {
@@ -97,7 +97,7 @@ inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, cons
         }
         const E self = (E)e;
         // The element, then the elements of its nodes that are not walked and are met here first
-        for (int a = -1; a < NS; ++a) {
+        for (int a = -1; a < ns; ++a) {
           const E *p = &self, *last = p + 1;
           ptrdiff_t row = -1;
           if (a >= 0) {
@@ -114,15 +114,15 @@ inline void owner_computes(const ptrdiff_t nnodes, I **const RSTR elements, cons
           for (const E *const first = p; p < last; ++p) {
             const ptrdiff_t element = (ptrdiff_t)*p;
             if (a >= 0 && (is_walked(element) || (p != first && p[-1] == *p))) continue;
-            uint64_t owned = 0;
+            bool any = false;
             bool least = true;  // An element that is not walked is visited at its least row.
-            for (int b = 0; b < NS; ++b) {
+            for (int b = 0; b < ns; ++b) {
               const ptrdiff_t n = (ptrdiff_t)elements[b][element];
               if (!is_mine(n)) continue;
-              owned |= uint64_t(1) << b;
+              any = true;
               least = least && n >= row;
             }
-            if (owned && least) body(element, owned);
+            if (any && least) body(element, is_mine);
           }
         }
       }

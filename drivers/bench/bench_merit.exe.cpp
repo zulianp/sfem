@@ -1,6 +1,6 @@
 // The merit -- `Function::value` -- measured where it actually runs.
 //
-// `bench_linear_elasticity.exe` times the merit on the host across the standard
+// `bench_operators.exe` times the merit on the host across the standard
 // and packed layouts.  This one exists for the axis that one cannot express:
 // the device.  There is no packed device kernel to compare against -- the
 // generated device tree carries no packed variant, because the thread-local

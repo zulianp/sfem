@@ -9,6 +9,7 @@
 #include "sfem_MultiDomainOp.hpp"
 #include "sfem_DerefinedTimeScheme.hpp"
 #include "sfem_OpTracer.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "sfem_NodeToElementMaps.hpp"
 #include "sfem_Parameters.hpp"
 #include "smesh_kernel_data.hpp"
@@ -175,7 +176,6 @@ namespace sfem {
 
     struct AffineGeometryCache {
       std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_soa;
-      std::shared_ptr<smesh::JacobianAdjugateAndDeterminant> jacobian_aos;
       std::shared_ptr<smesh::FFF> metric_soa;
       //! metric_soa's components in an array the host reads: the buffer's own is on the device.
       std::vector<smesh::jacobian_t *> metric_components;
@@ -185,9 +185,6 @@ namespace sfem {
         std::size_t total = 0;
         if (jacobian_soa) {
           total += jacobian_soa->jacobian_adjugate_SoA()->nbytes() + jacobian_soa->jacobian_determinant()->nbytes();
-        }
-        if (jacobian_aos) {
-          total += jacobian_aos->jacobian_adjugate_AoS()->nbytes() + jacobian_aos->jacobian_determinant()->nbytes();
         }
         if (metric_soa) total += metric_soa->fff_SoA()->nbytes();
         return total;
@@ -217,9 +214,6 @@ namespace sfem {
                                   MultiDomainOp &domains,
                                   const bool requested) {
       auto mesh = space->mesh();
-      const bool needs_jacobian_aos =
-          false ||
-          false;
       const auto needed = [&](const smesh::ElemType element_type) {
         return requested || geometry_is_forced_affine(element_type);
       };
@@ -231,13 +225,6 @@ namespace sfem {
             mesh, smesh::MEMORY_SPACE_DEVICE, block_id);
         if (!cache->jacobian_soa) {
           return SFEM_FAILURE;
-        }
-        if (needs_jacobian_aos) {
-          cache->jacobian_aos = smesh::JacobianAdjugateAndDeterminant::create_AoS(
-              mesh, smesh::MEMORY_SPACE_DEVICE, block_id);
-          if (!cache->jacobian_aos) {
-            return SFEM_FAILURE;
-          }
         }
         cache->metric_soa = smesh::FFF::create_SoA(
             mesh, smesh::MEMORY_SPACE_DEVICE, block_id);
@@ -280,6 +267,16 @@ namespace sfem {
           SFEM_ERROR("unsupported spatial dimension %d for generated block size\n", dim);
           return 0;
       }
+    }
+
+    //! The geometry streams of a macro element: the adjugate and the determinant at most.
+    constexpr int MACRO_GEOMETRY_STREAMS = 10;
+
+    //! The metrics of the first micro element of a domain's macro elements.
+    const geom_t *const *macro_metrics(const OpDomain &domain, const geom_t **const out) {
+      const auto *const cache = static_cast<const AffineGeometryCache *>(domain.user_data.get());
+      for (int d = 0; d < 6; ++d) out[d] = reinterpret_cast<const geom_t *>(cache->metric_components.data()[d]);
+      return out;
     }
 
     // The graphs an assembly was last handed and found well formed: a few, as a stored
@@ -368,7 +365,7 @@ namespace sfem {
     std::shared_ptr<MultiDomainOp> domains;
     std::shared_ptr<TimeScheme> time_scheme;
     SharedBuffer<real_t> element_values;
-    SharedBuffer<real_t> element_ones;
+    std::vector<real_t> step_energies;
     ptrdiff_t element_capacity{0};
     SharedBuffer<real_t> step_values;
     int step_capacity{0};
@@ -618,9 +615,7 @@ namespace sfem {
     if (cache_affine_geometry(impl_->space, *impl_->domains, needs_affine_geometry) != SFEM_SUCCESS) {
       return SFEM_FAILURE;
     }
-    impl_->element_values = create_buffer<real_t>(impl_->element_capacity, EXECUTION_SPACE_DEVICE);
-    impl_->element_ones = create_buffer<real_t>(impl_->element_capacity, EXECUTION_SPACE_DEVICE);
-    sfem::blas<real_t>(EXECUTION_SPACE_DEVICE)->values(impl_->element_capacity, real_t(1), impl_->element_ones->data());
+    impl_->element_values = create_buffer<real_t>(2 * (impl_->element_capacity), EXECUTION_SPACE_DEVICE);
 
     return SFEM_SUCCESS;
   }
@@ -665,14 +660,6 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GPUGeneratedLaplace affine gradient requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
         if (!cache->metric_soa) {
           SFEM_ERROR("GPUGeneratedLaplace affine gradient requires cached metric geometry\n");
           return SFEM_FAILURE;
@@ -680,7 +667,13 @@ namespace sfem {
         geom_metric = reinterpret_cast<const geom_t *const *>(
             cache->metric_components.data());
             }
-
+      if (domain.macro) {
+        if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return cu_laplace_gradient_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, stream);
+        }
+        return cu_laplace_gradient_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, stream);
+      }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if ((impl_->gradient_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
@@ -690,16 +683,17 @@ namespace sfem {
       }
       else if (dim == 3) {
         if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4) {
-          if (domain.element_type == smesh::TET4) {
-            return cu_laplace_gradient_3d_a_met_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, stream);
-          }
-          return cu_laplace_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, stream);
+          return cu_laplace_gradient_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, stream);
         }
         return cu_laplace_gradient_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, out + 0, stream);
       }
       SFEM_ERROR("laplace gradient does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->gradient_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GPUGeneratedLaplace::apply(const real_t *const x,
@@ -728,14 +722,6 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
-        if (false) {
-          if (!cache->jacobian_aos) {
-            SFEM_ERROR("GPUGeneratedLaplace affine hessian action requires cached AoS geometry\n");
-            return SFEM_FAILURE;
-          }
-          determinant = reinterpret_cast<const geom_t *>(
-              cache->jacobian_aos->jacobian_determinant()->data());
-        }
         if (!cache->metric_soa) {
           SFEM_ERROR("GPUGeneratedLaplace affine hessian action requires cached metric geometry\n");
           return SFEM_FAILURE;
@@ -743,6 +729,13 @@ namespace sfem {
         geom_metric = reinterpret_cast<const geom_t *const *>(
             cache->metric_components.data());
             }
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return cu_laplace_apply_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, stream);
+        }
+        return cu_laplace_apply_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, stream);
+      }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if ((impl_->apply_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
@@ -752,16 +745,17 @@ namespace sfem {
       }
       else if (dim == 3) {
         if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
-          if (domain.element_type == smesh::TET4) {
-            return cu_laplace_apply_3d_a_met_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, stream);
-          }
-          return cu_laplace_apply_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, stream);
+          return cu_laplace_apply_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, stream);
         }
         return cu_laplace_apply_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, h + 0, 1, out + 0, stream);
       }
       SFEM_ERROR("laplace apply does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GPUGeneratedLaplace::value(const real_t *x, real_t *const out) {
@@ -810,6 +804,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       const ptrdiff_t nelements = domain.block->n_elements();
       const ptrdiff_t nvalues = (ptrdiff_t)nsteps * nelements;
+      if (nelements == 0) return SFEM_SUCCESS;
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
       const geom_t *const *geom_metric = nullptr;
@@ -831,38 +826,44 @@ namespace sfem {
         geom_metric = reinterpret_cast<const geom_t *const *>(
             cache->metric_components.data());
             }
-      if (nsteps > impl_->step_capacity) {
-        impl_->step_values = create_buffer<real_t>(nsteps, EXECUTION_SPACE_DEVICE);
-        impl_->step_capacity = nsteps;
+      real_t *step_values = nullptr;
+      if (nsteps > 1 || steps[0] != 0) {  // A step of length zero is the state alone.
+        if (nsteps > impl_->step_capacity) {
+          impl_->step_values = create_buffer<real_t>(nsteps, EXECUTION_SPACE_DEVICE);
+          impl_->step_capacity = nsteps;
+        }
+        copy_host_to_device(nsteps * sizeof(real_t), steps, impl_->step_values->data());
+        step_values = impl_->step_values->data();
       }
-      copy_host_to_device(nsteps * sizeof(real_t), steps, impl_->step_values->data());
       if (nvalues > impl_->element_capacity) {
-        impl_->element_values = create_buffer<real_t>(nvalues, EXECUTION_SPACE_DEVICE);
-        impl_->element_ones = create_buffer<real_t>(nvalues, EXECUTION_SPACE_DEVICE);
-        sfem::blas<real_t>(EXECUTION_SPACE_DEVICE)->values(nvalues, real_t(1), impl_->element_ones->data());
+        impl_->element_values = create_buffer<real_t>(2 * (nvalues), EXECUTION_SPACE_DEVICE);
         impl_->element_capacity = nvalues;
       }
-      sfem::blas<real_t>(EXECUTION_SPACE_DEVICE)->zeros(nvalues, impl_->element_values->data());
       int status = SFEM_FAILURE;
+      if (domain.macro) {
+        if (impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          status = cu_laplace_objective_steps_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
+        } else {
+          status = cu_laplace_objective_steps_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
+        }
+        if (status != SFEM_SUCCESS) return SFEM_FAILURE;
+      }
 
       if (status == SFEM_FAILURE) {
         const int dim = mesh->spatial_dimension();
         if (dim == 2) {
           if ((impl_->objective_uses_affine || domain.element_type == smesh::TRI3) && (domain.element_type == smesh::TRI3)) {
-            status = cu_laplace_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_laplace_objective_steps_2d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           } else {
-            status = cu_laplace_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_laplace_objective_steps_2d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           }
         }
         else if (dim == 3) {
           if (impl_->objective_uses_affine || domain.element_type == smesh::TET4) {
-            if (domain.element_type == smesh::TET4) {
-              status = cu_laplace_objective_steps_3d_a_met_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
-            } else {
-              status = cu_laplace_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
-            }
+            status = cu_laplace_objective_steps_3d_a_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           } else {
-            status = cu_laplace_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, impl_->step_values->data(), impl_->element_values->data(), stream);
+            status = cu_laplace_objective_steps_3d_i_msoa(domain.element_type, real_type, nelements, mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, x + 0, 1, h + 0, nsteps, step_values, impl_->element_values->data(), impl_->element_values->data() + nvalues, stream);
           }
         }
         if (dim != 2 && dim != 3) {
@@ -872,14 +873,15 @@ namespace sfem {
       }
       if (status != SFEM_SUCCESS) return status;
       sfem::device_synchronize();
-      auto element_blas = sfem::blas<real_t>(EXECUTION_SPACE_DEVICE);
-      for (int step = 0; step < nsteps; ++step) {
-        out[step] += element_blas->dot(nelements,
-            impl_->element_values->data() + (ptrdiff_t)step * nelements,
-            impl_->element_ones->data());
-      }
+      impl_->step_energies.resize(nsteps);
+      copy_device_to_host(nsteps * sizeof(real_t), impl_->element_values->data() + nvalues, impl_->step_energies.data());
+      for (int step = 0; step < nsteps; ++step) out[step] += impl_->step_energies[step];
       return SFEM_SUCCESS;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->objective_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   int GPUGeneratedLaplace::hessian_crs(const real_t *const x,
@@ -915,9 +917,17 @@ namespace sfem {
     auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return cu_laplace_hessian_bsr_macro_3d_a_msoa(domain.element_type, real_type, values_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
+        }
+        return SFEM_FAILURE;
+      }
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+      const geom_t *const *geom_metric = nullptr;
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
         if (!cache || !cache->jacobian_soa) {
@@ -928,23 +938,33 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
+        if (!cache->metric_soa) {
+          SFEM_ERROR("laplace affine hessian_bsr requires cached metric geometry\n");
+          return SFEM_FAILURE;
+        }
+        geom_metric = reinterpret_cast<const geom_t *const *>(
+            cache->metric_components.data());
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if (domain.element_type == smesh::TRI3) {
-          return cu_laplace_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
+          return cu_laplace_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
         }
         return cu_laplace_hessian_bsr_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          return cu_laplace_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return cu_laplace_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
         }
         return cu_laplace_hessian_bsr_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), rowptr, colidx, values, stream);
       }
       SFEM_ERROR("laplace hessian_bsr does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return false;
+      });
   }
 
 
@@ -962,9 +982,17 @@ namespace sfem {
     auto mesh = impl_->space->mesh();
     auto points = element_points(mesh);
     return impl_->domains->iterate([&](const OpDomain &domain) {
+      if (domain.macro) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+          const geom_t *macro_geometry[MACRO_GEOMETRY_STREAMS];
+          return cu_laplace_hessian_block_diag_sym_macro_3d_a_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), macro_metrics(domain, macro_geometry), domain.parameters->require_real_value("kappa"), 1, values + 0, stream);
+        }
+        return cu_laplace_hessian_block_diag_sym_macro_3d_i_msoa(domain.element_type, real_type, domain.macro->level, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), 1, values + 0, stream);
+      }
       const geom_t *const *adjugate = nullptr;
       const geom_t *determinant = nullptr;
-      if (domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
+      const geom_t *const *geom_metric = nullptr;
+      if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) {
         auto cache = std::static_pointer_cast<AffineGeometryCache>(
             domain.user_data);
         if (!cache || !cache->jacobian_soa) {
@@ -975,23 +1003,33 @@ namespace sfem {
             cache->jacobian_soa->adjugate_components());
         determinant = reinterpret_cast<const geom_t *>(
             cache->jacobian_soa->jacobian_determinant()->data());
+        if (!cache->metric_soa) {
+          SFEM_ERROR("laplace affine hessian_block_diag_sym requires cached metric geometry\n");
+          return SFEM_FAILURE;
+        }
+        geom_metric = reinterpret_cast<const geom_t *const *>(
+            cache->metric_components.data());
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
         if (domain.element_type == smesh::TRI3) {
-          return cu_laplace_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("kappa"), values, stream);
+          return cu_laplace_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], domain.parameters->require_real_value("kappa"), values, stream);
         }
         return cu_laplace_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), values, stream);
       }
       else if (dim == 3) {
-        if (domain.element_type == smesh::TET4) {
-          return cu_laplace_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("kappa"), values, stream);
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
+          return cu_laplace_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), geom_metric[0], geom_metric[1], geom_metric[2], geom_metric[3], geom_metric[4], geom_metric[5], domain.parameters->require_real_value("kappa"), values, stream);
         }
         return cu_laplace_hessian_block_diag_sym_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("kappa"), values, stream);
       }
       SFEM_ERROR("laplace hessian_block_diag_sym does not support spatial dimension %d\n", dim);
       return SFEM_FAILURE;
-    });
+    },
+      [&](const OpDomain &domain) {
+        if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
+        return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
+      });
   }
 
   void GPUGeneratedLaplace::set_option(const std::string &name, const bool val) {
@@ -1033,6 +1071,9 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
+    ret->impl_->objective_uses_affine = impl_->objective_uses_affine;
+    ret->impl_->gradient_uses_affine = impl_->gradient_uses_affine;
+    ret->impl_->apply_uses_affine = impl_->apply_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {

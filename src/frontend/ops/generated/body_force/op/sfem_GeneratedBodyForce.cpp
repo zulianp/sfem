@@ -620,6 +620,8 @@ namespace sfem {
   std::shared_ptr<Op> GeneratedBodyForce::derefine(const std::shared_ptr<FunctionSpace> &space) {
     SFEM_TRACE_SCOPE("GeneratedBodyForce::derefine");
     auto ret = std::make_shared<GeneratedBodyForce>(space);
+    ret->impl_->residual_uses_affine = impl_->residual_uses_affine;
+    ret->impl_->jacobian_action_uses_affine = impl_->jacobian_action_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {

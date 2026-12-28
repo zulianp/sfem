@@ -145,33 +145,6 @@ namespace sfem {
         return SFEM_FAILURE;
     }
 
-    int Gradient::hessian_crs_sym(const real_t *const  /*x*/,
-                                  const count_t *const /*rowptr*/,
-                                  const idx_t *const   /*colidx*/,
-                                  real_t *const        /*diag_values*/,
-                                  real_t *const        /*off_diag_values*/) {
-        SFEM_TRACE_SCOPE("Gradient::hessian_crs_sym");
-
-        // auto mesh = impl_->space->mesh();
-        // int  err  = SFEM_SUCCESS;
-
-        // impl_->iterate([&](const OpDomain &domain) {
-        //     return laplacian_crs_sym(domain.element_type,
-        //                              domain.block->n_elements(),
-        //                              mesh->n_nodes(),
-        //                              domain.block->elements()->data(),
-        //                              mesh->points()->data(),
-        //                              rowptr,
-        //                              colidx,
-        //                              diag_values,
-        //                              off_diag_values);
-        // });
-
-        // return err;
-
-        return SFEM_FAILURE;
-    }
-
     int Gradient::hessian_diag(const real_t *const /*x*/, real_t *const /*values*/) {
         SFEM_TRACE_SCOPE("Gradient::hessian_diag");
 

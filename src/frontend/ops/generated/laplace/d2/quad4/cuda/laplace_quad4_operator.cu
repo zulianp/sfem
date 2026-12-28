@@ -1,6 +1,6 @@
 #include "sfem_GeneratedLaplace_cuda_c_abi.hpp"
 
-extern "C" int cu_laplace_proteus_quad4_apply_i_msoa(
+extern "C" int cu_laplace_proteus_quad4_apply_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -11,9 +11,10 @@ extern "C" int cu_laplace_proteus_quad4_apply_i_msoa(
         const void *const RSTR hx,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa(
+extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -24,9 +25,10 @@ extern "C" int cu_laplace_proteus_quad4_gradient_i_msoa(
         const void *const RSTR ux,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
+        const int *const RSTR order,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa(
+extern "C" int cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -34,6 +36,7 @@ extern "C" int cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa(
         const geom_t *const *const RSTR points,
         const real_t kappa,
         void *const RSTR values,
+        const int *const RSTR order,
         void *const stream
 );
 extern "C" int cu_laplace_proteus_quad4_hessian_bsr_i_msoa(
@@ -49,7 +52,7 @@ extern "C" int cu_laplace_proteus_quad4_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 );
-extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa(
+extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa_in_order(
         const int scalar_bytes,
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
@@ -63,6 +66,8 @@ extern "C" int cu_laplace_proteus_quad4_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
+        const int *const RSTR order,
         void *const stream
 );
 extern "C" const sfem::codegen::KernelDiagnostics * cu_laplace_proteus_quad4_apply_soa_diagnostics(
@@ -149,11 +154,8 @@ extern "C" int cu_laplace_quad4_apply_i_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
-    permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_quad4_apply_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, h_stride, hx, out_stride, outx, stream);
+    static constexpr int order[4] = {0, 1, 3, 2};
+    return cu_laplace_proteus_quad4_apply_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, h_stride, hx, out_stride, outx, order, stream);
 }
 
 extern "C" int cu_laplace_quad4_gradient_i_msoa(
@@ -169,11 +171,8 @@ extern "C" int cu_laplace_quad4_gradient_i_msoa(
         void *const RSTR outx,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
-    permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_quad4_gradient_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, u_stride, ux, out_stride, outx, stream);
+    static constexpr int order[4] = {0, 1, 3, 2};
+    return cu_laplace_proteus_quad4_gradient_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, u_stride, ux, out_stride, outx, order, stream);
 }
 
 extern "C" int cu_laplace_quad4_hessian_block_diag_sym_i_msoa(
@@ -186,11 +185,8 @@ extern "C" int cu_laplace_quad4_hessian_block_diag_sym_i_msoa(
         void *const RSTR values,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
-    permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, values, stream);
+    static constexpr int order[4] = {0, 1, 3, 2};
+    return cu_laplace_proteus_quad4_hessian_block_diag_sym_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, values, order, stream);
 }
 
 extern "C" int cu_laplace_quad4_hessian_bsr_i_msoa(
@@ -227,13 +223,11 @@ extern "C" int cu_laplace_quad4_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
-    idx_t **proteus_elements = permuted_connectivity_table<idx_t, 4>((cudaStream_t)stream);
-    if (!proteus_elements) return SFEM_FAILURE;
-    const ConnectivityOrder<4> proteus_elements_order{{0, 1, 3, 2}};
-    permute_connectivity<idx_t, 4><<<1, 4, 0, (cudaStream_t)stream>>>(elements, proteus_elements_order, proteus_elements);
-    return cu_laplace_proteus_quad4_objective_steps_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, stream);
+    static constexpr int order[4] = {0, 1, 3, 2};
+    return cu_laplace_proteus_quad4_objective_steps_i_msoa_in_order(scalar_bytes, nelements, nnodes, elements, points, kappa, u_stride, ux, h_stride, hx, nsteps, steps, value, sums, order, stream);
 }
 
 extern "C" const sfem::codegen::KernelDiagnostics * cu_laplace_quad4_apply_soa_diagnostics(

@@ -146,6 +146,11 @@ class TargetPlatform:
     def inline_qualifier(self):
         return "inline"
 
+    def lane_function_qualifier(self):
+        """The qualifier of a function a loop over a block's lanes calls: a loop with a call in it
+        is not vectorized, and gcc leaves a tangent of 1300 operations out of line when it may."""
+        return self.inline_qualifier()
+
     def library_local_type_prefix(self):
         """What a header-only type's declaration starts with so that its members bind
         inside the library that compiles them, or nothing."""
@@ -186,6 +191,12 @@ class TargetPlatform:
 
     def single_pragma(self):
         """The pragma that has one thread of an open region run the statement below it."""
+        return None
+
+    def team_barrier_pragma(self):
+        """What ends a team body that split its elements itself: its threads added to nodes
+        without atomics, which whatever comes next may take for its own.  None where the end of
+        a region does it."""
         return None
 
     def team_region_pragma(self):
@@ -788,6 +799,9 @@ class OpenMPTarget(TargetPlatform):
     def inline_qualifier(self):
         return "SFEM_INLINE"
 
+    def lane_function_qualifier(self):
+        return "inline __attribute__((always_inline))"
+
     def library_local_type_prefix(self):
         # In a shared libsfem a member the compiler leaves out of line is otherwise called
         # through the PLT: the lane contraction, once per block of the stored-tangent apply.
@@ -822,6 +836,9 @@ class OpenMPTarget(TargetPlatform):
 
     def team_region_pragma(self):
         return "#pragma omp parallel"
+
+    def team_barrier_pragma(self):
+        return "#pragma omp barrier" if self.team_body else None
 
     def atomic_write_pragma(self):
         return "#pragma omp atomic write"

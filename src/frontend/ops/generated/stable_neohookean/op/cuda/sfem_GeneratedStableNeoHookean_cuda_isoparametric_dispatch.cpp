@@ -228,6 +228,51 @@ extern "C" int cu_stable_neohookean_tet10_hessian_bsr_i_msoa(
         void *const RSTR values,
         void *const stream
 );
+extern "C" int cu_stable_neohookean_hex8_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_stable_neohookean_proteus_hex8_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+);
+extern "C" int cu_stable_neohookean_tet10_hessian_diag_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+);
 extern "C" int cu_stable_neohookean_hex8_objective_steps_i_msoa(
         const int scalar_bytes,
         const ptrdiff_t nelements,
@@ -247,6 +292,7 @@ extern "C" int cu_stable_neohookean_hex8_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_stable_neohookean_proteus_hex8_objective_steps_i_msoa(
@@ -268,6 +314,7 @@ extern "C" int cu_stable_neohookean_proteus_hex8_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 extern "C" int cu_stable_neohookean_tet10_objective_steps_i_msoa(
@@ -289,6 +336,7 @@ extern "C" int cu_stable_neohookean_tet10_objective_steps_i_msoa(
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 );
 
@@ -445,6 +493,40 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_stable_neohookean_hessian_bsr_3d_i_m
       "stable_neohookean_hessian_bsr_3d_i_msoa", (int)element_type, (int)real_type);
 }
 
+SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_stable_neohookean_hessian_diag_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  const enum smesh::PrimitiveType resolved_real_type =
+      (real_type == smesh::SMESH_DEFAULT)
+          ? smesh::TypeToEnum<real_t>::value()
+          : real_type;
+  switch (element_type) {
+    case smesh::HEX8:
+      return cu_stable_neohookean_hex8_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, stream);
+    case smesh::PROTEUS_HEX8:
+      return cu_stable_neohookean_proteus_hex8_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, stream);
+    case smesh::TET10:
+      return cu_stable_neohookean_tet10_hessian_diag_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, values, stream);
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch(
+      "stable_neohookean_hessian_diag_3d_i_msoa", (int)element_type, (int)real_type);
+}
+
 SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_stable_neohookean_objective_steps_3d_i_msoa(
         const smesh::ElemType element_type,
         const enum smesh::PrimitiveType real_type,
@@ -465,6 +547,7 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_stable_neohookean_objective_steps_3d
         const int nsteps,
         const void *const RSTR steps,
         void *const RSTR value,
+        void *const RSTR sums,
         void *const stream
 ) {
   const enum smesh::PrimitiveType resolved_real_type =
@@ -473,11 +556,11 @@ SFEM_CODEGEN_PUBLIC_C_ABI extern "C" int cu_stable_neohookean_objective_steps_3d
           : real_type;
   switch (element_type) {
     case smesh::HEX8:
-      return cu_stable_neohookean_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
+      return cu_stable_neohookean_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, sums, stream);
     case smesh::PROTEUS_HEX8:
-      return cu_stable_neohookean_proteus_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
+      return cu_stable_neohookean_proteus_hex8_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, sums, stream);
     case smesh::TET10:
-      return cu_stable_neohookean_tet10_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, stream);
+      return cu_stable_neohookean_tet10_objective_steps_i_msoa((int)resolved_real_type, nelements, nnodes, elements, points, lmbda, mu, u_stride, ux, uy, uz, h_stride, hx, hy, hz, nsteps, steps, value, sums, stream);
     default:
       break;
   }

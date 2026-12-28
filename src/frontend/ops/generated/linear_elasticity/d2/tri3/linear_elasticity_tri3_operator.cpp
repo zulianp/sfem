@@ -10,7 +10,10 @@
 #include <cstdint>
 #include <cstdlib>
 #include "packed_thread_scratch.hpp"
+#include "element_share.hpp"
+#include "macro_lattice.hpp"
 #include "owner_computes.hpp"
+#include "macro_assembly.hpp"
 
 namespace sfem {
 namespace codegen {
@@ -61,8 +64,8 @@ static const KernelDiagnostics linear_elasticity_tri3_objective_soa_diagnostics_
   0,
   1,
   1,
-  {26, 40, 1, 0, 0, 0, 0, 0},
-  {26, 40, 1, 0, 0, 0, 0, 0}
+  {45, 70, 1, 0, 0, 0, 0, 0},
+  {45, 70, 1, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -73,105 +76,101 @@ extern "C" const sfem::codegen::KernelDiagnostics *linear_elasticity_tri3_object
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int linear_elasticity_tri3_objective_steps_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_det0,
-        const s_t lmbda,
-        const s_t mu,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const int nsteps,
-        const s_t *const RSTR steps,
-        s_t *const RSTR value
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int linear_elasticity_tri3_objective_steps_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t h_stride,
+    const s_t *const RSTR hx,
+    const s_t *const RSTR hy,
+    const int nsteps,
+    const s_t *const RSTR steps,
+    s_t *const RSTR value
 ) {
   static constexpr int NC = 2;
   static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
 
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, nelements - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bh_data[NS * NC][VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
-
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
+    const int n_along = nsteps == 1 && steps[0] == s_t(0) ? 0 : VS;
+    s_t *const RSTR pk_h = n_along ? sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)n_macro_nodes * VS) : pk_u;
     const s_t *const h_components[NC] = {hx, hy};
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = bh_data[stream];
-    }
+    s_t *const RSTR pk_value = sfem::codegen::thread_scratch<s_t>(3, (size_t)nsteps * (size_t)1 * VS);
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        s_t *const RSTR bh_row = bh_data[shape * NC + d];
+    const sfem::codegen::ElementShare share(0, nelements);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int lane = 0; lane < n_along; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * h_stride;
+          for (int d = 0; d < NC; ++d) pk_h[(k * NC + d) * VS + lane] = h_components[d][at];
+        }
+      }
+      for (int k = 0; k < nsteps * VS; ++k) pk_value[k] = s_t(0);
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
         #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-          bh_row[lane] = h_components[d][node * h_stride];
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
+        }
+      }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          const s_t *bh_streams[NS * NC] = {pk_h + (at[0] * NC + 0) * VS, pk_h + (at[0] * NC + 1) * VS, pk_h + (at[1] * NC + 0) * VS, pk_h + (at[1] * NC + 1) * VS, pk_h + (at[2] * NC + 0) * VS, pk_h + (at[2] * NC + 1) * VS};
+          linear_elasticity_d2_simplex_tri3_affine_objective_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bu_streams, bh_streams, nsteps, steps, VS, pk_value);
+        });
+      });
+
+      static constexpr int GRAIN = (int)sfem::codegen::ElementShare::GRAIN;
+      for (int step = 0; step < nsteps; ++step) {
+        s_t *const RSTR of_step = value + (ptrdiff_t)step * sfem::codegen::ElementShare::n_grains(nelements);
+        for (int first = 0; first < n_filled; first += GRAIN) {
+          s_t sum = 0;
+          for (int lane = first; lane < MIN(first + GRAIN, n_filled); ++lane) sum += pk_value[step * VS + lane];
+          of_step[(evb + first) / GRAIN] = sum;
         }
       }
     }
-    s_t badj0_data[VS];
-    const s_t *const badj0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data[VS];
-    const s_t *const badj1 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj1 + evb, badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data[VS];
-    const s_t *const badj2 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj2 + evb, badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data[VS];
-    const s_t *const badj3 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj3 + evb, badj3_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data[VS];
-    const s_t *const bdet0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_det0 + evb, bdet0_data, std::is_same<g_t, s_t>());
-
-    for (int step = 0; step < nsteps; ++step) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        value[(ptrdiff_t)step * nelements + evb + lane] = s_t(0);
-      }
-    }
-
-    linear_elasticity_d2_simplex_tri3_objective_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bu_streams, bh_streams, nsteps, steps, nelements, &value[evb]);
   }
-
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int linear_elasticity_tri3_objective_steps_a_msoa(
         const int scalar_bytes,
@@ -197,10 +196,12 @@ extern "C" int linear_elasticity_tri3_objective_steps_a_msoa(
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::linear_elasticity_tri3_objective_steps_a_msoa_impl<double, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, nsteps, (const double *)steps, (double *)value);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_objective_steps_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, h_stride, (const double *)hx, (const double *)hy, nsteps, (const double *)steps, (double *)value);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::linear_elasticity_tri3_objective_steps_a_msoa_impl<float, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, nsteps, (const float *)steps, (float *)value);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_objective_steps_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, h_stride, (const float *)hx, (const float *)hy, nsteps, (const float *)steps, (float *)value);
     }
     default:
       break;
@@ -230,8 +231,8 @@ static const KernelDiagnostics linear_elasticity_tri3_gradient_soa_diagnostics_d
   0,
   6,
   6,
-  {30, 31, 1, 0, 0, 0, 0, 0},
-  {30, 31, 1, 0, 0, 0, 0, 0}
+  {30, 25, 1, 0, 0, 0, 0, 0},
+  {30, 25, 1, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -242,113 +243,100 @@ extern "C" const sfem::codegen::KernelDiagnostics *linear_elasticity_tri3_gradie
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int linear_elasticity_tri3_gradient_a_msoa_impl(
-        const ptrdiff_t nelements,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_det0,
-        const s_t lmbda,
-        const s_t mu,
-        const ptrdiff_t u_stride,
-        const s_t *const RSTR ux,
-        const s_t *const RSTR uy,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int linear_elasticity_tri3_gradient_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t u_stride,
+    const s_t *const RSTR ux,
+    const s_t *const RSTR uy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR outx,
+    s_t *const RSTR outy,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
 ) {
   static constexpr int NC = 2;
   static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
 
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t evb = 0; evb < nelements; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, nelements - evb);
-    idx_t ev[VS * NS];
-    s_t bu_data[NS * NC][VS];
-    s_t bout_data[NS * NC][VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_u = sfem::codegen::thread_scratch<s_t>(1, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const u_components[NC] = {ux, uy};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bu_row = bu_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bu_row[lane] = u_components[d][node * u_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        bout_data[stream][lane] = s_t(0);
-      }
-    }
-
-    const s_t *bu_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bu_streams[stream] = bu_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = bout_data[stream];
-    }
-    s_t badj0_data[VS];
-    const s_t *const badj0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data[VS];
-    const s_t *const badj1 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj1 + evb, badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data[VS];
-    const s_t *const badj2 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj2 + evb, badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data[VS];
-    const s_t *const badj3 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj3 + evb, badj3_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data[VS];
-    const s_t *const bdet0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_det0 + evb, bdet0_data, std::is_same<g_t, s_t>());
-
-    linear_elasticity_d2_simplex_tri3_gradient_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bu_streams, bout_streams);
-
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NC * (size_t)n_macro_nodes * VS);
     s_t *const out_components[NC] = {outx, outy};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        const s_t *const RSTR bout_row = bout_data[shape * NC + d];
-        {
-          for (int scatter = 0; scatter < ne; ++scatter) {
-            #pragma omp atomic update
-            out_components[d][ev_shape[scatter] * out_stride] += bout_row[scatter];
-          }
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * u_stride;
+          for (int d = 0; d < NC; ++d) pk_u[(k * NC + d) * VS + lane] = u_components[d][at];
+        }
+        for (int i = 0; i < NC * VS; ++i) pk_out[k * NC * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
         }
       }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bu_streams[NS * NC] = {pk_u + (at[0] * NC + 0) * VS, pk_u + (at[0] * NC + 1) * VS, pk_u + (at[1] * NC + 0) * VS, pk_u + (at[1] * NC + 1) * VS, pk_u + (at[2] * NC + 0) * VS, pk_u + (at[2] * NC + 1) * VS};
+          s_t *bout_streams[NS * NC] = {pk_out + (at[0] * NC + 0) * VS, pk_out + (at[0] * NC + 1) * VS, pk_out + (at[1] * NC + 0) * VS, pk_out + (at[1] * NC + 1) * VS, pk_out + (at[2] * NC + 0) * VS, pk_out + (at[2] * NC + 1) * VS};
+          linear_elasticity_d2_simplex_tri3_affine_gradient_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bu_streams, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NC * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NC; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NC; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
     }
   }
-
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int linear_elasticity_tri3_gradient_a_msoa(
         const int scalar_bytes,
@@ -367,14 +355,18 @@ extern "C" int linear_elasticity_tri3_gradient_a_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::linear_elasticity_tri3_gradient_a_msoa_impl<double, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, out_stride, (double *)outx, (double *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_gradient_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, out_stride, (double *)outx, (double *)outy, sharing_threads, shared_nodes);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::linear_elasticity_tri3_gradient_a_msoa_impl<float, geom_t, 16>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, out_stride, (float *)outx, (float *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_gradient_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, out_stride, (float *)outx, (float *)outy, sharing_threads, shared_nodes);
     }
     default:
       break;
@@ -404,8 +396,8 @@ static const KernelDiagnostics linear_elasticity_tri3_apply_soa_diagnostics_data
   0,
   6,
   6,
-  {30, 31, 1, 0, 0, 0, 0, 0},
-  {30, 31, 1, 0, 0, 0, 0, 0}
+  {30, 25, 1, 0, 0, 0, 0, 0},
+  {30, 25, 1, 0, 0, 0, 0, 0}
 };
 
 } // namespace codegen
@@ -416,115 +408,102 @@ extern "C" const sfem::codegen::KernelDiagnostics *linear_elasticity_tri3_apply_
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t, int VS>
-static SFEM_INLINE int linear_elasticity_tri3_apply_a_msoa_impl(
-        const ptrdiff_t,
-        const ptrdiff_t element_begin,
-        const ptrdiff_t element_end,
-        const ptrdiff_t,
-        idx_t **const RSTR elements,
-        const g_t *const RSTR g_adj0,
-        const g_t *const RSTR g_adj1,
-        const g_t *const RSTR g_adj2,
-        const g_t *const RSTR g_adj3,
-        const g_t *const RSTR g_det0,
-        const s_t lmbda,
-        const s_t mu,
-        const ptrdiff_t h_stride,
-        const s_t *const RSTR hx,
-        const s_t *const RSTR hy,
-        const ptrdiff_t out_stride,
-        s_t *const RSTR outx,
-        s_t *const RSTR outy
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int linear_elasticity_tri3_apply_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t,
+    const ptrdiff_t element_begin,
+    const ptrdiff_t element_end,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t h_stride,
+    const s_t *const RSTR hx,
+    const s_t *const RSTR hy,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR outx,
+    s_t *const RSTR outy,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
 ) {
   static constexpr int NC = 2;
   static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
 
-#pragma omp for schedule(static)
-  for (ptrdiff_t evb = element_begin; evb < element_end; evb += VS) {
-    const int ne = (int)MIN((ptrdiff_t)VS, element_end - evb);
-    idx_t ev[VS * NS];
-    s_t bh_data[NS * NC][VS];
-    s_t bout_data[NS * NC][VS];
-
-    for (int element_node = 0; element_node < NS; ++element_node) {
-      const idx_t *const RSTR element_shape = elements[element_node] + evb;
-      idx_t *const RSTR ev_node = &ev[element_node * VS];
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        ev_node[lane] = element_shape[lane];
-      }
-    }
+  {
+    s_t *const RSTR pk_h = sfem::codegen::thread_scratch<s_t>(2, (size_t)NC * (size_t)n_macro_nodes * VS);
     const s_t *const h_components[NC] = {hx, hy};
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        s_t *const RSTR bh_row = bh_data[shape * NC + d];
-        #pragma omp simd
-        for (int lane = 0; lane < ne; ++lane) {
-          const idx_t node = ev_shape[lane];
-          bh_row[lane] = h_components[d][node * h_stride];
-        }
-      }
-    }
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      #pragma omp simd
-      for (int lane = 0; lane < ne; ++lane) {
-        bout_data[stream][lane] = s_t(0);
-      }
-    }
-
-    const s_t *bh_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bh_streams[stream] = bh_data[stream];
-    }
-    s_t *bout_streams[NS * NC];
-    for (int stream = 0; stream < NS * NC; ++stream) {
-      bout_streams[stream] = bout_data[stream];
-    }
-    s_t badj0_data[VS];
-    const s_t *const badj0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj0 + evb, badj0_data, std::is_same<g_t, s_t>());
-    s_t badj1_data[VS];
-    const s_t *const badj1 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj1 + evb, badj1_data, std::is_same<g_t, s_t>());
-    s_t badj2_data[VS];
-    const s_t *const badj2 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj2 + evb, badj2_data, std::is_same<g_t, s_t>());
-    s_t badj3_data[VS];
-    const s_t *const badj3 = ageom_stream<s_t, g_t, VS>(
-        ne, g_adj3 + evb, badj3_data, std::is_same<g_t, s_t>());
-    s_t bdet0_data[VS];
-    const s_t *const bdet0 = ageom_stream<s_t, g_t, VS>(
-        ne, g_det0 + evb, bdet0_data, std::is_same<g_t, s_t>());
-
-    linear_elasticity_d2_simplex_tri3_apply_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bh_streams, bout_streams);
-
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NC * (size_t)n_macro_nodes * VS);
     s_t *const out_components[NC] = {outx, outy};
 
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t *const RSTR ev_shape = &ev[shape * VS];
-      for (int d = 0; d < NC; ++d) {
-        const s_t *const RSTR bout_row = bout_data[shape * NC + d];
-        {
-          for (int scatter = 0; scatter < ne; ++scatter) {
-            #pragma omp atomic update
-            out_components[d][ev_shape[scatter] * out_stride] += bout_row[scatter];
-          }
+    const sfem::codegen::ElementShare share(element_begin, element_end, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        idx_t repeated[VS];
+        const idx_t *const RSTR node = sfem::codegen::whole_block<VS>(macro_elements[k] + evb, n_filled, repeated);
+        for (int lane = 0; lane < VS; ++lane) {
+          const ptrdiff_t at = ptrdiff_t(node[lane]) * h_stride;
+          for (int d = 0; d < NC; ++d) pk_h[(k * NC + d) * VS + lane] = h_components[d][at];
+        }
+        for (int i = 0; i < NC * VS; ++i) pk_out[k * NC * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
         }
       }
-    }
-  }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          const s_t *bh_streams[NS * NC] = {pk_h + (at[0] * NC + 0) * VS, pk_h + (at[0] * NC + 1) * VS, pk_h + (at[1] * NC + 0) * VS, pk_h + (at[1] * NC + 1) * VS, pk_h + (at[2] * NC + 0) * VS, pk_h + (at[2] * NC + 1) * VS};
+          s_t *bout_streams[NS * NC] = {pk_out + (at[0] * NC + 0) * VS, pk_out + (at[0] * NC + 1) * VS, pk_out + (at[1] * NC + 0) * VS, pk_out + (at[1] * NC + 1) * VS, pk_out + (at[2] * NC + 0) * VS, pk_out + (at[2] * NC + 1) * VS};
+          linear_elasticity_d2_simplex_tri3_affine_apply_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bh_streams, bout_streams);
+        });
+      });
 
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NC * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NC; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NC; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+#pragma omp barrier
+  }
   return SFEM_SUCCESS;
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int linear_elasticity_tri3_apply_a_msoa_team(
         const int scalar_bytes,
@@ -545,14 +524,18 @@ extern "C" int linear_elasticity_tri3_apply_a_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double): {
-        return sfem::codegen::linear_elasticity_tri3_apply_a_msoa_impl<double, geom_t, 16>(nelements, element_begin, element_end, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, h_stride, (const double *)hx, (const double *)hy, out_stride, (double *)outx, (double *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_apply_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, element_begin, element_end, nnodes, elements, geometry, lmbda, mu, h_stride, (const double *)hx, (const double *)hy, out_stride, (double *)outx, (double *)outy, sharing_threads, shared_nodes);
     }
     case (int)sizeof(float): {
-        return sfem::codegen::linear_elasticity_tri3_apply_a_msoa_impl<float, geom_t, 16>(nelements, element_begin, element_end, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, h_stride, (const float *)hx, (const float *)hy, out_stride, (float *)outx, (float *)outy);
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_apply_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, element_begin, element_end, nnodes, elements, geometry, lmbda, mu, h_stride, (const float *)hx, (const float *)hy, out_stride, (float *)outx, (float *)outy, sharing_threads, shared_nodes);
     }
     default:
       break;
@@ -577,7 +560,9 @@ extern "C" int linear_elasticity_tri3_apply_a_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 ) {
   switch (scalar_bytes) {
     case (int)sizeof(double):
@@ -589,7 +574,7 @@ extern "C" int linear_elasticity_tri3_apply_a_msoa(
   int ret = SFEM_SUCCESS;
 #pragma omp parallel
   {
-    const int err = linear_elasticity_tri3_apply_a_msoa_team(scalar_bytes, nelements, 0, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, h_stride, hx, hy, out_stride, outx, outy);
+    const int err = linear_elasticity_tri3_apply_a_msoa_team(scalar_bytes, nelements, 0, nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, h_stride, hx, hy, out_stride, outx, outy, sharing_threads, shared_nodes);
     if (err != SFEM_SUCCESS) {
 #pragma omp atomic write
       ret = err;
@@ -599,163 +584,263 @@ extern "C" int linear_elasticity_tri3_apply_a_msoa(
 }
 
 
+
 namespace sfem {
 namespace codegen {
 
-static SFEM_INLINE void linear_elasticity_tri3_hessian_a_msoa_find_cols(
-    const idx_t *const RSTR targets,
-    const idx_t *const RSTR row,
-    const int lenrow,
-    idx_t *const RSTR ks) {
-#pragma unroll(3)
-  for (int d = 0; d < 3; ++d) {
-    ks[d] = 0;
-  }
-  for (int k = 0; k < lenrow; ++k) {
-#pragma unroll(3)
-    for (int d = 0; d < 3; ++d) {
-      ks[d] += row[k] < targets[d];
-    }
-  }
-}
-
-template <typename s_t, typename v_t>
-static SFEM_INLINE void linear_elasticity_tri3_hessian_a_msoa_scatter_bsr(
-    const idx_t *const RSTR ev,
-    const s_t *const RSTR element_matrix,
-    const uint64_t owned,
-    const count_t *const RSTR rowptr,
-    const idx_t *const RSTR colidx,
-    v_t *const RSTR values) {
-  static constexpr int NC = 2;
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int linear_elasticity_tri3_hessian_diag_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR out0,
+    s_t *const RSTR out1,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
+) {
+  static constexpr int NO = 2;
   static constexpr int NS = 3;
-  count_t entries[NS * NS];
-  idx_t ks[NS];
-  bool has_row[NS];
-  for (int i = 0; i < NS; ++i) {
-    const idx_t dof_i = ev[i];
-    const count_t row_begin = rowptr[dof_i];
-    const int lenrow = (int)(rowptr[dof_i + 1] - row_begin);
-    const idx_t *const RSTR cols = &colidx[row_begin];
-    has_row[i] = lenrow > 0 && ((owned >> i) & 1u);
-    linear_elasticity_tri3_hessian_a_msoa_find_cols(ev, cols, lenrow, ks);
-    for (int j = 0; j < NS; ++j) {
-      entries[i * NS + j] = row_begin + ks[j];
-    }
-  }
-  for (int i = 0; i < NS; ++i) {
-    if (has_row[i]) {
-      for (int j = 0; j < NS; ++j) {
-        v_t *const block = &values[(ptrdiff_t)entries[i * NS + j] * NC * NC];
-        for (int bi = 0; bi < NC; ++bi) {
-          const int row = bi * NS + i;
-          for (int bj = 0; bj < NC; ++bj) {
-            const int col = bj * NS + j;
-            block[bi * NC + bj] += v_t(element_matrix[row * (NC * NS) + col]);
-          }
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
+
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NO * (size_t)n_macro_nodes * VS);
+    s_t *const out_components[NO] = {out0, out1};
+
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        for (int i = 0; i < NO * VS; ++i) pk_out[k * NO * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
         }
       }
-    }
-  }
-}
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          s_t *bout_streams[NS * NO] = {pk_out + (at[0] * NO + 0) * VS, pk_out + (at[0] * NO + 1) * VS, pk_out + (at[1] * NO + 0) * VS, pk_out + (at[1] * NO + 1) * VS, pk_out + (at[2] * NO + 0) * VS, pk_out + (at[2] * NO + 1) * VS};
+          linear_elasticity_d2_simplex_tri3_affine_hessian_diag_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bout_streams);
+        });
+      });
 
-template <typename s_t>
-static SFEM_INLINE void linear_elasticity_tri3_hessian_a_msoa_scatter_block_diag_sym(
-    const idx_t *const RSTR ev,
-    const s_t *const RSTR element_matrix,
-    s_t *const RSTR values) {
-  static constexpr int NC = 2;
-  static constexpr int NS = 3;
-  static constexpr int NDOFS = NC * NS;
-  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
-  for (int i = 0; i < NS; ++i) {
-    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
-    int sym = 0;
-    for (int bi = 0; bi < NC; ++bi) {
-      const int row = bi * NS + i;
-      for (int bj = bi; bj < NC; ++bj) {
-        const int col = bj * NS + i;
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NO * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NO; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NO; ++d) {
 #pragma omp atomic update
-        block[sym++] += element_matrix[row * NDOFS + col];
-      }
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
     }
   }
+  return SFEM_SUCCESS;
 }
 
-template <typename s_t, typename v_t, typename g_t, int FORMAT>
-static int linear_elasticity_tri3_hessian_a_msoa_assemble_impl(
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int linear_elasticity_tri3_hessian_diag_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_hessian_diag_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, lmbda, mu, 2, (double *)values + 0, (double *)values + 1, sharing_threads, shared_nodes);
+    }
+    case (int)sizeof(float): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_hessian_diag_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, lmbda, mu, 2, (float *)values + 0, (float *)values + 1, sharing_threads, shared_nodes);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("linear_elasticity_tri3_hessian_diag_a_msoa", -1, (int)scalar_bytes);
+}
+
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t>
+static SFEM_INLINE int linear_elasticity_tri3_hessian_block_diag_sym_macro_a_msoa_impl(
+    const int level,
     const ptrdiff_t nelements,
+    const ptrdiff_t,
+    idx_t **const RSTR macro_elements,
+    const geom_t *const *const RSTR g_jacs,
+    const s_t lmbda,
+    const s_t mu,
+    const ptrdiff_t out_stride,
+    s_t *const RSTR out0,
+    s_t *const RSTR out1,
+    s_t *const RSTR out2,
+    const int sharing_threads,
+    const uint8_t *const RSTR shared_nodes
+) {
+  static constexpr int NO = 3;
+  static constexpr int NS = 3;
+  static constexpr int VS = Lattice::BLOCK_BYTES / (int)sizeof(s_t);
+  const int n_macro_nodes = Lattice::n_nodes(level);
+
+#pragma omp parallel
+  {
+    s_t *const RSTR pk_out = sfem::codegen::thread_scratch<s_t>(3, (size_t)NO * (size_t)n_macro_nodes * VS);
+    s_t *const out_components[NO] = {out0, out1, out2};
+
+    const sfem::codegen::ElementShare share(0, nelements, sharing_threads, shared_nodes);
+    for (ptrdiff_t evb = share.begin; evb < share.end; evb += VS) {
+      const int n_filled = (int)MIN((ptrdiff_t)VS, share.end - evb);
+      for (int k = 0; k < n_macro_nodes; ++k) {
+        for (int i = 0; i < NO * VS; ++i) pk_out[k * NO * VS + i] = s_t(0);
+      }
+
+      s_t of_macro[5][VS];
+      for (int k = 0; k < 5; ++k) {
+        geom_t repeated[VS];
+        const geom_t *const RSTR from = sfem::codegen::whole_block<VS>(g_jacs[k] + evb, n_filled, repeated);
+        #pragma omp simd
+        for (int lane = 0; lane < VS; ++lane) {
+          of_macro[k][lane] = s_t(from[lane]);
+        }
+      }
+      Lattice::shapes(level, [&](const auto shape) {
+        s_t of_other[5][VS];
+        const auto &of_shape = Lattice::geometry(shape, of_macro, of_other);
+        const s_t *const RSTR badj0 = of_shape[0];
+        const s_t *const RSTR badj1 = of_shape[1];
+        const s_t *const RSTR badj2 = of_shape[2];
+        const s_t *const RSTR badj3 = of_shape[3];
+        const s_t *const RSTR bdet0 = of_shape[4];
+        Lattice::elements(level, shape, [&](const int *const RSTR at) {
+          const int ne = VS;
+          s_t *bout_streams[NS * NO] = {pk_out + (at[0] * NO + 0) * VS, pk_out + (at[0] * NO + 1) * VS, pk_out + (at[0] * NO + 2) * VS, pk_out + (at[1] * NO + 0) * VS, pk_out + (at[1] * NO + 1) * VS, pk_out + (at[1] * NO + 2) * VS, pk_out + (at[2] * NO + 0) * VS, pk_out + (at[2] * NO + 1) * VS, pk_out + (at[2] * NO + 2) * VS};
+          linear_elasticity_d2_simplex_tri3_affine_hessian_block_diag_sym_block<s_t, NS, VS>(ne, badj0, badj1, badj2, badj3, bdet0, lmbda, mu, bout_streams);
+        });
+      });
+
+      Lattice::nodes(level, [&](const int k, const bool inside) {
+        const idx_t *const RSTR node = macro_elements[k] + evb;
+        const s_t *const RSTR from = pk_out + k * NO * VS;
+        for (int lane = 0; lane < n_filled; ++lane) {
+          const ptrdiff_t to = ptrdiff_t(node[lane]) * out_stride;
+          if (inside || !share.shares(node[lane])) {
+            for (int d = 0; d < NO; ++d) out_components[d][to] += from[d * VS + lane];
+          } else {
+            for (int d = 0; d < NO; ++d) {
+#pragma omp atomic update
+              out_components[d][to] += from[d * VS + lane];
+            }
+          }
+        }
+      });
+    }
+  }
+  return SFEM_SUCCESS;
+}
+
+}  // namespace codegen
+}  // namespace sfem
+
+extern "C" int linear_elasticity_tri3_hessian_block_diag_sym_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_hessian_block_diag_sym_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double>(1, nelements, nnodes, elements, geometry, lmbda, mu, 3, (double *)values + 0, (double *)values + 1, (double *)values + 2, sharing_threads, shared_nodes);
+    }
+    case (int)sizeof(float): {
+        const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+        return sfem::codegen::linear_elasticity_tri3_hessian_block_diag_sym_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float>(1, nelements, nnodes, elements, geometry, lmbda, mu, 3, (float *)values + 0, (float *)values + 1, (float *)values + 2, sharing_threads, shared_nodes);
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("linear_elasticity_tri3_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
+}
+
+
+namespace sfem {
+namespace codegen {
+
+template <typename Lattice, typename s_t, typename v_t>
+static int linear_elasticity_tri3_hessian_bsr_macro_a_msoa_impl(
+    const int level,
+    const ptrdiff_t,
     const ptrdiff_t nnodes,
     idx_t **const RSTR elements,
-    const g_t *const RSTR g_adj0,
-    const g_t *const RSTR g_adj1,
-    const g_t *const RSTR g_adj2,
-    const g_t *const RSTR g_adj3,
-    const g_t *const RSTR g_det0,
+    const geom_t *const *const RSTR g_jacs,
     const s_t lmbda,
     const s_t mu,
     const count_t *const RSTR rowptr,
     const idx_t *const RSTR colidx,
     v_t *const RSTR values,
     const count_t *const RSTR n2e_ptr,
-    const element_idx_t *const RSTR n2e_idx,
-    const int *const RSTR,
-    const ptrdiff_t,
-    const ptrdiff_t,
-    const idx_t *const RSTR,
-    const idx_t *const RSTR,
-    idx_t *const RSTR,
-    idx_t *const RSTR) {
-  static constexpr int NC = 2;
-  static constexpr int NQ = 1;
-  static constexpr int NS = 3;
-  static constexpr int NDOFS = NC * NS;
-
-  static_assert(FORMAT == 1 || FORMAT == 6,
-                "this kernel has no scatter for the requested matrix format");
-  auto assemble_element = [&](const ptrdiff_t element, [[maybe_unused]] const uint64_t owned) {
-    idx_t ev[NS];
-    s_t element_matrix[NDOFS * NDOFS];
-    s_t badj0[NQ];
-    s_t badj1[NQ];
-    s_t badj2[NQ];
-    s_t badj3[NQ];
-    s_t bdet0[NQ];
-
-    for (int shape = 0; shape < NS; ++shape) {
-      const idx_t node = elements[shape][element];
-      ev[shape] = node;
-    }
-
-
-    badj0[0] = s_t(g_adj0[element]);
-    badj1[0] = s_t(g_adj1[element]);
-    badj2[0] = s_t(g_adj2[element]);
-    badj3[0] = s_t(g_adj3[element]);
-    bdet0[0] = s_t(g_det0[element]);
-
-    linear_elasticity_d2_simplex_tri3_direct_hessian_element_matrix<s_t, NS>(badj0, badj1, badj2, badj3, bdet0, lmbda, mu, element_matrix);
-
-    if constexpr (FORMAT == 1) {
-      linear_elasticity_tri3_hessian_a_msoa_scatter_bsr(ev, element_matrix, owned, rowptr, colidx, values);
-    } else if constexpr (FORMAT == 6) {
-      linear_elasticity_tri3_hessian_a_msoa_scatter_block_diag_sym(ev, element_matrix, values);
-    }
-  };
-  if constexpr (FORMAT == 1) {
-    sfem::codegen::owner_computes<NS>(nnodes, elements, rowptr, n2e_ptr, n2e_idx, assemble_element);
-  } else {
-#pragma omp parallel for schedule(static)
-  for (ptrdiff_t element = 0; element < nelements; ++element) {
-    assemble_element(element, ~uint64_t(0));
-  }
-  }
-
-  return SFEM_SUCCESS;
+    const element_idx_t *const RSTR n2e_idx) {
+  return assemble_affine_bsr<Lattice, 2, 5, s_t, v_t>(
+      level, nnodes, elements, g_jacs, rowptr, colidx, values, n2e_ptr, n2e_idx,
+      [&](const s_t (&g)[5][1], s_t *const RSTR element_matrix) {
+        linear_elasticity_d2_simplex_tri3_affine_element_matrix<s_t, Lattice::NS>(g[0][0], g[1][0], g[2][0], g[3][0], g[4][0], lmbda, mu, element_matrix);
+      });
 }
 
-} // namespace codegen
-} // namespace sfem
+}  // namespace codegen
+}  // namespace sfem
 
 extern "C" int linear_elasticity_tri3_hessian_bsr_a_msoa(
         const int scalar_bytes,
@@ -780,10 +865,12 @@ extern "C" int linear_elasticity_tri3_hessian_bsr_a_msoa(
     case (int)sizeof(double): {
       switch (values_bytes) {
         case (int)sizeof(double): {
-            return sfem::codegen::linear_elasticity_tri3_hessian_a_msoa_assemble_impl<double, double, geom_t, 1>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, rowptr, colidx, (double *)values, n2e_ptr, n2e_idx, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+            return sfem::codegen::linear_elasticity_tri3_hessian_bsr_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double, double>(1, nelements, nnodes, elements, geometry, lmbda, mu, rowptr, colidx, (double *)values, n2e_ptr, n2e_idx);
         }
         case (int)sizeof(float): {
-            return sfem::codegen::linear_elasticity_tri3_hessian_a_msoa_assemble_impl<double, float, geom_t, 1>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, rowptr, colidx, (float *)values, n2e_ptr, n2e_idx, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+            return sfem::codegen::linear_elasticity_tri3_hessian_bsr_macro_a_msoa_impl<sfem::codegen::OneElement<3>, double, float>(1, nelements, nnodes, elements, geometry, lmbda, mu, rowptr, colidx, (float *)values, n2e_ptr, n2e_idx);
         }
         default:
           break;
@@ -793,7 +880,8 @@ extern "C" int linear_elasticity_tri3_hessian_bsr_a_msoa(
     case (int)sizeof(float): {
       switch (values_bytes) {
         case (int)sizeof(float): {
-            return sfem::codegen::linear_elasticity_tri3_hessian_a_msoa_assemble_impl<float, float, geom_t, 1>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, rowptr, colidx, (float *)values, n2e_ptr, n2e_idx, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            const geom_t *geometry[5] = {g_adj0, g_adj1, g_adj2, g_adj3, g_det0};
+            return sfem::codegen::linear_elasticity_tri3_hessian_bsr_macro_a_msoa_impl<sfem::codegen::OneElement<3>, float, float>(1, nelements, nnodes, elements, geometry, lmbda, mu, rowptr, colidx, (float *)values, n2e_ptr, n2e_idx);
         }
         default:
           break;
@@ -804,31 +892,4 @@ extern "C" int linear_elasticity_tri3_hessian_bsr_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("linear_elasticity_tri3_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
-}
-
-extern "C" int linear_elasticity_tri3_hessian_block_diag_sym_a_msoa(
-        const int scalar_bytes,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        idx_t **const RSTR elements,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_det0,
-        const real_t lmbda,
-        const real_t mu,
-        void *const RSTR values
-) {
-  switch (scalar_bytes) {
-    case (int)sizeof(double): {
-        return sfem::codegen::linear_elasticity_tri3_hessian_a_msoa_assemble_impl<double, double, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, nullptr, nullptr, (double *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-    }
-    case (int)sizeof(float): {
-        return sfem::codegen::linear_elasticity_tri3_hessian_a_msoa_assemble_impl<float, float, geom_t, 6>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_det0, lmbda, mu, nullptr, nullptr, (float *)values, nullptr, nullptr, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
-    }
-    default:
-      break;
-  }
-  return sfem::codegen::unsupported_dispatch("linear_elasticity_tri3_hessian_block_diag_sym_a_msoa", -1, (int)scalar_bytes);
 }

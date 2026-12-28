@@ -494,13 +494,49 @@ namespace sfem {
                                   real_t *const        diag_values,
                                   real_t *const        off_diag_values) {
         SFEM_TRACE_SCOPE("Function::hessian_crs_sym");
+        const ptrdiff_t n = impl_->space->n_dofs();
+        if (impl_->space->block_size() != 1) {
+            SFEM_ERROR("Function::hessian_crs_sym: the format is for one unknown per node\n");
+            return SFEM_FAILURE;
+        }
+
+        // The whole matrix, by the operators' own assembly; what is below the diagonal is dropped.
+        auto                 graph       = impl_->space->node_to_node_graph();
+        auto                 values      = sfem::create_host_buffer<real_t>(graph->nnz());
+        const count_t *const full_rowptr = graph->rowptr()->data();
+        const idx_t *const   full_colidx = graph->colidx()->data();
+        real_t *const        full        = values->data();
         for (auto &op : impl_->ops) {
             // A residual that does not read the state (a load) has no tangent.
             if (!op->residual_depends_on_state()) continue;
-            if (op->hessian_crs_sym(x, rowptr, colidx, diag_values, off_diag_values) != SFEM_SUCCESS) {
+            if (!op->tangent_is_symmetric() || op->hessian_crs(x, full_rowptr, full_colidx, full) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_crs_sym in op: " << op->name() << "\n";
                 return SFEM_FAILURE;
             }
+        }
+
+        // The columns of a row ascend in both graphs, so those above the diagonal are in the same order.
+        ptrdiff_t strays = 0;
+#pragma omp parallel for reduction(+ : strays)
+        for (ptrdiff_t i = 0; i < n; ++i) {
+            count_t to = rowptr[i];
+            for (count_t k = full_rowptr[i]; k < full_rowptr[i + 1]; ++k) {
+                const idx_t column = full_colidx[k];
+                if (column == i) {
+                    diag_values[i] += full[k];
+                } else if (column > i) {
+                    if (to < rowptr[i + 1] && colidx[to] == column) {
+                        off_diag_values[to++] += full[k];
+                    } else {
+                        ++strays;
+                    }
+                }
+            }
+            strays += rowptr[i + 1] - to;
+        }
+        if (strays) {
+            SFEM_ERROR("Function::hessian_crs_sym: the graph is not the upper triangle of the space's\n");
+            return SFEM_FAILURE;
         }
         return SFEM_SUCCESS;
     }

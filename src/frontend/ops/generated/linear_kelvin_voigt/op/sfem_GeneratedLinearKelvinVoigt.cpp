@@ -11,6 +11,7 @@
 #include "smesh_kernel_data.hpp"
 #include "smesh_mesh.hpp"
 #include "sfem_InexactStore.hpp"
+#include "sfem_NodeSharing.hpp"
 #include "linear_kelvin_voigt_total_hex27_inexact.hpp"
 #include "linear_kelvin_voigt_total_hex8_inexact.hpp"
 #include "linear_kelvin_voigt_total_proteus_hex27_inexact.hpp"
@@ -212,7 +213,7 @@ namespace sfem {
     //! The packs of a domain, -1 if it has none.  A micro-element view carries the name of its
     //! semi-structured block, whose packs hold whole macro elements.
     int packed_block_id_for_domain(const FunctionSpace::PackedMesh &packed, const OpDomain &domain) {
-      if (domain.micro_element >= 0) return -1;
+      if (domain.micro_element >= 0 || domain.macro) return -1;
       for (ptrdiff_t i = 0; i < packed.n_blocks(); ++i) {
         if (packed.block_name(i) == domain.block->name()) {
           return static_cast<int>(i);
@@ -794,6 +795,7 @@ namespace sfem {
     if (auto term = time_scheme_term(impl_->time_scheme)) {
       if (term->team_prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
     }
+    impl_->domains->prepare_sharing(*impl_->space->mesh());
     if (!impl_->inexact.assembled() && impl_->space->has_packed_mesh()) {
       auto mesh = impl_->space->packed_mesh();
       impl_->domains->iterate([&](const OpDomain &domain) {
@@ -832,6 +834,8 @@ namespace sfem {
       if (!coarse_scheme) return nullptr;
       ret->set_time_scheme(coarse_scheme);
     }
+    ret->impl_->residual_uses_affine = impl_->residual_uses_affine;
+    ret->impl_->jacobian_action_uses_affine = impl_->jacobian_action_uses_affine;
     if (ret->initialize(impl_->domains->block_names()) != SFEM_SUCCESS) return nullptr;
     for (const auto &entry : impl_->domains->domains()) {
       for (int i = 0; i < N_DEFINED_MATERIAL_PARAMETERS; ++i) {
@@ -1029,20 +1033,21 @@ namespace sfem {
     //! library's container for the options' encoding.
     std::unique_ptr<InexactStore> create_inexact_store(const smesh::ElemType element_type,
                                                        const ptrdiff_t nelements,
+                                                       const int level,
                                                        const InexactOptions &options) {
       switch (element_type) {
         case smesh::HEX27:
-          return inexact::create_store<codegen::linear_kelvin_voigt_total_hex27_inexact>(nelements, options);
+          return inexact::create_store<codegen::linear_kelvin_voigt_total_hex27_inexact>(nelements, level, options);
         case smesh::HEX8:
-          return inexact::create_store<codegen::linear_kelvin_voigt_total_hex8_inexact>(nelements, options);
+          return inexact::create_store<codegen::linear_kelvin_voigt_total_hex8_inexact>(nelements, level, options);
         case smesh::PROTEUS_HEX27:
-          return inexact::create_store<codegen::linear_kelvin_voigt_total_proteus_hex27_inexact>(nelements, options);
+          return inexact::create_store<codegen::linear_kelvin_voigt_total_proteus_hex27_inexact>(nelements, level, options);
         case smesh::PROTEUS_HEX8:
-          return inexact::create_store<codegen::linear_kelvin_voigt_total_proteus_hex8_inexact>(nelements, options);
+          return inexact::create_store<codegen::linear_kelvin_voigt_total_proteus_hex8_inexact>(nelements, level, options);
         case smesh::TET10:
-          return inexact::create_store<codegen::linear_kelvin_voigt_total_tet10_inexact>(nelements, options);
+          return inexact::create_store<codegen::linear_kelvin_voigt_total_tet10_inexact>(nelements, level, options);
         case smesh::TET4:
-          return inexact::create_store<codegen::linear_kelvin_voigt_total_tet4_inexact>(nelements, options);
+          return inexact::create_store<codegen::linear_kelvin_voigt_total_tet4_inexact>(nelements, level, options);
         default:
           return nullptr;
       }
@@ -1066,7 +1071,7 @@ namespace sfem {
   bool GeneratedLinearKelvinVoigt::inexact_supported() const {
     if (impl_->space->mesh()->spatial_dimension() != 3) return false;
     for (const auto &entry : impl_->domains->domains()) {
-      if (!inexact_element(entry.second.element_type)) return false;
+      if (!inexact_element(impl_->domains->iterated_type(entry.second))) return false;
     }
     return true;
   }
@@ -1098,7 +1103,8 @@ namespace sfem {
       }
       store->second->diagonal(domain.block->n_elements(), element_connectivity(domain), 3, diag);
       return SFEM_SUCCESS;
-    });
+    },
+    [&](const OpDomain &domain) { return domain.macro->affine || !(impl_->jacobian_action_uses_affine || domain.element_type == smesh::TET4); });
   }
 
   bool GeneratedLinearKelvinVoigt::set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) {
@@ -1128,7 +1134,7 @@ namespace sfem {
     return impl_->domains->iterate([&](const OpDomain &domain) {
       auto &store = impl_->inexact.stores[domain.block.get()];
       if (!store) {
-        store = create_inexact_store(domain.element_type, domain.block->n_elements(), impl_->inexact.options);
+        store = create_inexact_store(domain.element_type, domain.block->n_elements(), domain.macro ? domain.macro->level : 0, impl_->inexact.options);
         if (!store) {
           SFEM_ERROR("GeneratedLinearKelvinVoigt::inexact_update has no stored tangent for element %d\n", (int)domain.element_type);
           return SFEM_FAILURE;
@@ -1156,7 +1162,8 @@ namespace sfem {
       input.z = impl_->previous_state();
       store->update(input);
       return SFEM_SUCCESS;
-    });
+    },
+    [&](const OpDomain &domain) { return domain.macro->affine || !(impl_->jacobian_action_uses_affine || domain.element_type == smesh::TET4); });
   }
 
   int GeneratedLinearKelvinVoigt::team_inexact_apply(const Team &team,
@@ -1205,10 +1212,13 @@ namespace sfem {
           packed = &view;
         }
       }
+      const auto marks = domain.sharing->of(range, mesh->n_nodes());
+      const inexact::SharedNodes shared{marks.threads, marks.shared};
       store->second->team_apply(
-          team, domain.block->n_elements(), range.begin, range.end, element_connectivity(domain), packed, 3, h, out);
+          team, domain.block->n_elements(), range.begin, range.end, element_connectivity(domain), packed, shared, 3, h, out);
       return SFEM_SUCCESS;
-    });
+    },
+    [&](const OpDomain &domain) { return domain.macro->affine || !(impl_->jacobian_action_uses_affine || domain.element_type == smesh::TET4); });
   }
 
   int GeneratedLinearKelvinVoigt::inexact_apply(const real_t *const h, real_t *const out) {

@@ -256,16 +256,6 @@ namespace sfem {
         return SFEM_FAILURE;
     }
 
-    int VectorLaplacian::hessian_crs_sym(const real_t *const  /*x*/,
-                                        const count_t *const /*rowptr*/,
-                                        const idx_t *const   /*colidx*/,
-                                        real_t *const        /*diag_values*/,
-                                        real_t *const        /*off_diag_values*/) {
-        SFEM_TRACE_SCOPE("VectorLaplacian::hessian_crs_sym");
-        SFEM_ERROR("IMPLEMENT ME!\n");
-        return SFEM_FAILURE;
-    }
-
     int VectorLaplacian::hessian_diag(const real_t *const /*x*/, real_t *const /*values*/) {
         SFEM_TRACE_SCOPE("VectorLaplacian::hessian_diag");
         SFEM_ERROR("IMPLEMENT ME!\n");

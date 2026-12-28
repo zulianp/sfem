@@ -60,7 +60,9 @@ extern "C" int mooney_rivlin_prony_apply_2d_a_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_apply_2d_a_msoa_team(
@@ -89,7 +91,9 @@ extern "C" int mooney_rivlin_prony_apply_2d_a_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_apply_2d_i_msoa(
@@ -112,7 +116,9 @@ extern "C" int mooney_rivlin_prony_apply_2d_i_msoa(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_apply_2d_i_msoa_team(
@@ -137,7 +143,9 @@ extern "C" int mooney_rivlin_prony_apply_2d_i_msoa_team(
         const void *const RSTR hy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_prony_apply_2d_soa_diagnostics(
@@ -175,7 +183,9 @@ extern "C" int mooney_rivlin_prony_apply_3d_a_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_apply_3d_a_msoa_team(
@@ -212,7 +222,9 @@ extern "C" int mooney_rivlin_prony_apply_3d_a_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_apply_3d_i_msoa(
@@ -238,7 +250,9 @@ extern "C" int mooney_rivlin_prony_apply_3d_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_apply_3d_i_msoa_team(
@@ -266,7 +280,9 @@ extern "C" int mooney_rivlin_prony_apply_3d_i_msoa_team(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_prony_apply_3d_soa_diagnostics(
@@ -617,7 +633,9 @@ extern "C" int mooney_rivlin_prony_gradient_2d_a_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_gradient_2d_i_msoa(
@@ -637,7 +655,9 @@ extern "C" int mooney_rivlin_prony_gradient_2d_i_msoa(
         const void *const RSTR uy,
         const ptrdiff_t out_stride,
         void *const RSTR outx,
-        void *const RSTR outy
+        void *const RSTR outy,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_prony_gradient_2d_soa_diagnostics(
@@ -671,7 +691,9 @@ extern "C" int mooney_rivlin_prony_gradient_3d_a_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_gradient_3d_i_msoa(
@@ -693,7 +715,9 @@ extern "C" int mooney_rivlin_prony_gradient_3d_i_msoa(
         const ptrdiff_t out_stride,
         void *const RSTR outx,
         void *const RSTR outy,
-        void *const RSTR outz
+        void *const RSTR outz,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" const sfem::codegen::KernelDiagnostics *mooney_rivlin_prony_gradient_3d_soa_diagnostics(
@@ -864,7 +888,9 @@ extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_2d_a_msoa(
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const void *const RSTR uy,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_2d_i_msoa(
@@ -882,7 +908,9 @@ extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_2d_i_msoa(
         const ptrdiff_t u_stride,
         const void *const RSTR ux,
         const void *const RSTR uy,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_3d_a_msoa(
@@ -910,7 +938,9 @@ extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_3d_a_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_3d_i_msoa(
@@ -929,7 +959,9 @@ extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_3d_i_msoa(
         const void *const RSTR ux,
         const void *const RSTR uy,
         const void *const RSTR uz,
-        void *const RSTR values
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
 );
 
 extern "C" int mooney_rivlin_prony_hessian_block_diag_sym_psd_2d_a_msoa(
@@ -1233,6 +1265,101 @@ extern "C" int mooney_rivlin_prony_hessian_bsr_psd_3d_i_msoa(
         const element_idx_t *const RSTR n2e_idx
 );
 
+extern "C" int mooney_rivlin_prony_hessian_diag_2d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_det0,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int mooney_rivlin_prony_hessian_diag_2d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int mooney_rivlin_prony_hessian_diag_3d_a_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
+extern "C" int mooney_rivlin_prony_hessian_diag_3d_i_msoa(
+        const smesh::ElemType element_type,
+        const enum smesh::PrimitiveType real_type,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t C01,
+        const real_t C10,
+        const real_t K,
+        const real_t iso_relaxation_gamma,
+        const void *const RSTR iso_history,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        const int sharing_threads,
+        const uint8_t *const RSTR shared_nodes
+);
+
 extern "C" void mooney_rivlin_prony_hex27_matrix_assembly_print_variant(const int variant, const ptrdiff_t nelements);
 
 extern "C" const sfem_MatrixAssemblyDiagnostics *mooney_rivlin_prony_hex27_matrix_assembly_variant(const int variant);
@@ -1341,79 +1468,6 @@ extern "C" int mooney_rivlin_prony_objective_steps_3d_i_msoa(
         const ptrdiff_t nelements,
         const ptrdiff_t nnodes,
         idx_t **const RSTR elements,
-        const geom_t *const *const RSTR points,
-        const real_t C01,
-        const real_t C10,
-        const real_t K,
-        const real_t iso_relaxation_gamma,
-        const void *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        const void *const RSTR uz,
-        const ptrdiff_t h_stride,
-        const void *const RSTR hx,
-        const void *const RSTR hy,
-        const void *const RSTR hz,
-        const int nsteps,
-        const void *const RSTR steps,
-        void *const RSTR value
-);
-
-extern "C" int mooney_rivlin_prony_objective_steps_packed_3d_a_msoa(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t n_packs,
-        const ptrdiff_t n_elements_per_pack,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        const ptrdiff_t max_nodes_per_pack,
-        uint16_t **const RSTR elements,
-        const ptrdiff_t *const RSTR owned_nodes_ptr,
-        const ptrdiff_t *const RSTR n_shared_nodes,
-        const ptrdiff_t *const RSTR ghost_ptr,
-        const idx_t *const RSTR ghost_idx,
-        const geom_t *const RSTR g_adj0,
-        const geom_t *const RSTR g_adj1,
-        const geom_t *const RSTR g_adj2,
-        const geom_t *const RSTR g_adj3,
-        const geom_t *const RSTR g_adj4,
-        const geom_t *const RSTR g_adj5,
-        const geom_t *const RSTR g_adj6,
-        const geom_t *const RSTR g_adj7,
-        const geom_t *const RSTR g_adj8,
-        const geom_t *const RSTR g_det0,
-        const real_t C01,
-        const real_t C10,
-        const real_t K,
-        const real_t iso_relaxation_gamma,
-        const void *const RSTR iso_history,
-        const ptrdiff_t u_stride,
-        const void *const RSTR ux,
-        const void *const RSTR uy,
-        const void *const RSTR uz,
-        const ptrdiff_t h_stride,
-        const void *const RSTR hx,
-        const void *const RSTR hy,
-        const void *const RSTR hz,
-        const int nsteps,
-        const void *const RSTR steps,
-        void *const RSTR value
-);
-
-extern "C" int mooney_rivlin_prony_objective_steps_packed_3d_i_msoa(
-        const smesh::ElemType element_type,
-        const enum smesh::PrimitiveType real_type,
-        const ptrdiff_t n_packs,
-        const ptrdiff_t n_elements_per_pack,
-        const ptrdiff_t nelements,
-        const ptrdiff_t nnodes,
-        const ptrdiff_t max_nodes_per_pack,
-        uint16_t **const RSTR elements,
-        const ptrdiff_t *const RSTR owned_nodes_ptr,
-        const ptrdiff_t *const RSTR n_shared_nodes,
-        const ptrdiff_t *const RSTR ghost_ptr,
-        const idx_t *const RSTR ghost_idx,
         const geom_t *const *const RSTR points,
         const real_t C01,
         const real_t C10,

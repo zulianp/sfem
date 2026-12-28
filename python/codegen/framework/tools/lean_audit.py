@@ -133,16 +133,32 @@ _LIBRARY = os.path.normpath(
 _LIBRARY_SUFFIXES = (".hpp", ".cpp", ".cuh", ".cu")
 
 
+def _member_reads(paths):
+    reads = set()
+    for path in paths:
+        if path.endswith(_LIBRARY_SUFFIXES):
+            with open(path, encoding="utf-8", errors="replace") as stream:
+                reads.update(re.findall(r"\b(\w+)::(\w+)\b", stream.read()))
+    return frozenset(reads)
+
+
 def library_member_reads(library=_LIBRARY):
     """`(qualifier, name)` of every `<qualifier>::<name>` in the hand-written operators."""
-    reads = set()
+    paths = []
     for base, folders, names in os.walk(library):
         folders[:] = [folder for folder in folders if folder != "generated"]
-        for name in names:
-            if name.endswith(_LIBRARY_SUFFIXES):
-                with open(os.path.join(base, name), encoding="utf-8", errors="replace") as stream:
-                    reads.update(re.findall(r"\b(\w+)::(\w+)\b", stream.read()))
-    return frozenset(reads)
+        paths.extend(os.path.join(base, name) for name in names)
+    return _member_reads(paths)
+
+
+def shared_header_member_reads(generated):
+    """The same of the headers every material shares: a template of one reads the structs of another."""
+    return _member_reads(entry.path for entry in os.scandir(generated) if entry.is_file())
+
+
+def _is_shared_header(relative):
+    """Whether every material shares this file of the tree: their kernels read its structs."""
+    return not os.path.dirname(relative) or os.path.dirname(relative) == "cuda"
 
 
 #: What the library calls a struct that defines `point`, a material's function at a quadrature
@@ -547,7 +563,9 @@ def wrapped_helper_entry_points(source):
 
 def survey(generated, device=False):
     """Every measurement, over one generated tree -- its host sources, or its device ones."""
-    library_reads = library_member_reads()
+    library_reads = library_member_reads() | shared_header_member_reads(generated)
+    tree_reads = library_reads | _member_reads(source_files(generated, device=device))
+    reads = {False: library_reads, True: tree_reads}
     dead = []
     runs = collections.Counter()
     runs_by_file = collections.defaultdict(list)
@@ -570,7 +588,7 @@ def survey(generated, device=False):
                 for subscript in lane_loop_invariants(body)
             )
         constants.extend(
-            (relative, name, line) for name, line in unused_constants(source, library_reads)
+            (relative, name, line) for name, line in unused_constants(source, reads[_is_shared_header(relative)])
         )
         parameters.extend((relative, name) for name in unused_parameters(source))
         undeclared.extend(

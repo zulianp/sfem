@@ -143,15 +143,6 @@ namespace sfem {
         return SFEM_FAILURE;
     }
 
-    int NeoHookeanOgdenActiveStrainPacked::hessian_crs_sym(const real_t *const,
-                                                           const count_t *const,
-                                                           const idx_t *const,
-                                                           real_t *const,
-                                                           real_t *const) {
-        SFEM_ERROR("NeoHookeanOgdenActiveStrainPacked::hessian_crs_sym not implemented");
-        return SFEM_FAILURE;
-    }
-
     int NeoHookeanOgdenActiveStrainPacked::hessian_diag(const real_t *const x, real_t *const values) {
         SFEM_TRACE_SCOPE("NeoHookeanOgdenActiveStrainPacked::hessian_diag");
         auto mesh = impl_->space->mesh();
