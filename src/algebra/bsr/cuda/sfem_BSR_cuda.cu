@@ -139,8 +139,8 @@ namespace sfem {
 
         // G threads per block row: each reads whole blocks, consecutive threads consecutive blocks (so a
         // warp's loads of the values are contiguous), and the G partial sums are added by shuffles in a
-        // fixed order.  Accumulation in T, as the kernel above.
-        template <int BS, int G, typename R, typename C, typename TStorage, typename T>
+        // fixed order.  Accumulation in T, as the kernel above.  Blocks of N x M.
+        template <int N, int M, int G, typename R, typename C, typename TStorage, typename T>
         __global__ void bsr_spmv_group_kernel(const ptrdiff_t                     block_rows,
                                               const R* const SFEM_RESTRICT        rows_begin,
                                               const R* const SFEM_RESTRICT        rows_end,
@@ -153,38 +153,38 @@ namespace sfem {
             const ptrdiff_t row    = t / G;
             const int       lane   = (int)(t % G);
             const bool      active = row < block_rows;
-            T               acc[BS];
+            T               acc[N];
 #pragma unroll
-            for (int r = 0; r < BS; ++r) acc[r] = 0;
+            for (int r = 0; r < N; ++r) acc[r] = 0;
             if (active) {
                 for (R k = rows_begin[row] + lane; k < rows_end[row]; k += G) {
-                    const TStorage* const B  = &values[(ptrdiff_t)k * BS * BS];
-                    const T* const        xj = &x[(ptrdiff_t)colidx[k] * BS];
-                    T                     xv[BS];
+                    const TStorage* const B  = &values[(ptrdiff_t)k * N * M];
+                    const T* const        xj = &x[(ptrdiff_t)colidx[k] * M];
+                    T                     xv[M];
 #pragma unroll
-                    for (int c = 0; c < BS; ++c) xv[c] = xj[c];
+                    for (int c = 0; c < M; ++c) xv[c] = xj[c];
 #pragma unroll
-                    for (int r = 0; r < BS; ++r)
+                    for (int r = 0; r < N; ++r)
 #pragma unroll
-                        for (int c = 0; c < BS; ++c) acc[r] += (T)B[r * BS + c] * xv[c];
+                        for (int c = 0; c < M; ++c) acc[r] += (T)B[r * M + c] * xv[c];
                 }
             }
             if constexpr (G > 1) {
 #pragma unroll
-                for (int r = 0; r < BS; ++r)
+                for (int r = 0; r < N; ++r)
 #pragma unroll
                     for (int o = G / 2; o > 0; o /= 2) acc[r] += __shfl_down_sync(0xffffffffu, acc[r], o, G);
             }
             if (active && lane == 0) {
 #pragma unroll
-                for (int r = 0; r < BS; ++r) {
-                    T* const yr = &y[row * BS + r];
+                for (int r = 0; r < N; ++r) {
+                    T* const yr = &y[row * N + r];
                     *yr         = (scale_output == T(0) ? T(0) : scale_output * *yr) + acc[r];
                 }
             }
         }
 
-        template <int BS, int G, typename R, typename C, typename TStorage, typename T>
+        template <int N, int M, int G, typename R, typename C, typename TStorage, typename T>
         void launch_group(const ptrdiff_t                     block_rows,
                           const R* const SFEM_RESTRICT        rows_begin,
                           const R* const SFEM_RESTRICT        rows_end,
@@ -196,11 +196,11 @@ namespace sfem {
                           void* const                         stream) {
             const int       kernel_block_size = 128;
             const ptrdiff_t n_blocks          = (block_rows * G + kernel_block_size - 1) / kernel_block_size;
-            bsr_spmv_group_kernel<BS, G, R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
+            bsr_spmv_group_kernel<N, M, G, R, C, TStorage, T><<<n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(
                     block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y);
         }
 
-        template <int BS, typename R, typename C, typename TStorage, typename T>
+        template <int N, int M, typename R, typename C, typename TStorage, typename T>
         int launch_group_size(const int                           group,
                               const ptrdiff_t                     block_rows,
                               const R* const SFEM_RESTRICT        rows_begin,
@@ -212,12 +212,12 @@ namespace sfem {
                               T* const SFEM_RESTRICT              y,
                               void* const                         stream) {
             switch (group) {
-                case 1: launch_group<BS, 1>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-                case 2: launch_group<BS, 2>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-                case 4: launch_group<BS, 4>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-                case 8: launch_group<BS, 8>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-                case 16: launch_group<BS, 16>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-                case 32: launch_group<BS, 32>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+                case 1: launch_group<N, M, 1>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+                case 2: launch_group<N, M, 2>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+                case 4: launch_group<N, M, 4>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+                case 8: launch_group<N, M, 8>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+                case 16: launch_group<N, M, 16>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+                case 32: launch_group<N, M, 32>(block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
                 default: return SFEM_FAILURE;
             }
             return SFEM_SUCCESS;
@@ -240,10 +240,41 @@ namespace sfem {
         const int g = group > 0 ? group : D_BSR_SPMV_GROUP;
         int       status;
         switch (block_size) {
-            case 1: status = launch_group_size<1>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-            case 2: status = launch_group_size<2>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-            case 3: status = launch_group_size<3>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
-            case 4: status = launch_group_size<4>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+            case 1: status = launch_group_size<1, 1>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+            case 2: status = launch_group_size<2, 2>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+            case 3: status = launch_group_size<3, 3>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+            case 4: status = launch_group_size<4, 4>(g, block_rows, rows_begin, rows_end, colidx, values, scale_output, x, y, stream); break;
+            default: return SFEM_FAILURE;
+        }
+        SFEM_CHECK_LAUNCH(stream);
+        return status;
+    }
+
+    template <typename R, typename C, typename TStorage, typename T>
+    int d_bsr_spmv_rectangular(const ptrdiff_t                     block_rows,
+                               const int                           row_block_size,
+                               const int                           col_block_size,
+                               const R* const SFEM_RESTRICT        rowptr,
+                               const C* const SFEM_RESTRICT        colidx,
+                               const TStorage* const SFEM_RESTRICT values,
+                               const T                             scale_output,
+                               const T* const SFEM_RESTRICT        x,
+                               T* const SFEM_RESTRICT              y,
+                               const int                           group,
+                               void* const                         stream) {
+        if (block_rows <= 0) return SFEM_SUCCESS;
+        const int       g    = group > 0 ? group : D_BSR_SPMV_GROUP;
+        const R* const  ends = rowptr + 1;
+        int             status;
+        switch (row_block_size * 10 + col_block_size) {
+            case 11: status = launch_group_size<1, 1>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 22: status = launch_group_size<2, 2>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 23: status = launch_group_size<2, 3>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 32: status = launch_group_size<3, 2>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 33: status = launch_group_size<3, 3>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 36: status = launch_group_size<3, 6>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 63: status = launch_group_size<6, 3>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
+            case 66: status = launch_group_size<6, 6>(g, block_rows, rowptr, ends, colidx, values, scale_output, x, y, stream); break;
             default: return SFEM_FAILURE;
         }
         SFEM_CHECK_LAUNCH(stream);
@@ -412,6 +443,17 @@ namespace sfem {
                                                                       real_t* const       SFEM_RESTRICT,       \
                                                                       const int,                               \
                                                                       void* const);                            \
+    template int    d_bsr_spmv_rectangular<count_t, idx_t, TStorage, real_t>(const ptrdiff_t,                     \
+                                                                          const int,                              \
+                                                                          const int,                              \
+                                                                          const count_t* const  SFEM_RESTRICT,    \
+                                                                          const idx_t* const    SFEM_RESTRICT,    \
+                                                                          const TStorage* const SFEM_RESTRICT,    \
+                                                                          const real_t,                           \
+                                                                          const real_t* const SFEM_RESTRICT,      \
+                                                                          real_t* const       SFEM_RESTRICT,      \
+                                                                          const int,                              \
+                                                                          void* const);                           \
     template int    d_bsr_spmv_ranges<count_t, idx_t, TStorage, real_t>(const ptrdiff_t,                          \
                                                                      const int,                                \
                                                                      const count_t* const  SFEM_RESTRICT,      \

@@ -1,6 +1,5 @@
 #include <iostream>
 
-#include "sfem_CooSym.hpp"
 #include "sfem_Function.hpp"
 
 #include "sfem_API.hpp"
@@ -14,12 +13,8 @@
 #endif
 #include "sfem_Stationary.hpp"
 
-#ifdef SFEM_ENABLE_AMG
-#include "mg_builder.hpp"
-#include "smoother.hpp"
-#endif
-
 #include "sfem_SSMultigrid.hpp"
+#include "sfem_amg.hpp"
 
 #include <vector>
 
@@ -94,99 +89,18 @@ int steady_state_sim(const std::shared_ptr<sfem::Communicator> &comm, int argc, 
 
     std::shared_ptr<sfem::Operator<real_t>> solver;
 
-#ifdef SFEM_ENABLE_AMG
-
     if (SFEM_USE_AMG == 2) {
         auto ssmg = sfem::create_ssmg<sfem::Multigrid<real_t>>(f, es);
         ssmg->set_max_it(30);
         ssmg->set_atol(1e-8);
         solver = ssmg;
-
-    } else if (SFEM_USE_AMG) {
-        auto crs_graph = f->space()->mesh()->node_to_node_graph_upper_triangular();
-
-        auto diag_values     = sfem::create_buffer<real_t>(fs->n_dofs(), es);
-        auto off_diag_values = sfem::create_buffer<real_t>(crs_graph->nnz(), es);
-        auto off_diag_rows   = sfem::create_buffer<idx_t>(crs_graph->nnz(), es);
-
-        f->hessian_crs_sym(x->data(),
-                           crs_graph->rowptr()->data(),
-                           crs_graph->colidx()->data(),
-                           diag_values->data(),
-                           off_diag_values->data());
-
-        count_t *row_ptr     = crs_graph->rowptr()->data();
-        idx_t   *col_indices = crs_graph->colidx()->data();
-        for (idx_t i = 0; i < fs->n_dofs(); i++) {
-            for (idx_t idx = row_ptr[i]; idx < row_ptr[i + 1]; idx++) {
-                off_diag_rows->data()[idx] = i;
-                assert(col_indices[idx] > i);
-            }
-        }
-        SFEM_UNUSED(col_indices);
-
-        auto mask = sfem::create_buffer<mask_t>(mask_count(fs->n_dofs()), es);
-        f->constraints_mask(mask->data());
-        auto fine_mat = sfem::h_coosym<idx_t, real_t>(mask, off_diag_rows, crs_graph->colidx(), off_diag_values, diag_values);
-
-        auto near_null = sfem::create_buffer<real_t>(fs->n_dofs(), es);
-
-        real_t coarsening_factor = 7.5;
-        auto   amg               = builder(coarsening_factor, mask, near_null, fine_mat);
-        if (!amg->test_interp()) {
-            printf("tests passed\n");
-        } else {
-            printf("FAILEDDDDDD\n");
-        }
-
-#if 1
-        amg->set_max_it(100);
-        amg->verbose = true;
-        // amg->debug = true;
-        solver = amg;
-
-        /*
-        auto inv_diag = sfem::create_buffer<real_t>(mask_count(fs->n_dofs()), es);
-        l2_smoother(fs->n_dofs(),
-                    mask->data(),
-                    fine_mat->values->size(),
-                    fine_mat->diag_values->data(),
-                    fine_mat->values->data(),
-                    fine_mat->offdiag_rowidx->data(),
-                    fine_mat->offdiag_colidx->data(),
-                    inv_diag->data());
-        auto l2_smoother = sfem::h_lpsmoother(inv_diag);
-        */
-#else
-        amg->set_max_it(1);
-        amg->verbose   = false;
-        auto cg        = sfem::create_cg<real_t>(fine_mat, es);
-        cg->verbose    = true;
-        cg->check_each = 1;
-        cg->set_max_it(SFEM_MAX_IT);
-        cg->set_op(fine_mat);
-        cg->set_preconditioner_op(amg);
-        // cg->set_preconditioner_op(l2_smoother);
-        solver = cg;
-#endif
-        /*
-        auto stat_iter = sfem::h_stationary<real_t>(fine_mat, l2_smoother);
-        stat_iter->set_max_it(100);
-        stat_iter->verbose = true;
-        solver = stat_iter;
-        */
-    } else
-#else
-    if (SFEM_USE_AMG) {
-        SFEM_ERROR("SFEM_USE_AMG needs a build with SFEM_ENABLE_AMG\n");
-    }
-#endif  // SFEM_ENABLE_AMG
-    {
+    } else {
         auto linear_op = sfem::make_linear_op(f);
         auto cg        = sfem::create_cg<real_t>(linear_op, es);
         cg->verbose    = true;
         cg->set_max_it(SFEM_MAX_IT);
         cg->set_op(linear_op);
+        if (SFEM_USE_AMG) cg->set_preconditioner_op(sfem::create_amg(f, x, es));
         solver = cg;
     }
 
@@ -196,9 +110,7 @@ int steady_state_sim(const std::shared_ptr<sfem::Communicator> &comm, int argc, 
 
     double solve_tick = smesh::time_seconds();
 
-    for (int i = 0; i < fs->n_dofs(); i++) {
-        x->data()[i] = 1.0;
-    }
+    sfem::blas<real_t>(es)->values(fs->n_dofs(), 1, x->data());
 
     f->apply_constraints(x->data());
     f->apply_constraints(rhs->data());

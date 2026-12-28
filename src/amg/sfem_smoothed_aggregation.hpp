@@ -1,0 +1,71 @@
+#ifndef SFEM_SMOOTHED_AGGREGATION_HPP
+#define SFEM_SMOOTHED_AGGREGATION_HPP
+
+#include <memory>
+#include <vector>
+
+#include "sfem_BSR.hpp"
+#include "sfem_aliases.hpp"
+#include "sfem_base.hpp"
+
+namespace sfem {
+
+    /// The matrices of a hierarchy are stored in single precision: a preconditioner's entries need no
+    /// more, and the traffic of a product is half.
+    using AMGMatrix = BSR<count_t, idx_t, float, real_t>;
+
+    struct AMGOptions {
+        /// The share of a node's largest coupling (the negative trace of the block) an entry must reach to
+        /// be a strong connection. Below zero: 0.3 for a scalar problem, 0.1 for a displacement, whose
+        /// prolongation is smoothed over the weak ones too (small aggregates would fill the coarse levels).
+        real_t strength{-1};
+        /// The prolongation is (I - prolongation_damping / lambda D^-1 A) T, lambda the largest eigenvalue of
+        /// D^-1 A, T constant (the rigid body modes) on each aggregate.
+        real_t prolongation_damping{1.6};
+        /// Chebyshev steps before and after the coarse correction, and the part of the spectrum of D^-1 A
+        /// they damp: [smoother_band, 1] lambda.
+        int    smoothing_steps{2};
+        real_t smoother_band{0.2};
+        /// No level is added below one with this many degrees of freedom, whose inverse is stored.
+        ptrdiff_t coarsest_dofs{400};
+        int       max_levels{12};
+        /// Prints the levels.
+        bool verbose{false};
+    };
+
+    /// One level: A x = b with A in blocks, the inverses of its diagonal blocks, the largest eigenvalue of
+    /// D^-1 A; the prolongation from the next level and its transpose (null on the last).
+    struct AMGLevel {
+        std::shared_ptr<AMGMatrix> A;
+        SharedBuffer<float>        inverse_diagonal;
+        real_t                     lambda{0};
+        std::shared_ptr<AMGMatrix> prolongation;
+        std::shared_ptr<AMGMatrix> restriction;
+    };
+
+    struct AMGHierarchy {
+        std::vector<AMGLevel> levels;
+        /// The inverse of the last level's matrix, dense, row by row: the pseudoinverse where the matrix
+        /// has a kernel (the rigid body modes of a body no one holds). Null where
+        /// coarsening stopped too early for one: the last level is then smoothed.
+        SharedBuffer<float> coarsest_inverse;
+
+        /// Stored entries of all levels over those of the first.
+        double operator_complexity() const;
+    };
+
+    /// Smoothed aggregation (Vanek, Mandel, Brezina 1996), on the host, for a symmetric positive
+    /// (semi)definite A.
+    /// `near_null`: n_modes vectors A maps to nearly zero, near_null[dof * n_modes + mode]; zero at the
+    /// constrained dofs, whose rows and columns the coarse levels leave out.
+    AMGHierarchy smoothed_aggregation(const std::shared_ptr<AMGMatrix> &A,
+                                      const SharedBuffer<real_t>       &near_null,
+                                      const int                         n_modes,
+                                      const AMGOptions                 &options);
+
+    /// The inverses of the diagonal blocks of A, a dof without a stiffness of its own left at zero.
+    SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A);
+
+}  // namespace sfem
+
+#endif  // SFEM_SMOOTHED_AGGREGATION_HPP

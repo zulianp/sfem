@@ -50,8 +50,8 @@ SPMG =  Shifted--Penalty Multigrid
 
 ## Conceptual obstacles
 
-   - [ ] **Problem!** Piecewise constant coarse space is not working for larger AMG fine resolutions in combination with the SPMG and is working poorly with standard AMG (~0.97 convergence rate).
-   - [ ] **Solution?**
+   - [x] **Problem!** Piecewise constant coarse space is not working for larger AMG fine resolutions in combination with the SPMG and is working poorly with standard AMG (~0.97 convergence rate).
+   - [x] **Solution?** 2) and 3): smoothed aggregation (`create_amg`), CG's preconditioner on the coarse mesh
       1) Do not aggregate dofs on the contact boundary in the AMG (graded or not). No grading: penalty contribution will still be passed down with the GMG restriction but not the AMG one.
       2) Other coarse spaces (Smoothed aggregation?)
       3) GMG with coarse grid solver PCG-AMG (fully linear solving the penalized system)
@@ -88,12 +88,12 @@ MS := Milestone
 
 **MS 3: ()**
 
-   - [ ] Adapt the AMG portion to work for elasticity (or general vector problems, respecting the block size on aggregations and adapt interpolator for block matrices)
+   - [x] Adapt the AMG portion to work for elasticity (or general vector problems, respecting the block size on aggregations and adapt interpolator for block matrices)
    - [ ] Help drafting P2
 
 **MS 4: ()**
 
-   - [ ] Port the AMG to work on GPU using cuSPARSE, probably leave assembly on CPU though
+   - [x] Port the AMG to work on GPU, the hierarchy built on the CPU
    - [ ] Perf. analysis of different matrix formats
    - [ ] Compare AMG perf with AMGx
    - [ ] Drafting P3

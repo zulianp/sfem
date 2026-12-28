@@ -37,7 +37,6 @@ llvm)/bin/clang -DCMAKE_CXX_COMPILER=$(brew --prefix llvm)/bin/clang++`) works w
 | `SFEM_ENABLE_NCCL` | ON | NCCL for device communication within a node, in builds with MPI and CUDA; off when not found. |
 | `SFEM_ENABLE_RYAML` | ON | YAML input (the Playground, operator and condition files). |
 | `SFEM_ENABLE_SRESAMPLE` | ON | The sresample library: SDF obstacles and grid/mesh transfer. |
-| `SFEM_ENABLE_AMG` | ON | Algebraic multigrid. |
 | `SFEM_ENABLE_PYTHON` | OFF | The `pysfem` Python bindings (needs nanobind). |
 | `SFEM_ENABLE_SCCD`, `SFEM_ENABLE_SSDF` | OFF | Continuous collision detection and signed distances (self-contact). |
 | `SFEM_ENABLE_METIS` | OFF | METIS partitioning. |

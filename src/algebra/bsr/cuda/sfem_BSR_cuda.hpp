@@ -81,6 +81,21 @@ namespace sfem {
                            const int                           group,
                            void* const                         stream);
 
+    /// d_bsr_spmv_grouped for blocks of row_block_size x col_block_size: 1x1, 2x2, 3x3, 6x6, and 2x3, 3x6
+    /// and their transposes (a displacement and the rigid body modes); SFEM_FAILURE otherwise.
+    template <typename R, typename C, typename TStorage, typename T>
+    int d_bsr_spmv_rectangular(const ptrdiff_t                     block_rows,
+                               const int                           row_block_size,
+                               const int                           col_block_size,
+                               const R* const SFEM_RESTRICT        rowptr,
+                               const C* const SFEM_RESTRICT        colidx,
+                               const TStorage* const SFEM_RESTRICT values,
+                               const T                             scale_output,
+                               const T* const SFEM_RESTRICT        x,
+                               T* const SFEM_RESTRICT              y,
+                               const int                           group,
+                               void* const                         stream);
+
     /// d_bsr_spmv_native with block row i the entries [rows_begin[i], rows_end[i]) (see
     /// bsr_spmv_ranges): the whole matrix with (rowptr, rowptr + 1), or a part of each row.
     template <typename R, typename C, typename TStorage, typename T>

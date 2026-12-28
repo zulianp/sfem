@@ -327,12 +327,76 @@ int test_team_vector_bsr() {
     return compare("vector BSR, inverse diagonal", q, sfem::create_inverse_diagonal_scaling(diag, sfem::EXECUTION_SPACE_HOST));
 }
 
+// The smoothers over a matrix applied row by row, whose threads finish at different times: a thread
+// that is done must not write its part of x while another still reads it. Few steps: more of them
+// would converge past the error.
+int test_team_smoothers_over_rows() {
+    const ptrdiff_t n       = 1 << 14;
+    auto            product = [n](const ptrdiff_t begin, const ptrdiff_t end, const real_t *const x, real_t *const y) {
+        // 4 x_i minus a mean of others from everywhere, more of them the larger i is.
+        for (ptrdiff_t i = begin; i < end; ++i) {
+            const int others = 2 + int(64 * i / n);
+            real_t    sum    = 0;
+            for (int k = 1; k <= others; ++k) sum += x[(i * 7 + k * 2741) % n];
+            y[i] += 4 * x[i] - sum / others;
+        }
+    };
+    auto rows  = sfem::make_team_lambda_op<real_t>(
+            n, n, false, [=](const sfem::Team &team, const real_t *const x, real_t *const y) { product(team.begin, team.end, x, y); });
+    auto whole = sfem::make_op<real_t>(
+            n, n, [=](const real_t *const x, real_t *const y) { product(0, n, x, y); }, sfem::EXECUTION_SPACE_HOST);
+    auto diag = sfem::create_host_buffer<real_t>(n);
+    auto b    = sfem::create_host_buffer<real_t>(n);
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        diag->data()[i] = 4;
+        b->data()[i]    = std::sin(real_t(i));
+    }
+    auto jacobi = sfem::h_shiftable_jacobi<real_t>(diag);
+    jacobi->set_relaxation_parameter(1);
+
+    const auto smoother = [&](const int kind, const bool team) -> std::shared_ptr<sfem::MatrixFreeLinearSolver<real_t>> {
+        std::shared_ptr<sfem::Operator<real_t>> A = whole, D = plain(jacobi);
+        if (team) {
+            A = rows;
+            D = jacobi;
+        }
+        if (kind == 0) {
+            auto ret = sfem::create_stationary<real_t>(A, D, sfem::EXECUTION_SPACE_HOST);
+            ret->set_max_it(3);
+            return ret;
+        }
+        auto ret     = sfem::create_cheb3<real_t>(A, sfem::EXECUTION_SPACE_HOST);
+        ret->verbose = false;
+        if (kind == 2) ret->set_preconditioner_op(D);
+        ret->set_max_it(3);
+        ret->init_with_max_eigen_value(kind == 2 ? real_t(1.5) : real_t(6));
+        return ret;
+    };
+    const char *const names[3] = {"stationary iteration", "Chebyshev", "Chebyshev with Jacobi"};
+    for (int kind = 0; kind < 3; ++kind) {
+        auto x = sfem::create_host_buffer<real_t>(n);
+        SFEM_TEST_ASSERT(smoother(kind, false)->apply(b->data(), x->data()) == SFEM_SUCCESS);
+        auto s = smoother(kind, true);
+        SFEM_TEST_ASSERT(std::dynamic_pointer_cast<sfem::TeamOperator<real_t>>(s)->team_capable());
+        double worst = 0;
+        for (int repeat = 0; repeat < 200; ++repeat) {
+            auto y = sfem::create_host_buffer<real_t>(n);
+            SFEM_TEST_ASSERT(s->apply(b->data(), y->data()) == SFEM_SUCCESS);
+            for (ptrdiff_t i = 0; i < n; ++i) worst = std::max(worst, std::abs(double(y->data()[i]) - double(x->data()[i])));
+        }
+        printf("  %s, 3 steps: a team's x is off by %.1e\n", names[kind], worst);
+        SFEM_TEST_ASSERT(worst < sfem::test::tol(1e-13, 1e-5));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_team_cg_matches_the_vector_by_vector_run);
     SFEM_RUN_TEST(test_team_preconditioned_cg);
     SFEM_RUN_TEST(test_team_stationary_iteration);
     SFEM_RUN_TEST(test_team_bicgstab);
+    SFEM_RUN_TEST(test_team_smoothers_over_rows);
     SFEM_RUN_TEST(test_team_crs);
     SFEM_RUN_TEST(test_team_vector_bsr);
     SFEM_UNIT_TEST_FINALIZE();

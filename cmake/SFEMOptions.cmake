@@ -4,7 +4,6 @@
 # libsfem and the libraries built with it (smesh, sresample, SCCD, SSDF, ryml) are shared by
 # default: every driver and test links them at run time instead of carrying its own copy.
 option(BUILD_SHARED_LIBS "build shared libraries" ON)
-option(SFEM_ENABLE_AMG "Enable AMG solver" ON)
 option(SFEM_ENABLE_AVX2 "Enable AVX2 intrinsics" OFF)
 option(SFEM_ENABLE_AVX512 "Enable AVX512 intrinsics" OFF)
 option(SFEM_ENABLE_AVX512_SORT "Enable AVX512 sort" OFF)
