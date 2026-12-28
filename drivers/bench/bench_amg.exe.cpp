@@ -20,6 +20,7 @@
 // On several ranks the times are the slowest rank's. On the device CG then applies the matrix.
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <functional>
@@ -172,8 +173,7 @@ namespace {
     // Of each connected body the nodes at its lower end along x, up to `fraction` of its length: the face of
     // a box. A body no one holds would leave the problem singular. From the elements, not the graph of the
     // nodes: that one belongs to the set-up that is timed.
-    SharedBuffer<idx_t> held_nodes(const Mesh &mesh, const double fraction) {
-        if (mesh.comm()->size() > 1) SFEM_ERROR("bench_amg: the bodies of a mesh folder are found on one rank only\n");
+    SharedBuffer<idx_t> held_nodes(const Mesh &mesh, const double fraction, const bool says = true) {
         const auto      x     = mesh.points()->data()[0];
         const ptrdiff_t n     = mesh.n_nodes();
         auto            body_ = create_host_buffer<idx_t>(n);
@@ -206,9 +206,29 @@ namespace {
             const idx_t r = root(i);
             if (x[i] <= lo->data()[r] + geom_t(fraction) * (hi->data()[r] - lo->data()[r])) held->data()[n_held++] = i;
         }
-        if (mesh.comm()->rank() == 0) printf("%td bodies, %td of %td nodes held\n", n_bodies, n_held, n);
+        if (says) printf("%td bodies, %td of %td nodes held\n", n_bodies, n_held, n);
         auto ret = create_host_buffer<idx_t>(n_held);
         std::copy(held->data(), held->data() + n_held, ret->data());
+        return ret;
+    }
+
+    // The same of a mesh over the ranks: the nodes at the points of those of the whole mesh.
+    SharedBuffer<idx_t> held_nodes_here(const Mesh &mesh, const Mesh &whole, const double fraction) {
+        using Point   = std::array<geom_t, 3>;
+        const auto at = [](const Mesh &m, const ptrdiff_t i) {
+            const auto x = m.points()->data();
+            return Point{x[0][i], x[1][i], x[2][i]};
+        };
+        const auto         held = held_nodes(whole, fraction, mesh.comm()->rank() == 0);
+        std::vector<Point> points;
+        for (size_t k = 0; k < held->size(); k++) points.push_back(at(whole, held->data()[k]));
+        std::sort(points.begin(), points.end());
+        std::vector<idx_t> here;
+        for (ptrdiff_t i = 0; i < mesh.distributed()->n_nodes_owned(); i++) {
+            if (std::binary_search(points.begin(), points.end(), at(mesh, i))) here.push_back(i);
+        }
+        auto ret = create_host_buffer<idx_t>(here.size());
+        std::copy(here.begin(), here.end(), ret->data());
         return ret;
     }
 
@@ -252,8 +272,11 @@ int main(int argc, char **argv) {
     auto fs = layout == "packed"
                       ? FunctionSpace::create(FunctionSpace::PackedMesh::create(mesh, {}, true, 0), p.block_size)
                       : FunctionSpace::create(mesh, p.block_size);
-    const bool                                  box  = smesh::Env::read_string("SFEM_BENCH_MESH", std::string()).empty();
-    const auto                                  held = box ? held_face(*mesh) : held_nodes(*mesh, 0.01);
+    const auto folder = smesh::Env::read_string("SFEM_BENCH_MESH", std::string());
+    const auto held = folder.empty() ? held_face(*mesh)
+                      : !mesh->is_distributed()
+                              ? held_nodes(*mesh, 0.01)
+                              : held_nodes_here(*mesh, *Mesh::create_from_file(Communicator::self(), smesh::Path(folder)), 0.01);
     std::vector<DirichletConditions::Condition> conditions;
     for (int d = 0; d < p.block_size; d++) conditions.push_back({.nodeset = held, .value = 0, .component = d});
 
