@@ -61,7 +61,8 @@ namespace sfem {
         void gather(T *const x, const int block_size, const ExecutionSpace es = EXECUTION_SPACE_HOST) const;
 
         /// The ghosts' rows of a sparse matrix, from their owners, behind those of the owned nodes: `entries` of `data`
-        /// for each of its places. The row pointer has the ghosts' rows already (gather their lengths).
+        /// for each of its places. The row pointer has the ghosts' rows already (gather their lengths). In a parallel
+        /// region every thread calls it.
         template <typename T>
         void gather_rows(const count_t *const rowptr, T *const data, const int entries) const;
 

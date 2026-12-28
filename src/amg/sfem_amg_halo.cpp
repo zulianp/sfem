@@ -6,6 +6,7 @@
 
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_execution_context.hpp"
+#include "sfem_fresh_buffer.hpp"
 #include "smesh_exchange.hpp"
 #include "smesh_mesh.hpp"
 
@@ -190,8 +191,8 @@ namespace sfem {
     // `sent` maps an entry of `data` to what its receiver gets.
     template <typename T, class Sent>
     void AMGHalo::Impl::gather_rows(const count_t *const rowptr, T *const data, const int entries, const Sent &sent) const {
-        const auto &impl  = *this;
-        const int   ranks = impl.comm->size();
+        const int       ranks = comm->size();
+        const ptrdiff_t n_out = sends->size(), n_in = receives->size();
         // Where the rows of a list, one after the other, begin.
         const auto places = [&](const SharedBuffer<idx_t> &list, const ptrdiff_t first) {
             auto ret = create_host_buffer<ptrdiff_t>(list->size() + 1);
@@ -206,37 +207,46 @@ namespace sfem {
             for (int r = 0; r <= ranks; ++r) ret[r] = place->data()[of_rank[r]] * ptrdiff_t(sizeof(T));
             return ret;
         };
-        const auto      out = places(impl.sends, 0), in = places(impl.receives, impl.owned);
-        const ptrdiff_t n_out = impl.sends->size(), n_in = impl.receives->size();
-        auto            send = create_host_buffer<T>(out->data()[n_out]), receive = create_host_buffer<T>(in->data()[n_in]);
-#pragma omp parallel for schedule(static)
+        SharedBuffer<ptrdiff_t> out, in;
+        SharedBuffer<T>         send, receive;  // `receive` only for ghosts that are not in the order they arrive in
+#pragma omp single copyprivate(out, in, send, receive)
+        {
+            out  = places(sends, 0);
+            in   = places(receives, owned);
+            send = create_fresh_buffer<T>(out->data()[n_out]);
+            if (!ordered) receive = create_fresh_buffer<T>(in->data()[n_in]);
+        }
+#pragma omp for schedule(static)
         for (ptrdiff_t k = 0; k < n_out; ++k) {
-            const T *const row = &data[ptrdiff_t(rowptr[impl.sends->data()[k]]) * entries];
+            const T *const row = &data[ptrdiff_t(rowptr[sends->data()[k]]) * entries];
             std::transform(row, row + (out->data()[k + 1] - out->data()[k]), &send->data()[out->data()[k]], sent);
         }
-        messages(impl.comm->get(),
-                 bytes(impl.to, out),
+#pragma omp master
+        messages(comm->get(),
+                 bytes(to, out),
                  reinterpret_cast<const char *>(send->data()),
-                 bytes(impl.from, in),
-                 reinterpret_cast<char *>(receive->data()));
-#pragma omp parallel for schedule(static)
+                 bytes(from, in),
+                 reinterpret_cast<char *>(ordered ? &data[ptrdiff_t(rowptr[owned]) * entries] : receive->data()));
+#pragma omp barrier
+        if (ordered) return;
+#pragma omp for schedule(static)
         for (ptrdiff_t k = 0; k < n_in; ++k) {
             const T *const row = &receive->data()[in->data()[k]];
             std::copy(row,
                       row + (in->data()[k + 1] - in->data()[k]),
-                      &data[ptrdiff_t(rowptr[impl.owned + impl.receives->data()[k]]) * entries]);
+                      &data[ptrdiff_t(rowptr[owned + receives->data()[k]]) * entries]);
         }
     }
 
     template <typename T>
     void AMGHalo::gather_rows(const count_t *const rowptr, T *const data, const int entries) const {
-        SFEM_TRACE_SCOPE("AMGHalo::gather_rows");
         impl_->gather_rows(rowptr, data, entries, [](const T value) { return value; });
     }
 
     AMGNodes AMGHalo::gather_columns(const count_t *const rowptr, idx_t *const colidx, const AMGNodes &nodes) const {
         SFEM_TRACE_SCOPE("AMGHalo::gather_columns");
         const idx_t *const number = nodes.number->data();
+#pragma omp parallel
         impl_->gather_rows(rowptr, colidx, 1, [number](const idx_t place) { return number[place]; });
         const count_t      own    = rowptr[owned()];
         const auto         ret    = nodes.with(rowptr[local()] - own, &colidx[own]);
@@ -281,12 +291,23 @@ namespace sfem {
     AMGNodes AMGNodes::with(const ptrdiff_t n, idx_t *const numbers) const {
         const idx_t *const have = number->data();
         std::vector<idx_t> more;
-        for (ptrdiff_t k = 0; k < n; ++k) {
-            if (numbers[k] != SFEM_IDX_INVALID && !std::binary_search(have, have + size(), numbers[k]))
-                more.push_back(numbers[k]);
+        const auto         sort = [](std::vector<idx_t> &v) {
+            std::sort(v.begin(), v.end());
+            v.erase(std::unique(v.begin(), v.end()), v.end());
+        };
+#pragma omp parallel
+        {
+            std::vector<idx_t> mine;
+#pragma omp for schedule(static) nowait
+            for (ptrdiff_t k = 0; k < n; ++k) {
+                if (numbers[k] != SFEM_IDX_INVALID && !std::binary_search(have, have + size(), numbers[k]))
+                    mine.push_back(numbers[k]);
+            }
+            sort(mine);
+#pragma omp critical(sfem_amg_nodes)
+            more.insert(more.end(), mine.begin(), mine.end());
         }
-        std::sort(more.begin(), more.end());
-        more.erase(std::unique(more.begin(), more.end()), more.end());
+        sort(more);
 
         AMGNodes     ret{create_host_buffer<idx_t>(size() + ptrdiff_t(more.size())), 0};
         idx_t *const to = ret.number->data();

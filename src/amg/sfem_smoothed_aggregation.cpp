@@ -6,8 +6,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <limits>
-#include <numeric>
 #include <type_traits>
+#include <utility>
+#include <vector>
 
 #include "sfem_aggregation.hpp"
 #include "sfem_amg_steps.hpp"
@@ -376,6 +377,7 @@ namespace sfem {
             }
             if (halo) {
                 nodes = halo->gather_columns(pr, pc, nodes);
+#pragma omp parallel
                 halo->gather_rows(pr, pv, B * M);
             }
             return matrix(rows, halo ? nodes.size() : aggregates.count, B, M, prow, pcol, pval);
@@ -574,11 +576,7 @@ namespace sfem {
                         float *const out = &bv[ptrdiff_t(first[i]) * N * M];
                         for (ptrdiff_t e = 0; e < ptrdiff_t(count) * N * M; ++e) out[e] = float(sums[e]);
                     }
-                    if (halo) {
-#pragma omp master
-                        halo->gather_rows(first, bv, N * M);
-#pragma omp barrier
-                    }
+                    if (halo) halo->gather_rows(first, bv, N * M);
 #pragma omp for schedule(dynamic, rows_at_a_time(nc))
                     for (ptrdiff_t c = begin; c < end; ++c) {
                         const count_t      count = cr[c + 1] - cr[c];
@@ -946,25 +944,25 @@ namespace sfem {
             const AMGHalo         &halo  = *level.halo;
             const auto            &comm  = *halo.comm();
             const auto            &A     = *level.A;
-            const int              ranks = comm.size(), bs = A.block_size();
+            const int              ranks = comm.size(), bs = A.block_size(), entries = bs * bs;
             const ptrdiff_t *const offset = halo.offsets();
-            const ptrdiff_t        n = halo.owned(), total = offset[ranks];
+            const ptrdiff_t        n = halo.owned(), total = offset[ranks], first = offset[comm.rank()];
             const count_t *const   rowptr = A.row_ptr->data();
             const idx_t *const     colidx = A.col_idx->data();
 
-            // Every rank's `here` one after the other, `entries` for each of its items.
-            const auto all = [&](const auto &here, const std::vector<ptrdiff_t> &items, const int entries) {
+            // Every rank's `here` one after the other, `width` for each of its items.
+            const auto all = [&](const auto &here, const std::vector<ptrdiff_t> &items, const int width) {
                 using T = std::remove_cv_t<std::remove_pointer_t<decltype(here->data())>>;
-                std::vector<int> counts(ranks), first(ranks);
+                std::vector<int> counts(ranks), places(ranks);
                 ptrdiff_t        size = 0;
                 for (int r = 0; r < ranks; ++r) {
-                    counts[r] = int(items[r] * entries);
-                    first[r]  = int(size);
-                    size += items[r] * entries;
+                    counts[r] = int(items[r] * width);
+                    places[r] = int(size);
+                    size += items[r] * width;
                 }
                 if (size > ptrdiff_t(std::numeric_limits<int>::max())) SFEM_ERROR("amg: %td entries to gather, too many\n", size);
-                auto ret = create_host_buffer<T>(size);
-                comm.allgatherv(here->data(), counts[comm.rank()], ret->data(), counts.data(), first.data());
+                auto ret = create_fresh_buffer<T>(size);
+                comm.allgatherv(here->data(), counts[comm.rank()], ret->data(), counts.data(), places.data());
                 return ret;
             };
             std::vector<ptrdiff_t> rows(ranks), nonzeros(ranks);
@@ -972,39 +970,39 @@ namespace sfem {
             const ptrdiff_t nnz = rowptr[n];
             comm.allgather(&nnz, nonzeros.data(), 1);
 
-            auto length = create_host_buffer<count_t>(n);
-            auto column = create_host_buffer<idx_t>(nnz);
-            for (ptrdiff_t i = 0; i < n; ++i) length->data()[i] = rowptr[i + 1] - rowptr[i];
-            for (ptrdiff_t k = 0; k < nnz; ++k) {
-                column->data()[k] = colidx[k] < n ? idx_t(offset[comm.rank()] + colidx[k]) : halo.ghosts()[colidx[k] - n];
-            }
-            const auto lengths = all(length, rows, 1);
-            const auto columns = all(column, nonzeros, 1);
-            const auto values  = all(A.values, nonzeros, bs * bs);
-
-            // The columns ascending.
-            auto row = create_host_buffer<count_t>(total + 1);
-            for (ptrdiff_t i = 0; i < total; ++i) row->data()[i + 1] = row->data()[i] + lengths->data()[i];
-            auto col = create_host_buffer<idx_t>(columns->size());
-            auto val = create_host_buffer<float>(values->size());
+            // The rows owned here, their columns ascending in the numbers over all ranks: gathered they are in place.
+            auto           length = create_host_buffer<count_t>(n);
+            auto           column = create_fresh_buffer<idx_t>(nnz);
+            auto           value  = create_fresh_buffer<float>(nnz * entries);
+            count_t *const len    = length->data();
+            idx_t *const   col    = column->data();
+            float *const   val    = value->data();
 #pragma omp parallel
             {
-                std::vector<count_t> order;
+                std::vector<std::pair<idx_t, count_t>> row;
 #pragma omp for schedule(static)
-                for (ptrdiff_t i = 0; i < total; ++i) {
-                    const count_t begin = row->data()[i];
-                    order.resize(row->data()[i + 1] - begin);
-                    std::iota(order.begin(), order.end(), begin);
-                    std::sort(order.begin(), order.end(), [&](const count_t a, const count_t b) {
-                        return columns->data()[a] < columns->data()[b];
-                    });
-                    for (size_t k = 0; k < order.size(); ++k) {
-                        col->data()[begin + k]  = columns->data()[order[k]];
-                        const float *const from = &values->data()[ptrdiff_t(order[k]) * bs * bs];
-                        std::copy(from, from + bs * bs, &val->data()[ptrdiff_t(begin + k) * bs * bs]);
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    const count_t begin = rowptr[i];
+                    len[i]              = rowptr[i + 1] - begin;
+                    row.resize(len[i]);
+                    for (count_t k = 0; k < len[i]; ++k) {
+                        const idx_t c = colidx[begin + k];
+                        row[k]        = {c < n ? idx_t(first + c) : halo.ghosts()[c - n], begin + k};
+                    }
+                    std::sort(row.begin(), row.end());
+                    for (count_t k = 0; k < len[i]; ++k) {
+                        const float *const from = &A.values->data()[ptrdiff_t(row[k].second) * entries];
+                        col[begin + k]          = row[k].first;
+                        std::copy(from, from + entries, &val[ptrdiff_t(begin + k) * entries]);
                     }
                 }
             }
+            const auto lengths = all(length, rows, 1);
+            const auto columns = all(column, nonzeros, 1);
+            const auto values  = all(value, nonzeros, entries);
+            auto       starts  = create_host_buffer<count_t>(total + 1);
+            std::copy(lengths->data(), lengths->data() + total, starts->data() + 1);
+            accumulate(total, starts->data());
 
             NearNullSpace modes;
             modes.modes     = space.modes;
@@ -1013,7 +1011,7 @@ namespace sfem {
             std::copy(own->data(), own->data() + own->size(), here->data());
             modes.stored = all(here, rows, bs * space.modes);
             return std::make_shared<AMGHierarchy>(
-                    smoothed_aggregation(matrix(total, total, bs, bs, row, col, val), modes, options));
+                    smoothed_aggregation(matrix(total, total, bs, bs, starts, columns, values), modes, options));
         }
 
         bool on_device(const AMGMatrix &A) { return A.row_ptr->mem_space() == smesh::MEMORY_SPACE_DEVICE; }

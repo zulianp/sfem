@@ -146,6 +146,7 @@ namespace {
         ret.smoothing_steps      = value("steps", ret.smoothing_steps);
         ret.smoother_band        = value("band", ret.smoother_band);
         ret.coarsest_dofs        = value("coarsest", ret.coarsest_dofs);
+        ret.gathered_dofs        = value("gathered", ret.gathered_dofs);
         ret.verbose              = value("verbose", ret.verbose) != 0;
         return ret;
     }
