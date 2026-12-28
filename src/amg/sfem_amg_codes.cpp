@@ -207,7 +207,7 @@ namespace sfem {
         if (on_device(P.row_ptr)) return d_transposed_op(P, R);
 #endif
         return make_team_lambda_op<real_t>(
-                P.block_cols * P.col_block,
+                R.rows() * P.col_block,
                 P.block_rows * P.row_block,
                 false,
                 [P, R](const Team &team, const real_t *const x, real_t *const y) {

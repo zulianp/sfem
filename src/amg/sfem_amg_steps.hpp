@@ -6,6 +6,7 @@
 #include <memory>
 
 #include "sfem_aggregation.hpp"
+#include "sfem_amg_halo.hpp"
 #include "sfem_smoothed_aggregation.hpp"
 
 namespace sfem {
@@ -18,17 +19,22 @@ namespace sfem {
         virtual ~AMGSteps() = default;
 
         virtual SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) = 0;
-        /// The largest eigenvalue of D^-1 A, estimated from below (largest_eigenvalue).
-        virtual double      largest_eigenvalue(const AMGMatrix &A, const SharedBuffer<float> &inverse_diagonal) = 0;
+        /// The largest eigenvalue of D^-1 A, estimated from below (largest_eigenvalue); of all ranks with `halo`.
+        virtual double largest_eigenvalue(const AMGMatrix           &A,
+                                          const SharedBuffer<float> &inverse_diagonal,
+                                          const AMGHalo *const       halo = nullptr) = 0;
+        /// Of the nodes owned here.
         virtual StrongGraph strong_graph(const AMGMatrix &A, const float strength)                             = 0;
         virtual Aggregates  aggregate(const StrongGraph &graph)                                                = 0;
         /// Fills in the level's prolongation and restriction and returns the next level's matrix; `space`
-        /// becomes that level's. Null, and nothing changed, where the implementation cannot.
-        virtual std::shared_ptr<AMGMatrix> coarsen(AMGLevel             &level,
-                                                   const StrongGraph    &graph,
-                                                   const Aggregates     &aggregates,
-                                                   NearNullSpace        &space,
-                                                   const double          damping) = 0;
+        /// becomes that level's. Null, and nothing changed, where the implementation cannot. With a halo in `level`
+        /// `coarse_halo` becomes that of the next.
+        virtual std::shared_ptr<AMGMatrix> coarsen(AMGLevel                       &level,
+                                                   const StrongGraph              &graph,
+                                                   const Aggregates               &aggregates,
+                                                   NearNullSpace                  &space,
+                                                   const double                    damping,
+                                                   std::shared_ptr<AMGHalo> *const coarse_halo = nullptr) = 0;
 
         /// P^T A P is formed for windows of its rows one after the other, four at the most, with about so many
         /// bytes of the values of A P that a window needs. Whole they are the largest array of the set-up, 1.4 GB

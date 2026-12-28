@@ -109,7 +109,7 @@ namespace sfem {
 
         template <int B, int M, bool TRANSPOSED>
         std::shared_ptr<Operator<real_t>> make_product(const AMGCodes &A, const AMGTranspose &R) {
-            const ptrdiff_t n      = TRANSPOSED ? A.block_cols : A.block_rows;
+            const ptrdiff_t n      = TRANSPOSED ? R.rows() : A.block_rows;
             const auto      rowptr = TRANSPOSED ? R.row_ptr : A.row_ptr;
             const auto      col    = TRANSPOSED ? R.row : A.col_idx;
             const auto      stream = (cudaStream_t)default_device_stream();

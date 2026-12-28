@@ -34,7 +34,7 @@ namespace sfem {
         /// it). It needs 3 dofs per node. Multigrid is one cycle over the levels of a semi-structured
         /// mesh (create_ssgmg, matrix-free), for a linear problem: it is built at the first
         /// linearisation, and again where the constrained dofs have changed. "amg" is one cycle of algebraic
-        /// multigrid (create_amg), for a symmetric tangent on one rank: its levels serve the following
+        /// multigrid (create_amg), for a symmetric tangent: its levels serve the following
         /// linearisations, until those need markedly more iterations. After a solve that met negative curvature
         /// auto's choice preconditions, until one meets none.
         std::string preconditioner{"auto"};

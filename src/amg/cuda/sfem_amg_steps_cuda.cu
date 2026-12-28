@@ -258,7 +258,9 @@ namespace sfem {
                 return inverse_diagonal_blocks(A, Keep::RESULT);
             }
 
-            double largest_eigenvalue(const AMGMatrix &A, const SharedBuffer<float> &inverse_diagonal) override {
+            double largest_eigenvalue(const AMGMatrix           &A,
+                                      const SharedBuffer<float> &inverse_diagonal,
+                                      const AMGHalo *const = nullptr) override {
                 SFEM_TRACE_SCOPE("amg::d_largest_eigenvalue");
                 return sfem::largest_eigenvalue(LanczosVectors{A, inverse_diagonal->data(), work_});
             }
@@ -273,7 +275,8 @@ namespace sfem {
                                                const StrongGraph &graph,
                                                const Aggregates  &aggregates,
                                                NearNullSpace     &space,
-                                               const double       damping) override {
+                                               const double       damping,
+                                               std::shared_ptr<AMGHalo> *const = nullptr) override {
                 switch (level.A->block_size() * 10 + space.modes) {
                     case 11:
                         return coarsen<1, 1>(level, graph, aggregates, space, damping);

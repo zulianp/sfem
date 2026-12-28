@@ -8,13 +8,16 @@
 #include "sfem_Chebyshev3.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
+#include "sfem_ParallelOperator.hpp"
 #include "sfem_TeamOperator.hpp"
 #include "sfem_amg_codes.hpp"
+#include "sfem_amg_halo.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
+#include "sfem_BLAS_cuda.hpp"
 #include "sfem_amg_cuda.hpp"
 #endif
 
@@ -67,16 +70,17 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
             if (es == EXECUTION_SPACE_DEVICE) return d_transposed_op(P, R);
 #endif
-            return make_team_lambda_op<real_t>(P->cols(), P->rows(), false, [P, R](const Team &team, const real_t *const x, real_t *const y) {
-                const count_t *const rowptr = R.row_ptr->data(), *const entry = R.entry->data();
-                const idx_t *const   row    = R.row->data();
-                const float *const   values = P->values->data();
-                for (ptrdiff_t c = team.begin; c < team.end; ++c) {
-                    real_t sum = 0;
-                    for (count_t k = rowptr[c]; k < rowptr[c + 1]; ++k) sum += real_t(values[entry[k]]) * x[row[k]];
-                    y[c] += sum;
-                }
-            });
+            return make_team_lambda_op<real_t>(
+                    R.rows(), P->rows(), false, [P, R](const Team &team, const real_t *const x, real_t *const y) {
+                        const count_t *const rowptr = R.row_ptr->data(), *const entry = R.entry->data();
+                        const idx_t *const row    = R.row->data();
+                        const float *const values = P->values->data();
+                        for (ptrdiff_t c = team.begin; c < team.end; ++c) {
+                            real_t sum = 0;
+                            for (count_t k = rowptr[c]; k < rowptr[c + 1]; ++k) sum += real_t(values[entry[k]]) * x[row[k]];
+                            y[c] += sum;
+                        }
+                    });
         }
 
         template <int B>
@@ -168,6 +172,152 @@ namespace sfem {
             return ret;
         }
 
+        // The nodes of a level's vectors on this rank, `block` entries each.
+        struct Layout {
+            std::shared_ptr<AMGHalo> halo;
+            int                      block{1};
+
+            ptrdiff_t owned() const { return halo->owned() * block; }
+            ptrdiff_t local() const { return halo->local() * block; }
+        };
+
+        // y += op x for the nodes of y owned here, once the ghosts' entries of x have come from their owners.
+        std::shared_ptr<Operator<real_t>> with_ghosts(const std::shared_ptr<Operator<real_t>> &op,
+                                                      const Layout                            &y,
+                                                      const Layout                            &x) {
+            if (!x.halo) return op;
+            if (op->execution_space() == EXECUTION_SPACE_DEVICE) {
+                return make_parallel_op<real_t>(
+                        x.halo->comm(),
+                        y.owned(),
+                        x.owned(),
+                        y.local(),
+                        x.local(),
+                        [=](const real_t *const in, real_t *const out) {
+                            x.halo->gather(const_cast<real_t *>(in), x.block, EXECUTION_SPACE_DEVICE);
+                            op->apply(in, out);
+                        },
+                        EXECUTION_SPACE_DEVICE);
+            }
+            const auto team_op = std::dynamic_pointer_cast<TeamOperator<real_t>>(op);
+            return make_team_op<real_t>(
+                    x.halo->comm(),
+                    y.owned(),
+                    x.owned(),
+                    y.local(),
+                    x.local(),
+                    false,
+                    [=](const Team &team, const real_t *const in, real_t *const out) {
+                        if (team.tid == 0) x.halo->gather(const_cast<real_t *>(in), x.block);
+                        team.barrier();
+                        team_op->team_apply(team, in, out);
+                    },
+                    [team_op]() { return team_op->prepare(); });
+        }
+
+        // y += the owned part of what a cycle over the gathered levels makes of x.
+        std::shared_ptr<Operator<real_t>> gathered_op(const Layout                             &level,
+                                                      const std::shared_ptr<Multigrid<real_t>> &cycle,
+                                                      const ExecutionSpace                      es) {
+            const auto      comm   = level.halo->comm();
+            const int       ranks  = comm->size();
+            const ptrdiff_t total  = level.halo->offsets()[ranks] * level.block,
+                            first  = level.halo->offsets()[comm->rank()] * level.block;
+            auto            counts = create_host_buffer<int>(ranks), offsets = create_host_buffer<int>(ranks);
+            for (int r = 0; r < ranks; ++r) {
+                offsets->data()[r] = int(level.halo->offsets()[r] * level.block);
+                counts->data()[r]  = int(level.halo->offsets()[r + 1] * level.block) - offsets->data()[r];
+            }
+            auto rhs = create_host_buffer<real_t>(total);
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                auto here     = create_host_buffer<real_t>(level.owned());
+                auto d_rhs    = smesh::create_device_buffer<real_t>(total);
+                auto solution = smesh::create_device_buffer<real_t>(total);
+                return make_parallel_op<real_t>(
+                        comm,
+                        level.owned(),
+                        level.owned(),
+                        level.local(),
+                        level.local(),
+                        [=](const real_t *const x, real_t *const y) {
+                            device_to_host(level.owned(), x, here->data());
+                            comm->allgatherv(here->data(), int(level.owned()), rhs->data(), counts->data(), offsets->data());
+                            host_to_device(total, rhs->data(), d_rhs->data());
+                            d_memset(solution->data(), 0, total * sizeof(real_t));
+                            cycle->apply(d_rhs->data(), solution->data());
+                            d_axpy(level.owned(), 1, solution->data() + first, y);
+                        },
+                        EXECUTION_SPACE_DEVICE);
+            }
+#endif
+            auto solution = create_host_buffer<real_t>(total);
+            return make_team_op<real_t>(
+                    comm,
+                    level.owned(),
+                    level.owned(),
+                    level.local(),
+                    level.local(),
+                    false,
+                    [=](const Team &team, const real_t *const x, real_t *const y) {
+                        if (team.tid == 0) {
+                            comm->allgatherv(x, int(level.owned()), rhs->data(), counts->data(), offsets->data());
+                            std::fill(solution->data(), solution->data() + total, real_t(0));
+                        }
+                        team.barrier();
+                        cycle->team_apply(team, rhs->data(), solution->data());
+                        team.barrier();
+                        const real_t *const own = solution->data() + first;
+                        for (ptrdiff_t i = team.begin; i < team.end; ++i) y[i] += own[i];
+                    },
+                    [cycle]() { return cycle->prepare(); });
+        }
+
+        // The constrained dofs, of the ghosts too.
+        SharedBuffer<mask_t> constrained_dofs(const std::shared_ptr<Function> &f, const ExecutionSpace es) {
+            const auto      fs   = f->space();
+            const ptrdiff_t n    = fs->n_dofs();
+            auto            mask = create_buffer<mask_t>(mask_count(n), es);
+            f->constraints_mask(mask->data());
+            if (fs->mesh()->comm()->size() == 1) return mask;
+            const auto own  = copy_to_host(mask);
+            auto       held = create_host_buffer<real_t>(n);
+            for (ptrdiff_t i = 0; i < fs->n_dofs_owned(); ++i) held->data()[i] = mask_get(i, own->data());
+            if (fs->synchronize(held->data(), EXECUTION_SPACE_HOST) != SFEM_SUCCESS)
+                SFEM_ERROR("create_amg: the space's exchange failed\n");
+            auto ret = create_host_buffer<mask_t>(mask_count(n));
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                if (held->data()[i] != 0) mask_set(i, ret->data());
+            }
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return smesh::to_device(ret);
+#endif
+            return ret;
+        }
+
+        // The first n entries.
+        template <typename T>
+        SharedBuffer<T> part_of(const SharedBuffer<T> &buffer, const ptrdiff_t n) {
+            if (ptrdiff_t(buffer->size()) == n) return buffer;
+            return smesh::Buffer<T>::own(n, buffer->data(), [buffer](void *) {}, buffer->mem_space());
+        }
+
+        // One cycle from zero, a preconditioner.
+        std::shared_ptr<Multigrid<real_t>> one_cycle(const ExecutionSpace es) {
+            auto ret = create_mg<real_t>(es);
+            ret->set_max_it(1);
+            ret->set_atol(0);
+            ret->set_initial_guess_zero(true);
+            ret->verbose = false;
+            return ret;
+        }
+
+        // Blocks in 16 bits; the single entries of a scalar problem stay as they are.
+        std::shared_ptr<Operator<real_t>> operator_of(const AMGLevel &level, const ExecutionSpace es) {
+            const auto matrix = to_space(level.A, es);
+            return matrix->block_size() > 1 ? product_op(encode(*matrix, true)) : product_op(matrix, es);
+        }
+
         // The Hessian in `es`; the rows and columns of the constrained dofs are those of the identity.
         std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<Function> &f,
                                             const real_t *const              x,
@@ -176,20 +326,23 @@ namespace sfem {
             SFEM_TRACE_SCOPE("amg::assemble");
             const auto      fs      = f->space();
             const int       bs      = fs->block_size();
-            const ptrdiff_t n       = fs->n_dofs() / bs;
+            const ptrdiff_t n = fs->n_dofs_owned() / bs, columns = fs->n_dofs() / bs;
             const auto      tangent = BSRTangent::create(f, es, sizeof(float));
             if (!tangent || tangent->assemble(x) != SFEM_SUCCESS) return nullptr;
             const auto graph  = tangent->graph();
-            const auto rowptr = graph->rowptr();
-            const auto colidx = graph->colidx();
+            // The rows of the nodes owned here, which come first.
+            const auto      rowptr = part_of(graph->rowptr(), n + 1);
+            const ptrdiff_t nnz    = columns == n ? graph->nnz() : copy_to_host(rowptr)->data()[n];
+            const auto      colidx = part_of(graph->colidx(), nnz);
             // The tangent lives as long as the buffer that shows its values.
-            const auto values = smesh::Buffer<float>::own(graph->nnz() * bs * bs,
-                                                          static_cast<float *>(tangent->values()),
-                                                          [tangent](void *) {},
-                                                          es == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST);
+            const auto values = smesh::Buffer<float>::own(
+                    nnz * bs * bs,
+                    static_cast<float *>(tangent->values()),
+                    [tangent](void *) {},
+                    es == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST);
 #ifdef SFEM_ENABLE_CUDA
             if (es == EXECUTION_SPACE_DEVICE) {
-                const auto ret = d_amg_matrix(n, n, bs, bs, rowptr, colidx, values);
+                const auto ret = d_amg_matrix(n, columns, bs, bs, rowptr, colidx, values);
                 d_constrain(*ret, constrained, default_device_stream());
                 return ret;
             }
@@ -209,7 +362,51 @@ namespace sfem {
                     }
                 }
             }
-            return h_bsr_spmv<count_t, idx_t, float, real_t>(n, n, bs, bs, rowptr, colidx, values, real_t(1));
+            return h_bsr_spmv<count_t, idx_t, float, real_t>(n, columns, bs, bs, rowptr, colidx, values, real_t(1));
+        }
+
+        // The levels of a hierarchy, which `cycle` may have some of already; `prolongation` to the last of those.
+        void add_levels(AMGHierarchy                            &hierarchy,
+                        const AMGOptions                        &options,
+                        const ExecutionSpace                     es,
+                        const std::shared_ptr<Operator<real_t>> &A,
+                        std::shared_ptr<Operator<real_t>>        prolongation,
+                        Multigrid<real_t>                       &cycle) {
+            const int last = int(hierarchy.levels.size()) - 1;
+            for (int l = 0; l <= last; ++l) {
+                auto        &level = hierarchy.levels[l];
+                const Layout here{level.halo, level.A->row_block_size()};
+                const auto   op = l == 0 && A ? A : with_ghosts(operator_of(level, es), here, here);
+                if (l == last) {
+                    std::shared_ptr<Operator<real_t>> solver;
+                    if (hierarchy.gathered) {
+                        auto rest = one_cycle(es);
+                        add_levels(*hierarchy.gathered, options, es, nullptr, nullptr, *rest);
+                        solver = gathered_op(here, rest, es);
+                    } else if (hierarchy.coarsest_inverse) {
+                        solver = dense_op(level.A->rows(), hierarchy.coarsest_inverse, es);
+                    } else {
+                        solver = smoother(op, level, options, es);
+                    }
+                    cycle.add_level(op, solver, prolongation, nullptr);
+                    break;
+                }
+                const auto                        P = to_space(level.prolongation, es);
+                const auto                        R = to_space(level.restriction, es);
+                const Layout                      coarse{hierarchy.levels[l + 1].halo, P->col_block_size()};
+                std::shared_ptr<Operator<real_t>> restriction, to_here;
+                if (here.block > 1) {
+                    const auto codes = encode(*P, false);
+                    restriction      = transposed_op(codes, R);
+                    to_here          = product_op(codes);
+                } else {
+                    restriction = transposed_op(P, R, es);
+                    to_here     = product_op(P, es);
+                }
+                cycle.add_level(op, smoother(op, level, options, es), prolongation, with_ghosts(restriction, coarse, here));
+                prolongation = with_ghosts(to_here, here, coarse);
+                level        = {};  // before the next level's codes
+            }
         }
 
     }  // namespace
@@ -222,19 +419,18 @@ namespace sfem {
         SFEM_TRACE_SCOPE("create_amg");
         const auto fs = f->space();
         const int  bs = fs->block_size();
-        if (fs->mesh()->comm()->size() > 1) SFEM_ERROR("create_amg: on one process only\n");
         if (bs > 3 || (bs > 1 && bs != fs->mesh()->spatial_dimension())) {
             SFEM_ERROR("create_amg: a scalar or a displacement, not %d components in %dD\n", bs, fs->mesh()->spatial_dimension());
         }
 
-        const ptrdiff_t n    = fs->n_dofs();
-        auto            mask = create_buffer<mask_t>(mask_count(n), es);
-        f->constraints_mask(mask->data());
-        auto matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
+        const auto halo   = AMGHalo::create(*fs);
+        const auto mask   = constrained_dofs(f, es);
+        auto       matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
         if (!matrix) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
 
-        auto space   = near_null_space(bs, fs->points(), copy_to_host(mask));
-        auto corners = to_space(create_corner_transfer(*fs, space.held, space), es);
+        auto space = near_null_space(bs, fs->points(), copy_to_host(mask), halo.get());
+        // The corners of a distributed mesh have no numbers of their own.
+        auto corners = halo ? nullptr : to_space(create_corner_transfer(*fs, space.held, space), es);
 #ifdef SFEM_ENABLE_CUDA
         if (es == EXECUTION_SPACE_DEVICE) {
             if (space.points) space.points = corners ? smesh::to_device(space.points) : fs->mesh()->device_points_SoA();
@@ -242,55 +438,27 @@ namespace sfem {
         }
 #endif
 
-        auto ret = create_mg<real_t>(es);
-        ret->set_max_it(1);
-        ret->set_atol(0);
-        ret->set_initial_guess_zero(true);
-        ret->verbose = false;
-
-        std::shared_ptr<Operator<real_t>> prolongation;
-        // Blocks in 16 bits; the single entries of a scalar problem stay as they are.
-        const auto operator_of = [&](const AMGLevel &level) {
-            if (ret->n_levels() == 0 && A) return A;
-            const auto matrix = to_space(level.A, es);
-            return matrix->block_size() > 1 ? product_op(encode(*matrix, true)) : product_op(matrix, es);
-        };
+        auto                              ret = one_cycle(es);
+        std::shared_ptr<Operator<real_t>> prolongation, finest = A;
         if (corners) {
             const auto level = smoothed_level(matrix);
-            const auto op    = operator_of(level);
+            const auto op    = A ? A : operator_of(level, es);
             matrix           = galerkin(*corners, *matrix);
             if (!matrix) SFEM_ERROR("create_amg: a corner has too many neighbours for the device\n");
             ret->add_level(op, smoother(op, level, options, es), nullptr, restriction_op(corners));
             prolongation = prolongation_op(corners);
+            finest       = nullptr;
             if (options.verbose) {
-                printf("amg: %td dofs, lambda %g, to the %td of the corners\n", n, double(level.lambda), matrix->rows());
+                printf("amg: %td dofs, lambda %g, to the %td of the corners\n",
+                       fs->n_dofs(),
+                       double(level.lambda),
+                       matrix->rows());
             }
         }
 
-        auto       hierarchy = smoothed_aggregation(matrix, space, options);
-        const int  last      = int(hierarchy.levels.size()) - 1;
-        matrix               = nullptr;
-        for (int l = 0; l <= last; ++l) {
-            auto       &level = hierarchy.levels[l];
-            const auto  op    = operator_of(level);
-            const bool  dense = l == last && hierarchy.coarsest_inverse;
-            const auto  s = dense ? dense_op(level.A->rows(), hierarchy.coarsest_inverse, es) : smoother(op, level, options, es);
-            if (l == last) {
-                ret->add_level(op, s, prolongation, nullptr);
-                break;
-            }
-            const auto P = to_space(level.prolongation, es);
-            const auto R = to_space(level.restriction, es);
-            if (bs > 1) {
-                const auto codes = encode(*P, false);
-                ret->add_level(op, s, prolongation, transposed_op(codes, R));
-                prolongation = product_op(codes);
-            } else {
-                ret->add_level(op, s, prolongation, transposed_op(P, R, es));
-                prolongation = product_op(P, es);
-            }
-            level = {};  // before the next level's codes
-        }
+        auto hierarchy = smoothed_aggregation(matrix, space, options, halo);
+        matrix         = nullptr;
+        add_levels(hierarchy, options, es, finest, prolongation, *ret);
         return ret;
     }
 

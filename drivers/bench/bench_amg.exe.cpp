@@ -1,7 +1,7 @@
 // Time to solution of algebraic multigrid against CG with (block) Jacobi, set-up included, at the same
 // true residual: each solver stops in a norm of its own, so its tolerance is first moved until the true
 // residual is just below the target. One CSV row per solver:
-//   problem,element,layout,space,dofs,solver,setup_s,setup_again_s,solve_s,total_s,iterations,relative_residual
+//   problem,element,layout,space,dofs,solver,setup_s,setup_again_s,solve_s,total_s,iterations,relative_residual,ranks
 // setup_s is the first set-up, the graph of the matrix included where no solver before needed it; total_s = setup_s + solve_s
 //
 //   SFEM_BENCH_PROBLEM=Laplace        or LinearElasticity
@@ -16,6 +16,8 @@
 //   SFEM_BENCH_RTOL=1e-8              of the true residual
 //   SFEM_BENCH_REPEAT=3               setup_again_s and solve_s are the fastest of that many
 //   SFEM_EXECUTION_SPACE=host         or device
+//
+// On several ranks the times are the slowest rank's. On the device CG then applies the matrix.
 
 #include <algorithm>
 #include <cmath>
@@ -48,8 +50,22 @@ namespace {
         ExecutionSpace                    es;
         real_t                            rtol;
         int                               max_it;
-        ptrdiff_t                         n;
+        ptrdiff_t                         n;      // on this rank, those of others included
+        ptrdiff_t                         owned;  // here
         int                               block_size;
+        std::shared_ptr<Communicator>     comm;
+
+        double norm(const SharedBuffer<real_t> &v) const {
+            const double here = blas<real_t>(es)->dot(owned, v->data(), v->data());
+            return std::sqrt(comm->sum(here));
+        }
+
+        // Once every rank is here and its device is idle.
+        double time() const {
+            device_synchronize();
+            comm->barrier();
+            return smesh::time_seconds();
+        }
     };
 
     struct Solver {
@@ -64,7 +80,7 @@ namespace {
         blas->zeros(p.n, r->data());
         p.A->apply(x->data(), r->data());
         blas->axpby(p.n, 1, p.b->data(), -1, r->data());
-        return blas->norm2(p.n, r->data()) / blas->norm2(p.n, p.b->data());
+        return p.norm(r) / p.norm(p.b);
     }
 
     // Moves the solver's tolerance, of its own norm, until the true residual is 0.3 to 1 times p.rtol; returns it.
@@ -99,17 +115,20 @@ namespace {
     }
 
     std::shared_ptr<Operator<real_t>> jacobi(const Problem &p) {
+        const auto owned = [](const SharedBuffer<real_t> &d, const ptrdiff_t n) {
+            return Buffer<real_t>::own(n, d->data(), [d](void *) {}, d->mem_space());
+        };
         if (p.block_size == 1) {
             auto d = create_buffer<real_t>(p.n, p.es);
             p.f->hessian_diag(nullptr, d->data());
             p.f->set_value_to_constrained_dofs(1, d->data());
-            return create_inverse_diagonal_scaling(d, p.es);
+            return create_inverse_diagonal_scaling(owned(d, p.owned), p.es);
         }
         auto d    = create_buffer<real_t>(p.n / 3 * 6, p.es);
         auto mask = create_buffer<mask_t>(mask_count(p.n), p.es);
         p.f->hessian_block_diag_sym(nullptr, d->data());
         p.f->constraints_mask(mask->data());
-        auto M = create_shiftable_block_sym_jacobi(p.block_size, d, mask, p.es);
+        auto M = create_shiftable_block_sym_jacobi(p.block_size, owned(d, p.owned / 3 * 6), mask, p.es);
         M->set_relaxation_parameter(1);
         return M;
     }
@@ -154,6 +173,7 @@ namespace {
     // a box. A body no one holds would leave the problem singular. From the elements, not the graph of the
     // nodes: that one belongs to the set-up that is timed.
     SharedBuffer<idx_t> held_nodes(const Mesh &mesh, const double fraction) {
+        if (mesh.comm()->size() > 1) SFEM_ERROR("bench_amg: the bodies of a mesh folder are found on one rank only\n");
         const auto      x     = mesh.points()->data()[0];
         const ptrdiff_t n     = mesh.n_nodes();
         auto            body_ = create_host_buffer<idx_t>(n);
@@ -186,9 +206,23 @@ namespace {
             const idx_t r = root(i);
             if (x[i] <= lo->data()[r] + geom_t(fraction) * (hi->data()[r] - lo->data()[r])) held->data()[n_held++] = i;
         }
-        printf("%td bodies, %td of %td nodes held\n", n_bodies, n_held, n);
+        if (mesh.comm()->rank() == 0) printf("%td bodies, %td of %td nodes held\n", n_bodies, n_held, n);
         auto ret = create_host_buffer<idx_t>(n_held);
         std::copy(held->data(), held->data() + n_held, ret->data());
+        return ret;
+    }
+
+    // The end of a box, on any number of ranks.
+    SharedBuffer<idx_t> held_face(const Mesh &mesh) {
+        const auto      x      = mesh.points()->data()[0];
+        const ptrdiff_t n      = mesh.is_distributed() ? mesh.distributed()->n_nodes_owned() : mesh.n_nodes();
+        ptrdiff_t       n_held = 0;
+        for (ptrdiff_t i = 0; i < n; i++) n_held += x[i] < 1e-5;
+        auto ret = create_host_buffer<idx_t>(n_held);
+        n_held   = 0;
+        for (ptrdiff_t i = 0; i < n; i++) {
+            if (x[i] < 1e-5) ret->data()[n_held++] = i;
+        }
         return ret;
     }
 
@@ -218,7 +252,8 @@ int main(int argc, char **argv) {
     auto fs = layout == "packed"
                       ? FunctionSpace::create(FunctionSpace::PackedMesh::create(mesh, {}, true, 0), p.block_size)
                       : FunctionSpace::create(mesh, p.block_size);
-    const auto                                  held = held_nodes(*mesh, smesh::Env::read_string("SFEM_BENCH_MESH", std::string()).empty() ? 1e-5 : 0.01);
+    const bool                                  box  = smesh::Env::read_string("SFEM_BENCH_MESH", std::string()).empty();
+    const auto                                  held = box ? held_face(*mesh) : held_nodes(*mesh, 0.01);
     std::vector<DirichletConditions::Condition> conditions;
     for (int d = 0; d < p.block_size; d++) conditions.push_back({.nodeset = held, .value = 0, .component = d});
 
@@ -227,8 +262,11 @@ int main(int argc, char **argv) {
     op->initialize();
     p.f->add_operator(op);
     p.f->add_constraint(create_dirichlet_conditions(fs, conditions, es));
-    p.n = fs->n_dofs();
-    p.A = create_linear_operator(op_type::MATRIX_FREE, p.f, nullptr, es);
+    p.n     = fs->n_dofs();
+    p.owned = fs->n_dofs_owned();
+    p.comm  = mesh->comm();
+    p.A     = create_linear_operator(
+            es == EXECUTION_SPACE_DEVICE && p.comm->size() > 1 ? op_type::BSR : op_type::MATRIX_FREE, p.f, nullptr, es);
 
     // A constant load: along the last axis for elasticity.
     auto h_b = create_host_buffer<real_t>(p.n);
@@ -253,11 +291,9 @@ int main(int argc, char **argv) {
         real_t rtol       = 0;
         bool   exists     = true;
         for (int r = 0; r < repeat && exists; r++) {
-            device_synchronize();
-            double t      = smesh::time_seconds();
+            double t = p.time();
             auto   s = build(solver, p);
-            device_synchronize();
-            again = std::min(again, smesh::time_seconds() - t);
+            again    = std::min(again, p.time() - t);
             if (r == 0) setup = again;
             exists = bool(s);
             if (!exists) break;
@@ -265,30 +301,32 @@ int main(int argc, char **argv) {
             s.set_rtol(rtol);
             for (int k = 0; k < 2; k++) {
                 blas->zeros(p.n, x->data());
-                device_synchronize();
-                t          = smesh::time_seconds();
+                t          = p.time();
                 iterations = s.solve(p.b->data(), x->data());
-                device_synchronize();
-                solve = std::min(solve, smesh::time_seconds() - t);
+                solve      = std::min(solve, p.time() - t);
             }
         }
         if (!exists) {
             fprintf(stderr, "bench_amg: no solver %s for this problem\n", solver.c_str());
             continue;
         }
-        printf("ROW,%s,%s,%s,%s,%td,%s,%.5g,%.5g,%.5g,%.5g,%d,%.3g\n",
+        const double    residual = true_residual(p, x);
+        const ptrdiff_t dofs     = p.comm->sum(p.owned);
+        if (p.comm->rank() != 0) continue;
+        printf("ROW,%s,%s,%s,%s,%td,%s,%.5g,%.5g,%.5g,%.5g,%d,%.3g,%d\n",
                name.c_str(),
                type_to_string(mesh->element_type(0)),
                layout.c_str(),
                es == EXECUTION_SPACE_DEVICE ? "device" : "host",
-               p.n,
+               dofs,
                solver.c_str(),
                setup,
                again,
                solve,
                setup + solve,
                iterations,
-               true_residual(p, x));
+               residual,
+               p.comm->size());
         fflush(stdout);
     }
     return EXIT_SUCCESS;
