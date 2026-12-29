@@ -642,6 +642,13 @@ namespace sfem {
             }
         }
 
+        std::shared_ptr<void> shared_work() const {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return d_shared_work();
+#endif
+            return nullptr;
+        }
+
         void hold_blocks(const HeldBlocks &h) const {
             hold_normals(*h.normals, spaces->components, h.free->data(), h.now->data(), es);
             if (h.joined) hold_joined(*h.joined, h.normals.get(), h.now);
@@ -663,6 +670,7 @@ namespace sfem {
         impl.start(spaces,
                    options,
                    A->values->mem_space() == smesh::MEMORY_SPACE_DEVICE ? EXECUTION_SPACE_DEVICE : EXECUTION_SPACE_HOST);
+        const auto work = impl.shared_work();
         if (spaces->corners) {
             const auto   level  = smoothed_level(A);
             const real_t lambda = (finest ? GIVEN_ALLOWANCE : 1) * level.lambda;
@@ -680,6 +688,7 @@ namespace sfem {
         SFEM_TRACE_SCOPE("AffineMultigrid::create");
         std::shared_ptr<AffineMultigrid> ret(new AffineMultigrid());
         ret->impl_->start(spaces, options, mesh.op->execution_space());
+        const auto work = ret->impl_->shared_work();
         ret->impl_->add_mesh(mesh);
         return ret;
     }
@@ -692,6 +701,7 @@ namespace sfem {
             update_corner_normals(*impl.spaces->corners, *impl.spaces->normals, *impl.spaces->corner_normals);
         for (const auto &h : impl.held) impl.hold_blocks(h);
         if (!coarse || impl.spaces->levels.empty()) return;
+        const auto work   = impl.shared_work();
         const int last   = impl.before + int(impl.spaces->levels.size());
         auto      matrix = impl.finest;
         for (int l = impl.before + 1; l <= last; ++l) {

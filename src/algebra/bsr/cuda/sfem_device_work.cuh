@@ -22,8 +22,19 @@ namespace sfem {
     /// allocates in microseconds and gives everything back to the device once the last buffer is gone.
     class DeviceWork : public std::enable_shared_from_this<DeviceWork> {
     public:
+        /// The calling thread's shared one on this stream, if there is one.
         static std::shared_ptr<DeviceWork> create(void *const stream) {
+            const auto now = shared().lock();
+            if (now && now->stream_ == (cudaStream_t)stream && now->device_ == current_device()) return now;
             return std::shared_ptr<DeviceWork>(new DeviceWork((cudaStream_t)stream));
+        }
+
+        /// What `create` returns to the calling thread for as long as this is held: the steps of a computation then take
+        /// their memory from one pool. Each pool costs a tenth of a millisecond, and the first use of its memory more.
+        static std::shared_ptr<DeviceWork> share(void *const stream) {
+            const auto ret = create(stream);
+            shared()       = ret;
+            return ret;
         }
 
         DeviceWork(const DeviceWork &)            = delete;
@@ -75,14 +86,23 @@ namespace sfem {
         }
 
     private:
-        explicit DeviceWork(const cudaStream_t stream) : stream_(stream) {
+        static std::weak_ptr<DeviceWork> &shared() {
+            static thread_local std::weak_ptr<DeviceWork> ret;
+            return ret;
+        }
+
+        static int current_device() {
+            int ret = 0;
+            SFEM_CUDA_CHECK(cudaGetDevice(&ret));
+            return ret;
+        }
+
+        explicit DeviceWork(const cudaStream_t stream) : stream_(stream), device_(current_device()) {
 #if !defined(__HIP_PLATFORM_SPIRV__)
-            int device = 0;
-            SFEM_CUDA_CHECK(cudaGetDevice(&device));
             cudaMemPoolProps props = {};
             props.allocType        = cudaMemAllocationTypePinned;
             props.location.type    = cudaMemLocationTypeDevice;
-            props.location.id      = device;
+            props.location.id      = device_;
             SFEM_CUDA_CHECK(cudaMemPoolCreate(&pool_, &props));
             uint64_t keep = UINT64_MAX;
             SFEM_CUDA_CHECK(cudaMemPoolSetAttribute(pool_, cudaMemPoolAttrReleaseThreshold, &keep));
@@ -90,6 +110,7 @@ namespace sfem {
         }
 
         cudaStream_t  stream_{nullptr};
+        int           device_{0};
         cudaMemPool_t pool_{};
     };
 

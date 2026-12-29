@@ -2,6 +2,7 @@
 
 #include "sfem_BSR_cuda.hpp"
 #include "sfem_cuda_base.hpp"
+#include "sfem_device_work.cuh"
 #include "sfem_element_level.hpp"
 #include "sfem_execution_context.hpp"
 
@@ -180,5 +181,7 @@ namespace sfem {
         SFEM_CHECK_LAUNCH(stream);
         return SFEM_SUCCESS;
     }
+
+    std::shared_ptr<void> d_shared_work() { return DeviceWork::share(default_device_stream()); }
 
 }  // namespace sfem
