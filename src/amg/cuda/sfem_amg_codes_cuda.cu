@@ -30,38 +30,59 @@ namespace sfem {
             encode_block(entries, &values[k * entries], words, &codes[k * words]);
         }
 
+        constexpr int REST_ROWS = 16;  // of A in blocks, per block of threads
+        constexpr int MOST_ROWS = 12;  // of a block of A
+
+        // What the codes of the diagonal blocks leave out and, with frames, those of the others (AffineRest): a thread per row of
+        // a block, which sums E T / 2; its transpose comes from the others.
         __global__ void rest_kernel(const ptrdiff_t      n,
-                                    const int            entries,
+                                    const int            block,
                                     const int            words,
                                     const count_t *const rowptr,
                                     const idx_t *const   colidx,
                                     const float *const   values,
                                     const int *const     codes,
                                     const real_t *const  frame,
-                                    const int            block,
                                     int *const           rest) {
-            SFEM_THREAD_ITEM(i, n);
-            float left[AMG_MAX_ENTRIES], other[AMG_MAX_ENTRIES];
-            for (int e = 0; e < entries; ++e) left[e] = 0;
-            const float *own = nullptr;
-            for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
-                const ptrdiff_t j = colidx[k];
-                if (j == i) own = &values[ptrdiff_t(k) * entries];
-                if (j != i && !frame) continue;
-                const short *const code   = (const short *)&codes[ptrdiff_t(k) * words];
-                const float        factor = __int_as_float(int(code[entries]) << 23);
-                for (int e = 0; e < entries; ++e) {
-                    const float part = values[ptrdiff_t(k) * entries + e] - code[e] * factor;
+            __shared__ float shared[REST_ROWS][MOST_ROWS * MOST_ROWS], own_diagonal[REST_ROWS][MOST_ROWS];
+            const int mine = threadIdx.x / block, r = threadIdx.x % block, entries = block * block, F = affine_functions(block);
+            const ptrdiff_t i      = ptrdiff_t(blockIdx.x) * REST_ROWS + mine;
+            const bool      active = i < n;
+            float           own[MOST_ROWS], others[MOST_ROWS];
+            for (int e = 0; e < block; ++e) own[e] = others[e] = 0;
+            if (active) {
+                own_diagonal[mine][r] = 0;
+                for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
+                    const ptrdiff_t j = colidx[k];
+                    if (j != i && !frame) continue;
+                    const short *const code   = (const short *)&codes[ptrdiff_t(k) * words];
+                    const float        factor = __int_as_float(int(code[entries]) << 23);
+                    const float *const a      = &values[ptrdiff_t(k) * entries + r * block];
                     if (j == i) {
-                        left[e] += part;
-                    } else {
-                        other[e] = part;
+                        own_diagonal[mine][r] = a[r];
+                        for (int e = 0; e < block; ++e) own[e] += a[e] - code[r * block + e] * factor;
+                        continue;
                     }
+                    float left[MOST_ROWS];
+                    for (int e = 0; e < block; ++e) left[e] = a[e] - code[r * block + e] * factor;
+                    AffineRest<float>(F, &frame[4 * i], &frame[4 * j]).add_row(block, F, left, others);
                 }
-                if (j != i) add_affine_rest(block, affine_functions(block), &frame[4 * i], &frame[4 * j], other, left);
+                for (int e = 0; e < block; ++e) shared[mine][r * block + e] = others[e];
             }
-            if (frame && own) drop_empty(block, own, left);
-            encode_block(entries, left, words, &rest[i * words]);
+            __syncthreads();
+            if (active) {
+                for (int e = 0; e < block; ++e) {
+                    own[e] += others[e] + shared[mine][e * block + r];
+                    // As drop_empty.
+                    if (frame && (own_diagonal[mine][r] == 0 || own_diagonal[mine][e] == 0)) own[e] = 0;
+                }
+            }
+            __syncthreads();
+            if (active) {
+                for (int e = 0; e < block; ++e) shared[mine][r * block + e] = own[e];
+            }
+            __syncthreads();
+            if (active && r == 0) encode_block(entries, shared[mine], words, &rest[i * words]);
         }
 
         // What becomes of A x, row by row.
@@ -264,19 +285,18 @@ namespace sfem {
         SFEM_LAUNCH_ITEMS(encode_kernel, blocks, stream, blocks, entries, words, A.values->data(), ret.codes->data());
         if (with_rest) {
             ret.rest = create_buffer<int>(n * words, EXECUTION_SPACE_DEVICE);
-            SFEM_LAUNCH_ITEMS(rest_kernel,
-                              n,
-                              stream,
-                              n,
-                              entries,
-                              words,
-                              A.row_ptr->data(),
-                              A.col_idx->data(),
-                              A.values->data(),
-                              ret.codes->data(),
-                              frame ? frame->data() : nullptr,
-                              rb,
-                              ret.rest->data());
+            if (n > 0) {
+                rest_kernel<<<(n + REST_ROWS - 1) / REST_ROWS, REST_ROWS * rb, 0, stream>>>(n,
+                                                                                            rb,
+                                                                                            words,
+                                                                                            A.row_ptr->data(),
+                                                                                            A.col_idx->data(),
+                                                                                            A.values->data(),
+                                                                                            ret.codes->data(),
+                                                                                            frame ? frame->data() : nullptr,
+                                                                                            ret.rest->data());
+                SFEM_CHECK_LAUNCH(stream);
+            }
         }
         return ret;
     }

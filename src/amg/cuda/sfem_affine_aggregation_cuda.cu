@@ -1,5 +1,7 @@
 #include "sfem_affine_aggregation_cuda.hpp"
 
+#include <limits>
+
 #include "sfem_amg_cuda.hpp"
 #include "sfem_execution_context.hpp"
 #include "sfem_sparse_pattern_cuda.cuh"
@@ -95,121 +97,150 @@ namespace sfem {
             }
         }
 
-        static __device__ count_t place_of(const idx_t column, count_t lo, const count_t end, const idx_t *const colidx) {
-            count_t hi = end;
-            while (lo < hi) {
-                const count_t mid = lo + (hi - lo) / 2;
-                if (colidx[mid] < column) {
-                    lo = mid + 1;
-                } else {
-                    hi = mid;
-                }
+        // Past the index of any group.
+        constexpr idx_t NO_GROUP = std::numeric_limits<idx_t>::max();
+
+        // The first group after `last` that a column of row i is in, or NO_GROUP.
+        template <int C, int D>
+        __device__ idx_t next_met(const AffineFrames<C, D> &s,
+                                  const count_t *const      rowptr,
+                                  const idx_t *const        colidx,
+                                  const ptrdiff_t           i,
+                                  const idx_t               last) {
+            idx_t ret = NO_GROUP;
+            for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
+                const idx_t g = s.of[colidx[k]];
+                if (g != SFEM_IDX_INVALID && g > last && g < ret) ret = g;
+            }
+            return ret;
+        }
+
+        // The row of entry k.
+        __device__ ptrdiff_t row_of(const count_t k, const ptrdiff_t n, const count_t *const rowptr) {
+            ptrdiff_t lo = 0, hi = n;
+            while (hi - lo > 1) {
+                const ptrdiff_t mid          = lo + (hi - lo) / 2;
+                (rowptr[mid] <= k ? lo : hi) = mid;
             }
             return lo;
         }
 
-        // Row c F + p of the blocks of a group, a thread each: the sum over its nodes i of xi_p(i) sum_j A_ij xi(j)^T. The
-        // threads of a group read the same entries at the same time.
+        // P^T A P in two steps. A P first: row i of it has a block for each group that the columns of row i of A are in, met one
+        // after the other in ascending order. `count`: their number.
         template <int C, int D>
-        __global__ void galerkin_kernel(const ptrdiff_t          count,
-                                        const AffineFrames<C, D> s,
-                                        const count_t *const     rowptr,
-                                        const idx_t *const       colidx,
-                                        const float *const       a,
-                                        double *const            sums,
-                                        float *const             values) {
-            constexpr int F = D + 1, M = C * F;
-            SFEM_THREAD_ITEM(row, count * M);
-            const ptrdiff_t g = row / M;
-            const int       r = int(row % M), c = r / F, p = r % F;
-            const count_t   first = s.row_ptr[g], last = s.row_ptr[g + 1];
-            for (count_t k = first; k < last; ++k) {
-#pragma unroll
-                for (int e = 0; e < M; ++e) sums[(ptrdiff_t(k) * M + r) * M + e] = 0;
+        __global__ void count_met_kernel(const ptrdiff_t          n,
+                                         const AffineFrames<C, D> s,
+                                         const count_t *const     rowptr,
+                                         const idx_t *const       colidx,
+                                         count_t *const           count) {
+            SFEM_THREAD_ITEM(i, n);
+            count_t met = 0;
+            if (s.of[i] != SFEM_IDX_INVALID) {
+                for (idx_t to = next_met(s, rowptr, colidx, i, -1); to != NO_GROUP; to = next_met(s, rowptr, colidx, i, to)) {
+                    ++met;
+                }
             }
-            // Of the group's own functions, and of the last other one met: most neighbours are in these.
-            const count_t own = place_of(idx_t(g), first, last, s.col_idx);
-            double        diagonal[M], other[M];
+            count[i] = met;
+        }
+
+        // Row r of the blocks of a node (R = C) or part (R = C F) i, a thread each: the sums over j of A_ij xi(j)^T, and which
+        // groups they are for. Summed in double precision.
+        template <int C, int D, int R>
+        __global__ void coarse_columns_kernel(const ptrdiff_t          n,
+                                              const AffineFrames<C, D> s,
+                                              const count_t *const     rowptr,
+                                              const idx_t *const       colidx,
+                                              const float *const       a,
+                                              const count_t *const     first,
+                                              idx_t *const             met,
+                                              float *const             AP) {
+            constexpr int F = D + 1, M = C * F;
+            SFEM_THREAD_ITEM(row, n * R);
+            const ptrdiff_t i  = row / R;
+            const int       r  = int(row % R);
+            count_t         at = first[i];
+            if (at == first[i + 1]) return;
+            for (idx_t to = next_met(s, rowptr, colidx, i, -1); to != NO_GROUP; ++at) {
+                double sum[M];
 #pragma unroll
-            for (int e = 0; e < M; ++e) diagonal[e] = other[e] = 0;
-            count_t    at       = -1;
-            idx_t      at_group = SFEM_IDX_INVALID;
-            const auto flush    = [&]() {
-                if (at < 0) return;
-#pragma unroll
-                for (int e = 0; e < M; ++e) {
-                    sums[(ptrdiff_t(at) * M + r) * M + e] += other[e];
-                    other[e] = 0;
-                }
-            };
-            for (count_t m = s.first[g]; m < s.first[g + 1]; ++m) {
-                const ptrdiff_t i = s.nodes[m];
-                // Row r of T_i^T A: for a node of the mesh its row c times xi_p, for a part its row (c, p) times ratio and
-                // its row (c, 0) times shift.
-                double weight = 1, slope = 0;
-                if (s.points) {
-                    double xi[F];
-                    s.at_node(i, g, xi);
-                    weight = xi[p];
-                    if (s.is_held(i * C + c)) continue;
-                } else if (p > 0) {
-                    double shift[D], ratio;
-                    s.on_part(i, g, shift, ratio);
-                    weight = ratio;
-                    slope  = shift[p - 1];
-                }
+                for (int e = 0; e < M; ++e) sum[e] = 0;
+                idx_t next = NO_GROUP;
                 for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
-                    const idx_t j = colidx[k], to = s.of[j];
-                    if (to == SFEM_IDX_INVALID) continue;
-                    double part[M];
-                    if (s.points) {
+                    const idx_t j = colidx[k], g = s.of[j];
+                    if (g != to) {
+                        if (g != SFEM_IDX_INVALID && g > to && g < next) next = g;
+                        continue;
+                    }
+                    if constexpr (R == C) {
                         double xi[F], of_a[C];
                         s.at_node(j, to, xi);
-                        s.free_row(i, j, &a[ptrdiff_t(k) * C * C], c, of_a);
+                        s.free_row(i, j, &a[ptrdiff_t(k) * C * C], r, of_a);
 #pragma unroll
                         for (int e = 0; e < C; ++e) {
-                            const double v = weight * of_a[e];
 #pragma unroll
-                            for (int q = 0; q < F; ++q) part[e * F + q] = v * xi[q];
+                            for (int q = 0; q < F; ++q) sum[e * F + q] += of_a[e] * xi[q];
                         }
                     } else {
                         double shift[D], ratio;
                         s.on_part(j, to, shift, ratio);
-                        const float *const b = &a[ptrdiff_t(k) * M * M];
+                        const float *const b = &a[(ptrdiff_t(k) * M + r) * M];
 #pragma unroll
                         for (int e = 0; e < C; ++e) {
-                            double v[F];
+                            sum[e * F] += b[e * F];
 #pragma unroll
-                            for (int q = 0; q < F; ++q) {
-                                v[q] = weight * b[r * M + e * F + q];
-                                if (p > 0) v[q] += slope * b[c * F * M + e * F + q];
-                            }
-                            part[e * F] = v[0];
-#pragma unroll
-                            for (int d = 0; d < D; ++d) part[e * F + 1 + d] = v[0] * shift[d] + ratio * v[1 + d];
+                            for (int d = 0; d < D; ++d) sum[e * F + 1 + d] += b[e * F] * shift[d] + ratio * b[e * F + 1 + d];
                         }
                     }
-                    if (to == g) {
+                }
+                if (r == 0) met[at] = to;
 #pragma unroll
-                        for (int e = 0; e < M; ++e) diagonal[e] += part[e];
-                        continue;
-                    }
-                    if (to != at_group) {
-                        flush();
-                        at_group = to;
-                        at       = place_of(to, first, last, s.col_idx);
-                    }
+                for (int e = 0; e < M; ++e) AP[(ptrdiff_t(at) * R + r) * M + e] = float(sum[e]);
+                to = next;
+            }
+        }
+
+        // Row c F + p of a block of P^T A P, a thread each: the sum over the nodes i of its group that meet the other of xi_p(i)
+        // times row c of theirs in A P, or over its parts.
+        template <int C, int D, int R>
+        __global__ void coarse_rows_kernel(const ptrdiff_t          blocks,
+                                           const ptrdiff_t          count,
+                                           const AffineFrames<C, D> s,
+                                           const count_t *const     first,
+                                           const idx_t *const       met,
+                                           const float *const       AP,
+                                           float *const             values) {
+            constexpr int F = D + 1, M = C * F;
+            SFEM_THREAD_ITEM(row, blocks * M);
+            const ptrdiff_t k = row / M;
+            const int       r = int(row % M), c = r / F, p = r % F;
+            const ptrdiff_t g  = row_of(k, count, s.row_ptr);
+            const idx_t     to = s.col_idx[k];
+            double          sum[M];
 #pragma unroll
-                    for (int e = 0; e < M; ++e) other[e] += part[e];
+            for (int e = 0; e < M; ++e) sum[e] = 0;
+            for (count_t m = s.first[g]; m < s.first[g + 1]; ++m) {
+                const ptrdiff_t i    = s.nodes[m];
+                const count_t   last = first[i + 1];
+                count_t         at   = first[i];
+                while (at < last && met[at] < to) ++at;
+                if (at == last || met[at] != to) continue;
+                if constexpr (R == C) {
+                    double xi[F];
+                    s.at_node(i, g, xi);
+                    const float *const b = &AP[(ptrdiff_t(at) * R + c) * M];
+#pragma unroll
+                    for (int e = 0; e < M; ++e) sum[e] += xi[p] * b[e];
+                } else {
+                    double shift[D], ratio;
+                    s.on_part(i, g, shift, ratio);
+                    const float *const b = &AP[(ptrdiff_t(at) * R + r) * M], *const value = &AP[(ptrdiff_t(at) * R + c * F) * M];
+                    const double slope = p > 0 ? shift[p - 1] : 0, scale = p > 0 ? ratio : 1;
+#pragma unroll
+                    for (int e = 0; e < M; ++e) sum[e] += scale * b[e] + slope * value[e];
                 }
             }
-            flush();
-            for (count_t k = first; k < last; ++k) {
-                for (int e = 0; e < M; ++e) {
-                    const ptrdiff_t to = (ptrdiff_t(k) * M + r) * M + e;
-                    values[to]         = float(k == own ? diagonal[e] : sums[to]);
-                }
-            }
+#pragma unroll
+            for (int e = 0; e < M; ++e) values[row * M + e] = float(sum[e]);
         }
 
         template <class F>
@@ -254,17 +285,30 @@ namespace sfem {
             SFEM_CHECK_LAUNCH(stream);
         }
 
-        template <int C, int D>
+        // R: rows of a block of A.
+        template <int C, int D, int R>
         void launch_galerkin(const AffineFrames<C, D> &s,
+                             const ptrdiff_t           n,
                              const ptrdiff_t           count,
+                             const ptrdiff_t           blocks,
                              const AMGMatrix          &A,
-                             double *const             sums,
-                             float *const              values,
-                             const cudaStream_t        stream) {
-            constexpr auto  kernel = galerkin_kernel<C, D>;
-            const ptrdiff_t rows   = count * C * (D + 1);
+                             DeviceWork               &work,
+                             float *const              values) {
+            constexpr int        M      = C * (D + 1);
+            const auto           stream = work.stream();
+            const count_t *const rowptr = A.row_ptr->data();
+            const idx_t *const   colidx = A.col_idx->data();
+            const auto           in_row = work.buffer<count_t>(n), first = work.buffer<count_t>(n + 1);
+            constexpr auto       count_met = count_met_kernel<C, D>;
+            SFEM_LAUNCH_ITEMS(count_met, n, stream, n, s, rowptr, colidx, in_row->data());
+            const ptrdiff_t entries = d_row_pointers(work.shared_from_this(), n, in_row->data(), first);
+            const auto      met     = work.buffer<idx_t>(entries);
+            const auto      AP      = work.buffer<float>(entries * R * M);
+            constexpr auto  columns = coarse_columns_kernel<C, D, R>;
+            constexpr auto  rows    = coarse_rows_kernel<C, D, R>;
             SFEM_LAUNCH_ITEMS(
-                    kernel, rows, stream, count, s, A.row_ptr->data(), A.col_idx->data(), A.values->data(), sums, values);
+                    columns, n * R, stream, n, s, rowptr, colidx, A.values->data(), first->data(), met->data(), AP->data());
+            SFEM_LAUNCH_ITEMS(rows, blocks * M, stream, blocks, count, s, first->data(), met->data(), AP->data(), values);
         }
 
     }  // namespace
@@ -301,12 +345,17 @@ namespace sfem {
         SFEM_TRACE_SCOPE("amg::d_affine_galerkin");
         const auto        &groups = spaces.levels[level];
         const int          M      = spaces.functions();
-        const ptrdiff_t    count = groups.count(), entries = ptrdiff_t(groups.col_idx->size()) * M * M;
+        const ptrdiff_t    n = groups.of_node->size(), count = groups.count(), blocks = groups.col_idx->size();
         const auto         work   = DeviceWork::create(default_device_stream());
-        const cudaStream_t stream = work->stream();
-        const auto         sums   = work->buffer<double>(entries);
-        const auto         values = smesh::create_device_buffer<float>(entries);
-        with_frames(spaces, level, [&](const auto &s) { launch_galerkin(s, count, A, sums->data(), values->data(), stream); });
+        const auto         values = smesh::create_device_buffer<float>(blocks * M * M);
+        with_frames(spaces, level, [&](const auto &s) {
+            using S = std::decay_t<decltype(s)>;
+            if (level == 0) {
+                launch_galerkin<S::M / S::F, S::F - 1, S::M / S::F>(s, n, count, blocks, A, *work, values->data());
+            } else {
+                launch_galerkin<S::M / S::F, S::F - 1, S::M>(s, n, count, blocks, A, *work, values->data());
+            }
+        });
         return d_amg_matrix(count, count, M, M, groups.row_ptr, groups.col_idx, values);
     }
 

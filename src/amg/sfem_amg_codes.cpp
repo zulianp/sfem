@@ -160,11 +160,11 @@ namespace sfem {
         const count_t *const rowptr = A.row_ptr->data();
         const float *const   values = A.values->data();
         int *const           codes  = ret.codes->data();
-        const int            functions = affine_functions(A.row_block_size());
+        const int            block = A.row_block_size(), functions = affine_functions(block);
 #pragma omp parallel for schedule(static)
         for (ptrdiff_t i = 0; i < n; ++i) {
             float        left[AMG_MAX_ENTRIES]  = {0}, other[AMG_MAX_ENTRIES];
-            double       moved[AMG_MAX_ENTRIES] = {0};
+            double       half[AMG_MAX_ENTRIES]  = {0}, moved[AMG_MAX_ENTRIES];
             const float *own                    = nullptr;
             for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                 const float *const a = &values[ptrdiff_t(k) * entries];
@@ -176,12 +176,18 @@ namespace sfem {
                 float *const         rest   = j == i ? left : other;
                 for (int e = 0; e < entries; ++e) rest[e] = a[e] - code[e] * factor;
                 if (j == i) own = a;
-                if (j != i)
-                    add_affine_rest(
-                            A.row_block_size(), functions, &frame->data()[4 * i], &frame->data()[4 * ptrdiff_t(j)], other, moved);
+                if (j != i) {
+                    const AffineRest<double> turn(functions, &frame->data()[4 * i], &frame->data()[4 * ptrdiff_t(j)]);
+                    for (int r = 0; r < block; ++r) turn.add_row(block, functions, &other[r * block], &half[r * block]);
+                }
             }
-            if (frame && own) drop_empty(A.row_block_size(), own, moved);
-            for (int e = 0; e < entries; ++e) left[e] += float(moved[e]);
+            if (frame && own) {
+                for (int r = 0; r < block; ++r) {
+                    for (int c = 0; c < block; ++c) moved[r * block + c] = half[r * block + c] + half[c * block + r];
+                }
+                drop_empty(block, own, moved);
+                for (int e = 0; e < entries; ++e) left[e] += float(moved[e]);
+            }
             if (with_rest) encode_block(entries, left, &ret.rest->data()[i * words]);
         }
         return ret;
