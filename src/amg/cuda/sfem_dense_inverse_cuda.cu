@@ -2,6 +2,7 @@
 
 #include "sfem_amg_steps.hpp"
 #include "sfem_execution_context.hpp"
+#include "sfem_gemm_cuda.hpp"
 #include "sfem_sparse_pattern_cuda.cuh"
 
 namespace sfem {
@@ -9,7 +10,9 @@ namespace sfem {
     namespace {
 
         // Pivots taken together: their inverse is one block's work in its shared memory, the rest a product of matrices.
-        constexpr int PIVOTS = 48;
+        constexpr int PIVOTS = 36;
+        // Taken together where the library multiplies, a multiple of those.
+        constexpr ptrdiff_t BLOCK = 8 * PIVOTS;
 
         // What the modes of a free body add to the entry (i, j), times 1 / scale.
         __device__ double along_free(const int           m,
@@ -80,7 +83,8 @@ namespace sfem {
             for (int e = tid; e < size * size; e += threads) inverse[e] = a[e];
         }
 
-        // The columns of the pivots times their inverse, zero in the pivots' rows, and a copy of their rows.
+        // The columns of the pivots times their inverse, zero in the pivots' rows, and a copy of their rows. Of an n x n
+        // matrix L, as all that follow.
         __global__ void panels_kernel(const ptrdiff_t     n,
                                       const ptrdiff_t     first,
                                       const int           size,
@@ -185,6 +189,70 @@ namespace sfem {
             if (i < n && lane == 0) y[i] = sum;
         }
 
+        // L^-1 in place, n x n, by blocks of PIVOTS.
+        void invert(const ptrdiff_t n, const double *const diagonal, double *const L, DeviceWork &work) {
+            const cudaStream_t stream  = work.stream();
+            const auto         inverse = work.buffer<double>(PIVOTS * PIVOTS), columns = work.buffer<double>(n * PIVOTS),
+                               rows  = work.buffer<double>(n * PIVOTS);
+            const unsigned     tiles = unsigned((n + PIVOTS - 1) / PIVOTS);
+            for (ptrdiff_t first = 0; first < n; first += PIVOTS) {
+                const int       size  = int(std::min(ptrdiff_t(PIVOTS), n - first));
+                const ptrdiff_t items = n * size;
+                pivots_kernel<<<1, 512, 0, stream>>>(n, first, size, L, diagonal, inverse->data());
+                SFEM_CHECK_LAUNCH(stream);
+                SFEM_LAUNCH_ITEMS(
+                        panels_kernel, items, stream, n, first, size, L, inverse->data(), columns->data(), rows->data());
+                update_kernel<<<dim3(tiles, tiles), TILE * TILE, 0, stream>>>(n, size, columns->data(), rows->data(), L);
+                SFEM_CHECK_LAUNCH(stream);
+                SFEM_LAUNCH_ITEMS(
+                        finish_kernel, items, stream, n, first, size, inverse->data(), columns->data(), rows->data(), L);
+            }
+        }
+
+#ifdef SFEM_DEVICE_GEMM
+        // to = by from, rows x columns, the rows of length ld_to and ld_from.
+        __global__ void copy_kernel(const ptrdiff_t     rows,
+                                    const ptrdiff_t     columns,
+                                    const double        by,
+                                    const double *const from,
+                                    const ptrdiff_t     ld_from,
+                                    double *const       to,
+                                    const ptrdiff_t     ld_to) {
+            SFEM_THREAD_ITEM(e, rows * columns);
+            to[e / columns * ld_to + e % columns] = by * from[e / columns * ld_from + e % columns];
+        }
+
+        // The same by blocks of BLOCK, all but the pivots' own inverse by d_gemm: at 2,500 unknowns on a GH200 4.6 ms, where
+        // the kernels above take 11.
+        void invert_by_products(const ptrdiff_t n, const double *const diagonal, double *const L, DeviceWork &work) {
+            const cudaStream_t stream = work.stream();
+            const auto         D = work.buffer<double>(BLOCK * BLOCK), C = work.buffer<double>(n * BLOCK),
+                               R    = work.buffer<double>(n * BLOCK);
+            const auto         copy = [stream](const ptrdiff_t     rows,
+                                               const ptrdiff_t     columns,
+                                               const double        by,
+                                               const double *const from,
+                                               const ptrdiff_t     ld_from,
+                                               double *const       to,
+                                               const ptrdiff_t     ld_to) {
+                SFEM_LAUNCH_ITEMS(copy_kernel, rows * columns, stream, rows, columns, by, from, ld_from, to, ld_to);
+            };
+            for (ptrdiff_t first = 0; first < n; first += BLOCK) {
+                const ptrdiff_t m = std::min(BLOCK, n - first);
+                double *const own = L + first * n + first, *const row = L + first * n, *const column = L + first;
+                copy(m, m, 1, own, n, D->data(), m);
+                invert(m, diagonal + first, D->data(), work);
+                copy(m, n, 1, row, n, R->data(), n);
+                SFEM_CUDA_CHECK(cudaMemset2DAsync(own, n * sizeof(double), 0, m * sizeof(double), m, stream));
+                d_gemm(n, m, m, 1, column, n, D->data(), m, 0, C->data(), m, stream);
+                d_gemm(n, n, m, -1, C->data(), m, R->data(), n, 1, L, n, stream);
+                copy(n, m, -1, C->data(), m, column, n);
+                d_gemm(m, n, m, 1, D->data(), m, R->data(), n, 0, row, n, stream);
+                copy(m, m, 1, D->data(), m, own, n);
+            }
+        }
+#endif
+
     }  // namespace
 
     SharedBuffer<float> d_dense_inverse(const AMGMatrix &A, const FreeModes &free) {
@@ -193,9 +261,7 @@ namespace sfem {
         const auto         work   = DeviceWork::create(default_device_stream());
         const cudaStream_t stream = work->stream();
         const auto         ret    = smesh::create_device_buffer<float>(n * n);
-        const auto         L = work->buffer<double>(n * n), diagonal = work->buffer<double>(n),
-                           inverse = work->buffer<double>(PIVOTS * PIVOTS), columns = work->buffer<double>(n * PIVOTS),
-                           rows = work->buffer<double>(n * PIVOTS);
+        const auto         L = work->buffer<double>(n * n), diagonal = work->buffer<double>(n);
         const auto         part = free.modes ? smesh::to_device(free.part) : nullptr;
         const auto         f    = free.modes ? smesh::to_device(free.values) : nullptr;
         SFEM_CUDA_CHECK(cudaMemsetAsync(L->data(), 0, n * n * sizeof(double), stream));
@@ -213,19 +279,11 @@ namespace sfem {
                           free.shift,
                           L->data(),
                           diagonal->data());
-        const unsigned tiles = unsigned((n + PIVOTS - 1) / PIVOTS);
-        for (ptrdiff_t first = 0; first < n; first += PIVOTS) {
-            const int       size  = int(std::min(ptrdiff_t(PIVOTS), n - first));
-            const ptrdiff_t items = n * size;
-            pivots_kernel<<<1, 256, 0, stream>>>(n, first, size, L->data(), diagonal->data(), inverse->data());
-            SFEM_CHECK_LAUNCH(stream);
-            SFEM_LAUNCH_ITEMS(
-                    panels_kernel, items, stream, n, first, size, L->data(), inverse->data(), columns->data(), rows->data());
-            update_kernel<<<dim3(tiles, tiles), TILE * TILE, 0, stream>>>(n, size, columns->data(), rows->data(), L->data());
-            SFEM_CHECK_LAUNCH(stream);
-            SFEM_LAUNCH_ITEMS(
-                    finish_kernel, items, stream, n, first, size, inverse->data(), columns->data(), rows->data(), L->data());
-        }
+#ifdef SFEM_DEVICE_GEMM
+        invert_by_products(n, diagonal->data(), L->data(), *work);
+#else
+        invert(n, diagonal->data(), L->data(), *work);
+#endif
         SFEM_LAUNCH_ITEMS(symmetric_kernel,
                           n * n,
                           stream,

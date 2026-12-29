@@ -22,6 +22,8 @@
 #define cublasDscal hipblasDscal
 #define cublasSdot hipblasSdot
 #define cublasDdot hipblasDdot
+#define cublasDgemm hipblasDgemm
+#define CUBLAS_OP_N HIPBLAS_OP_N
 #define cublasSnrm2 hipblasSnrm2
 #define cublasDnrm2 hipblasDnrm2
 
