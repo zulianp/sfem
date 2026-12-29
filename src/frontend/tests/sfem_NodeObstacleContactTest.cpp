@@ -974,6 +974,106 @@ int test_locally_indefinite_qp() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A cube that nothing holds, clear of the obstacle, with a thousandth of its diagonal against its rigid motions and a load
+// whose solution is a turn. One by half a radian is not a step to take: the solve reports negative curvature, and gives no
+// step. One by a tenth of that is, and so is the first where the options allow for as little curvature.
+int test_turned_body() {
+    auto comm = sfem::Communicator::world();
+    auto sdf  = smesh::create_sdf(
+            comm, 41, 41, 41, -1, -1, -1.5, 2, 2, 1.5, [](const geom_t, const geom_t, const geom_t z) -> geom_t {
+                return -z - geom_t(0.9);
+            });
+    std::vector<sfem::ExecutionSpace> spaces = {sfem::EXECUTION_SPACE_HOST};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
+#endif
+    for (const auto es : spaces) {
+        const auto mesh = sfem::Mesh::create_hex8_cube(comm, 10, 10, 10, 0, 0, 0, 1, 1, 1);
+        const auto fs   = sfem::FunctionSpace::create(mesh, 3);
+        auto       f    = sfem::Function::create(fs);
+        auto       op   = sfem::create_op(fs, "LinearElasticity", es);
+        op->initialize();
+        f->add_operator(op);
+        const ptrdiff_t n = fs->n_dofs(), n_nodes = mesh->n_nodes();
+        const auto      points = mesh->points()->data();
+        ptrdiff_t       size   = 0;
+        auto            nodes  = sfem::create_host_buffer<idx_t>(n_nodes);
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+            if (points[2][i] < 0.01) nodes->data()[size++] = (idx_t)i;
+        }
+        auto on = sfem::create_host_buffer<idx_t>(size);
+        std::copy(nodes->data(), nodes->data() + size, on->data());
+        auto       contact = std::make_shared<sfem::NodeObstacleContact>(sdf, comm, on, mesh->points(), n, n, 2, es);
+        const auto blas    = sfem::blas<real_t>(es);
+        auto       x       = sfem::create_buffer<real_t>(n, es);
+        contact->update(x->data());
+
+        auto K = sfem::BSRTangent::create(f, es);
+        SFEM_TEST_ASSERT(K && K->assemble(x->data()) == SFEM_SUCCESS);
+        auto diagonal = sfem::create_buffer<real_t>(n, es);
+        SFEM_TEST_ASSERT(K->diagonal(diagonal->data()) == SFEM_SUCCESS);
+        const auto h_diagonal = on_host(diagonal);
+        real_t     largest    = 0;
+        for (ptrdiff_t i = 0; i < n; ++i) largest = std::max(largest, h_diagonal->data()[i]);
+        const real_t stiffness = real_t(1e-3) * largest;
+        auto         little    = sfem::create_buffer<real_t>(n, es);
+        blas->values(n, stiffness, little->data());
+        SFEM_TEST_ASSERT(K->shift_diagonal(1, little->data()) == SFEM_SUCCESS);
+        auto scale = sfem::create_buffer<real_t>(n, es), inverse_scale = sfem::create_buffer<real_t>(n, es);
+        blas->values(n, 1 / std::sqrt(largest), scale->data());
+        blas->values(n, std::sqrt(largest), inverse_scale->data());
+
+        for (const int k : {0, 1, 2}) {
+            const real_t angle = k == 1 ? real_t(0.05) : real_t(0.5);
+            auto         load  = sfem::create_host_buffer<real_t>(n);
+            for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+                load->data()[3 * i]     = stiffness * angle * real_t(points[1][i] - 0.5);
+                load->data()[3 * i + 1] = -stiffness * angle * real_t(points[0][i] - 0.5);
+            }
+            auto r = load;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == sfem::EXECUTION_SPACE_DEVICE) r = smesh::to_device(load);
+#endif
+            sfem::ObstacleMultigrid::Problem problem;
+            problem.K             = K->op(0);
+            problem.state         = x->data();
+            problem.r             = r->data();
+            problem.scale         = scale->data();
+            problem.inverse_scale = inverse_scale->data();
+            problem.max_eig       = K->max_abs_row_sum(scale->data());
+            problem.atol          = sfem::by_precision<real_t>(1e-8, 1e-4) * blas->norm2(n, r->data());
+            problem.add           = [little, contact](real_t *const blocks) {
+                contact->add_to_node_blocks(nullptr, 1, little->data(), blocks);
+                return SFEM_SUCCESS;
+            };
+            sfem::ObstacleMultigrid::Options options;
+            options.least_curvature = k == 2 ? real_t(1e-4) : real_t(1e-2);
+            const auto solver       = sfem::ObstacleMultigrid::create(f, contact, options);
+            SFEM_TEST_ASSERT(solver != nullptr);
+            auto zero = sfem::create_buffer<real_t>(n, es), s = sfem::create_buffer<real_t>(n, es);
+            problem.start = zero->data();
+
+            const int  status = solver->solve(problem, s->data());
+            const auto h_s    = on_host(s);
+            double     most   = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                const double turn = k == 0 ? 0 : -double(load->data()[i]) / stiffness;
+                most              = std::max(most, std::abs(h_s->data()[i] - turn));
+            }
+            printf("  %s, a turn by %g rad: %s after %d iterations, %.1e from the step to expect\n",
+                   es == sfem::EXECUTION_SPACE_HOST ? "host" : "device",
+                   double(angle),
+                   status == SFEM_SUCCESS ? "solved" : "refused",
+                   solver->iterations(),
+                   most);
+            SFEM_TEST_ASSERT((status == SFEM_SUCCESS) == (k != 0));
+            SFEM_TEST_ASSERT(solver->met_negative_curvature() == (k == 0) && solver->deficit() == 0);
+            SFEM_TEST_ASSERT(most < sfem::test::tol(1e-6, 1e-2) * angle);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // A cube that nothing but three planes hold, pushed into their corner from a distance: until its nodes are at the planes the
 // tangent has no stiffness against its rigid motions, and by multigrid it is shifted by next to nothing. Newton's second
 // iteration begins with that shift, the third has none and gives MPRGP's solution.
@@ -1071,6 +1171,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_multigrid_qp);
     SFEM_RUN_TEST(test_multigrid_released_constraint);
     SFEM_RUN_TEST(test_locally_indefinite_qp);
+    SFEM_RUN_TEST(test_turned_body);
     SFEM_RUN_TEST(test_free_body);
     SFEM_RUN_TEST(test_gap_and_frames);
     SFEM_RUN_TEST(test_scaled_frames);

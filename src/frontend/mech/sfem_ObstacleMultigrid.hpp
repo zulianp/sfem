@@ -41,6 +41,9 @@ namespace sfem {
             /// and meets one bound after the other, went on for forty and more.
             int max_stall{8};
             int gradient_steps{2};
+            /// Over the diagonal's: a step by a tenth of the body's size along which the curvature is less counts as one of
+            /// negative curvature.
+            real_t least_curvature{1e-5};
         };
 
         struct Problem {
