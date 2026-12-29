@@ -142,7 +142,13 @@ namespace sfem {
             case 1: block_diagonal_kernel<1><<<blocks, threads, 0, s>>>(rows, D, x, y); break;
             case 2: block_diagonal_kernel<2><<<blocks, threads, 0, s>>>(rows, D, x, y); break;
             case 3: block_diagonal_kernel<3><<<blocks, threads, 0, s>>>(rows, D, x, y); break;
+            case 4:
+                block_diagonal_kernel<4><<<blocks, threads, 0, s>>>(rows, D, x, y);
+                break;
             case 6: block_diagonal_kernel<6><<<blocks, threads, 0, s>>>(rows, D, x, y); break;
+            case 12:
+                block_diagonal_kernel<12><<<blocks, threads, 0, s>>>(rows, D, x, y);
+                break;
             default: return SFEM_FAILURE;
         }
         SFEM_CHECK_LAUNCH(stream);

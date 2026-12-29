@@ -34,6 +34,9 @@ namespace sfem {
         // Operator
         std::function<void(const T* const, T* const)> apply_op;
         std::shared_ptr<Operator<T>>                  preconditioner_op;
+        /// p = beta p + M (A x - rhs) in one pass over the rows, x null for zero; where set, instead of the products with
+        /// A and M one after the other, which it must agree with. Of whole vectors: a team does without.
+        std::function<void(const T* const rhs, const T* const x, const T beta, T* const p)> preconditioned_residual;
 
         std::shared_ptr<BLAS<T>>        blas;
         std::shared_ptr<PowerMethod<T>> power_method;
@@ -280,6 +283,22 @@ namespace sfem {
             T alpha = T(1) / eig_avg;
             T beta  = 0;
             T dea   = 0;
+
+            if constexpr (std::is_same_v<E, BlasExec<T>>) {
+                if (preconditioned_residual) {
+                    preconditioned_residual(rhs, zero_guess ? nullptr : x, 0, p);
+                    step_x(e, alpha, p, x);
+                    for (int it = 1; it < max_it; it++) {
+                        dea   = eig_diff * alpha;
+                        beta  = (it == 1 ? T(0.5) : T(0.25)) * dea * dea;
+                        alpha = T(1) / (eig_avg - (beta / alpha));
+                        preconditioned_residual(rhs, x, beta, p);
+                        step_x(e, alpha, p, x);
+                    }
+                    iterations_ = max_it;
+                    return;
+                }
+            }
 
             // Iteration 0: p = A x - rhs (or p = -rhs if x==0), then x -= alpha p
             if (M) {

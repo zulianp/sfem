@@ -28,16 +28,67 @@ namespace sfem {
 
     constexpr int amg_code_words(const int entries) { return (entries + 2) / 2; }
 
-    /// The largest block of a level: 6 x 6.
-    constexpr int AMG_MAX_ENTRIES = 36;
+    /// Clears the rows and columns of D that A does not have: functions that are zero on their group, as the slope across
+    /// a flat one.
+    template <typename T>
+    SFEM_HOST_DEVICE inline void drop_empty(const int n, const float *const A, T *const D) {
+        for (int r = 0; r < n; ++r) {
+            for (int c = 0; c < n; ++c) {
+                if (A[r * (n + 1)] == 0 || A[c * (n + 1)] == 0) D[r * n + c] = 0;
+            }
+        }
+    }
+
+    /// The affine functions in each component of blocks of n x n: 4 in 3D (4, 12), 3 in 2D (3, 6).
+    SFEM_HOST_DEVICE constexpr int affine_functions(const int n) { return n % 4 == 0 ? 4 : 3; }
+
+    /// The largest block of a level: 12 x 12.
+    constexpr int AMG_MAX_ENTRIES = 144;
 
     /// Of A, in its memory space.
-    AMGCodes encode(const AMGMatrix &A, const bool with_rest);
+    /// `frame`: of a matrix on groups with the affine functions on them (sfem_affine_aggregation.hpp), their frames. What
+    /// the codes of a row's other blocks leave out goes to its diagonal block then, as it acts on a function that is
+    /// affine on the whole body: the codes add no energy to one. LDP24HX takes 61 iterations without it, with it the 40 of
+    /// the matrix in float32.
+    AMGCodes encode(const AMGMatrix &A, const bool with_rest, const SharedBuffer<real_t> &frame = nullptr);
 
-    /// y += A x, where the arrays of A are.
+    /// D += (E T + (E T)^T) / 2 for blocks of n x n: E what the codes of the block (i, j) leave out, T takes the functions
+    /// of group i, of which those with a slope are F - 1 in each component, to those of group j.
+    template <typename T>
+    SFEM_HOST_DEVICE inline void add_affine_rest(const int           n,
+                                                 const int           F,
+                                                 const real_t *const frame_i,
+                                                 const real_t *const frame_j,
+                                                 const float *const  E,
+                                                 T *const            D) {
+        const T ratio = T(frame_i[3] / frame_j[3]);
+        for (int c = 0; c < n; c += F) {
+            for (int p = 0; p < F; ++p) {
+                const T shift = p > 0 ? T((frame_j[p - 1] - frame_i[p - 1]) * frame_i[3]) : T(1);
+                for (int r = 0; r < n; ++r) {
+                    const T half = T(0.5) * (shift * E[r * n + c] + (p > 0 ? ratio * E[r * n + c + p] : T(0)));
+                    D[r * n + c + p] += half;
+                    D[(c + p) * n + r] += half;
+                }
+            }
+        }
+    }
+
+    /// The product with a level's codes on the device: y = A x, and in the same pass over the rows what a cycle does with it.
+    class SmoothedProduct : public Operator<real_t> {
+    public:
+        /// p = beta p + D (A x - b), D the inverse diagonal blocks, on the device; x null for zero.
+        virtual void smooth(const float *const  D,
+                            const real_t *const b,
+                            const real_t *const x,
+                            const real_t        beta,
+                            real_t *const       p) = 0;
+    };
+
+    /// A x for a y of zeros (OperatorOutput: what else it may hold), where the arrays of A are.
     std::shared_ptr<Operator<real_t>> product_op(const AMGCodes &A);
 
-    /// y += P^T x, R the transpose of P, its arrays where those of P are.
+    /// P^T x likewise, R the transpose of P, its arrays where those of P are.
     std::shared_ptr<Operator<real_t>> transposed_op(const AMGCodes &P, const AMGTranspose &R);
 
 }  // namespace sfem

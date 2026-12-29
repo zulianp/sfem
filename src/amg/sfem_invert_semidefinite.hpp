@@ -5,12 +5,12 @@
 
 namespace sfem {
 
-    /// The inverse of a symmetric positive semidefinite n x n matrix `a`, n up to 6 (Gauss-Jordan on the
+    /// The inverse of a symmetric positive semidefinite n x n matrix `a`, n up to 12 (Gauss-Jordan on the
     /// diagonal pivots; `a` is overwritten), zero in the rows and columns whose pivot vanishes.
     template <typename T>
     SFEM_HOST_DEVICE inline void invert_semidefinite(const int n, double *const a, T *const inverse) {
-        double scale[6];
-        bool   used[6];
+        double scale[12];
+        bool   used[12];
         for (int k = 0; k < n; ++k) scale[k] = a[k * n + k];
         for (int k = 0; k < n; ++k) {
             const double pivot = a[k * n + k];

@@ -96,6 +96,23 @@ namespace sfem {
                            "solver.linear.multigrid is not used: neither type nor preconditioner is multigrid");
             }
         }
+        {
+            const auto amg            = child(ln, "amg");
+            const auto space          = read_string(amg, "coarse_space", "smoothed_modes");
+            options.amg.coarse_space  = space == "affine" ? AMGCoarseSpace::AFFINE : AMGCoarseSpace::SMOOTHED_MODES;
+            options.amg.group_nodes   = read<int>(amg, "group_nodes", options.amg.group_nodes);
+            options.amg.group_groups  = read<int>(amg, "group_groups", options.amg.group_groups);
+            options.amg.coarsest_dofs = read<int>(amg, "coarsest_dofs", int(options.amg.coarsest_dofs));
+            if (space != "affine" && space != "smoothed_modes") {
+                SFEM_ERROR("solver.linear.amg.coarse_space: %s is neither smoothed_modes nor affine\n", space.c_str());
+            }
+            if (options.amg.group_nodes < 1 || options.amg.group_groups < 0 || options.amg.group_groups == 1 ||
+                options.amg.coarsest_dofs < 0) {
+                SFEM_ERROR(
+                        "solver.linear.amg: needs group_nodes >= 1, group_groups >= 2 and coarsest_dofs >= 1, or 0 for the last "
+                        "two\n");
+            }
+        }
         if (has(ln, "inexact")) options.inexact = inexact_options_from_yaml(ln["inexact"]);
         // Format SELL's values (SELLTangent): the bsr store's encodings.
         {

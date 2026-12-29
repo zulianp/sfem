@@ -1,5 +1,7 @@
 #include "sfem_near_null_space.hpp"
 
+#include <algorithm>
+
 #include "sfem_amg_halo.hpp"
 #include "sfem_fresh_buffer.hpp"
 
@@ -46,6 +48,10 @@ namespace sfem {
     SharedBuffer<double> evaluate(const NearNullSpace &space, const ptrdiff_t n_nodes, const int components) {
         auto       ret = create_host_buffer<double>(n_nodes * components * space.modes);
         const auto to  = ret->data();
+        if (space.stored) {
+            std::copy(space.stored->data(), space.stored->data() + ret->size(), to);
+            return ret;
+        }
         switch (components * 10 + space.modes) {
             case 11:
                 evaluate<1, 1>(space.view(), n_nodes, to);
@@ -58,9 +64,6 @@ namespace sfem {
                 break;
             case 36:
                 evaluate<3, 6>(space.view(), n_nodes, to);
-                break;
-            case 66:
-                evaluate<6, 6>(space.view(), n_nodes, to);
                 break;
             default:
                 SFEM_ERROR("near null space: %d modes of %d components\n", space.modes, components);

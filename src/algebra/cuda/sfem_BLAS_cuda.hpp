@@ -85,6 +85,7 @@ namespace sfem {
 
         T dot(const ptrdiff_t n, const T* const l, const T* const r) override;
         void dot(const ptrdiff_t n, const T* const l, const T* const r, T* const result) override;
+        void dots(const int count, const ptrdiff_t n, const T *const *const l, const T *const *const r, T *const out) override;
         void axpy(const ptrdiff_t n, const T alpha, const T* const x, T* const y) override;
         void axpby(const ptrdiff_t n, const T alpha, const T* const x, const T beta, T* const y) override;
         void scal(const std::ptrdiff_t n, const T alpha, T* const x) override;

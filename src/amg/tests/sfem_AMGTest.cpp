@@ -11,6 +11,7 @@
 #include "sfem_API.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_ShiftableJacobi.hpp"
+#include "sfem_affine_aggregation.hpp"
 #include "sfem_aggregation.hpp"
 #include "sfem_amg_codes.hpp"
 #include "sfem_amg_steps.hpp"
@@ -23,6 +24,7 @@
 #include "sfem_cg.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_mask.hpp"
+#include "sfem_node_bounds.hpp"
 #include "sfem_team.h"
 #include "sfem_test.hpp"
 #include "smesh_env.hpp"
@@ -30,15 +32,16 @@
 using namespace sfem;
 
 namespace {
+
+    ExecutionSpace execution_space() {
+        return execution_space_from_string(smesh::Env::read_string("SFEM_EXECUTION_SPACE", "host"));
+    }
+
     void set_threads(const int threads) {
 #ifdef _OPENMP
         omp_set_num_threads(threads);
 #endif
         SFEM_UNUSED(threads);
-    }
-
-    ExecutionSpace execution_space() {
-        return execution_space_from_string(smesh::Env::read_string("SFEM_EXECUTION_SPACE", "host"));
     }
 
     SharedBuffer<real_t> to_space(const SharedBuffer<real_t> &host, const ExecutionSpace es) {
@@ -884,6 +887,643 @@ int test_slender_beam() {
     return SFEM_TEST_SUCCESS;
 }
 
+namespace {
+
+    AMGOptions affine() {
+        AMGOptions ret;
+        ret.coarse_space = AMGCoarseSpace::AFFINE;
+        return ret;
+    }
+
+    SharedBuffer<real_t> waves(const ptrdiff_t n, const double rate) {
+        auto ret = create_host_buffer<real_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) ret->data()[i] = std::sin(real_t(rate) * (i + 1));
+        return ret;
+    }
+
+    // op x, where op's arrays are, on the host.
+    SharedBuffer<real_t> applied(const std::shared_ptr<Operator<real_t>> &op, const SharedBuffer<real_t> &x) {
+        const auto es = op->execution_space();
+        const auto y  = create_buffer<real_t>(op->rows(), es);
+        op->apply(to_space(x, es)->data(), y->data());
+        return on_host(y);
+    }
+
+    double dot(const SharedBuffer<real_t> &x, const SharedBuffer<real_t> &y) {
+        double sum = 0;
+        for (size_t i = 0; i < x->size(); ++i) sum += double(x->data()[i]) * y->data()[i];
+        return sum;
+    }
+
+    // Unit normals at every third node, in what its held dofs leave; every other one of them held.
+    std::shared_ptr<HeldNormals> some_normals(const Problem &p, const SharedBuffer<mask_t> &mask) {
+        const ptrdiff_t n     = p.n / 3;
+        auto            nodes = create_host_buffer<idx_t>(n / 3);
+        for (ptrdiff_t k = 0; k < n / 3; ++k) nodes->data()[k] = idx_t(3 * k + 1);
+        auto bounds = NodeBounds::create(nodes, n, EXECUTION_SPACE_HOST);
+        for (ptrdiff_t k = 0; k < n / 3; k += 2) {
+            real_t v[3], size = 0;
+            for (int d = 0; d < 3; ++d) {
+                v[d] = mask_get(3 * (3 * k + 1) + d, mask->data()) ? real_t(0) : std::sin(real_t(k + 2 * d + 1));
+                size += v[d] * v[d];
+            }
+            for (int d = 0; d < 3 && size > 0; ++d) bounds.held->normal->data()[3 * k + d] = v[d] / std::sqrt(size);
+        }
+        return bounds.held;
+    }
+
+}  // namespace
+
+// The coarse spaces of affine functions on groups: a rigid motion comes through all levels exactly, the restriction is
+// the transpose of the prolongation, the coarse matrices are the products of the transfers with the matrix, with
+// normals held at some nodes too; on the device the same.
+int test_affine_spaces() {
+    const auto es = execution_space();
+    for (const auto &c : {Case{"LinearElasticity", smesh::TET4, 3, 0.2},
+                          Case{"LinearElasticity", smesh::HEX8, 3, 1},
+                          Case{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 1},
+                          Case{"LinearElasticity", smesh::TRI3, 2, 1},
+                          Case{"Laplace", smesh::HEX8, 1, 1}}) {
+        for (const bool with_normals : {false, true}) {
+            if (with_normals && c.components != 3) continue;
+            const auto p = problem(c, c.components == 2 ? 40 : c.element == smesh::PROTEUS_HEX27 ? 6 : 14, EXECUTION_SPACE_HOST);
+            auto       options    = affine();
+            options.group_nodes   = 30;
+            options.group_groups  = 5;
+            options.coarsest_dofs = 100;
+            const auto spaces     = create_affine_spaces(p.f, EXECUTION_SPACE_HOST, options);
+            const int  last       = int(spaces->levels.size());
+            SFEM_TEST_ASSERT(last >= 2);
+
+            if (!with_normals) {
+                const auto coarse = rigid_modes(*spaces);
+                for (int q = 0; q < coarse.modes; ++q) {
+                    auto v = create_host_buffer<real_t>(spaces->levels.back().count() * spaces->functions());
+                    for (size_t i = 0; i < v->size(); ++i) v->data()[i] = coarse.stored->data()[i * coarse.modes + q];
+                    for (int l = last - 1; l >= 0; --l) v = applied(prolongation_op(spaces, l), v);
+                    // Mode C + r turns the plane (a, b) about some point: v_a + x_b and v_b - x_a are constants.
+                    double     lo[3] = {INFINITY, INFINITY, INFINITY}, hi[3] = {-INFINITY, -INFINITY, -INFINITY};
+                    const int  C = c.components, a = q - C, b = (q - C + 1) % C;
+                    const auto points = p.f->space()->points()->data();
+                    for (ptrdiff_t i = 0; i < p.n; ++i) {
+                        const int d = int(i % C);
+                        if (mask_get(i, spaces->held->data())) {
+                            SFEM_TEST_ASSERT(v->data()[i] == 0);
+                            continue;
+                        }
+                        double value = v->data()[i];
+                        if (q >= C && d == a) value += points[b][i / C];
+                        if (q >= C && d == b) value -= points[a][i / C];
+                        lo[d] = std::min(lo[d], value);
+                        hi[d] = std::max(hi[d], value);
+                    }
+                    for (int d = 0; d < C; ++d) SFEM_TEST_ASSERT(hi[d] - lo[d] < sfem::test::tol(1e-6, 3e-6));
+                }
+            } else {
+                spaces->normals = some_normals(p, spaces->held);
+            }
+            auto there = spaces;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                there = sfem::to_space(spaces, es);
+                if (with_normals) {
+                    there->normals = std::make_shared<HeldNormals>(HeldNormals{smesh::to_device(spaces->normals->nodes),
+                                                                               smesh::to_device(spaces->normals->of_node),
+                                                                               smesh::to_device(spaces->normals->normal)});
+                }
+            }
+#endif
+            auto A = amg_matrix(p.f, p.x->data(), EXECUTION_SPACE_HOST);
+            for (int l = 0; l < last; ++l) {
+                const auto   P = prolongation_op(there, l), R = restriction_op(there, l);
+                const auto   x = waves(P->cols(), 1.7), y = waves(P->rows(), 0.9);
+                const auto   Px = applied(P, x), Ry = applied(R, y);
+                const double transposed = std::abs(dot(Px, y) - dot(x, Ry)) / std::sqrt(dot(Px, Px) * dot(y, y));
+                const auto   coarse     = galerkin(*spaces, l, *A);
+                auto         values     = coarse->values;
+#ifdef SFEM_ENABLE_CUDA
+                if (es == EXECUTION_SPACE_DEVICE) values = galerkin(*there, l, *on_device(*A))->values;
+#endif
+                const double devices = difference(coarse->values, values);
+                auto         RAPx    = applied(R, applied(A, Px));
+                const auto   direct  = applied(coarse, x);
+                const double product = relative_difference(RAPx, direct, EXECUTION_SPACE_HOST);
+                printf("  %s %s%s, level %d, %td -> %td: R against P^T %.1e, P^T A P against its transfers %.1e, on the host "
+                       "%.1e\n",
+                       c.op.c_str(),
+                       type_to_string(c.element),
+                       with_normals ? " with normals" : "",
+                       l,
+                       P->rows(),
+                       P->cols(),
+                       transposed,
+                       product,
+                       devices);
+                SFEM_TEST_ASSERT(transposed < sfem::test::tol(1e-13, 1e-5));
+                SFEM_TEST_ASSERT(product < sfem::test::tol(1e-6, 1e-4));
+                SFEM_TEST_ASSERT(devices < sfem::test::tol(1e-6, 1e-5));
+                if (with_normals && l == 0) {
+                    const auto &h = *spaces->normals;
+                    for (size_t k = 0; k < h.nodes->size(); ++k) {
+                        double along = 0;
+                        for (int d = 0; d < 3; ++d)
+                            along += double(h.normal->data()[3 * k + d]) * Px->data()[3 * h.nodes->data()[k] + d];
+                        SFEM_TEST_ASSERT(std::abs(along) < sfem::test::tol(1e-13, 1e-5));
+                    }
+                }
+                A = coarse;
+            }
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// As test_iterations_do_not_grow, with affine coarse spaces.
+int test_affine_iterations() {
+    const auto es = execution_space();
+    struct Bound {
+        Case c;
+        int  small, large, iterations;
+    };
+    for (const auto &[c, small, large, iterations] : {Bound{{"Laplace", smesh::HEX8, 1, 1}, 12, 32, 24},
+                                                      Bound{{"Laplace", smesh::HEX8, 1, 0.1}, 12, 32, 60},
+                                                      Bound{{"LinearElasticity", smesh::HEX8, 3, 1}, 8, 24, 30},
+                                                      Bound{{"LinearElasticity", smesh::TET4, 3, 1}, 8, 24, 30},
+                                                      Bound{{"LinearElasticity", smesh::TET4, 3, 0.2}, 8, 24, 70},
+                                                      Bound{{"LinearElasticity", smesh::TET10, 3, 1}, 4, 9, 45},
+                                                      Bound{{"LinearElasticity", smesh::HEX8, 3, 1, 1, 4}, 2, 5, 30},
+                                                      Bound{{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 1}, 4, 9, 45},
+                                                      Bound{{"LinearElasticity", smesh::TRI3, 2, 1}, 40, 160, 40},
+                                                      Bound{{"NeoHookeanOgden", smesh::HEX8, 3, 1}, 8, 24, 30}}) {
+        if (es == EXECUTION_SPACE_DEVICE && c.element == smesh::TRI3) continue;  // no device kernels in the plane
+        for (const int n : {small, large}) {
+            const auto           p = problem(c, n, es);
+            SharedBuffer<real_t> x, reference;
+            const int    its = solve(p, create_amg(p.f, p.x, es, affine()), es, x), cg = solve(p, jacobi(p, es), es, reference);
+            const double off = relative_difference(x, reference, es);
+            printf("  %s %s, lattice %d, stretch %g, %td dofs: %d iterations, CG with (block) Jacobi %d, solutions differ by "
+                   "%.1e\n",
+                   c.op.c_str(),
+                   type_to_string(c.element),
+                   c.level,
+                   double(c.stretch),
+                   p.n,
+                   its,
+                   cg,
+                   off);
+            SFEM_TEST_ASSERT(its > 0 && cg > 0 && its <= iterations);
+            SFEM_TEST_ASSERT(off < sfem::test::tol(1e-7, 2e-2));
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// A bar among 1,500 small cubes: each cube is one group, whose block its smoother inverts, and only the bar has coarser
+// levels. The last level of the cubes alone would be too large to invert.
+int test_affine_many_bodies() {
+    const auto es = execution_space();
+    for (const bool bar : {true, false}) {
+        // The nodes of a box of n x n x n cells at (at, 0, 0), its elements after the others'.
+        std::vector<geom_t> points[3];
+        std::vector<idx_t>  elements[8];
+        const auto          add = [&](const int nx, const int n, const geom_t at, const geom_t up, const geom_t h) {
+            const idx_t first = idx_t(points[0].size());
+            for (int k = 0; k <= n; ++k) {
+                for (int j = 0; j <= n; ++j) {
+                    for (int i = 0; i <= nx; ++i) {
+                        points[0].push_back(at + h * i);
+                        points[1].push_back(h * j);
+                        points[2].push_back(up + h * k);
+                    }
+                }
+            }
+            const auto node = [&](const int i, const int j, const int k) {
+                return first + idx_t((k * (n + 1) + j) * (nx + 1) + i);
+            };
+            for (int k = 0; k < n; ++k) {
+                for (int j = 0; j < n; ++j) {
+                    for (int i = 0; i < nx; ++i) {
+                        const idx_t of[8] = {node(i, j, k),
+                                             node(i + 1, j, k),
+                                             node(i + 1, j + 1, k),
+                                             node(i, j + 1, k),
+                                             node(i, j, k + 1),
+                                             node(i + 1, j, k + 1),
+                                             node(i + 1, j + 1, k + 1),
+                                             node(i, j + 1, k + 1)};
+                        for (int v = 0; v < 8; ++v) elements[v].push_back(of[v]);
+                    }
+                }
+            }
+        };
+        if (bar) add(48, 12, 0, 0, geom_t(1.) / 12);
+        for (int b = 0; b < 1500; ++b) add(2, 2, geom_t(0.5 * (b % 50)), geom_t(2 + 0.5 * (b / 50)), geom_t(0.1));
+        const ptrdiff_t n_nodes = points[0].size(), n_elements = elements[0].size();
+        auto            x = create_host_buffer<geom_t>(3, n_nodes);
+        auto            e = create_host_buffer<idx_t>(8, n_elements);
+        for (int d = 0; d < 3; ++d) std::copy(points[d].begin(), points[d].end(), x->data()[d]);
+        for (int v = 0; v < 8; ++v) std::copy(elements[v].begin(), elements[v].end(), e->data()[v]);
+        auto fs = FunctionSpace::create(std::make_shared<Mesh>(Communicator::self(), smesh::HEX8, e, x), 3);
+        // Held at the bottom: of the bar at its left end.
+        auto held = Sideset::create_from_selector(fs->mesh(), [](const geom_t px, const geom_t, const geom_t pz) {
+            return pz < 1.5 ? px < 1e-5 : std::abs(pz - (2 + 0.5 * std::floor((pz - 2) / 0.5 + 1e-3))) < 1e-4;
+        });
+        std::vector<DirichletConditions::Condition> conditions;
+        for (int d = 0; d < 3; ++d) conditions.push_back({.sidesets = held, .value = 0, .component = d});
+        Problem p;
+        p.f     = Function::create(fs);
+        auto op = create_op(fs, "LinearElasticity", es);
+        op->initialize();
+        p.f->add_operator(op);
+        p.f->add_constraint(create_dirichlet_conditions(fs, conditions, es));
+        p.n = fs->n_dofs();
+        p.x = create_buffer<real_t>(p.n, es);
+        p.A = create_linear_operator(op_type::MATRIX_FREE, p.f, p.x, es);
+        p.b = to_space(waves(p.n, 0.01), es);
+        p.f->apply_zero_constraints(p.b->data());
+
+        const auto spaces = create_affine_spaces(p.f, es, affine());
+        printf("  %td nodes:", n_nodes);
+        for (const auto &level : spaces->levels) printf(" %td groups", level.count());
+        SharedBuffer<real_t> u, reference;
+        const int            its = solve(p, create_amg(p.f, p.x, es, affine(), nullptr, spaces), es, u),
+                             cg  = solve(p, jacobi(p, es), es, reference);
+        const double         off = relative_difference(u, reference, es);
+        printf("; %d iterations, CG with block Jacobi %d, solutions differ by %.1e\n", its, cg, off);
+        SFEM_TEST_ASSERT(spaces->levels[0].count() >= 1500);
+        SFEM_TEST_ASSERT(bar ? spaces->levels.size() > 1 && spaces->levels[1].count() < 200 : spaces->levels.size() == 1);
+        SFEM_TEST_ASSERT(its > 0 && its <= 40 && its < cg);
+        SFEM_TEST_ASSERT(off < sfem::test::tol(1e-7, 2e-2));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The bounds at nodes: a step clipped to them, the nodes held and the way to the first bound.
+int test_node_bounds() {
+    const auto es   = execution_space();
+    const auto p    = problem({"LinearElasticity", smesh::HEX8, 3, 1}, 8, EXECUTION_SPACE_HOST);
+    auto       mask = create_host_buffer<mask_t>(mask_count(p.n));
+    p.f->constraints_mask(mask->data());
+    const ptrdiff_t n = p.n / 3, size = n / 2;
+    auto            nodes   = create_host_buffer<idx_t>(size);
+    auto            normals = create_host_buffer<real_t>(3 * size), gap = create_host_buffer<real_t>(size);
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        nodes->data()[k] = idx_t(2 * k);
+        double v[3], length = 0;
+        for (int d = 0; d < 3; ++d) length += (v[d] = std::sin(1.3 * k + 2 * d)) * v[d];
+        for (int d = 0; d < 3; ++d) normals->data()[d * size + k] = real_t(v[d] / std::sqrt(length));
+        gap->data()[k] = real_t(0.1) * std::cos(real_t(k));
+    }
+    const auto lift = waves(p.n, 0.3), g = waves(p.n, 2.1);
+    auto       x = create_host_buffer<real_t>(p.n);
+    auto       d = waves(p.n, 0.7);
+    for (ptrdiff_t i = 0; i < p.n; ++i) {
+        if (!mask_get(i, mask->data())) continue;
+        x->data()[i] = lift->data()[i];
+        d->data()[i] = g->data()[i] = 0;
+    }
+
+    auto bounds        = NodeBounds::create(nodes, n, es);
+    auto there_normals = to_space(normals, es), there_gap = to_space(gap, es), there_lift = to_space(lift, es),
+         there_x = create_buffer<real_t>(p.n, es), there_d = create_buffer<real_t>(p.n, es);
+    auto blas = sfem::blas<real_t>(es);
+    blas->copy(p.n, to_space(x, es)->data(), there_x->data());
+    blas->copy(p.n, to_space(d, es)->data(), there_d->data());
+    auto there_mask = mask;
+#ifdef SFEM_ENABLE_CUDA
+    if (es == EXECUTION_SPACE_DEVICE) there_mask = smesh::to_device(mask);
+#endif
+    const real_t *const rows[3] = {there_normals->data(), there_normals->data() + size, there_normals->data() + 2 * size};
+    bounds.set(rows, there_gap->data(), there_mask->data(), there_lift->data());
+    bounds.clip(there_x->data(), there_d->data());
+    const auto   step = on_host(there_d);
+    const double tol  = sfem::test::tol(1e-13, 1e-5);
+    // Within the bounds, the clamped dofs where they were, and no more changed than needed.
+    ptrdiff_t at = 0;
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        const ptrdiff_t i    = 3 * ptrdiff_t(nodes->data()[k]);
+        double          past = -gap->data()[k], before = past;
+        bool            moves = false;
+        for (int e = 0; e < 3; ++e) {
+            const double m = normals->data()[e * size + k];
+            past += m * (x->data()[i + e] + step->data()[i + e]);
+            before += m * (x->data()[i + e] + d->data()[i + e]);
+            if (mask_get(i + e, mask->data())) SFEM_TEST_ASSERT(step->data()[i + e] == 0);
+            moves = moves || !mask_get(i + e, mask->data());
+        }
+        if (!moves) continue;
+        SFEM_TEST_ASSERT(past < tol);
+        SFEM_TEST_ASSERT(std::abs(past - std::min(before, 0.)) < tol);
+        at += before > 0;
+    }
+    SFEM_TEST_ASSERT(at > size / 4 && at < size);
+
+    // From there, against g: the nodes held are those at their bounds that -g pushes on.
+    blas->axpy(p.n, 1, there_d->data(), there_x->data());
+    auto there_g = to_space(g, es), free = create_buffer<real_t>(p.n, es);
+    blas->copy(p.n, there_g->data(), free->data());
+    const auto held  = bounds.hold(there_x->data(), there_g->data(), free->data());
+    auto       again = create_buffer<real_t>(p.n, es);
+    blas->copy(p.n, there_g->data(), again->data());
+    bounds.remove_held(again->data());
+    SFEM_TEST_ASSERT(difference(again, free) < tol);
+    const auto h = on_host(bounds.held->normal), left = on_host(free);
+    ptrdiff_t  count = 0;
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        double push = 0, rest = 0, length = 0;
+        for (int e = 0; e < 3; ++e) {
+            const double m = h->data()[3 * k + e];
+            push += m * g->data()[3 * nodes->data()[k] + e];
+            rest += m * left->data()[3 * nodes->data()[k] + e];
+            length += m * m;
+        }
+        if (length == 0) continue;
+        SFEM_TEST_ASSERT(std::abs(length - 1) < tol && push < 0 && std::abs(rest) < tol);
+        ++count;
+    }
+    SFEM_TEST_ASSERT(count == held.count && count == held.changed && count > at / 4 && count < at);
+    SFEM_TEST_ASSERT(bounds.hold(there_x->data(), there_g->data(), free->data()).changed == 0);
+
+    // Along -g / 1000 nobody but the held ones meets a bound at once; the step to the first is within all, a longer one is not.
+    blas->scal(p.n, real_t(-1e-3), again->data());
+    const real_t first   = bounds.first_bound(there_x->data(), again->data());
+    auto         clipped = create_buffer<real_t>(p.n, es), whole = create_buffer<real_t>(p.n, es);
+    const auto   shortened = [&](const real_t t) {
+        blas->zaxpby(p.n, t, again->data(), 0, again->data(), whole->data());
+        blas->copy(p.n, whole->data(), clipped->data());
+        bounds.clip(there_x->data(), clipped->data());
+        return difference(whole, clipped);
+    };
+    printf("  %td nodes, %td clipped, %td held, the first bound at %g: clipped by %.1e there, by %.1e past it\n",
+           size,
+           at,
+           count,
+           double(first),
+           shortened(first),
+           shortened(first + 1));
+    SFEM_TEST_ASSERT(std::isfinite(first) && first >= 0);
+    SFEM_TEST_ASSERT(shortened(first) < sfem::test::tol(1e-9, 1e-2) && shortened(first + 1) > sfem::test::tol(1e-9, 1e-2));
+
+    // Blocked: those that -g / 1000 takes out within a step of `reach` are held with the others, at their bounds.
+    const real_t reach = 200;
+    const auto   n_all = on_host(bounds.normal), left_at = on_host(bounds.bound), way = on_host(again), here = on_host(there_x);
+    const auto   room = [&](const ptrdiff_t k, const SharedBuffer<real_t> &v) {
+        double ret = left_at->data()[k];
+        for (int e = 0; e < 3; ++e) ret -= double(n_all->data()[3 * k + e]) * v->data()[3 * nodes->data()[k] + e];
+        return ret;
+    };
+    ptrdiff_t soon = 0;
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        double rate = 0;
+        for (int e = 0; e < 3; ++e) rate += double(n_all->data()[3 * k + e]) * way->data()[3 * nodes->data()[k] + e];
+        soon += h->data()[3 * k] == 0 && rate > 0 && room(k, here) <= reach * rate;
+    }
+    const auto holds = [&](const SharedBuffer<real_t> &gradient) {
+        blas->copy(p.n, gradient->data(), free->data());
+        return bounds.hold(there_x->data(), gradient->data(), free->data());
+    };
+    bounds.block(there_x->data(), again->data(), reach);
+    const auto more = holds(there_g);
+    blas->zeros(p.n, clipped->data());
+    bounds.clip(there_x->data(), clipped->data());
+    blas->axpy(p.n, 1, there_x->data(), clipped->data());
+    const auto put = on_host(clipped), blocked = on_host(bounds.held->normal);
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        if (blocked->data()[3 * k] != 0) SFEM_TEST_ASSERT(std::abs(room(k, put)) < tol);
+    }
+    printf("  %td nodes blocked of the %td that a step of %g takes out\n", more.changed, soon, double(reach));
+    SFEM_TEST_ASSERT(soon > 5 && more.changed == soon && more.count == count + soon);
+    bounds.unblock();
+    SFEM_TEST_ASSERT(holds(there_g).count == count);
+    // Against the opposite gradient those held before stay so once they are blocked, and only then.
+    auto opposite = create_buffer<real_t>(p.n, es);
+    blas->axpy(p.n, -1, there_g->data(), opposite->data());
+    const auto others = holds(opposite).count;
+    SFEM_TEST_ASSERT(holds(there_g).count == count);
+    bounds.block_held();
+    SFEM_TEST_ASSERT(holds(opposite).count == count + others);
+    bounds.unblock();
+
+    // A long way back leaves a node at its bound up to the rounding of where it is, not of the way.
+    auto far = create_host_buffer<real_t>(p.n);
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        for (int e = 0; e < 3; ++e)
+            far->data()[3 * nodes->data()[k] + e] = by_precision<real_t>(1e8, 1e3) * n_all->data()[3 * k + e];
+    }
+    blas->copy(p.n, to_space(far, es)->data(), clipped->data());
+    bounds.clip(there_x->data(), clipped->data());
+    blas->axpy(p.n, 1, there_x->data(), clipped->data());
+    const auto back = on_host(clipped);
+    for (ptrdiff_t k = 0; k < size; ++k) {
+        if (n_all->data()[3 * k] != 0) SFEM_TEST_ASSERT(std::abs(room(k, back)) < tol);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// Matrices on groups: the codes of one leave its energy in a function that is affine on the whole body, here the rigid
+// motions, as it is, which without the frames they do not; the inverse of the last is one where the body is held and where it is
+// free, and the same on the device.
+int test_affine_matrices() {
+    const auto es = execution_space();
+    for (const bool held : {true, false}) {
+        const auto p          = problem({"LinearElasticity", smesh::TET4, 3, 0.2}, 14, EXECUTION_SPACE_HOST, held);
+        auto       options    = affine();
+        options.group_nodes   = 30;
+        options.group_groups  = 5;
+        options.coarsest_dofs = 700;
+        const auto spaces     = create_affine_spaces(p.f, EXECUTION_SPACE_HOST, options);
+        const int  last       = int(spaces->levels.size());
+        const auto modes      = rigid_modes(*spaces);
+        SFEM_TEST_ASSERT(last >= 2);
+        auto A = amg_matrix(p.f, p.x->data(), EXECUTION_SPACE_HOST);
+        for (int l = 1; l <= last; ++l) {
+            A           = galerkin(*spaces, l - 1, *A);
+            auto matrix = A;
+            auto frame  = spaces->levels[l - 1].frame;
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                matrix = on_device(*A);
+                frame  = smesh::to_device(frame);
+            }
+#endif
+            const auto codes = product_op(encode(*A, true, spaces->levels[l - 1].frame)), plain = product_op(encode(*A, true));
+            const auto there = product_op(encode(*matrix, true, frame));
+            double     with = 0, without = 0, on_device = 0;
+            auto       size = h_bsr_spmv<count_t, idx_t, float, real_t>(block_rows(*A),
+                                                                        A->block_cols_,
+                                                                        12,
+                                                                        12,
+                                                                        A->row_ptr,
+                                                                        A->col_idx,
+                                                                        create_host_buffer<float>(A->values->size()),
+                                                                        real_t(1));
+            for (size_t k = 0; k < A->values->size(); ++k) size->values->data()[k] = std::abs(A->values->data()[k]);
+            for (int q = 0; q < modes.modes; ++q) {
+                auto v = create_host_buffer<real_t>(spaces->levels.back().count() * spaces->functions());
+                for (size_t i = 0; i < v->size(); ++i) v->data()[i] = modes.stored->data()[i * modes.modes + q];
+                for (int k = last - 1; k >= l; --k) v = applied(prolongation_op(spaces, k), v);
+                auto largest = create_host_buffer<real_t>(v->size());
+                for (size_t i = 0; i < v->size(); ++i) largest->data()[i] = std::abs(v->data()[i]);
+                // Of a body that is free the products are what the terms leave, their rounding.
+                const auto   of_terms = applied(size, largest);
+                const double energy = dot(v, applied(A, v)), terms = dot(largest, of_terms);
+                const auto   Av = applied(codes, v), Av_there = applied(there, v);
+                double       apart = 0, most = 0;
+                for (size_t i = 0; i < v->size(); ++i) {
+                    apart = std::max(apart, std::abs(double(Av->data()[i]) - Av_there->data()[i]));
+                    most  = std::max(most, double(of_terms->data()[i]));
+                }
+                on_device = std::max(on_device, apart / most);
+                with      = std::max({with, std::abs(dot(v, Av) - energy) / terms, std::abs(dot(v, Av_there) - energy) / terms});
+                without   = std::max(without, std::abs(dot(v, applied(plain, v)) - energy) / terms);
+            }
+            printf("  %s, level %d, %td dofs: the codes change the energy of a rigid motion by %.1e of its terms, %.1e without "
+                   "frames; "
+                   "the device's product by %.1e\n",
+                   held ? "held" : "free",
+                   l,
+                   A->rows(),
+                   with,
+                   without,
+                   on_device);
+            SFEM_TEST_ASSERT(with < sfem::test::tol(std::ldexp(1., -30), 1e-7) && without > 10 * with);
+            SFEM_TEST_ASSERT(on_device < sfem::test::tol(1e-8, 1e-6));
+        }
+
+        const ptrdiff_t n       = A->rows();
+        const auto      inverse = dense_inverse(*A, modes);
+        auto            other   = inverse;
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE)
+            other = on_host(dense_inverse(*on_device(*A), rigid_modes(*sfem::to_space(spaces, es))));
+#endif
+        const auto times = [n](const SharedBuffer<float> &X, const SharedBuffer<real_t> &x) {
+            auto y = create_host_buffer<real_t>(n);
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                double sum = 0;
+                for (ptrdiff_t j = 0; j < n; ++j) sum += double(X->data()[i * n + j]) * x->data()[j];
+                y->data()[i] = real_t(sum);
+            }
+            return y;
+        };
+        const auto   Av   = applied(A, waves(n, 1.7));
+        const double here = difference(applied(A, times(inverse, Av)), Av), there = difference(applied(A, times(other, Av)), Av);
+        const double apart = difference(times(inverse, Av), times(other, Av));
+        printf("  %s: A X A against A by %.1e, by %.1e on the device, the two apart by %.1e\n",
+               held ? "held" : "free",
+               here,
+               there,
+               apart);
+        SFEM_TEST_ASSERT(here < 1e-3 && there < 1e-3 && apart < 1e-3);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// Levels made with no normals held follow those that are: their corrections have no part along them, and CG on the
+// rest takes no more iterations than with levels made for them. Once none is held they are again as they were.
+int test_affine_normals() {
+    const auto es         = execution_space();
+    const auto p          = problem({"LinearElasticity", smesh::TET4, 3, 1}, 16, es);
+    auto       options    = affine();
+    options.group_groups  = 4;
+    options.coarsest_dofs = 200;
+    const auto blas       = sfem::blas<real_t>(es);
+    auto       mask       = create_buffer<mask_t>(mask_count(p.n), es);
+    p.f->constraints_mask(mask->data());
+    const auto normals = some_normals(p, on_host(mask));
+    auto       bounds  = NodeBounds::create(normals->nodes, p.n / 3, es);
+    const auto spaces  = create_affine_spaces(p.f, es, options);
+    SFEM_TEST_ASSERT(spaces->levels.size() >= 2);
+    spaces->normals   = bounds.held;
+    const auto matrix = amg_matrix(p.f, p.x->data(), es);
+    const auto levels = AffineMultigrid::create(spaces, matrix, options);
+    const auto cycle  = [&](const AffineMultigrid &m, const SharedBuffer<real_t> &r) {
+        auto z = create_buffer<real_t>(p.n, es);
+        m.cycle()->apply(r->data(), z->data());
+        return z;
+    };
+    const auto before = cycle(*levels, p.b);
+
+    const ptrdiff_t count = normals->normal->size();
+    blas->copy(count, to_space(normals->normal, es)->data(), bounds.held->normal->data());
+    levels->update_normals();
+    auto b = create_buffer<real_t>(p.n, es);
+    blas->copy(p.n, p.b->data(), b->data());
+    bounds.remove_held(b->data());
+    const auto z     = on_host(cycle(*levels, b));
+    double     along = 0, largest = 0;
+    for (ptrdiff_t i = 0; i < p.n; ++i) largest = std::max(largest, std::abs(double(z->data()[i])));
+    for (size_t k = 0; k < normals->nodes->size(); ++k) {
+        double sum = 0;
+        for (int d = 0; d < 3; ++d)
+            sum += double(normals->normal->data()[3 * k + d]) * z->data()[3 * normals->nodes->data()[k] + d];
+        along = std::max(along, std::abs(sum));
+    }
+
+    const auto op = make_op<real_t>(
+            p.n,
+            p.n,
+            [&](const real_t *const x, real_t *const y) {
+                p.A->apply(x, y);
+                bounds.remove_held(y);
+            },
+            es);
+    int                  its[2];
+    SharedBuffer<real_t> x[2];
+    for (const int fresh : {0, 1}) {
+        const auto m  = fresh ? AffineMultigrid::create(spaces, matrix, options) : levels;
+        auto       cg = create_cg<real_t>(op, es);
+        cg->set_preconditioner_op(m->cycle());
+        cg->verbose = false;
+        cg->set_rtol(by_precision<real_t>(1e-8, 1e-4));
+        cg->set_atol(0);
+        cg->set_max_it(200);
+        x[fresh] = create_buffer<real_t>(p.n, es);
+        SFEM_TEST_ASSERT(cg->apply(b->data(), x[fresh]->data()) == SFEM_SUCCESS);
+        its[fresh] = cg->iterations();
+    }
+    const double apart = relative_difference(x[0], x[1], es);
+
+    blas->zeros(count, bounds.held->normal->data());
+    levels->update_normals();
+    const double undone = difference(before, cycle(*levels, p.b));
+    printf("  %td dofs: along the normals %.1e of the correction, %d iterations with the levels updated, %d with new ones, %.1e "
+           "apart; undone %.1e\n",
+           p.n,
+           along / largest,
+           its[0],
+           its[1],
+           apart,
+           undone);
+    SFEM_TEST_ASSERT(along < 1e-5 * largest);
+    SFEM_TEST_ASSERT(its[0] <= its[1] + 2 && its[1] <= 30);
+    SFEM_TEST_ASSERT(apart < sfem::test::tol(1e-6, 1e-2));
+    SFEM_TEST_ASSERT(undone < sfem::test::tol(1e-10, 1e-4));
+    return SFEM_TEST_SUCCESS;
+}
+
+// Several inner products in one pass.
+int test_dots() {
+    const auto es   = execution_space();
+    const auto blas = sfem::blas<real_t>(es);
+    for (const ptrdiff_t n : {ptrdiff_t(0), ptrdiff_t(1), ptrdiff_t(100003)}) {
+        const auto          a = to_space(waves(n, 0.3), es), b = to_space(waves(n, 1.1), es), c = to_space(waves(n, 2.9), es);
+        const real_t *const l[4] = {a->data(), b->data(), c->data(), a->data()}, *const r[4] = {a->data(),
+                                                                                                c->data(),
+                                                                                                c->data(),
+                                                                                                b->data()};
+        for (int count = 1; count <= 4; ++count) {
+            real_t sums[4];
+            blas->dots(count, n, l, r, sums);
+            for (int i = 0; i < count; ++i) {
+                SFEM_TEST_ASSERT(std::abs(double(sums[i]) - blas->dot(n, l[i], r[i])) <=
+                                 sfem::test::tol(1e-11, 1e-4) * std::max<double>(n, 1));
+            }
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_matrix_free_finest_level() {
     const auto           es = execution_space();
     const auto           p  = problem({"LinearElasticity", smesh::TET4, 3, 1}, 10, es);
@@ -1032,6 +1672,13 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_unheld_bodies);
     SFEM_RUN_TEST(test_slender_beam);
     SFEM_RUN_TEST(test_matrix_free_finest_level);
+    SFEM_RUN_TEST(test_affine_spaces);
+    SFEM_RUN_TEST(test_affine_iterations);
+    SFEM_RUN_TEST(test_affine_many_bodies);
+    SFEM_RUN_TEST(test_node_bounds);
+    SFEM_RUN_TEST(test_affine_matrices);
+    SFEM_RUN_TEST(test_affine_normals);
+    SFEM_RUN_TEST(test_dots);
 #ifdef SFEM_ENABLE_CUDA
     SFEM_RUN_TEST(test_device_steps);
     SFEM_RUN_TEST(test_row_too_wide_for_the_device);

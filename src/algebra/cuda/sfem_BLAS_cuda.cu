@@ -402,7 +402,6 @@ static void txypaz(const ptrdiff_t n, const T *const x, const T *const y, const 
     int       kernel_block_size = 128;
     ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
-    assert(x != y);
     assert(x != z);
     assert(z != y); 
 
@@ -619,6 +618,71 @@ namespace sfem {
     template <typename T>
     void GPUBLAS<T>::dot(const ptrdiff_t n, const T *const l, const T *const r, T *const result) {
         CUDA_BLAS_Impl<T>::dot(n, l, r, result, stream_of(*this));
+    }
+
+    namespace {
+        constexpr int MOST_DOTS = 4;
+
+        template <typename T>
+        struct DotVectors {
+            const T *l[MOST_DOTS], *r[MOST_DOTS];
+        };
+
+        template <typename T, int COUNT>
+        __global__ void dots_kernel(const ptrdiff_t n, const DotVectors<T> v, T *const result) {
+            T acc[COUNT];
+            for (int k = 0; k < COUNT; ++k) acc[k] = 0;
+            for (ptrdiff_t i = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (ptrdiff_t)blockDim.x * gridDim.x) {
+#pragma unroll
+                for (int k = 0; k < COUNT; ++k) acc[k] += v.l[k][i] * v.r[k][i];
+            }
+            __shared__ T warps[COUNT][32];
+            const int    warp = threadIdx.x / 32, lane = threadIdx.x % 32;
+#pragma unroll
+            for (int k = 0; k < COUNT; ++k) {
+#pragma unroll
+                for (int s = 16; s > 0; s /= 2) acc[k] += __shfl_down_sync(0xffffffffu, acc[k], s, 32);
+                if (lane == 0) warps[k][warp] = acc[k];
+            }
+            __syncthreads();
+            if (int(threadIdx.x) >= COUNT) return;
+            T sum = 0;
+            for (int w = 0; w < int(blockDim.x) / 32; ++w) sum += warps[threadIdx.x][w];
+            atomicAdd(&result[threadIdx.x], sum);
+        }
+    }  // namespace
+
+    template <typename T>
+    void GPUBLAS<T>::dots(const int count, const ptrdiff_t n, const T *const *const l, const T *const *const r, T *const out) {
+        if (count < 1 || count > MOST_DOTS) SFEM_ERROR("GPUBLAS::dots: %d products\n", count);
+        const auto    stream = stream_of(*this);
+        const auto    slot   = reduction_scratch<T>(count);
+        DotVectors<T> v;
+        for (int k = 0; k < count; ++k) {
+            v.l[k] = l[k];
+            v.r[k] = r[k];
+        }
+        const int       threads = 128;
+        const ptrdiff_t blocks  = reduction_blocks(n, threads);
+        CHECK_CUDA(cudaMemsetAsync(slot.device, 0, count * sizeof(T), stream));
+        switch (count) {
+            case 1:
+                dots_kernel<T, 1><<<blocks, threads, 0, stream>>>(n, v, slot.device);
+                break;
+            case 2:
+                dots_kernel<T, 2><<<blocks, threads, 0, stream>>>(n, v, slot.device);
+                break;
+            case 3:
+                dots_kernel<T, 3><<<blocks, threads, 0, stream>>>(n, v, slot.device);
+                break;
+            default:
+                dots_kernel<T, 4><<<blocks, threads, 0, stream>>>(n, v, slot.device);
+                break;
+        }
+        SFEM_CHECK_LAUNCH(stream);
+        CHECK_CUDA(cudaMemcpyAsync(slot.host, slot.device, count * sizeof(T), cudaMemcpyDeviceToHost, stream));
+        CHECK_CUDA(cudaStreamSynchronize(stream));
+        for (int k = 0; k < count; ++k) out[k] = slot.host[k];
     }
 
     template <typename T>

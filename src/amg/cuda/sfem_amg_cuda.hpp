@@ -9,7 +9,7 @@
 
 namespace sfem {
 
-    /// y += D x, D `n_blocks` full blocks of block_size (1, 2, 3 or 6), row by row; on `stream` (a
+    /// y += D x, D `n_blocks` full blocks of block_size (1, 2, 3, 4, 6 or 12), row by row; on `stream` (a
     /// cudaStream_t). SFEM_FAILURE for another block size.
     int d_block_diagonal_apply(const ptrdiff_t                  n_blocks,
                                const int                        block_size,

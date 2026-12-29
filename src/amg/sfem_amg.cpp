@@ -8,17 +8,22 @@
 #include "sfem_Chebyshev3.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_LinearOperatorFactory.hpp"
+#include "sfem_MemoryLedger.hpp"
 #include "sfem_ParallelOperator.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_affine_aggregation.hpp"
 #include "sfem_amg_codes.hpp"
 #include "sfem_amg_halo.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
+#include "sfem_node_bounds.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_BLAS_cuda.hpp"
 #include "sfem_amg_cuda.hpp"
+#include "sfem_dense_inverse_cuda.hpp"
 #endif
 
 namespace sfem {
@@ -124,7 +129,12 @@ namespace sfem {
                             case 1: return add_block_diagonal<1>(begin, end, D->data(), x, y);
                             case 2: return add_block_diagonal<2>(begin, end, D->data(), x, y);
                             case 3: return add_block_diagonal<3>(begin, end, D->data(), x, y);
-                            default: return add_block_diagonal<6>(begin, end, D->data(), x, y);
+                            case 4:
+                                return add_block_diagonal<4>(begin, end, D->data(), x, y);
+                            case 6:
+                                return add_block_diagonal<6>(begin, end, D->data(), x, y);
+                            default:
+                                return add_block_diagonal<12>(begin, end, D->data(), x, y);
                         }
                     },
                     {},
@@ -135,14 +145,7 @@ namespace sfem {
         std::shared_ptr<Operator<real_t>> dense_op(const ptrdiff_t n, const SharedBuffer<float> &M, const ExecutionSpace es) {
 #ifdef SFEM_ENABLE_CUDA
             if (es == EXECUTION_SPACE_DEVICE) {
-                // As a matrix with full rows: too small for its indices to cost anything.
-                auto rowptr = create_host_buffer<count_t>(n + 1);
-                auto colidx = create_host_buffer<idx_t>(n * n);
-                for (ptrdiff_t i = 0; i < n; ++i) {
-                    rowptr->data()[i + 1] = count_t((i + 1) * n);
-                    for (ptrdiff_t j = 0; j < n; ++j) colidx->data()[i * n + j] = idx_t(j);
-                }
-                return d_amg_matrix(n, n, 1, 1, smesh::to_device(rowptr), smesh::to_device(colidx), smesh::to_device(M));
+                return d_dense_op(n, M->mem_space() == smesh::MEMORY_SPACE_DEVICE ? M : smesh::to_device(M));
             }
 #endif
             return make_team_lambda_op<real_t>(n, n, false, [n, M](const Team &team, const real_t *const x, real_t *const y) {
@@ -156,14 +159,34 @@ namespace sfem {
             });
         }
 
-        std::shared_ptr<Operator<real_t>> smoother(const std::shared_ptr<Operator<real_t>> &A,
-                                                   const AMGLevel                          &level,
-                                                   const AMGOptions                        &options,
-                                                   const ExecutionSpace                     es) {
+        // `cheb` for A and the inverse diagonal blocks of its level.
+        void set_operator(Chebyshev3<real_t>                      &cheb,
+                          const std::shared_ptr<Operator<real_t>> &A,
+                          const AMGLevel                          &level,
+                          const ExecutionSpace                     es) {
+            const real_t bound = cheb.eig_max;
+            cheb.set_op(A);
+            cheb.set_preconditioner_op(block_diagonal_op(level.A->rows(), level.A->block_size(), level.inverse_diagonal, es));
+            cheb.eig_max = bound;
+#ifdef SFEM_ENABLE_CUDA
+            if (const auto product = std::dynamic_pointer_cast<SmoothedProduct>(A)) {
+                const auto D = smesh::to_device(level.inverse_diagonal);
+                cheb.preconditioned_residual =
+                        [product, D](const real_t *const rhs, const real_t *const x, const real_t beta, real_t *const p) {
+                            product->smooth(D->data(), rhs, x, beta, p);
+                        };
+            }
+#endif
+        }
+
+        std::shared_ptr<Chebyshev3<real_t>> smoother(const std::shared_ptr<Operator<real_t>> &A,
+                                                     const AMGLevel                          &level,
+                                                     const AMGOptions                        &options,
+                                                     const ExecutionSpace                     es) {
             auto ret = create_cheb3<real_t>(A, es);
-            ret->set_preconditioner_op(block_diagonal_op(level.A->rows(), level.A->block_size(), level.inverse_diagonal, es));
+            set_operator(*ret, A, level, es);
             ret->scale_eig_max = 1;
-            ret->scale_eig_min = options.smoother_band;
+            ret->scale_eig_min = options.resolved(es).smoother_band;
             ret->set_max_it(options.smoothing_steps);
             ret->set_verbose(false);
             if (ret->init_with_max_eigen_value(level.lambda) != SFEM_SUCCESS) {
@@ -318,18 +341,19 @@ namespace sfem {
             return matrix->block_size() > 1 ? product_op(encode(*matrix, true)) : product_op(matrix, es);
         }
 
-        // The Hessian in `es`; the rows and columns of the constrained dofs are those of the identity. Over the ranks
-        // the ghosts' rows are there too, of the elements here.
-        std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<Function> &f,
-                                            const real_t *const              x,
-                                            const mask_t *const              constrained,
-                                            const ExecutionSpace             es) {
+        // Over the ranks the ghosts' rows are there too, of the elements here.
+        std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<Function>        &f,
+                                            const real_t *const                     x,
+                                            const mask_t *const                     constrained,
+                                            const ExecutionSpace                    es,
+                                            const std::function<int(BSRTangent &)> &add = {}) {
             SFEM_TRACE_SCOPE("amg::assemble");
             const auto      fs      = f->space();
             const int       bs      = fs->block_size();
             const ptrdiff_t n       = fs->n_dofs() / bs;
             const auto      tangent = BSRTangent::create(f, es, sizeof(float));
             if (!tangent || tangent->assemble(x) != SFEM_SUCCESS) return nullptr;
+            if (add && add(*tangent) != SFEM_SUCCESS) return nullptr;
             const auto      graph  = tangent->graph();
             const auto      rowptr = graph->rowptr();
             const auto      colidx = graph->colidx();
@@ -428,11 +452,163 @@ namespace sfem {
 
     }  // namespace
 
+    std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<Function>        &f,
+                                          const real_t *const                     x,
+                                          const ExecutionSpace                    es,
+                                          const std::function<int(BSRTangent &)> &add) {
+        return assemble(f, x, constrained_dofs(f, es)->data(), es, add);
+    }
+
+    class AffineMultigrid::Impl {
+    public:
+        std::shared_ptr<AffineSpaces>                    spaces;
+        AMGOptions                                       options;
+        ExecutionSpace                                   es;
+        std::shared_ptr<Multigrid<real_t>>               cycle;
+        std::vector<std::shared_ptr<Chebyshev3<real_t>>> smoothers;
+        // Kept for other normals: the finest matrix, and the inverse blocks of its nodes with none held.
+        std::shared_ptr<AMGMatrix> finest;
+        SharedBuffer<float>        free_blocks, blocks;
+        // What the levels' operators read, for `account`.
+        std::vector<AMGCodes> codes;
+
+        // The operator that applies the matrix of level l, or `given`.
+        std::shared_ptr<Operator<real_t>> op_of(const int                                l,
+                                                const std::shared_ptr<AMGMatrix>        &matrix,
+                                                const std::shared_ptr<Operator<real_t>> &given = nullptr) {
+            if (given) return given;
+            if (matrix->block_size() == 1) return product_op(matrix, es);
+            codes.resize(std::max(codes.size(), size_t(l + 1)));
+            codes[l] = encode(*matrix, true, l > 0 ? spaces->levels[l - 1].frame : nullptr);
+            auto op  = product_op(codes[l]);
+            // The codes' product is the only one for these blocks on the device.
+            matrix->apply_ = [op](const real_t *const x, real_t *const y) { op->apply(x, y); };
+            return op;
+        }
+
+        // The coarsest level's: the inverse, or the smoother where a large number of separate bodies leaves too many
+        // unknowns for one.
+        std::shared_ptr<Operator<real_t>> solver_of(const std::shared_ptr<Operator<real_t>> &op,
+                                                    const std::shared_ptr<AMGMatrix>        &matrix) const {
+            constexpr ptrdiff_t LARGEST = 5000;
+            if (spaces->levels.empty() || matrix->rows() > std::max(LARGEST, options.resolved(es).coarsest_dofs)) {
+                return smoother(op, smoothed_level(matrix), options, es);
+            }
+            return dense_op(matrix->rows(), dense_inverse(*matrix, rigid_modes(*spaces)), es);
+        }
+
+        void hold_blocks() {
+            if (spaces->normals) hold_normals(*spaces->normals, spaces->components, free_blocks->data(), blocks->data(), es);
+        }
+    };
+
+    AffineMultigrid::AffineMultigrid() : impl_(std::make_unique<Impl>()) {}
+    AffineMultigrid::~AffineMultigrid() = default;
+
+    const std::shared_ptr<Multigrid<real_t>> &AffineMultigrid::cycle() const { return impl_->cycle; }
+
+    std::shared_ptr<AffineMultigrid> AffineMultigrid::create(const std::shared_ptr<AffineSpaces>     &spaces,
+                                                             const std::shared_ptr<AMGMatrix>        &A,
+                                                             const AMGOptions                        &options,
+                                                             const std::shared_ptr<Operator<real_t>> &finest) {
+        SFEM_TRACE_SCOPE("AffineMultigrid::create");
+        std::shared_ptr<AffineMultigrid> ret(new AffineMultigrid());
+        auto                            &impl = *ret->impl_;
+        const int                        last = int(spaces->levels.size());
+        impl.spaces                           = spaces;
+        impl.options                          = options;
+        impl.es    = A->values->mem_space() == smesh::MEMORY_SPACE_DEVICE ? EXECUTION_SPACE_DEVICE : EXECUTION_SPACE_HOST;
+        impl.cycle = one_cycle(impl.es);
+        std::shared_ptr<AMGMatrix>        matrix = A;
+        std::shared_ptr<Operator<real_t>> prolongation;
+        double                            all = 0;
+        for (int l = 0; l <= last; ++l) {
+            all += double(matrix->values->size());
+            if (options.verbose) {
+                printf("amg level %d: %td dofs, %.1f blocks per row\n",
+                       l,
+                       matrix->rows(),
+                       double(matrix->col_idx->size()) * matrix->block_size() / double(matrix->rows()));
+            }
+            const auto op = impl.op_of(l, matrix, l == 0 ? finest : nullptr);
+            if (l == last) {
+                impl.cycle->add_level(op, impl.solver_of(op, matrix), prolongation, nullptr);
+                if (options.verbose) printf("amg: %.2f times the entries of the first\n", all / double(A->values->size()));
+                break;
+            }
+            auto level = smoothed_level(matrix);
+            if (l == 0 && spaces->normals) {
+                impl.finest            = matrix;
+                impl.free_blocks       = level.inverse_diagonal;
+                impl.blocks            = create_buffer<float>(level.inverse_diagonal->size(), impl.es);
+                level.inverse_diagonal = impl.blocks;
+                blas<float>(impl.es)->copy(impl.blocks->size(), impl.free_blocks->data(), impl.blocks->data());
+                impl.hold_blocks();
+            }
+            impl.smoothers.push_back(smoother(op, level, options, impl.es));
+            impl.cycle->add_level(op, impl.smoothers.back(), prolongation, restriction_op(spaces, l));
+            prolongation = prolongation_op(spaces, l);
+            matrix       = galerkin(*spaces, l, *matrix);
+        }
+        impl.cycle->set_cycle_type(Multigrid<real_t>::CycleType::K);
+        return ret;
+    }
+
+    void AffineMultigrid::update_normals(const bool coarse) {
+        SFEM_TRACE_SCOPE("AffineMultigrid::update_normals");
+        auto &impl = *impl_;
+        if (impl.spaces->levels.empty()) return;  // the smoother alone
+        if (!impl.finest) SFEM_ERROR("AffineMultigrid: made for spaces without normals\n");
+        impl.hold_blocks();
+        if (!coarse) return;
+        const int last   = int(impl.spaces->levels.size());
+        auto      matrix = impl.finest;
+        for (int l = 1; l <= last; ++l) {
+            matrix        = galerkin(*impl.spaces, l - 1, *matrix);
+            const auto op = impl.op_of(l, matrix);
+            if (l == last) {
+                impl.cycle->set_level(l, op, impl.solver_of(op, matrix));
+                break;
+            }
+            AMGLevel level;
+            level.A                = matrix;
+            level.inverse_diagonal = inverse_diagonal_blocks(*matrix);
+            set_operator(*impl.smoothers[l], op, level, impl.es);
+            impl.cycle->set_level(l, op, impl.smoothers[l]);
+        }
+    }
+
+    void AffineMultigrid::account(MemoryLedger &ledger) const {
+        const auto add = [&](const auto &...buffers) { (ledger.add(MemoryLedger::STEP, buffers), ...); };
+        for (const auto &c : impl_->codes) add(c.row_ptr, c.col_idx, c.codes, c.rest);
+        for (const auto &level : impl_->spaces->levels) add(level.of_node, level.first, level.nodes, level.frame);
+        add(impl_->free_blocks, impl_->blocks);
+        if (impl_->finest) add(impl_->finest->values);
+    }
+
+    std::shared_ptr<AffineSpaces> create_affine_spaces(const std::shared_ptr<Function> &f,
+                                                       const ExecutionSpace             es,
+                                                       const AMGOptions                &options) {
+        const auto fs = f->space();
+        if (fs->mesh()->comm()->size() > 1) SFEM_ERROR("create_affine_spaces: on one rank only\n");
+        const auto graph = fs->element_node_graph(es);
+        const auto held  = copy_to_host(constrained_dofs(f, es));
+        return to_space(create_affine_spaces(fs->block_size(),
+                                             fs->mesh()->spatial_dimension(),
+                                             fs->points(),
+                                             held,
+                                             copy_to_host(graph->rowptr()),
+                                             copy_to_host(graph->colidx()),
+                                             options.resolved(es)),
+                        es);
+    }
+
     std::shared_ptr<Multigrid<real_t>> create_amg(const std::shared_ptr<Function>         &f,
                                                   const SharedBuffer<real_t>              &x,
                                                   const ExecutionSpace                     es,
                                                   const AMGOptions                        &options,
-                                                  const std::shared_ptr<Operator<real_t>> &A) {
+                                                  const std::shared_ptr<Operator<real_t>> &A,
+                                                  const std::shared_ptr<AffineSpaces>     &spaces) {
         SFEM_TRACE_SCOPE("create_amg");
         const auto fs = f->space();
         const int  bs = fs->block_size();
@@ -444,6 +620,10 @@ namespace sfem {
         const auto mask   = constrained_dofs(f, es);
         auto       matrix = assemble(f, x ? x->data() : nullptr, mask->data(), es);
         if (!matrix) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
+
+        if (options.coarse_space == AMGCoarseSpace::AFFINE) {
+            return AffineMultigrid::create(spaces ? spaces : create_affine_spaces(f, es, options), matrix, options, A)->cycle();
+        }
 
         auto space   = near_null_space(bs, fs->points(), copy_to_host(mask), halo.get());
         auto corners = to_space(create_corner_transfer(*fs, space.held, space, halo.get()), es);

@@ -32,6 +32,10 @@ namespace sfem {
         /// l . r into *result, which lives in this context's memory; ordered on the context and not
         /// waited for (on the device: no allocation and no synchronisation, so it can be captured).
         virtual void dot(const ptrdiff_t n, const T* const l, const T* const r, T* const result) = 0;
+        /// out[i] = l[i] . r[i] for i < count <= 4, on the device in one pass and with one wait.
+        virtual void dots(const int count, const ptrdiff_t n, const T* const* const l, const T* const* const r, T* const out) {
+            for (int i = 0; i < count; ++i) out[i] = dot(n, l[i], r[i]);
+        }
         virtual void axpy(const ptrdiff_t n, const T alpha, const T* const x, T* const y)                                   = 0;
         virtual void axpby(const ptrdiff_t n, const T alpha, const T* const x, const T beta, T* const y)                    = 0;
         virtual void scal(const std::ptrdiff_t n, const T alpha, T* const x)                                                = 0;

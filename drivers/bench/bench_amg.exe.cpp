@@ -148,6 +148,9 @@ namespace {
         ret.coarsest_dofs        = value("coarsest", ret.coarsest_dofs);
         ret.gathered_dofs        = value("gathered", ret.gathered_dofs);
         ret.verbose              = value("verbose", ret.verbose) != 0;
+        ret.group_nodes          = value("nodes", ret.group_nodes);
+        ret.group_groups         = value("groups", ret.group_groups);
+        if (name.find(":affine") != std::string::npos) ret.coarse_space = AMGCoarseSpace::AFFINE;
         return ret;
     }
 
@@ -156,7 +159,15 @@ namespace {
         // The finest level matrix-free: "amg:matrix_free".
         const bool matrix_free = name.find(":matrix_free") != std::string::npos;
         if (name.rfind("amg", 0) == 0) {
-            return cg_with(p, create_amg(p.f, nullptr, p.es, amg_options(name), matrix_free ? p.A : nullptr));
+            const auto options = amg_options(name);
+            // The coarse spaces are the mesh's: made once, as in a nonlinear solve.
+            static std::shared_ptr<AffineSpaces> spaces;
+            static std::string                   spaces_of;
+            if (options.coarse_space == AMGCoarseSpace::AFFINE && spaces_of != name) {
+                spaces    = create_affine_spaces(p.f, p.es, options);
+                spaces_of = name;
+            }
+            return cg_with(p, create_amg(p.f, nullptr, p.es, options, matrix_free ? p.A : nullptr, spaces));
         }
         return {};
     }

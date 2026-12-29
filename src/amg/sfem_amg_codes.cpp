@@ -141,11 +141,11 @@ namespace sfem {
 
     }  // namespace
 
-    AMGCodes encode(const AMGMatrix &A, const bool with_rest) {
+    AMGCodes encode(const AMGMatrix &A, const bool with_rest, const SharedBuffer<real_t> &frame) {
         const int entries = A.row_block_size() * A.col_block_size(), words = amg_code_words(entries);
         if (entries > AMG_MAX_ENTRIES) SFEM_ERROR("AMG: codes for blocks of %d x %d\n", A.row_block_size(), A.col_block_size());
 #ifdef SFEM_ENABLE_CUDA
-        if (on_device(A.row_ptr)) return d_encode(A, with_rest);
+        if (on_device(A.row_ptr)) return d_encode(A, with_rest, frame);
 #endif
         SFEM_TRACE_SCOPE("amg::encode");
         const ptrdiff_t      n = ptrdiff_t(A.row_ptr->size()) - 1;
@@ -160,16 +160,28 @@ namespace sfem {
         const count_t *const rowptr = A.row_ptr->data();
         const float *const   values = A.values->data();
         int *const           codes  = ret.codes->data();
+        const int            functions = affine_functions(A.row_block_size());
 #pragma omp parallel for schedule(static)
         for (ptrdiff_t i = 0; i < n; ++i) {
-            float left[AMG_MAX_ENTRIES] = {0};
+            float        left[AMG_MAX_ENTRIES]  = {0}, other[AMG_MAX_ENTRIES];
+            double       moved[AMG_MAX_ENTRIES] = {0};
+            const float *own                    = nullptr;
             for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                 const float *const a = &values[ptrdiff_t(k) * entries];
                 encode_block(entries, a, &codes[ptrdiff_t(k) * words]);
-                if (!with_rest || A.col_idx->data()[k] != i) continue;
-                const int16_t *const code = codes_at(codes, k, entries);
-                for (int e = 0; e < entries; ++e) left[e] = a[e] - code[e] * factor_of(code[entries]);
+                const idx_t j = A.col_idx->data()[k];
+                if (!with_rest || (j != i && !frame)) continue;
+                const int16_t *const code   = codes_at(codes, k, entries);
+                const float          factor = factor_of(code[entries]);
+                float *const         rest   = j == i ? left : other;
+                for (int e = 0; e < entries; ++e) rest[e] = a[e] - code[e] * factor;
+                if (j == i) own = a;
+                if (j != i)
+                    add_affine_rest(
+                            A.row_block_size(), functions, &frame->data()[4 * i], &frame->data()[4 * ptrdiff_t(j)], other, moved);
             }
+            if (frame && own) drop_empty(A.row_block_size(), own, moved);
+            for (int e = 0; e < entries; ++e) left[e] += float(moved[e]);
             if (with_rest) encode_block(entries, left, &ret.rest->data()[i * words]);
         }
         return ret;
@@ -185,6 +197,7 @@ namespace sfem {
                 false,
                 [A](const Team &team, const real_t *const x, real_t *const y) {
                     const ptrdiff_t begin = team.begin / A.row_block, end = team.end / A.row_block;
+                    if (A.row_block == 12 && A.col_block == 12) return add_product<12, 12>(begin, end, A, x, y);
                     switch (A.row_block * 10 + A.col_block) {
                         case 22:
                             return add_product<2, 2>(begin, end, A, x, y);
@@ -194,6 +207,8 @@ namespace sfem {
                             return add_product<3, 3>(begin, end, A, x, y);
                         case 36:
                             return add_product<3, 6>(begin, end, A, x, y);
+                        case 44:
+                            return add_product<4, 4>(begin, end, A, x, y);
                         case 66:
                             return add_product<6, 6>(begin, end, A, x, y);
                         default:
