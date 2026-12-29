@@ -1459,6 +1459,36 @@ int test_node_bounds() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Nodes that slid along a wall and are off it by the rounding of their way are at their bounds; those off by more are not.
+int test_node_bounds_rounding() {
+    const auto      es      = execution_space();
+    const ptrdiff_t n       = 4;
+    const real_t    off[n]  = {0, 1, 8, 1000};  // of the rounding of the way, 1
+    auto            nodes   = create_host_buffer<idx_t>(n);
+    auto            normals = create_host_buffer<real_t>(3 * n), x = create_host_buffer<real_t>(3 * n),
+                    g = create_host_buffer<real_t>(3 * n);
+    for (ptrdiff_t k = 0; k < n; ++k) {
+        nodes->data()[k]       = idx_t(k);
+        normals->data()[n + k] = -1;
+        x->data()[3 * k]       = 1;
+        x->data()[3 * k + 1]   = off[k] * std::numeric_limits<real_t>::epsilon();
+        g->data()[3 * k + 1]   = 1;
+    }
+    auto                bounds  = NodeBounds::create(nodes, n, es);
+    const auto          there   = to_space(normals, es);
+    const real_t *const rows[3] = {there->data(), there->data() + n, there->data() + 2 * n};
+    bounds.set(rows,
+               create_buffer<real_t>(n, es)->data(),
+               create_buffer<mask_t>(mask_count(3 * n), es)->data(),
+               create_buffer<real_t>(3 * n, es)->data());
+    auto       there_g = to_space(g, es), free = create_buffer<real_t>(3 * n, es);
+    const auto held = bounds.hold(to_space(x, es)->data(), there_g->data(), free->data());
+    const auto h    = on_host(bounds.held->normal);
+    printf("  %td of %td nodes held\n", held.count, n);
+    for (ptrdiff_t k = 0; k < n; ++k) SFEM_TEST_ASSERT((h->data()[3 * k + 1] != 0) == (off[k] < 16));
+    return SFEM_TEST_SUCCESS;
+}
+
 // Matrices on groups: the codes of one leave its energy in a function that is affine on the whole body, here the rigid
 // motions, as it is, which without the frames they do not; the inverse of the last is one where the body is held and where it is
 // free, and the same on the device.
@@ -2056,6 +2086,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_affine_iterations);
     SFEM_RUN_TEST(test_affine_many_bodies);
     SFEM_RUN_TEST(test_node_bounds);
+    SFEM_RUN_TEST(test_node_bounds_rounding);
     SFEM_RUN_TEST(test_affine_matrices);
     SFEM_RUN_TEST(test_joined_nodes);
     SFEM_RUN_TEST(test_cycle_by_parts);

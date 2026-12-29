@@ -94,10 +94,11 @@ namespace sfem {
             }
         }
 
-        /// Whether x is at its bound up to the rounding of `clip`.
+        /// Whether x is at its bound up to the rounding of `clip` and of the steps to x: that of the whole of x, of which the
+        /// part along the normal may be next to nothing.
         SFEM_HOST_DEVICE inline bool at_bound(const real_t *const n, const real_t bound, const real_t *const x) {
             real_t size = fabs(bound);
-            for (int d = 0; d < 3; ++d) size += fabs(n[d] * x[d]);
+            for (int d = 0; d < 3; ++d) size += fabs(x[d]);
             return dot(n, x) >= bound - 16 * std::numeric_limits<real_t>::epsilon() * size;
         }
 
