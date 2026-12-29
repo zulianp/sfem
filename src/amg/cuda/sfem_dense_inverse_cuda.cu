@@ -26,61 +26,78 @@ namespace sfem {
             return sum;
         }
 
-        // Row by row of A, a thread each, into L full of zeros.
+        // A thread per entry.
+        __global__ void free_kernel(const ptrdiff_t     n,
+                                    const int           m,
+                                    const idx_t *const  part,
+                                    const double *const free,
+                                    const double        shift,
+                                    double *const       L) {
+            SFEM_THREAD_ITEM(e, n * n);
+            L[e] = shift * along_free(m, part, free, e / n, e % n);
+        }
+
+        // Adds A to L: a thread per row and per column in its blocks.
         __global__ void expand_kernel(const ptrdiff_t      n,
                                       const int            bs,
                                       const count_t *const rowptr,
                                       const idx_t *const   colidx,
                                       const float *const   values,
-                                      const int            m,
-                                      const idx_t *const   part,
-                                      const double *const  free,
-                                      const double         shift,
                                       double *const        L,
                                       double *const        diagonal) {
-            SFEM_THREAD_ITEM(r, n);
-            const ptrdiff_t i = r / bs;
-            const int       d = int(r % bs);
+            SFEM_THREAD_ITEM(t, n * bs);
+            const ptrdiff_t r = t / bs, i = r / bs;
+            const int       d = int(r % bs), e = int(t % bs);
             for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
-                for (int e = 0; e < bs; ++e) L[r * n + ptrdiff_t(colidx[k]) * bs + e] = values[(ptrdiff_t(k) * bs + d) * bs + e];
+                L[r * n + ptrdiff_t(colidx[k]) * bs + e] += values[(ptrdiff_t(k) * bs + d) * bs + e];
             }
-            if (m > 0) {
-                for (ptrdiff_t c = 0; c < n; ++c) L[r * n + c] += shift * along_free(m, part, free, r, c);
-            }
-            diagonal[r] = L[r * n + r];
+            if (e == d) diagonal[r] = L[r * n + r];
         }
 
-        // The inverse of `size` pivots by Gauss-Jordan, one block for all; a vanishing one leaves its row and column out.
+        // The entries of the pivots' block that a thread holds, ACROSS columns apart.
+        constexpr int HELD = 2, ACROSS = PIVOTS / HELD;
+
+        // The inverse of `size` pivots by Gauss-Jordan, one block for all; a vanishing one leaves its row and column out. The
+        // entries stay in the threads' registers. What a step tells the others goes to one of two buffers in turn: the last
+        // step's may still be read.
         __global__ void pivots_kernel(const ptrdiff_t     n,
                                       const ptrdiff_t     first,
                                       const int           size,
                                       const double *const L,
                                       const double *const diagonal,
                                       double *const       inverse) {
-            __shared__ double a[PIVOTS * PIVOTS], row[PIVOTS], column[PIVOTS];
-            const int         tid = threadIdx.x, threads = blockDim.x;
-            for (int e = tid; e < size * size; e += threads) a[e] = L[(first + e / size) * n + first + e % size];
-            __syncthreads();
-            for (int k = 0; k < size; ++k) {
-                const double pivot = a[k * size + k];
-                const double by    = pivot > 1e-6 * diagonal[first + k] && pivot > 0 ? 1 / pivot : 0;
-                __syncthreads();
-                for (int i = tid; i < size; i += threads) {
-                    column[i] = a[i * size + k];
-                    row[i]    = a[k * size + i] * by;
-                }
-                __syncthreads();
-                for (int e = tid; e < size * size; e += threads) {
-                    const int i = e / size, j = e % size;
-                    if (i == k) {
-                        a[e] = j == k ? by : row[j];
-                    } else {
-                        a[e] = j == k ? -column[i] * by : a[e] - column[i] * row[j];
-                    }
-                }
-                __syncthreads();
+            __shared__ double row[2][PIVOTS], column[2][PIVOTS], by[2];
+            const int         i = threadIdx.x / ACROSS, j = threadIdx.x % ACROSS;
+            double            a[HELD];
+#pragma unroll
+            for (int h = 0; h < HELD; ++h) {
+                const int c = j + h * ACROSS;
+                a[h]        = i < size && c < size ? L[(first + i) * n + first + c] : (i == c ? 1. : 0.);
             }
-            for (int e = tid; e < size * size; e += threads) inverse[e] = a[e];
+            const double least = i < size ? 1e-6 * diagonal[first + i] : 0.;
+            for (int k = 0; k < PIVOTS; ++k) {
+                const int now = k & 1;
+#pragma unroll
+                for (int h = 0; h < HELD; ++h) {
+                    const int c = j + h * ACROSS;
+                    if (c == k) column[now][i] = a[h];
+                    if (i == k) row[now][c] = a[h];
+                    if (i == k && c == k) by[now] = a[h] > least && a[h] > 0 ? 1 / a[h] : 0;
+                }
+                __syncthreads();
+                const double inverse_pivot = by[now], left = column[now][i];
+#pragma unroll
+                for (int h = 0; h < HELD; ++h) {
+                    const int    c     = j + h * ACROSS;
+                    const double above = c == k ? 1. : row[now][c];
+                    a[h]               = i == k ? above * inverse_pivot : (c == k ? 0. : a[h]) - left * (above * inverse_pivot);
+                }
+            }
+#pragma unroll
+            for (int h = 0; h < HELD; ++h) {
+                const int c = j + h * ACROSS;
+                if (i < size && c < size) inverse[i * size + c] = a[h];
+            }
         }
 
         // The columns of the pivots times their inverse, zero in the pivots' rows, and a copy of their rows. Of an n x n
@@ -198,7 +215,7 @@ namespace sfem {
             for (ptrdiff_t first = 0; first < n; first += PIVOTS) {
                 const int       size  = int(std::min(ptrdiff_t(PIVOTS), n - first));
                 const ptrdiff_t items = n * size;
-                pivots_kernel<<<1, 512, 0, stream>>>(n, first, size, L, diagonal, inverse->data());
+                pivots_kernel<<<1, PIVOTS * ACROSS, 0, stream>>>(n, first, size, L, diagonal, inverse->data());
                 SFEM_CHECK_LAUNCH(stream);
                 SFEM_LAUNCH_ITEMS(
                         panels_kernel, items, stream, n, first, size, L, inverse->data(), columns->data(), rows->data());
@@ -264,19 +281,19 @@ namespace sfem {
         const auto         L = work->buffer<double>(n * n), diagonal = work->buffer<double>(n);
         const auto         part = free.modes ? smesh::to_device(free.part) : nullptr;
         const auto         f    = free.modes ? smesh::to_device(free.values) : nullptr;
-        SFEM_CUDA_CHECK(cudaMemsetAsync(L->data(), 0, n * n * sizeof(double), stream));
+        if (free.modes) {
+            SFEM_LAUNCH_ITEMS(free_kernel, n * n, stream, n, free.modes, part->data(), f->data(), free.shift, L->data());
+        } else {
+            SFEM_CUDA_CHECK(cudaMemsetAsync(L->data(), 0, n * n * sizeof(double), stream));
+        }
         SFEM_LAUNCH_ITEMS(expand_kernel,
-                          n,
+                          n * A.block_size(),
                           stream,
                           n,
                           A.block_size(),
                           A.row_ptr->data(),
                           A.col_idx->data(),
                           A.values->data(),
-                          free.modes,
-                          part ? part->data() : nullptr,
-                          f ? f->data() : nullptr,
-                          free.shift,
                           L->data(),
                           diagonal->data());
 #ifdef SFEM_DEVICE_GEMM
