@@ -8,7 +8,7 @@
 //     release: <profile>  a start inside the obstacle, let out of it as the profile goes 0 to 1
 //     gap_tol             the penetration the step accepts (default 1e-10 of the body's size; float32 1e-6)
 //     curvature           the obstacle's curvature in the tangent
-//     qp: {max_it, rtol, accept_capped, capped_projects}
+//     qp: {solver: mprgp | multigrid, max_it, rtol, accept_capped, capped_projects}; multigrid's levels: solver.linear.amg
 
 #include "sfem_PlaygroundContact.hpp"
 
@@ -123,6 +123,13 @@ namespace sfem {
         auto qp             = child(keys, "qp");
         options.qp_max_it   = read<int>(qp, "max_it", options.qp_max_it);
         options.qp_rtol     = read<real_t>(qp, "rtol", options.qp_rtol);
+        const auto solver   = read_string(qp, "solver", "mprgp");
+        options.qp_solver   = solver == "multigrid" ? ObstacleQP::MULTIGRID : ObstacleQP::MPRGP;
+        options.amg         = build.linear.amg;
+        if (solver != "multigrid" && solver != "mprgp") {
+            fprintf(stderr, "contact.node_sdf.qp.solver: %s is neither mprgp nor multigrid\n", solver.c_str());
+            return SFEM_FAILURE;
+        }
         options.qp_accept_capped   = read<bool>(qp, "accept_capped", options.qp_accept_capped);
         options.qp_capped_projects = read<bool>(qp, "capped_projects", options.qp_capped_projects);
         if (options.qp_capped_projects && build.newton.tangent_projection != TangentProjection::ON_FAILURE &&

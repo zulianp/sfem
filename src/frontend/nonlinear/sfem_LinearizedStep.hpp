@@ -94,9 +94,9 @@ namespace sfem {
         /// linearisation is indefinite at the iterate.
         virtual bool met_negative_curvature() const { return false; }
 
-        /// Whether the last `solve` was repeated with the obstacle's curvature capped, and the
+        /// Whether the last `solve` was repeated with the obstacle's curvature projected, and the
         /// largest fraction of its diagonal the tangent was shifted by (0: none).
-        virtual bool capped_curvature() const { return false; }
+        virtual bool   projected_curvature() const { return false; }
         virtual real_t diagonal_shift() const { return 0; }
 
         /// Whether a converged solve of a linear function lands on its solution: true when the

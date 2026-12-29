@@ -277,7 +277,7 @@ int test_memory_probe() {
 }
 
 // The QP capped at 8 iterations: MPRGP stops short, and the step is solved again with the curvature
-// capped, then with the tangent's diagonal shifted. The composed tangent (in double) gets through
+// projected, then with the tangent's diagonal shifted. The composed tangent (in double) gets through
 // the same way. Its MPRGP steps by the power method's estimate where the assembled one's take
 // Gershgorin's bound, so 8 iterations end elsewhere and the steps are cut differently: the
 // contact agrees, not the path.
@@ -296,7 +296,7 @@ int test_composed_tangent_fallback() {
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
         auto rows       = sfem::test::read_history(csv);
         steps[composed] = rows.size();
-        // history.csv counts the fallbacks: the curvature capped on every solve the cap stopped,
+        // history.csv counts the fallbacks: the curvature projected on every solve the cap stopped,
         // a shift only after it.
         int caps = 0, shifted = 0;
         for (auto &row : rows) {
@@ -305,7 +305,7 @@ int test_composed_tangent_fallback() {
             shifted += (int)row["shifted"];
             SFEM_TEST_ASSERT((row["shifted"] > 0) == (row["max_shift"] > 0));
         }
-        printf("  %s: %d solves with the curvature capped, %d shifted\n", composed ? "composed" : "assembled", caps, shifted);
+        printf("  %s: %d solves with the curvature projected, %d shifted\n", composed ? "composed" : "assembled", caps, shifted);
         SFEM_TEST_ASSERT(caps > 0 && shifted <= caps);
         std::remove(csv.c_str());
     }
@@ -706,6 +706,100 @@ output:
     return SFEM_TEST_SUCCESS;
 }
 
+// contact.node_sdf.qp.solver: multigrid against MPRGP: a rubber block pressed onto a hemisphere in four load steps, the
+// levels of one tangent serving others, host and device. The steps are the same, and a run restarted at the second from a
+// checkpoint takes those of the run that wrote it, to the bit on one thread.
+int test_multigrid_qp_in_a_case() {
+    const char *const yaml = R"(
+mesh:
+  box: {n: [10, 10, 10], min: [0, 0, 0.01], max: [1, 1, 1.01]}
+  sidesets: [{name: top, plane: {axis: z, at: max}}]
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 2}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, -0.12],
+     profile: {type: linear_ramp, start_time: 0, end_time: 4, start_value: 0, end_value: 1}}
+contact: {backend: node_sdf, nodes: skin, obstacle: {direction: z, shape: {type: hemisphere, plane: 0}}}
+regime: quasi_static
+time: {dt: 1, t_end: 4}
+solver: {newton: {verbose: false, atol: 1e-9, rtol: 1e-8}}
+output:
+  probes: [{type: contact}]
+)";
+    const auto        dir = (std::filesystem::temp_directory_path() /
+                             ("sfem_multigrid_qp_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                                    .string();
+    std::filesystem::create_directories(dir);
+    const auto last = [](const std::shared_ptr<sfem::Playground> &pg) {
+        auto x = pg->solution();
+#ifdef SFEM_ENABLE_CUDA
+        if (x->mem_space() == smesh::MEMORY_SPACE_DEVICE) x = smesh::to_host(x);
+#endif
+        return std::vector<real_t>(x->data(), x->data() + x->size());
+    };
+    const auto apart = [](const std::vector<real_t> &a, const std::vector<real_t> &b) {
+        double most = 0, largest = 0;
+        for (size_t i = 0; i < a.size(); ++i) {
+            most    = std::max(most, std::abs(double(a[i]) - b[i]));
+            largest = std::max(largest, std::abs(double(a[i])));
+        }
+        return most / largest;
+    };
+    std::vector<std::string> spaces = {"host"};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back("device");
+#endif
+    std::vector<real_t> reference;
+    for (const auto &es : spaces) {
+        for (const std::string solver : {"mprgp", "multigrid"}) {
+            const std::string                 csv = dir + "/history.csv";
+            std::shared_ptr<sfem::Playground> pg  = assemble(
+                    yaml, {"execution_space=" + es, "contact.node_sdf.qp={solver: " + solver + "}", "output.history_csv=" + csv});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            const auto x = last(pg);
+            if (reference.empty()) reference = x;
+            const double off    = apart(reference, x);
+            int          newton = 0, linear = 0, attempts = 0;
+            auto         rows = sfem::test::read_history(csv);
+            for (size_t k = 1; k < rows.size(); ++k) {
+                newton += int(rows[k]["newton"]);
+                linear += int(rows[k]["linear"]);
+                attempts += int(rows[k]["attempts"]);
+            }
+            printf("  %s, %s: %d Newton, %d QP iterations, %.1e from the first's displacements\n",
+                   es.c_str(),
+                   solver.c_str(),
+                   newton,
+                   linear,
+                   off);
+            SFEM_TEST_ASSERT(rows.size() == 5 && attempts == 4 && rows.back()["touched"] == 1);
+            SFEM_TEST_ASSERT(off < sfem::test::tol(1e-6, 1e-2));
+            std::remove(csv.c_str());
+        }
+    }
+
+#ifdef _OPENMP
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const std::string                 mg = "contact.node_sdf.qp={solver: multigrid}";
+    std::shared_ptr<sfem::Playground> whole =
+            assemble(yaml, {mg, "output.checkpoint={path: " + dir + "/state, every_steps: 2, keep: 9, async: false}"});
+    SFEM_TEST_ASSERT(whole != nullptr);
+    SFEM_TEST_ASSERT(whole->run() == SFEM_SUCCESS);
+    std::shared_ptr<sfem::Playground> rest = assemble(yaml, {mg, "restart=" + dir + "/state/step_00000002.ckpt"});
+    SFEM_TEST_ASSERT(rest != nullptr);
+    SFEM_TEST_ASSERT(rest->stepper().step() == 2);
+    SFEM_TEST_ASSERT(rest->run() == SFEM_SUCCESS);
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    printf("  restarted at step 2: %g apart\n", apart(last(whole), last(rest)));
+    SFEM_TEST_ASSERT(last(whole) == last(rest));
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Under inertia node_sdf takes Newmark, which it stabilises, or BDF2; backward Euler, which has no
 // inertia, is refused, and ssmgc takes Newmark alone. Without inertia node_sdf solves steady and
 // quasi-static contact; ssmgc does not.
@@ -799,6 +893,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_obstacle_needs_newmark);
     SFEM_RUN_TEST(test_static_reaction_balances_load);
     SFEM_RUN_TEST(test_tet10_contact);
+    SFEM_RUN_TEST(test_multigrid_qp_in_a_case);
     SFEM_RUN_TEST(test_gap_tol);
     SFEM_RUN_TEST(test_disc_traction);
     SFEM_RUN_TEST(test_release_from_penetration);

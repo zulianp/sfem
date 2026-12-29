@@ -3,9 +3,10 @@
 
 #include <memory>
 
+#include "sfem_AMGOptions.hpp"
 #include "sfem_LinearizedStep.hpp"
-#include "sfem_ObstacleTangent.hpp"
 #include "sfem_Observers.hpp"
+#include "sfem_ObstacleTangent.hpp"
 #include "sfem_precision.hpp"
 
 namespace sfem {
@@ -13,6 +14,11 @@ namespace sfem {
     class Function;
     class TimeScheme;
     class NodeObstacleContact;
+
+    enum class ObstacleQP {
+        MPRGP,     ///< gradient projections and CG with the diagonal's scaling
+        MULTIGRID  ///< ObstacleMultigrid, on one rank
+    };
 
     struct NodeObstacleStepOptions {
         /// The Newton tolerances, max(atol, rtol * reference): the QP is solved to a tenth of them.
@@ -37,6 +43,9 @@ namespace sfem {
         /// the step that carries the boundary's increment (LinearizedStep::set_carries_increment),
         /// which Newton takes whole: there a capped QP falls back as without this option.
         bool qp_capped_projects{false};
+        ObstacleQP qp_solver{ObstacleQP::MPRGP};
+        /// MULTIGRID: its levels.
+        AMGOptions amg;
         /// The obstacle's curvature in the tangent.
         bool curvature{true};
         /// The QP's tangent: assembled (BSR, with its storage_bytes) or applied term by term
@@ -56,7 +65,7 @@ namespace sfem {
     /// reference configuration, plus the inertia c0 M of the step's time scheme when there is one
     /// (`scheme` null: a steady or quasi-static step). When MPRGP stops (an
     /// indefinite tangent during an impact) the step is solved again with the curvature term
-    /// capped, then with the tangent's diagonal shifted by a growing fraction of itself. It runs
+    /// projected, then with the tangent's diagonal shifted by a growing fraction of itself. It runs
     /// where the function does.
     class NodeObstacleStep final : public LinearizedStep {
     public:
@@ -87,8 +96,8 @@ namespace sfem {
         void set_tangent_projection(const bool on) override;
         /// The last solve's QP met a direction of no positive curvature.
         bool met_negative_curvature() const override;
-        /// The last solve's fallbacks: the curvature capped, the diagonal shifted.
-        bool   capped_curvature() const override;
+        /// The last solve's fallbacks: the obstacle's curvature projected, the diagonal shifted.
+        bool   projected_curvature() const override;
         real_t diagonal_shift() const override;
         void account(MemoryLedger &ledger) const override;
         /// The obstacle's gap is linearised: Newton measures every iterate.

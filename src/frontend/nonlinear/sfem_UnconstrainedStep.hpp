@@ -4,6 +4,7 @@
 #include <memory>
 #include <string>
 
+#include "sfem_AMGOptions.hpp"
 #include "sfem_InexactOptions.hpp"
 #include "sfem_LinearizedStep.hpp"
 #include "sfem_SSGMGOptions.hpp"
@@ -41,6 +42,8 @@ namespace sfem {
         /// The levels of type or preconditioner multigrid (`solver.linear.multigrid`): the smoother, its
         /// steps, the cycle and the coarsest operator's format. The tolerances are those below.
         SSGMGOptions multigrid;
+        /// The levels of preconditioner amg.
+        AMGOptions amg;
         /// Inexact Newton: the step needs no more accuracy than the Newton direction has.
         real_t rtol{real_t(1e-3)};
         real_t atol{real_t(1e-16)};

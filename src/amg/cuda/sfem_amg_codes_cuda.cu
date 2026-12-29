@@ -37,20 +37,42 @@ namespace sfem {
                                     const idx_t *const   colidx,
                                     const float *const   values,
                                     const int *const     codes,
+                                    const real_t *const  frame,
+                                    const int            block,
                                     int *const           rest) {
             SFEM_THREAD_ITEM(i, n);
-            float left[AMG_MAX_ENTRIES];
+            float left[AMG_MAX_ENTRIES], other[AMG_MAX_ENTRIES];
             for (int e = 0; e < entries; ++e) left[e] = 0;
+            const float *own = nullptr;
             for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
-                if (colidx[k] != i) continue;
+                const ptrdiff_t j = colidx[k];
+                if (j == i) own = &values[ptrdiff_t(k) * entries];
+                if (j != i && !frame) continue;
                 const short *const code   = (const short *)&codes[ptrdiff_t(k) * words];
                 const float        factor = __int_as_float(int(code[entries]) << 23);
-                for (int e = 0; e < entries; ++e) left[e] = values[ptrdiff_t(k) * entries + e] - code[e] * factor;
+                for (int e = 0; e < entries; ++e) {
+                    const float part = values[ptrdiff_t(k) * entries + e] - code[e] * factor;
+                    if (j == i) {
+                        left[e] += part;
+                    } else {
+                        other[e] = part;
+                    }
+                }
+                if (j != i) add_affine_rest(block, affine_functions(block), &frame[4 * i], &frame[4 * j], other, left);
             }
+            if (frame && own) drop_empty(block, own, left);
             encode_block(entries, left, words, &rest[i * words]);
         }
 
-        // y += A x, or A^T x with the blocks `entry` of A in its rows `col`; blocks of B x M. G threads for each row,
+        // What becomes of A x, row by row.
+        struct RowOutput {
+            bool          adds{false};  // y += A x, else y = A x
+            const real_t *b{nullptr};   // y = b - A x
+            const float  *D{nullptr};   // y = beta y + D (A x - b), D a block for each row; x null for zero
+            real_t        beta{0};
+        };
+
+        // A x, or A^T x with the blocks `entry` of A in its rows `col`; blocks of B x M. G threads for each row,
         // the rest of a diagonal block the last of its row.
         template <int B, int M, int G, bool TRANSPOSED>
         __global__ void product_kernel(const ptrdiff_t      n,
@@ -60,7 +82,8 @@ namespace sfem {
                                        const int *const     codes,
                                        const int *const     rest,
                                        const real_t *const  x,
-                                       real_t *const        y) {
+                                       real_t *const        y,
+                                       const RowOutput      to) {
             constexpr int   ENTRIES = B * M, OUT = TRANSPOSED ? M : B, IN = TRANSPOSED ? B : M;
             const ptrdiff_t thread = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x;
             const ptrdiff_t row    = thread / G;
@@ -69,7 +92,7 @@ namespace sfem {
             real_t          sum[OUT];
 #pragma unroll
             for (int o = 0; o < OUT; ++o) sum[o] = 0;
-            if (active) {
+            if (active && x) {
                 const count_t end = rowptr[row + 1];
                 for (count_t k = rowptr[row] + lane; k < end + (rest ? 1 : 0); k += G) {
                     const bool       last = k == end;
@@ -101,11 +124,74 @@ namespace sfem {
             for (int o = 0; o < OUT; ++o)
 #pragma unroll
                 for (int s = G / 2; s > 0; s /= 2) sum[o] += __shfl_down_sync(0xffffffffu, sum[o], s, G);
+            if (to.D) {
+                // The threads share the rows of D.
+#pragma unroll
+                for (int o = 0; o < OUT; ++o) {
+                    if (active && lane == 0) sum[o] -= to.b[row * OUT + o];
+                    if (G > 1) sum[o] = __shfl_sync(0xffffffffu, sum[o], 0, G);
+                }
+                if (!active) return;
+                for (int o = lane; o < OUT; o += G) {
+                    real_t by_row = 0;
+#pragma unroll
+                    for (int e = 0; e < OUT; ++e) by_row += real_t(to.D[(row * OUT + o) * OUT + e]) * sum[e];
+                    y[row * OUT + o] = (to.beta != 0 ? to.beta * y[row * OUT + o] : real_t(0)) + by_row;
+                }
+                return;
+            }
             if (active && lane == 0) {
 #pragma unroll
-                for (int o = 0; o < OUT; ++o) y[row * OUT + o] += sum[o];
+                for (int o = 0; o < OUT; ++o) {
+                    y[row * OUT + o] = to.adds ? y[row * OUT + o] + sum[o] : (to.b ? to.b[row * OUT + o] - sum[o] : sum[o]);
+                }
             }
         }
+
+        // The product with codes, and in the same pass over the rows what a cycle does with it.
+        class CodedProduct final : public SmoothedProduct {
+        public:
+            ptrdiff_t                                                                  rows_, cols_;
+            bool                                                                       adds_;
+            std::function<void(const real_t *const, real_t *const, const RowOutput &)> run_;
+
+            CodedProduct(const ptrdiff_t                                                            rows,
+                         const ptrdiff_t                                                            cols,
+                         const bool                                                                 adds,
+                         std::function<void(const real_t *const, real_t *const, const RowOutput &)> run)
+                : rows_(rows), cols_(cols), adds_(adds), run_(std::move(run)) {}
+
+            ptrdiff_t        rows() const override { return rows_; }
+            ptrdiff_t        cols() const override { return cols_; }
+            ExecutionContext execution_context() const override { return EXECUTION_SPACE_DEVICE; }
+            OperatorOutput   output() const override { return adds_ ? OperatorOutput::ADDED : OperatorOutput::REPLACED; }
+
+            int apply(const real_t *const x, real_t *const y) override {
+                RowOutput to;
+                to.adds = adds_;
+                run_(x, y, to);
+                return SFEM_SUCCESS;
+            }
+
+            bool residual(const real_t *const b, const real_t *const x, real_t *const r) override {
+                RowOutput to;
+                to.b = b;
+                run_(x, r, to);
+                return true;
+            }
+
+            void smooth(const float *const  D,
+                        const real_t *const b,
+                        const real_t *const x,
+                        const real_t        beta,
+                        real_t *const       p) override {
+                RowOutput to;
+                to.b    = b;
+                to.D    = D;
+                to.beta = beta;
+                run_(x, p, to);
+            }
+        };
 
         template <int B, int M, bool TRANSPOSED>
         std::shared_ptr<Operator<real_t>> make_product(const AMGCodes &A, const AMGTranspose &R) {
@@ -117,10 +203,13 @@ namespace sfem {
             const double mean  = double(col->size()) / double(std::max(ptrdiff_t(1), n));
             int          group = 1;
             while (group < 32 && 2 * group < mean) group *= 2;
-            return make_op<real_t>(
+            // A prolongation adds its correction, what else there is replaces.
+            return std::make_shared<CodedProduct>(
                     n * (TRANSPOSED ? M : B),
                     TRANSPOSED ? A.block_rows * B : A.block_cols * M,
-                    [=, codes = A.codes, rest = A.rest, entry = R.entry](const real_t *const x, real_t *const y) {
+                    !TRANSPOSED && !A.rest,
+                    [=, codes = A.codes, rest = A.rest, entry = R.entry](
+                            const real_t *const x, real_t *const y, const RowOutput &to) {
                         if (n <= 0) return;
                         const auto run = [&](auto *const kernel) {
                             const int threads = 128;
@@ -132,7 +221,8 @@ namespace sfem {
                                     codes->data(),
                                     !TRANSPOSED && rest ? rest->data() : nullptr,
                                     x,
-                                    y);
+                                    y,
+                                    to);
                             SFEM_CHECK_LAUNCH(stream);
                         };
                         switch (group) {
@@ -149,13 +239,12 @@ namespace sfem {
                             default:
                                 return run(product_kernel<B, M, 32, TRANSPOSED>);
                         }
-                    },
-                    EXECUTION_SPACE_DEVICE);
+                    });
         }
 
     }  // namespace
 
-    AMGCodes d_encode(const AMGMatrix &A, const bool with_rest) {
+    AMGCodes d_encode(const AMGMatrix &A, const bool with_rest, const SharedBuffer<real_t> &frame) {
         SFEM_TRACE_SCOPE("amg::d_encode");
         const int       rb = A.row_block_size(), cb = A.col_block_size(), entries = rb * cb, words = amg_code_words(entries);
         const ptrdiff_t n = ptrdiff_t(A.row_ptr->size()) - 1, blocks = A.col_idx->size();
@@ -181,12 +270,15 @@ namespace sfem {
                               A.col_idx->data(),
                               A.values->data(),
                               ret.codes->data(),
+                              frame ? frame->data() : nullptr,
+                              rb,
                               ret.rest->data());
         }
         return ret;
     }
 
     std::shared_ptr<Operator<real_t>> d_product_op(const AMGCodes &A) {
+        if (A.row_block == 12 && A.col_block == 12) return make_product<12, 12, false>(A, {});
         switch (A.row_block * 10 + A.col_block) {
             case 22:
                 return make_product<2, 2, false>(A, {});
@@ -196,6 +288,8 @@ namespace sfem {
                 return make_product<3, 3, false>(A, {});
             case 36:
                 return make_product<3, 6, false>(A, {});
+            case 44:
+                return make_product<4, 4, false>(A, {});
             case 66:
                 return make_product<6, 6, false>(A, {});
             default:

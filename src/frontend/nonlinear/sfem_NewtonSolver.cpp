@@ -94,7 +94,7 @@ namespace sfem {
         /// What the last linearised solve fell back on, into the report's totals.
         void count_fallbacks(NonlinearReport &report) const {
             const real_t shift = step->diagonal_shift();
-            report.curvature_caps += step->capped_curvature();
+            report.curvature_projections += step->projected_curvature();
             report.shifted_solves += shift > 0;
             report.max_shift = std::max(report.max_shift, shift);
         }

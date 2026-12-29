@@ -10,6 +10,10 @@
 
 namespace sfem {
 
+    /// What an operator's apply makes of the values y holds: they must be zero, it adds to them whatever they are, or it
+    /// replaces them.
+    enum class OperatorOutput { FROM_ZERO, ADDED, REPLACED };
+
     template <typename T>
     class Operator {
     public:
@@ -32,6 +36,12 @@ namespace sfem {
         virtual std::ptrdiff_t   cols() const              = 0;
         virtual ExecutionContext execution_context() const = 0;
         ExecutionSpace           execution_space() const { return execution_context().space(); }
+        /// False where apply is no fixed matrix, as with a Krylov method inside: CG then takes the flexible formula for
+        /// its directions.
+        virtual bool           is_linear() const { return true; }
+        virtual OperatorOutput output() const { return OperatorOutput::FROM_ZERO; }
+        /// r = b - A x in one pass over the rows, where the operator has one; false: nothing is done.
+        virtual bool residual(const T* const /*b*/, const T* const /*x*/, T* const /*r*/) { return false; }
     };
 
     template <typename T>
@@ -126,13 +136,16 @@ namespace sfem {
         std::ptrdiff_t                                cols_{0};
         std::function<void(const T* const, T* const)> apply_;
         ExecutionContext                              context_;
+        OperatorOutput                                output_{OperatorOutput::FROM_ZERO};
 
         LambdaOperator(const std::ptrdiff_t                          rows,
                        const std::ptrdiff_t                          cols,
                        std::function<void(const T* const, T* const)> apply,
-                       const ExecutionContext&                       context)
-            : rows_(rows), cols_(cols), apply_(apply), context_(context) {}
+                       const ExecutionContext&                       context,
+                       const OperatorOutput                          output = OperatorOutput::FROM_ZERO)
+            : rows_(rows), cols_(cols), apply_(apply), context_(context), output_(output) {}
 
+        OperatorOutput          output() const override { return output_; }
         inline std::ptrdiff_t   rows() const override { return rows_; }
         inline std::ptrdiff_t   cols() const override { return cols_; }
         inline ExecutionContext execution_context() const override { return context_; }
@@ -147,8 +160,9 @@ namespace sfem {
     inline std::shared_ptr<Operator<T>> make_op(const std::ptrdiff_t                          rows,
                                                 const std::ptrdiff_t                          cols,
                                                 std::function<void(const T* const, T* const)> op,
-                                                const ExecutionContext&                       context) {
-        return std::make_shared<LambdaOperator<T>>(rows, cols, op, context);
+                                                const ExecutionContext&                       context,
+                                                const OperatorOutput output = OperatorOutput::FROM_ZERO) {
+        return std::make_shared<LambdaOperator<T>>(rows, cols, op, context, output);
     }
 
     template <typename T>

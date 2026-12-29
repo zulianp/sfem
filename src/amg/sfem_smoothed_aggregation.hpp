@@ -4,6 +4,7 @@
 #include <memory>
 #include <vector>
 
+#include "sfem_AMGOptions.hpp"
 #include "sfem_BSR.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
@@ -16,31 +17,6 @@ namespace sfem {
     /// The matrices of a hierarchy are stored in single precision: a preconditioner's entries need no
     /// more, and the traffic of a product is half.
     using AMGMatrix = BSR<count_t, idx_t, float, real_t>;
-
-    struct AMGOptions {
-        /// The share of a node's largest coupling (the negative trace of the block) an entry must reach to
-        /// be a strong connection. Below zero: 0.3 for a scalar problem, 0.1 for a displacement, whose
-        /// prolongation is smoothed over the weak ones too (small aggregates would fill the coarse levels).
-        real_t strength{-1};
-        /// The prolongation is (I - prolongation_damping / lambda D^-1 A) T, lambda the largest eigenvalue of
-        /// D^-1 A, T constant (the rigid body modes) on each aggregate.
-        real_t prolongation_damping{1.6};
-        /// Chebyshev steps before and after the coarse correction, and the part of the spectrum of D^-1 A
-        /// they damp: [smoother_band, 1] lambda.
-        int    smoothing_steps{2};
-        real_t smoother_band{0.2};
-        /// No level is added below one with this many degrees of freedom, whose inverse is stored.
-        ptrdiff_t coarsest_dofs{400};
-        int       max_levels{12};
-        /// Set up on the device, a level with this many nodes or fewer continues on the host, which is faster
-        /// for the small ones.
-        ptrdiff_t device_rows{2000};
-        /// Distributed, a level with this many degrees of freedom or fewer on all ranks together is gathered: each
-        /// rank continues with all of it. At least coarsest_dofs.
-        ptrdiff_t gathered_dofs{20000};
-        /// Prints the levels.
-        bool verbose{false};
-    };
 
     /// The transpose of a prolongation P, whose blocks stay where they are: row c has the blocks entry[k] of P,
     /// in its rows row[k], ascending, for k = row_ptr[c] ... row_ptr[c + 1] - 1.
@@ -93,7 +69,19 @@ namespace sfem {
     /// The level of A with what its smoother needs, without transfers.
     AMGLevel smoothed_level(const std::shared_ptr<AMGMatrix> &A, const std::shared_ptr<AMGHalo> &halo = nullptr);
 
-    /// The inverses of the diagonal blocks of A, a dof without a stiffness of its own left at zero.
+    /// The modes of the bodies of a matrix that nothing holds.
+    struct FreeModes {
+        int                  modes{0};  ///< 0: every body is held
+        SharedBuffer<double> values;    ///< [dof][mode], orthonormal on each body, zero on one that is held
+        SharedBuffer<idx_t>  part;      ///< the body of each dof
+        double               shift{0};  ///< the largest diagonal entry of the matrix, the energy they get for its inverse
+    };
+
+    /// The inverse of the last level's matrix, in its memory space; on a body nothing holds the pseudoinverse, which leaves
+    /// out the modes the matrix maps to zero: up to rounding, whose inverse would be all there is.
+    SharedBuffer<float> dense_inverse(const AMGMatrix &A, const NearNullSpace &space);
+
+    /// The inverses of the diagonal blocks of A, in its memory space, a dof without a stiffness of its own left at zero.
     SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A);
 
 }  // namespace sfem

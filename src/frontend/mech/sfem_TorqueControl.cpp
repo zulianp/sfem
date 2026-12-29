@@ -78,7 +78,7 @@ namespace sfem {
             total.linear_iterations += report.linear_iterations;
             total.capped_linear_solves += report.capped_linear_solves;
             total.projections += report.projections;
-            total.curvature_caps += report.curvature_caps;
+            total.curvature_projections += report.curvature_projections;
             total.shifted_solves += report.shifted_solves;
             total.max_shift = std::max(total.max_shift, report.max_shift);
             total.linearized_references += report.linearized_references;

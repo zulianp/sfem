@@ -34,8 +34,8 @@ initial state:
 | `reference`, `final` | The convergence measure's reference (its first value) and its final value; `final / reference` is the `|r|/|r0|` printed per step. |
 | `min_alpha` | The smallest line-search step taken. |
 | `projections` | Newton iterations repeated on the projected tangent (`tangent_projection: on_failure`). |
-| `curvature_caps` | Obstacle QPs solved again with the curvature capped (`node_sdf`). |
-| `shifted`, `max_shift` | Of those, the QPs that then shifted the tangent's diagonal, and the largest fraction of it they shifted by (0: none). |
+| `curvature_caps` | Obstacle QPs solved again with the obstacle's curvature projected, without its negative eigenvalues (`node_sdf`). |
+| `shifted`, `max_shift` | The QPs that shifted the tangent's diagonal, after the curvature's projection or, with `qp.solver: multigrid`, by up to 1e-4 before it; and the largest fraction of it they shifted by (0: none). |
 | `linearized_references` | Solves whose `reference` is the start's residual to first order, `r(x) + K(x) increment`: setting the moved prescribed values alone inverted elements, so the start could not be evaluated. |
 
 then the probes' columns ([case reference](case-reference.md#output)): `ux, uy, uz` for a

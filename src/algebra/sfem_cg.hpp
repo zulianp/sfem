@@ -61,6 +61,9 @@ namespace sfem {
         /// Whether the last apply stopped on a direction of non-positive curvature.
         bool negative_curvature() const { return negative_curvature_; }
 
+        /// The last direction p of the last apply, that of non-positive curvature where it stopped on one.
+        const T* last_direction() const { return work_p_; }
+
         void set_stop_on_negative_curvature(const bool val) { stop_on_negative_curvature = val; }
 
         ExecutionContext execution_context() const override { return blas ? blas->context() : ExecutionContext(EXECUTION_SPACE_INVALID); }
@@ -481,6 +484,7 @@ namespace sfem {
                 return r_norm <= atol || r_norm <= rtol * r_norm0 ? SFEM_SUCCESS : SFEM_FAILURE;
             };
             if (rtz == 0) return no_direction();
+            const bool flexible = !preconditioner_op->is_linear();
 
             // |r|_M = sqrt(r.z), for an M that is positive definite. With a symmetric one that is not, each step is still
             // the minimum of A's energy over the directions so far: the solve goes on, measured by |r| from the first
@@ -493,6 +497,7 @@ namespace sfem {
                 return anorm < atol || rnorm < rtol;
             };
 
+            T alpha = 0;
             {
                 const T ptAp = e.dot(p, Ap);
                 if (!std::isfinite(rtz) || !std::isfinite(ptAp)) return SFEM_FAILURE;
@@ -505,7 +510,7 @@ namespace sfem {
                     return SFEM_SUCCESS;
                 }
                 if (ptAp == 0) return SFEM_FAILURE;
-                const T alpha = rtz / ptAp;
+                alpha = rtz / ptAp;
                 x_r(e, n, alpha, p, Ap, x, r, false);
             }
 
@@ -579,7 +584,9 @@ namespace sfem {
                 if (!std::isfinite(rtz_new)) break;
 
                 assert(rtz != 0);
-                const T beta = rtz_new / rtz;
+                // z.(r - r before) / (r.z before), of which the step r -= alpha Ap leaves one more sum: for an M that is
+                // not the same matrix in every iteration.
+                const T beta = flexible ? -alpha * e.dot(z, Ap) / rtz : rtz_new / rtz;
                 rtz          = rtz_new;
 
                 z_p(e, n, beta, z, p);
@@ -594,7 +601,7 @@ namespace sfem {
                     break;
                 }
                 if (ptAp == 0) break;
-                const T alpha = rtz / ptAp;
+                alpha = rtz / ptAp;
 
                 by_r        = by_r || rtz < 0;
                 const T rtr = x_r(e, n, alpha, p, Ap, x, r, by_r);

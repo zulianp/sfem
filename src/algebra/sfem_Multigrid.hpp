@@ -40,8 +40,11 @@ namespace sfem {
         bool        verbose{true};
         bool        debug{false};
 
-        // The value is the cycle index, the coarse-level visits per pass: V 1, W 2 (a larger index is valid).
-        enum class CycleType : int { V = 1, W = 2 };
+        // The value is the cycle index, the coarse-level visits per pass: V 1, W 2 (a larger index is valid). K: each
+        // level between the finest and the coarsest is solved by two steps of flexible CG with the cycle from it down as
+        // the preconditioner (Notay and Vassilevski, Recursive Krylov-based multigrid cycles, 2008): for coarse spaces
+        // whose V-cycle weakens with every level. Its matrices must be symmetric positive semidefinite.
+        enum class CycleType : int { V = 1, W = 2, K = -1 };
 
         enum CycleReturnCode { CYCLE_CONTINUE = 0, CYCLE_CONVERGED = 1, CYCLE_FAILURE = 2 };
 
@@ -51,6 +54,7 @@ namespace sfem {
             SharedBuffer<T> solution;
             SharedBuffer<T> work;
             SharedBuffer<T> diag;
+            SharedBuffer<T>  step, step_image;  // of a K-cycle: the second step, and the operator times the first
             inline ptrdiff_t size() const { return solution->size(); }
             ~Memory() {}
         };
@@ -118,6 +122,7 @@ namespace sfem {
             const_cast<Multigrid*>(this)->run(levels, rhs, x);
         }
         int team_status() const override { return status_; }
+        bool is_linear() const override { return cycle_type_ != CycleType::K; }
 
         void clear() {
             prolongation_.clear();
@@ -142,6 +147,14 @@ namespace sfem {
             smoother_.push_back(smoother_or_solver);
             prolongation_.push_back(prolongation);
             restriction_.push_back(restriction);
+        }
+
+        /// Another operator and smoother (or solver) for a level, of the same rows; its vectors stay.
+        void set_level(const int                           l,
+                       const std::shared_ptr<Operator<T>>& op,
+                       const std::shared_ptr<Operator<T>>& smoother_or_solver) {
+            operator_[l] = op;
+            smoother_[l] = smoother_or_solver;
         }
 
         void default_init() {
@@ -334,6 +347,10 @@ namespace sfem {
                     memory_[l]->rhs      = own();
                 }
                 memory_[l]->work = own();
+                if (cycle_type_ == CycleType::K && l != finest_level() && l != coarsest_level()) {
+                    memory_[l]->step       = own();
+                    memory_[l]->step_image = own();
+                }
             }
 
             return 0;
@@ -370,6 +387,33 @@ namespace sfem {
             return std::sqrt(e.dot(v, v));
         }
 
+        // Two steps of flexible CG for x, zero at the start; b becomes the residual of the first.
+        template <class Levels, class E>
+        void krylov_cycle(Levels& levels, E& e, const int level, T* const b, T* const x, RunState& s) {
+            T* const Ax = memory_[level]->step_image->data();
+            T* const d  = memory_[level]->step->data();
+            T* const Ad = memory_[level]->work->data();
+            cycle(levels, level, b, x, s);
+            e.apply(levels.op(level), x, Ax, false);
+            const T *const of_x[2] = {x, x}, *const by_x[2] = {Ax, b};
+            T xs[2];
+            e.dots(2, of_x, by_x, xs);
+            const T xAx = xs[0], xb = xs[1];
+            if (!(xAx > 0)) return;  // zero, or along a negative curvature: the cycle's own
+            const T first = xb / xAx;
+            e.axpby(-first, Ax, 1, b);
+            e.zeros(d);
+            cycle(levels, level, b, d, s);
+            e.apply(levels.op(level), d, Ad, false);
+            const T *const of_d[3] = {d, d, d}, *const by_d[3] = {Ax, Ad, b};
+            T ds[3];
+            e.dots(3, of_d, by_d, ds);
+            const T dAx = ds[0], dAd = ds[1], db = ds[2];
+            const T left   = dAd - dAx * dAx / xAx;
+            const T second = left > 0 ? db / left : T(0);
+            e.axpby(second, d, first - second * dAx / xAx, x);
+        }
+
         template <class Levels>
         CycleReturnCode cycle(Levels& levels, const int level, const T* const b, T* const x, RunState& s) {
             auto  lv   = levels.make(level);
@@ -396,7 +440,8 @@ namespace sfem {
             T* const   b_coarse = memory_[coarse]->rhs->data();
             T* const   x_coarse = memory_[coarse]->solution->data();
 
-            for (int k = 0; k < static_cast<int>(this->cycle_type_); k++) {
+            const int visits = cycle_type_ == CycleType::K ? 1 : static_cast<int>(cycle_type_);
+            for (int k = 0; k < visits; k++) {
                 // Pre-smoothing starts from zero on a coarse level's first pass (the parent
                 // zeroed it) and on the finest level's first pass of the first cycle when the
                 // caller said so; nowhere else. Post-smoothing always starts from the corrected,
@@ -406,8 +451,7 @@ namespace sfem {
 
                 {
                     // Compute residual
-                    e.apply(levels.op(level), x, work, false);
-                    e.axpby(1, b, -1, work);
+                    e.residual(levels.op(level), b, x, work, false);
 
                     if (finest_level() == level) {
                         const T norm_residual = norm2(e, work);
@@ -464,7 +508,11 @@ namespace sfem {
 
                 // A coarse solve that stopped short of its tolerance is still a correction: the
                 // finest level's residual decides.
-                cycle(levels, coarse, b_coarse, x_coarse, s);
+                if (cycle_type_ == CycleType::K && coarse != coarsest_level()) {
+                    krylov_cycle(levels, ec, coarse, b_coarse, x_coarse, s);
+                } else {
+                    cycle(levels, coarse, b_coarse, x_coarse, s);
+                }
 
                 {
                     if (debug) {
@@ -472,16 +520,14 @@ namespace sfem {
                         if (e.leader()) printf("|| c_H || = %g\n", (double)c);
                     }
 
-                    // Prolongation
-                    e.apply(levels.prolongation(coarse), x_coarse, work, false);
-
                     if (debug) {
+                        e.apply(levels.prolongation(coarse), x_coarse, work, false);
                         const T c = norm2(e, work);
                         if (e.leader()) printf("|| c_h || = %g\n", (double)c);
                     }
 
-                    // Apply coarse space correction
-                    e.axpby(1, work, 1, x);
+                    // Prolongation of the coarse space correction
+                    e.add(levels.prolongation(coarse), x_coarse, x, work);
                 }
 
                 if (debug) {

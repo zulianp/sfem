@@ -1,6 +1,7 @@
 #include "sfem_amg_steps_cuda.hpp"
 
 #include "sfem_aggregation_cuda.hpp"
+#include "sfem_amg_codes.hpp"
 #include "sfem_amg_cuda.hpp"
 #include "sfem_amg_halo_cuda.cuh"
 #include "sfem_blas_factory.hpp"
@@ -30,7 +31,7 @@ namespace sfem {
                 return;
             }
             const float *const D = &values[ptrdiff_t(k) * bs * bs];
-            double             a[36];
+            double             a[AMG_MAX_ENTRIES];
             for (int d = 0; d < bs; ++d) {
                 for (int e = 0; e < bs; ++e) a[d * bs + e] = 0.5 * (double(D[d * bs + e]) + D[e * bs + d]);
             }
@@ -318,7 +319,7 @@ namespace sfem {
             SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A, const Keep keep) {
                 const ptrdiff_t n  = block_rows(A);
                 const int       bs = A.block_size();
-                if (bs > 6) SFEM_ERROR("inverse_diagonal_blocks: blocks of %d\n", bs);
+                if (bs * bs > AMG_MAX_ENTRIES) SFEM_ERROR("inverse_diagonal_blocks: blocks of %d\n", bs);
                 const auto ret = d_buffer<float>(work_, keep, n * bs * bs);
                 SFEM_LAUNCH_ITEMS(inverse_diagonal_kernel,
                                   n,

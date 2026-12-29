@@ -100,7 +100,7 @@ playground this is `sfem::NodeObstacleStep` (`frontend/mech`), the obstacle's
 - **Globalisation:** a backtracking line search on that residual guards the full step.
   Newton starts from u + dt v, which the stabilised velocity keeps admissible, and falls
   back to u_n if that start cannot be evaluated. When the tangent is indefinite during an
-  impact, MPRGP stops; the step is then solved again with the curvature term capped and,
+  impact, MPRGP stops; the step is then solved again with the curvature term projected and,
   if needed, the diagonal shifted.
 - **Time integration:** contact-stabilised Newmark, after Deuflhard, Krause and Ertel
   (2008) in Klapproth's form (ZIB-Report 12-18, eqs. 12d-12f). The reaction is implicit

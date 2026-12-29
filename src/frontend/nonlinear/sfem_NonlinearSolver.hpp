@@ -49,9 +49,9 @@ namespace sfem {
         int    capped_linear_solves{0};
         /// Iterations repeated on the projected tangent (NewtonOptions::tangent_projection: on_failure).
         int    projections{0};
-        /// Linearised solves repeated with the obstacle's curvature capped, those that then shifted
+        /// Linearised solves repeated with the obstacle's curvature projected, those that then shifted
         /// the tangent's diagonal, and the largest fraction of it they shifted by.
-        int    curvature_caps{0};
+        int    curvature_projections{0};
         int    shifted_solves{0};
         real_t max_shift{0};
         /// Solves whose reference is the start's residual to first order, r(x) + K(x) increment:

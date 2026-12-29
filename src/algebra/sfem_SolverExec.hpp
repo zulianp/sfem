@@ -83,8 +83,30 @@ namespace sfem {
         ptrdiff_t size() const { return n_; }
 
         int apply(Operator<T> &op, const T *const in, T *const out, const bool overwrites) {
-            if (!overwrites) zeros(out);
+            if (!overwrites && op.output() != OperatorOutput::REPLACED) zeros(out);
             return op.apply(in, out);
+        }
+
+        /// r = b - A x
+        void residual(Operator<T> &op, const T *const b, const T *const x, T *const r, const bool overwrites) {
+            if (op.residual(b, x, r)) return;
+            apply(op, x, r, overwrites);
+            axpby(T(1), b, T(-1), r);
+        }
+
+        /// y += A x; `work` as y.
+        void add(Operator<T> &op, const T *const x, T *const y, T *const work) {
+            if (op.output() == OperatorOutput::ADDED) {
+                op.apply(x, y);
+                return;
+            }
+            apply(op, x, work, false);
+            axpby(T(1), work, T(1), y);
+        }
+
+        void dots(const int count, const T *const *const l, const T *const *const r, T *const out) {
+            blas_.dots(count, n_, l, r, out);
+            for (int i = 0; comm_ && i < count; ++i) out[i] = sum(out[i]);
         }
 
         /// A product given as a function (a solver's preconditioner set so).
@@ -131,6 +153,20 @@ namespace sfem {
             if (!overwrites || !op.input_in_share()) team_.barrier();
             op.team_apply(team_, in, out);
             return SFEM_SUCCESS;
+        }
+
+        void residual(TeamOperator<T> &op, const T *const b, const T *const x, T *const r, const bool overwrites) {
+            apply(op, x, r, overwrites);
+            axpby(T(1), b, T(-1), r);
+        }
+
+        void add(TeamOperator<T> &op, const T *const x, T *const y, T *const work) {
+            apply(op, x, work, false);
+            axpby(T(1), work, T(1), y);
+        }
+
+        void dots(const int count, const T *const *const l, const T *const *const r, T *const out) {
+            for (int i = 0; i < count; ++i) out[i] = dot(l[i], r[i]);
         }
 
         /// One pass over the thread's entries, f(i) each, and the team's sum of what it returns.
