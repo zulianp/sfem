@@ -42,7 +42,7 @@ namespace sfem {
         };
 
         struct Problem {
-            /// The stiffness of the nodes' equations, one for each dof, the same for a node's three.
+            /// The stiffness of the nodes' equations, one for each dof, the same for a contact node's three.
             const real_t *k{nullptr};
             /// Of the merit. Where rounding leaves a cycle nothing to do before, the solve succeeds, too.
             real_t        tol{0};

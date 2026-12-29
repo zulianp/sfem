@@ -346,8 +346,8 @@ namespace {
 }  // namespace
 
 // Every operation on the device against the host, on a sphere where normals and curvature vary
-// from node to node and some nodes start inside.
-int test_device_matches_host() {
+// from node to node and some nodes start inside; `held` with nodes constrained in one dof, two and all.
+int test_device_matches_host_of(const bool held) {
     auto comm = sfem::Communicator::world();
     auto mesh = sfem::Mesh::create_hex8_cube(comm, 4, 4, 4, 0, 0, 0, 1, 1, 1);
     auto fs   = sfem::FunctionSpace::create(mesh, 3);
@@ -361,6 +361,16 @@ int test_device_matches_host() {
     for (ptrdiff_t i = 0; i < nnodes; ++i) nodes->data()[i] = (idx_t)i;
     sfem::NodeObstacleContact host(sdf, comm, nodes, mesh->points(), ndofs, ndofs, 2);
     sfem::NodeObstacleContact device(sdf, comm, nodes, mesh->points(), ndofs, ndofs, 2, sfem::EXECUTION_SPACE_DEVICE);
+    if (held) {
+        auto mask = sfem::create_host_buffer<mask_t>(sfem::mask_count(ndofs));
+        for (ptrdiff_t i = 0; i < nnodes; ++i) {
+            for (int d = 0; d < 3; ++d) {
+                if (((i % 8) >> d) & 1) sfem::mask_set(3 * i + d, mask->data());
+            }
+        }
+        host.set_constrained(mask->data());
+        device.set_constrained(mask->data());
+    }
 
     auto to_device = [](const std::vector<real_t> &h) {
         return smesh::to_device(sfem::Buffer<real_t>::wrap(h.size(), const_cast<real_t *>(h.data())));
@@ -378,8 +388,14 @@ int test_device_matches_host() {
     host.update(x.data());
     device.update(dx->data());
     const real_t g = worst(std::vector<real_t>(host.gap()->data(), host.gap()->data() + nnodes), host_copy(device.gap()->data(), nnodes));
-    printf("  gap %.3g\n", (double)g);
-    SFEM_TEST_ASSERT(g < sfem::test::tol(1e-12, 9e-6));
+    // The gap in the free dofs is the obstacle's over the normal's free part, and so is its rounding.
+    real_t magnified = 1;
+    for (ptrdiff_t i = 0; i < nnodes; ++i) {
+        const real_t of_obstacle = std::abs(host.sampled_gap()->data()[i]);
+        if (of_obstacle > 0) magnified = std::max(magnified, std::abs(host.gap()->data()[i]) / of_obstacle);
+    }
+    printf("  gap %.3g, magnified by %.3g\n", (double)g, (double)magnified);
+    SFEM_TEST_ASSERT(g < sfem::test::tol(1e-12, 9e-6 * magnified));
 
     std::vector<real_t> w = v;
     auto                dw = to_device(v);
@@ -408,9 +424,17 @@ int test_device_matches_host() {
 
     std::vector<real_t> ub(ndofs);
     auto                dub = to_device(ub);
-    host.upper_bound(real_t(1e30), ub.data());
-    device.upper_bound(real_t(1e30), dub->data());
-    SFEM_TEST_ASSERT(worst(ub, host_copy(dub->data(), ndofs)) < 1e-12);
+    host.upper_bound(real_t(1), x.data(), ub.data());
+    device.upper_bound(real_t(1), dx->data(), dub->data());
+    SFEM_TEST_ASSERT(worst(ub, host_copy(dub->data(), ndofs)) < sfem::test::tol(1e-12, 9e-6 * magnified));
+
+    std::vector<real_t> scale(ndofs), inverse = k, scaled(ndofs);
+    auto                dscale = to_device(scale), dinverse = to_device(k), dscaled = to_device(scaled);
+    host.scaling(ub.data(), inverse.data(), scale.data(), scaled.data());
+    device.scaling(dub->data(), dinverse->data(), dscale->data(), dscaled->data());
+    SFEM_TEST_ASSERT(worst(scale, host_copy(dscale->data(), ndofs)) < sfem::test::tol(1e-12, 1e-6));
+    SFEM_TEST_ASSERT(worst(inverse, host_copy(dinverse->data(), ndofs)) < sfem::test::tol(1e-12, 1e-6));
+    SFEM_TEST_ASSERT(worst(scaled, host_copy(dscaled->data(), ndofs)) < sfem::test::tol(1e-12, 9e-6 * magnified));
 
     // The curvature into the diagonal blocks of the node graph's BSR values, whole and without its
     // negative eigenvalues.
@@ -498,7 +522,12 @@ int test_device_matches_host() {
     device.update(dx->data());
     const real_t go = worst(std::vector<real_t>(host.gap()->data(), host.gap()->data() + nnodes), host_copy(device.gap()->data(), nnodes));
     printf("  offset gap %.3g\n", (double)go);
-    SFEM_TEST_ASSERT(go < sfem::test::tol(1e-12, 2e-10));
+    SFEM_TEST_ASSERT(go < sfem::test::tol(1e-12, 2e-10 * magnified));
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_device_matches_host() {
+    for (const bool held : {false, true}) SFEM_TEST_ASSERT(test_device_matches_host_of(held) == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -641,11 +670,16 @@ int test_negative_curvature_increment_falls_back() {
         step->set_carries_increment(increment);
         step->solve(p.x->data(), r->data(), dx->data());
         step->set_carries_increment(false);
-        printf("  %s, increment %d: negative curvature %d, curvature projected %d\n",
+        double largest = 0;
+        for (ptrdiff_t i = 0; i < n; ++i) largest = std::max(largest, std::abs(double(dx->data()[i])));
+        printf("  %s, increment %d: negative curvature %d, curvature projected %d, the step at most %g\n",
                k < 2 ? "MPRGP" : "multigrid",
                increment,
                step->met_negative_curvature(),
-               step->projected_curvature());
+               step->projected_curvature(),
+               largest);
+        // Met before the step runs away along it.
+        SFEM_TEST_ASSERT(largest < 100);
         SFEM_TEST_ASSERT(step->met_negative_curvature());
         SFEM_TEST_ASSERT(step->projected_curvature() == increment);
     }
@@ -653,14 +687,18 @@ int test_negative_curvature_increment_falls_back() {
 }
 
 // The step's QP by multigrid. A cube clamped at x = 0 and held along x at x = 1, over a ball whose top is inside it, from
-// a state out of equilibrium. Its solution is MPRGP's where no contact node is clamped; where some are, in one component
-// or in all, it keeps the clamps and the bounds, and what the reactions leave of the gradient is within the tolerance.
+// a state out of equilibrium. Its solution is MPRGP's, with contact nodes that are clamped in one component or in all, too:
+// it keeps the clamps and the bounds, and what the reactions leave of the gradient is within the tolerance.
 int test_multigrid_qp() {
     auto comm = sfem::Communicator::world();
-    auto sdf  = smesh::create_sdf(
-            comm, 81, 81, 81, -1, -1, -1.5, 2, 2, 1.5, [](const geom_t x, const geom_t y, const geom_t z) -> geom_t {
-                return geom_t(0.6) - std::sqrt((x - 0.7) * (x - 0.7) + (y - 0.5) * (y - 0.5) + (z + 0.53) * (z + 0.53));
-            });
+    // Closer to the clamped face where that is to be in contact: its nodes are held along x, the normal is not across it.
+    const auto ball = [comm](const geom_t centre) {
+        return smesh::create_sdf(
+                comm, 81, 81, 81, -1, -1, -1.5, 2, 2, 1.5, [centre](const geom_t x, const geom_t y, const geom_t z) -> geom_t {
+                    return geom_t(0.6) - std::sqrt((x - centre) * (x - centre) + (y - 0.5) * (y - 0.5) + (z + 0.53) * (z + 0.53));
+                });
+    };
+    const decltype(ball(0))           sdfs[2] = {ball(0.7), ball(0.92)};
     std::vector<sfem::ExecutionSpace> spaces = {sfem::EXECUTION_SPACE_HOST};
 #ifdef SFEM_ENABLE_CUDA
     spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
@@ -677,7 +715,7 @@ int test_multigrid_qp() {
             }
             auto on = sfem::create_host_buffer<idx_t>(size);
             std::copy(nodes->data(), nodes->data() + size, on->data());
-            auto contact = std::make_shared<sfem::NodeObstacleContact>(sdf, comm, on, p.mesh->points(), n, n, 2, es);
+            auto contact = std::make_shared<sfem::NodeObstacleContact>(sdfs[clamped], comm, on, p.mesh->points(), n, n, 2, es);
             auto blas    = sfem::blas<real_t>(es);
             auto r       = sfem::create_buffer<real_t>(n, es);
             p.f->gradient(p.x->data(), r->data());
@@ -688,7 +726,6 @@ int test_multigrid_qp() {
 
             std::vector<real_t> of[2];
             for (const auto solver : {sfem::ObstacleQP::MPRGP, sfem::ObstacleQP::MULTIGRID}) {
-                if (clamped && solver == sfem::ObstacleQP::MPRGP) continue;
                 sfem::NodeObstacleStepOptions options;
                 options.qp_solver = solver;
                 options.curvature = false;
@@ -712,26 +749,30 @@ int test_multigrid_qp() {
                 p.op->apply(p.x->data(), dx->data(), g->data());
                 blas->axpy(n, 1, r->data(), g->data());
                 p.f->set_value_to_constrained_dofs(0, g->data());
-                const auto          h_g = on_host(g), h_dx = on_host(dx), gap = on_host(contact->gap());
+                const auto          h_g = on_host(g), h_dx = on_host(dx), gap = on_host(contact->sampled_gap());
                 std::vector<real_t> normal[3];
                 for (int d = 0; d < 3; ++d) {
                     auto row = sfem::create_buffer<real_t>(size, es);
-                    blas->copy(size, contact->normal(d), row->data());
+                    blas->copy(size, contact->sampled_normal(d), row->data());
                     const auto h = on_host(row);
                     normal[d].assign(h->data(), h->data() + size);
                 }
                 double    past = 0, left = 0;
-                ptrdiff_t active = 0;
+                ptrdiff_t active = 0, active_held = 0;
                 for (ptrdiff_t i = 0; i < n; ++i) {
                     if (sfem::mask_get(i, held->data())) SFEM_TEST_ASSERT(h_dx->data()[i] == start[i]);
                 }
                 for (ptrdiff_t k = 0; k < size; ++k) {
                     const ptrdiff_t i    = 3 * ptrdiff_t(on->data()[k]);
                     double          over = -gap->data()[k], push = 0, length = 0;
+                    bool            in_part = false;
                     for (int d = 0; d < 3; ++d) {
                         const double m = normal[d][k];
                         over += m * h_dx->data()[i + d];
-                        if (sfem::mask_get(i + d, held->data())) continue;
+                        if (sfem::mask_get(i + d, held->data())) {
+                            in_part = true;
+                            continue;
+                        }
                         push += m * h_g->data()[i + d];
                         length += m * m;
                     }
@@ -739,13 +780,15 @@ int test_multigrid_qp() {
                     past = std::max(past, over);
                     if (over < -sfem::test::tol(1e-9, 1e-5) || push > 0) continue;
                     ++active;
+                    active_held += in_part;
                     for (int d = 0; d < 3; ++d) {
                         if (!sfem::mask_get(i + d, held->data())) h_g->data()[i + d] -= real_t(push / length * normal[d][k]);
                     }
                 }
                 for (ptrdiff_t i = 0; i < n; ++i) left += double(h_g->data()[i]) * h_g->data()[i];
                 left = std::sqrt(left) / measure.reference;
-                printf("  %s, %s, %s: %d iterations, %td of %td nodes active, past the bounds by %.1e, |g_P| %.1e of the "
+                printf("  %s, %s, %s: %d iterations, %td of %td nodes active, %td of them held in part, past the bounds by %.1e, "
+                       "|g_P| %.1e of the "
                        "forces\n",
                        es == sfem::EXECUTION_SPACE_HOST ? "host" : "device",
                        clamped ? "clamped nodes in contact" : "none of them in contact",
@@ -753,15 +796,15 @@ int test_multigrid_qp() {
                        step->iterations(),
                        active,
                        size,
+                       active_held,
                        past,
                        left);
-                SFEM_TEST_ASSERT(active > 5);
+                SFEM_TEST_ASSERT(active > 5 && (active_held > 0) == clamped);
                 SFEM_TEST_ASSERT(past < sfem::test::tol(1e-12, 1e-6));
                 SFEM_TEST_ASSERT(left < 2 * double(options.rtol));
                 if (solver == sfem::ObstacleQP::MULTIGRID) SFEM_TEST_ASSERT(step->iterations() < 60);
                 of[int(solver)].assign(h_dx->data(), h_dx->data() + n);
             }
-            if (clamped) continue;
             double most = 0, largest = 0;
             for (ptrdiff_t i = 0; i < n; ++i) {
                 most    = std::max(most, std::abs(double(of[0][i]) - of[1][i]));
@@ -1006,6 +1049,120 @@ int test_cycle_of(const bool tetrahedra) {
 
 int test_cycle() {
     for (const bool tetrahedra : {false, true}) SFEM_TEST_ASSERT(test_cycle_of(tetrahedra) == SFEM_TEST_SUCCESS);
+    return SFEM_TEST_SUCCESS;
+}
+
+// Nodes in contact that are held along x, as on a plane of symmetry: a rubber cube over a ball whose top is under the held
+// face or beside it, where the obstacle's normal has a part in the held dofs. Newton gets there with either solver of the QP
+// and with the cycles; the displacements are the same whatever the stiffness, which the identity rows of the held dofs have
+// none of; and the reaction is the obstacle's whole force, along its normal, which balances the body's in the free dofs.
+int test_held_nodes() {
+    auto                              comm   = sfem::Communicator::world();
+    std::vector<sfem::ExecutionSpace> spaces = {sfem::EXECUTION_SPACE_HOST};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
+#endif
+    for (const geom_t centre : {geom_t(1.025), geom_t(0.9)}) {
+        auto sdf = smesh::create_sdf(
+                comm, 81, 81, 81, -1, -1, -1.5, 2, 2, 1.5, [centre](const geom_t x, const geom_t y, const geom_t z) -> geom_t {
+                    return geom_t(0.6) - std::sqrt((x - centre) * (x - centre) + (y - 0.5) * (y - 0.5) + (z + 0.53) * (z + 0.53));
+                });
+        const double               at[3] = {double(centre), 0.5, -0.53};
+        sfem::SharedBuffer<real_t> reference;
+        for (const auto es : spaces) {
+            for (const real_t mu : {real_t(1), real_t(1e6)}) {
+                auto            p = sfem::test::make_cube_problem("NeoHookeanOgden", 10, real_t(0.025), es, false, mu);
+                const ptrdiff_t n = p.fs->n_dofs(), n_nodes = p.mesh->n_nodes();
+                const auto      points = p.mesh->points()->data();
+                const auto      blas   = sfem::blas<real_t>(es);
+                auto            nodes  = sfem::create_host_buffer<idx_t>(n_nodes);
+                ptrdiff_t       size   = 0;
+                for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+                    if (points[0][i] > 0.01) nodes->data()[size++] = (idx_t)i;
+                }
+                auto on = sfem::create_host_buffer<idx_t>(size);
+                std::copy(nodes->data(), nodes->data() + size, on->data());
+                for (const auto solver : {sfem::ObstacleQP::MPRGP, sfem::ObstacleQP::MULTIGRID, sfem::ObstacleQP::CYCLE}) {
+                    auto contact = std::make_shared<sfem::NodeObstacleContact>(sdf, comm, on, p.mesh->points(), n, n, 2, es);
+                    sfem::StepContext context;
+                    context.dt = 1;
+                    sfem::NodeObstacleStepOptions options;
+                    options.qp_solver = solver;
+                    options.atol      = 0;
+                    options.rtol      = sfem::by_precision<real_t>(1e-8, 1e-4);
+                    options.gap_tol   = sfem::by_precision<real_t>(1e-9, 1e-5);
+                    auto step         = sfem::NodeObstacleStep::create(p.f, contact, nullptr, options);
+                    SFEM_TEST_ASSERT(step != nullptr && step->begin_step(context) == SFEM_SUCCESS);
+                    auto x = sfem::create_buffer<real_t>(n, es), dx = sfem::create_buffer<real_t>(n, es);
+                    auto r = sfem::create_buffer<real_t>(n, es), force = sfem::create_buffer<real_t>(n, es);
+                    blas->copy(n, p.x->data(), x->data());
+                    real_t tol = 0, value = 0;
+                    int    newton    = 0;
+                    bool   converged = false;
+                    for (;; ++newton) {
+                        p.f->update(x->data());
+                        blas->zeros(n, r->data());
+                        p.f->gradient(x->data(), r->data());
+                        p.f->set_value_to_constrained_dofs(0, r->data());
+                        const auto measure = step->measure(x->data(), r->data());
+                        if (newton == 0) tol = options.rtol * measure.reference;
+                        value     = measure.value;
+                        converged = value <= tol && measure.admissible;
+                        if (converged || newton == 10) break;
+                        blas->zeros(n, dx->data());
+                        if (step->linearize(x->data(), r->data()) != SFEM_SUCCESS ||
+                            step->solve(x->data(), r->data(), dx->data()) != SFEM_SUCCESS)
+                            break;
+                        blas->axpy(n, 1, dx->data(), x->data());
+                    }
+                    contact->reaction(force->data());
+                    const auto h_x = on_host(x), h_r = on_host(r), h_force = on_host(force);
+                    if (!reference) reference = h_x;
+                    double    apart = 0, largest = 0, left = 0, most = 0, askew = 0;
+                    ptrdiff_t held = 0;
+                    for (ptrdiff_t i = 0; i < n; ++i) {
+                        apart   = std::max(apart, std::abs(double(h_x->data()[i]) - reference->data()[i]));
+                        largest = std::max(largest, std::abs(double(reference->data()[i])));
+                    }
+                    for (ptrdiff_t k = 0; k < size; ++k) {
+                        const ptrdiff_t node = on->data()[k];
+                        const bool      face = points[0][node] > 0.99;
+                        double          push = 0, along = 0, away = 0;
+                        for (int d = 0; d < 3; ++d) {
+                            const double f    = h_force->data()[3 * node + d];
+                            const double from = double(points[d][node]) + h_x->data()[3 * node + d] - at[d];
+                            push += f * f;
+                            along += f * from;
+                            away += from * from;
+                            if (!face || d > 0) left = std::max(left, std::abs(f - h_r->data()[3 * node + d]));
+                        }
+                        most = std::max(most, std::sqrt(push));
+                        if (!(std::sqrt(push) > tol)) continue;
+                        askew = std::max(askew, 1 - std::abs(along) / std::sqrt(push * away));
+                        held += face;
+                    }
+                    printf("  %s, ball at %g, mu %g, %s: %d Newton, |r| %.1e of the first, %td held nodes in contact, %.1e "
+                           "apart, forces off balance by %.1e, askew by %.1e\n",
+                           es == sfem::EXECUTION_SPACE_HOST ? "host" : "device",
+                           double(centre),
+                           double(mu),
+                           solver == sfem::ObstacleQP::MPRGP       ? "MPRGP"
+                           : solver == sfem::ObstacleQP::MULTIGRID ? "multigrid"
+                                                                   : "cycles",
+                           newton,
+                           double(value / tol * options.rtol),
+                           held,
+                           apart / largest,
+                           left / most,
+                           askew);
+                    SFEM_TEST_ASSERT(converged && held > 2);
+                    SFEM_TEST_ASSERT(newton <= (solver == sfem::ObstacleQP::CYCLE ? 1 : 6));
+                    SFEM_TEST_ASSERT(apart < sfem::test::tol(1e-6, 1e-2) * largest);
+                    SFEM_TEST_ASSERT(left < sfem::test::tol(1e-6, 1e-2) * most && askew < 1e-3);
+                }
+            }
+        }
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1330,6 +1487,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_multigrid_qp);
     SFEM_RUN_TEST(test_multigrid_released_constraint);
     SFEM_RUN_TEST(test_cycle);
+    SFEM_RUN_TEST(test_held_nodes);
     SFEM_RUN_TEST(test_locally_indefinite_qp);
     SFEM_RUN_TEST(test_turned_body);
     SFEM_RUN_TEST(test_free_body);

@@ -62,6 +62,9 @@ namespace sfem {
         // In the execution space.
         const SharedBuffer<real_t> &gap() const { return gap_; }
         const real_t               *normal(const int d) const { return normals_->data() + d * size(); }
+        /// The obstacle's own, where set_constrained makes others of them.
+        const SharedBuffer<real_t> &sampled_gap() const { return held_ ? sampled_gap_ : gap_; }
+        const real_t *sampled_normal(const int d) const { return (held_ ? sampled_normals_ : normals_)->data() + d * size(); }
         ExecutionSpace              execution_space() const { return context_.space(); }
 
         /// Its nodes' state (CONTACT) and its obstacle's (Obstacle::account).
@@ -85,6 +88,13 @@ namespace sfem {
         void                 set_penetration_to_release(const SharedBuffer<real_t> &p0) { p0_ = p0; }
         void set_release(const real_t release) { release_ = release; }
 
+        /// The constrained dofs of the vectors (a host mask over ndofs), for every method from the next update on. A contact
+        /// node held in some of its dofs meets the obstacle with the others alone: the normal is the obstacle's without the
+        /// held dofs, of length one, the gap the way along it, and the curvature has nothing in them. Else the reaction read
+        /// from a residual without the constrained rows is not the obstacle's, and the frames mix their identity rows with the
+        /// body's. The gap field, the least gap and the reaction stay the obstacle's own.
+        void set_constrained(const mask_t *const constrained);
+
         // out <- s .* (Q^T in) at the contact nodes and s .* in elsewhere: into their frames, then
         // scaled. Over all ndofs, s per dof or null for none, in may be out.
         void to_frame(const real_t *const s, const real_t *const in, real_t *const out) const;
@@ -99,8 +109,8 @@ namespace sfem {
         void from_frame(const Team &team, const real_t *const s, const real_t *const in, real_t *const out) const;
 
         // The step's upper bound in the frames: the gap on each contact node's normal component,
-        // `unbounded` everywhere else.
-        void upper_bound(const real_t unbounded, real_t *const ub) const;
+        // `unbounded` everywhere else. `lift` has the step of the constrained dofs (set_constrained).
+        void upper_bound(const real_t unbounded, const real_t *const lift, real_t *const ub) const;
         /// node_obstacle_scaling at the contact nodes: the diagonal in `inverse_scale` on entry.
         void scaling(const real_t *const ub, real_t *const inverse_scale, real_t *const scale, real_t *const scaled_bound) const;
 
@@ -207,9 +217,16 @@ namespace sfem {
         SharedBuffer<real_t>         ahead_gap_;
         SharedBuffer<real_t>         ahead_normals_;  // 3 rows
         SharedBuffer<real_t>         p0_;             // null until capture_penetration
+        // set_constrained: the held dofs of each node, null if no node is held in some only, and what the obstacle gives.
+        SharedBuffer<mask_t>         held_;
+        SharedBuffer<real_t>         sampled_gap_;
+        SharedBuffer<real_t>         sampled_normals_;  // 3 rows
         real_t                       shift_{0};
         real_t                       cutoff_{obstacle_unreachable};
         real_t                       release_{1};
+
+        // The obstacle's gap and normals at the nodes displaced by x, with the offset.
+        void sample(const real_t *const x, const SharedBuffer<real_t> &gap, const SharedBuffer<real_t> &normals);
 
         // The sampled gap and normals to what the constraints see.
         void offset(const SharedBuffer<real_t> &gap, const SharedBuffer<real_t> &normals) const;

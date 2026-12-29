@@ -8,9 +8,21 @@ namespace sfem {
     // The device side of the NodeObstacleView loops (sfem_NodeObstacleView.hpp): every pointer in
     // the view and every array is device memory.
     void d_node_obstacle_frames(const NodeObstacleView &c, const int dir);
+    void d_node_obstacle_hold(const ptrdiff_t            size,
+                              const mask_t *const        held,
+                              const real_t *const        sampled_gap,
+                              const real_t *const *const sampled,
+                              real_t *const              gap,
+                              real_t *const *const       normals,
+                              void *const                stream);
+    void d_node_obstacle_hold_curvature(const NodeObstacleView &c, real_t *const *const curvature);
     void d_node_obstacle_to_frame(const NodeObstacleView &c, const real_t *const s, const real_t *const in, real_t *const out);
     void d_node_obstacle_from_frame(const NodeObstacleView &c, const real_t *const s, const real_t *const in, real_t *const out);
-    void d_node_obstacle_upper_bound(const NodeObstacleView &c, const ptrdiff_t ndofs, const real_t unbounded, real_t *const ub);
+    void d_node_obstacle_upper_bound(const NodeObstacleView &c,
+                                     const ptrdiff_t         ndofs,
+                                     const real_t            unbounded,
+                                     const real_t *const     lift,
+                                     real_t *const           ub);
     void d_node_obstacle_scaling(const NodeObstacleView &c,
                                  const ptrdiff_t         ndofs,
                                  const real_t *const     ub,

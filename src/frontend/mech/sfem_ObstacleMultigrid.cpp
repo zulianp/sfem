@@ -205,8 +205,8 @@ namespace sfem {
             negative_curvature = stalled = capped = false;
             deficit                               = 0;
             levels->update_constraints();
-            const real_t *const normals[3] = {contact->normal(0), contact->normal(1), contact->normal(2)};
-            bounds.set(normals, contact->gap()->data(), levels->constrained()->data(), p.start);
+            const real_t *const normals[3] = {contact->sampled_normal(0), contact->sampled_normal(1), contact->sampled_normal(2)};
+            bounds.set(normals, contact->sampled_gap()->data(), levels->constrained()->data(), p.start);
             // After a step shortened the nodes in contact are off the obstacle, and the gradient tells few of them: the last
             // solve's start at their bounds, and stay there until a step gets through.
             bounds.block_held();

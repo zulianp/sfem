@@ -14,8 +14,53 @@ namespace sfem {
 
 #define SFEM_NODE_LOOP(i, n) for (ptrdiff_t i = blockIdx.x * blockDim.x + threadIdx.x; i < (n); i += blockDim.x * gridDim.x)
 
+        // The node's normal, and the sampled one where nodes are held (NodeObstacleView::held), else zero.
+        __device__ void normals_at(const NodeObstacleView &c, const ptrdiff_t i, real_t *const n, real_t *const s) {
+            for (int d = 0; d < 3; ++d) {
+                n[d] = c.normals[d][i];
+                s[d] = c.held ? c.sampled[d][i] : real_t(0);
+            }
+        }
+
         __global__ void frames_kernel(const NodeObstacleView c, const int dir) {
             SFEM_NODE_LOOP(i, c.size) { ::node_obstacle_frame(c.normals[0][i], c.normals[1][i], c.normals[2][i], dir, &c.frames[9 * i]); }
+        }
+
+        __global__ void hold_kernel(const ptrdiff_t     size,
+                                    const mask_t *const held,
+                                    const real_t *const sampled_gap,
+                                    const real_t *const s0,
+                                    const real_t *const s1,
+                                    const real_t *const s2,
+                                    real_t *const       gap,
+                                    real_t *const       n0,
+                                    real_t *const       n1,
+                                    real_t *const       n2) {
+            SFEM_NODE_LOOP(i, size) {
+                ::node_obstacle_hold(held[i], sampled_gap[i], s0[i], s1[i], s2[i], &gap[i], &n0[i], &n1[i], &n2[i]);
+            }
+        }
+
+        __global__ void hold_curvature_kernel(const NodeObstacleView c,
+                                              real_t *const          C0,
+                                              real_t *const          C1,
+                                              real_t *const          C2,
+                                              real_t *const          C3,
+                                              real_t *const          C4,
+                                              real_t *const          C5) {
+            SFEM_NODE_LOOP(i, c.size) {
+                if (!c.held[i]) continue;
+                real_t n[3], s[3];
+                normals_at(c, i, n, s);
+                real_t C[6] = {C0[i], C1[i], C2[i], C3[i], C4[i], C5[i]};
+                ::node_obstacle_hold_curvature(c.held[i], ::node_obstacle_share(n, s), C);
+                C0[i] = C[0];
+                C1[i] = C[1];
+                C2[i] = C[2];
+                C3[i] = C[3];
+                C4[i] = C[4];
+                C5[i] = C[5];
+            }
         }
 
         __global__ void to_frame_kernel(const NodeObstacleView c, const real_t *const s, const real_t *const in, real_t *const out) {
@@ -34,15 +79,23 @@ namespace sfem {
             SFEM_NODE_LOOP(i, n) { x[i] = value; }
         }
 
-        __global__ void upper_bound_kernel(const NodeObstacleView c, real_t *const ub) {
-            SFEM_NODE_LOOP(i, c.size) { ub[(ptrdiff_t)c.idx[i] * 3] = c.gap[i]; }
+        __global__ void upper_bound_kernel(const NodeObstacleView c,
+                                           const real_t           unbounded,
+                                           const real_t *const    lift,
+                                           real_t *const          ub) {
+            SFEM_NODE_LOOP(i, c.size) {
+                const ptrdiff_t dof = (ptrdiff_t)c.idx[i] * 3;
+                real_t          n[3], s[3];
+                normals_at(c, i, n, s);
+                ub[dof] = ::node_obstacle_bound(c.held ? c.held[i] : 0, c.gap[i], n, s, &lift[dof], unbounded);
+            }
         }
 
         __global__ void node_mean_kernel(const NodeObstacleView c, real_t *const d) {
             SFEM_NODE_LOOP(i, c.size) {
-                const ptrdiff_t node = c.idx[i];
-                const real_t    mean = (d[node * 3] + d[node * 3 + 1] + d[node * 3 + 2]) / 3;
-                for (int k = 0; k < 3; ++k) d[node * 3 + k] = mean;
+                real_t *const di   = &d[(ptrdiff_t)c.idx[i] * 3];
+                const real_t  mean = ::node_obstacle_mean(c.held ? c.held[i] : 0, di);
+                for (int k = 0; k < 3; ++k) di[k] = mean;
             }
         }
 
@@ -173,7 +226,9 @@ namespace sfem {
 
         __global__ void reaction_kernel(const NodeObstacleView c, real_t *const out) {
             SFEM_NODE_LOOP(i, c.size) {
-                for (int d = 0; d < 3; ++d) out[(ptrdiff_t)c.idx[i] * 3 + d] = -c.mu[i] * c.normals[d][i];
+                real_t n[3], s[3];
+                normals_at(c, i, n, s);
+                ::node_obstacle_reaction(c.held ? c.held[i] : 0, c.mu[i], n, s, &out[(ptrdiff_t)c.idx[i] * 3]);
             }
         }
 
@@ -198,6 +253,24 @@ namespace sfem {
         SFEM_CHECK_LAUNCH(c.stream);
     }
 
+    void d_node_obstacle_hold(const ptrdiff_t            size,
+                              const mask_t *const        held,
+                              const real_t *const        sampled_gap,
+                              const real_t *const *const sampled,
+                              real_t *const              gap,
+                              real_t *const *const       normals,
+                              void *const                stream) {
+        hold_kernel<<<blocks_for(size), block_size, 0, (cudaStream_t)stream>>>(
+                size, held, sampled_gap, sampled[0], sampled[1], sampled[2], gap, normals[0], normals[1], normals[2]);
+        SFEM_CHECK_LAUNCH(stream);
+    }
+
+    void d_node_obstacle_hold_curvature(const NodeObstacleView &c, real_t *const *const C) {
+        hold_curvature_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(
+                c, C[0], C[1], C[2], C[3], C[4], C[5]);
+        SFEM_CHECK_LAUNCH(c.stream);
+    }
+
     void d_node_obstacle_to_frame(const NodeObstacleView &c, const real_t *const s, const real_t *const in, real_t *const out) {
         to_frame_kernel<<<blocks_for(c.n_nodes), block_size, 0, (cudaStream_t)c.stream>>>(c, s, in, out);
         SFEM_CHECK_LAUNCH(c.stream);
@@ -208,9 +281,13 @@ namespace sfem {
         SFEM_CHECK_LAUNCH(c.stream);
     }
 
-    void d_node_obstacle_upper_bound(const NodeObstacleView &c, const ptrdiff_t ndofs, const real_t unbounded, real_t *const ub) {
+    void d_node_obstacle_upper_bound(const NodeObstacleView &c,
+                                     const ptrdiff_t         ndofs,
+                                     const real_t            unbounded,
+                                     const real_t *const     lift,
+                                     real_t *const           ub) {
         fill_kernel<<<blocks_for(ndofs), block_size, 0, (cudaStream_t)c.stream>>>(ndofs, unbounded, ub);
-        upper_bound_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, ub);
+        upper_bound_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, unbounded, lift, ub);
         SFEM_CHECK_LAUNCH(c.stream);
     }
 

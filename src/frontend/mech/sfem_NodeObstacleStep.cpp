@@ -28,6 +28,7 @@
 #include "sfem_ParallelOperator.hpp"
 #include "sfem_PowerMethod.hpp"
 #include "sfem_TimeScheme.hpp"
+#include "sfem_mask.hpp"
 #include "sfem_mprgp.hpp"
 #include "sfem_node_obstacle_kernels.hpp"
 
@@ -117,6 +118,7 @@ namespace sfem {
             SFEM_TRACE_SCOPE("NodeObstacleStep::update_scaling");
             // In the execution space; `diag` stays the shift's reference (solve).
             if (tangent->diagonal(inverse_scale->data()) != SFEM_SUCCESS) return SFEM_FAILURE;
+            contact->upper_bound(qp->infty, lift->data(), upper_bound->data());
             contact->scaling(upper_bound->data(), inverse_scale->data(), scale->data(), scaled_bound->data());
             qp->set_upper_bound(scaled_bound);
             // Converged as the unscaled QP is, on the gradient of y = S z: S^{-1} times z's.
@@ -251,7 +253,6 @@ namespace sfem {
             if (linearize(x, r, tangent_projected ? NODE_OBSTACLE_CURVATURE_PSD : NODE_OBSTACLE_CURVATURE_FULL) != SFEM_SUCCESS) {
                 return SFEM_FAILURE;
             }
-            contact->upper_bound(qp->infty, upper_bound->data());
             return SFEM_SUCCESS;
         }
 
@@ -519,8 +520,16 @@ namespace sfem {
         // of the step to the last, and its backward-Euler start). A change in the last bits (a
         // length computed as a difference of times, a shift from the ratio of two such lengths)
         // leaves the scale as it is: the two are compared to a relative 1e-12.
-        const real_t shift   = context.scheme ? context.scheme->shift() : real_t(0);
-        auto         changed = [](const real_t a, const real_t b) {
+        const real_t shift = context.scheme ? context.scheme->shift() : real_t(0);
+        // On the host: once per step.
+        auto constrained = create_buffer<mask_t>(mask_count(impl.ndofs), impl.f->execution_space());
+        impl.f->constraints_mask(constrained->data());
+#ifdef SFEM_ENABLE_CUDA
+        if (constrained->mem_space() == MEMORY_SPACE_DEVICE) constrained = smesh::to_host(constrained);
+#endif
+        const mask_t *const mask = constrained->data();
+        impl.contact->set_constrained(mask);
+        auto changed = [](const real_t a, const real_t b) {
             return std::fabs(a - b) > real_t(1e-12) * std::max(std::fabs(a), std::fabs(b));
         };
         if (changed(context.dt, impl.k_ref_dt) || changed(shift, impl.k_ref_shift)) {
@@ -531,14 +540,28 @@ namespace sfem {
             real_t     k_max     = std::numeric_limits<real_t>::infinity();
             if (assembled) {
                 // Read on the host: once per assembly.
-                auto                host  = on_host(impl.k_ref);
-                const real_t *const k     = host->data();
-                const idx_t *const  nodes = impl.contact->nodes()->data();
-                k_max                     = 0;
-#pragma omp parallel for reduction(max : k_max)
+                auto               host     = on_host(impl.k_ref);
+                real_t *const      k        = host->data();
+                const idx_t *const nodes    = impl.contact->nodes()->data();
+                ptrdiff_t          replaced = 0;
+                k_max                       = 0;
+#pragma omp parallel for reduction(max : k_max) reduction(+ : replaced)
                 for (ptrdiff_t i = 0; i < impl.contact->size(); ++i) {
-                    k_max = std::max(k_max, k[(ptrdiff_t)nodes[i] * 3]);
+                    // The row of a constrained dof is the identity's, whose 1 is no stiffness: a node held in some of its dofs
+                    // has that of the first of the others.
+                    const ptrdiff_t at   = (ptrdiff_t)nodes[i] * 3;
+                    int             free = 0;
+                    while (free < 3 && mask_get(at + free, mask)) ++free;
+                    if (free == 1 || free == 2) {
+                        const real_t of_free = k[at + free];
+                        for (int d = 0; d < 3; ++d) k[at + d] = of_free;
+                        ++replaced;
+                    }
+                    k_max = std::max(k_max, k[at]);
                 }
+#ifdef SFEM_ENABLE_CUDA
+                if (replaced > 0 && impl.k_ref->mem_space() == MEMORY_SPACE_DEVICE) impl.k_ref = smesh::to_device(host);
+#endif
             }
             impl.k_max = impl.reductions->max(k_max);
             if (!std::isfinite(impl.k_max)) return SFEM_FAILURE;

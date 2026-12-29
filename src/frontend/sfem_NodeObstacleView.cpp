@@ -23,6 +23,11 @@ namespace sfem {
             for (int d = 0; d < 3; ++d) n[d] = c.normals[d][i];
         }
 
+        // Its sampled normal where nodes are held (NodeObstacleView::held), else zero.
+        void sampled_at(const NodeObstacleView &c, const ptrdiff_t i, real_t *const s) {
+            for (int d = 0; d < 3; ++d) s[d] = c.held ? c.sampled[d][i] : real_t(0);
+        }
+
         // Inside a region, the calling thread's share of n: contiguous, as schedule(static) gives.
         void thread_share(const ptrdiff_t n, ptrdiff_t *const first, ptrdiff_t *const end) {
             int tid = 0, threads = 1;
@@ -41,6 +46,49 @@ namespace sfem {
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < c.size; ++i) {
             ::node_obstacle_frame(c.normals[0][i], c.normals[1][i], c.normals[2][i], dir, &c.frames[9 * i]);
+        }
+    }
+
+    void node_obstacle_hold(const ExecutionContext    &context,
+                            const ptrdiff_t            size,
+                            const mask_t *const        held,
+                            const real_t *const        sampled_gap,
+                            const real_t *const *const sampled,
+                            real_t *const              gap,
+                            real_t *const *const       normals) {
+#ifdef SFEM_ENABLE_CUDA
+        if (context.space() == EXECUTION_SPACE_DEVICE)
+            return d_node_obstacle_hold(size, held, sampled_gap, sampled, gap, normals, context.stream());
+#else
+        (void)context;
+#endif
+#pragma omp parallel for
+        for (ptrdiff_t i = 0; i < size; ++i) {
+            ::node_obstacle_hold(held[i],
+                                 sampled_gap[i],
+                                 sampled[0][i],
+                                 sampled[1][i],
+                                 sampled[2][i],
+                                 &gap[i],
+                                 &normals[0][i],
+                                 &normals[1][i],
+                                 &normals[2][i]);
+        }
+    }
+
+    void node_obstacle_hold_curvature(const NodeObstacleView &c, real_t *const *const curvature) {
+#ifdef SFEM_ENABLE_CUDA
+        if (c.es == EXECUTION_SPACE_DEVICE) return d_node_obstacle_hold_curvature(c, curvature);
+#endif
+#pragma omp parallel for
+        for (ptrdiff_t i = 0; i < c.size; ++i) {
+            if (!c.held[i]) continue;
+            real_t n[3], s[3], C[6];
+            normal_at(c, i, n);
+            sampled_at(c, i, s);
+            for (int k = 0; k < 6; ++k) C[k] = curvature[k][i];
+            ::node_obstacle_hold_curvature(c.held[i], ::node_obstacle_share(n, s), C);
+            for (int k = 0; k < 6; ++k) curvature[k][i] = C[k];
         }
     }
 
@@ -90,9 +138,13 @@ namespace sfem {
         }
     }
 
-    void node_obstacle_upper_bound(const NodeObstacleView &c, const ptrdiff_t ndofs, const real_t unbounded, real_t *const ub) {
+    void node_obstacle_upper_bound(const NodeObstacleView &c,
+                                   const ptrdiff_t         ndofs,
+                                   const real_t            unbounded,
+                                   const real_t *const     lift,
+                                   real_t *const           ub) {
 #ifdef SFEM_ENABLE_CUDA
-        if (c.es == EXECUTION_SPACE_DEVICE) return d_node_obstacle_upper_bound(c, ndofs, unbounded, ub);
+        if (c.es == EXECUTION_SPACE_DEVICE) return d_node_obstacle_upper_bound(c, ndofs, unbounded, lift, ub);
 #endif
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
@@ -100,7 +152,11 @@ namespace sfem {
         }
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < c.size; ++i) {
-            ub[(ptrdiff_t)c.idx[i] * 3] = c.gap[i];
+            const ptrdiff_t dof = (ptrdiff_t)c.idx[i] * 3;
+            real_t          n[3], s[3];
+            normal_at(c, i, n);
+            sampled_at(c, i, s);
+            ub[dof] = ::node_obstacle_bound(c.held ? c.held[i] : 0, c.gap[i], n, s, &lift[dof], unbounded);
         }
     }
 
@@ -116,9 +172,9 @@ namespace sfem {
         real_t *const d = inverse_scale;
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < c.size; ++i) {
-            const ptrdiff_t node = c.idx[i];
-            const real_t    mean = (d[node * 3] + d[node * 3 + 1] + d[node * 3 + 2]) / 3;
-            for (int k = 0; k < 3; ++k) d[node * 3 + k] = mean;
+            real_t *const di   = &d[(ptrdiff_t)c.idx[i] * 3];
+            const real_t  mean = ::node_obstacle_mean(c.held ? c.held[i] : 0, di);
+            for (int k = 0; k < 3; ++k) di[k] = mean;
         }
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < ndofs; ++i) {
@@ -296,7 +352,10 @@ namespace sfem {
 #endif
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < c.size; ++i) {
-            for (int d = 0; d < 3; ++d) out[(ptrdiff_t)c.idx[i] * 3 + d] = -c.mu[i] * c.normals[d][i];
+            real_t n[3], s[3];
+            normal_at(c, i, n);
+            sampled_at(c, i, s);
+            ::node_obstacle_reaction(c.held ? c.held[i] : 0, c.mu[i], n, s, &out[(ptrdiff_t)c.idx[i] * 3]);
         }
     }
 

@@ -20,12 +20,13 @@ namespace sfem {
             SharedBuffer<real_t>           x;  // zero, with the boundary values applied
         };
 
-        /// `op_name` a generated elasticity operator whose parameters are mu and lmbda.
+        /// `op_name` a generated elasticity operator whose parameters are mu and lmbda, `mu` and twice that.
         inline CubeProblem make_cube_problem(const std::string   &op_name,
                                              const int            n,
                                              const real_t         stretch,
                                              const ExecutionSpace es         = EXECUTION_SPACE_HOST,
-                                             const bool           tetrahedra = false) {
+                                             const bool           tetrahedra = false,
+                                             const real_t         mu         = 1) {
             CubeProblem p;
             auto        comm = Communicator::world();
             p.mesh           = tetrahedra ? Mesh::create_tet4_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1)
@@ -36,8 +37,8 @@ namespace sfem {
             p.op = create_op(p.fs, op_name.c_str(), es);
             p.op->initialize();
             for (const auto &block : p.mesh->blocks()) {
-                p.op->set_value_in_block(block->name(), "mu", 1);
-                p.op->set_value_in_block(block->name(), "lmbda", 2);
+                p.op->set_value_in_block(block->name(), "mu", mu);
+                p.op->set_value_in_block(block->name(), "lmbda", 2 * mu);
             }
             p.f->add_operator(p.op);
 
