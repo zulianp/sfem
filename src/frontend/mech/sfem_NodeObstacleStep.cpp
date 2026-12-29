@@ -16,18 +16,20 @@
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_BLAS_cuda.hpp"
 #endif
-#include "sfem_ObstacleTangent.hpp"
-#include "sfem_PowerMethod.hpp"
-#include "sfem_Function.hpp"
+#include "sfem_BSRTangent.hpp"
 #include "sfem_ContactCommon.hpp"
-#include "sfem_Merit.hpp"
-#include "sfem_TimeScheme.hpp"
-#include "sfem_NodeObstacleContact.hpp"
+#include "sfem_Function.hpp"
 #include "sfem_MemoryLedger.hpp"
-#include "sfem_node_obstacle_kernels.hpp"
+#include "sfem_Merit.hpp"
+#include "sfem_NodeObstacleContact.hpp"
+#include "sfem_ObstacleMultigrid.hpp"
+#include "sfem_ObstacleTangent.hpp"
 #include "sfem_OwnedReductions.hpp"
 #include "sfem_ParallelOperator.hpp"
+#include "sfem_PowerMethod.hpp"
+#include "sfem_TimeScheme.hpp"
 #include "sfem_mprgp.hpp"
+#include "sfem_node_obstacle_kernels.hpp"
 
 namespace sfem {
 
@@ -55,6 +57,7 @@ namespace sfem {
         // tangent_op on the host, whose product the QP's runs inside its own region.
         std::shared_ptr<TeamOperator<real_t>> tangent_team;
         std::shared_ptr<MPRGP<real_t>>       qp;
+        std::shared_ptr<ObstacleMultigrid>    multigrid;  // instead of qp (options.qp_solver)
         // The QP's operator, and the power method that bounds its spectrum when the tangent has no
         // bound to offer: its vector kept from one solve to the next.
         std::shared_ptr<Operator<real_t>>    qp_op;
@@ -80,16 +83,25 @@ namespace sfem {
         bool                                 negative_curvature{false};
         // The solve carries the boundary's increment (set_carries_increment).
         bool                                 carries_increment{false};
-        // The last solve's fallbacks: solved again with the curvature capped, and the fraction of
+        // The last solve's fallbacks: solved again with the curvature projected, and the fraction of
         // its diagonal the tangent was last shifted by (0: not shifted).
-        bool                                 capped_curvature{false};
+        bool                                 projected_curvature{false};
         real_t                               shift{0};
+        // The QP by multigrid goes on from where the last one stopped, to a stationary point, to ten times its tolerance.
+        bool past_curvature{false};
+        // The shift the next QP by multigrid begins with (solve_multigrid).
+        real_t soft_shift{0};
         // The curvature the QP is to solve with was set on this rank (solve's fallback), and the
         // last QP stopped before its iterations on a failure every rank shares (scaling, curvature).
         bool                                 curvature_set{true};
         bool                                 qp_unset{false};
         // ... and among those, a diagonal that failed on some rank (every rank's verdict).
         bool                                 qp_unscaled{false};
+        // The last QP stopped at its most iterations, or on a direction of no positive curvature.
+        bool qp_capped{false};
+        bool qp_curved{false};
+        // The curvature (NodeObstacleCurvature) the tangent has now.
+        int curvature{NODE_OBSTACLE_CURVATURE_FULL};
 
         real_t kkt(const real_t *const r, real_t &penetration, const bool valid = true) {
             return contact->kkt_residual(r, k_ref->data(), projected->data(), &penetration, valid);
@@ -105,9 +117,11 @@ namespace sfem {
             qp->set_upper_bound(scaled_bound);
             // Converged as the unscaled QP is, on the gradient of y = S z: S^{-1} times z's.
             qp->set_norm_weight(inverse_scale);
-            qp->set_atol(std::max(real_t(0.1) * tol, options.qp_rtol * merit));
+            qp->set_atol(qp_atol());
             return SFEM_SUCCESS;
         }
+
+        real_t qp_atol() const { return std::max(real_t(0.1) * tol, options.qp_rtol * merit); }
 
         // The largest eigenvalue of the QP's operator by the power method, started from the last
         // solve's vector (a Newton step changes the operator little), with a margin: MPRGP's step
@@ -135,7 +149,7 @@ namespace sfem {
             return real_t(1.02) * lambda;
         }
 
-        int solve_qp(const real_t *const r) {
+        int solve_qp(const real_t *const x, const real_t *const r) {
             SFEM_TRACE_SCOPE("NodeObstacleStep::solve_qp");
             // A scaling failed on one rank is decided on all: in the bound's max where the tangent
             // has one, otherwise before the power method's products.
@@ -170,6 +184,7 @@ namespace sfem {
                 if (!std::isfinite(bound)) blas->values(ndofs, 1, eigen_vector->data());
             }
             if (!std::isfinite(bound)) return unset();
+            if (multigrid) return solve_multigrid(x, r, bound);
             qp->set_max_eig(bound);
             blas->zaxpby(ndofs, -1, r, 0, r, qp_rhs->data());
             // The constrained rows are the identity: their right-hand side and start are the
@@ -180,7 +195,89 @@ namespace sfem {
             // framed is the scaled step in the frames (solve() takes it back).
             const int status = qp->apply(qp_rhs->data(), framed->data());
             iterations += qp->iterations();
+            qp_capped = status != SFEM_SUCCESS && qp->iterations() >= options.qp_max_it;
+            // A QP whose projected gradient rose far past its least has an energy that falls without
+            // end: negative curvature that no conjugate direction met.
+            qp_curved = qp->met_negative_curvature() || qp->met_divergence();
             return status;
+        }
+
+        // K + next D in place of K + shift D, D the diagonal of the tangent as it was before the first.
+        void shift_to(const real_t next) {
+            if (shift == 0) tangent->diagonal(diag->data());
+            tangent->shift_diagonal(next - shift, diag->data());
+            shift = next;
+        }
+
+        // The least and the most of its diagonal the tangent is shifted by within a solve by multigrid.
+        static constexpr real_t LEAST_SHIFT = real_t(1e-5);
+        static constexpr real_t SMALL_SHIFT = real_t(1e-4);
+
+        // The step itself in `framed`.
+        int solve_multigrid(const real_t *const x, const real_t *const r, const real_t max_eig) {
+            ObstacleMultigrid::Problem problem;
+            problem.K       = tangent_op;
+            problem.team_K  = tangent_team;
+            problem.state   = x;
+            problem.r       = r;
+            problem.start   = lift->data();
+            problem.scale   = scale->data();
+            problem.max_eig = max_eig;
+            problem.atol    = qp_atol();
+            problem.add     = [this, x, r](BSRTangent &t) {
+                if (options.curvature) {
+                    contact->add_curvature(
+                            x, r, k_ref->data(), curvature, 1, t.rowptr(), t.colidx(), t.values_type(), t.values());
+                }
+                return shift > 0 ? t.shift_diagonal(shift, diag->data()) : SFEM_SUCCESS;
+            };
+            problem.inverse_scale = inverse_scale->data();
+
+            // The coarse spaces find what MPRGP stops before: a body that nothing but the obstacle holds turns with next to no
+            // stiffness, or with less than none where its place in the seat is unstable. Shifted by more than it lacks such a
+            // direction is one of positive curvature and the solve goes on from where it is. The next one begins with the
+            // shift, and the one after without it if that was enough: Newton converges linearly with a shift. A tangent that
+            // lacks more is for the caller.
+            if (soft_shift > shift) shift_to(soft_shift);
+            if (past_curvature) {
+                problem.stationary = true;
+                problem.atol *= 10;
+                problem.start = framed->data();
+            }
+            int status = multigrid->solve(problem, framed->data());
+            iterations += multigrid->iterations();
+            if (status == SFEM_SUCCESS) soft_shift = 0;
+            while (status != SFEM_SUCCESS && (multigrid->met_negative_curvature() || multigrid->stalled())) {
+                const real_t next = std::max({LEAST_SHIFT, 2 * shift, shift + 2 * multigrid->deficit()});
+                if (next > SMALL_SHIFT) break;
+                shift_to(next);
+                soft_shift = shift;
+                if (log_enabled(LOG_CONTACT, LOG_VERBOSE)) {
+                    log_printf(LOG_CONTACT,
+                               LOG_VERBOSE,
+                               LOG_EVENT,
+                               "contact QP: tangent shifted by %g of its diagonal",
+                               (double)shift);
+                }
+                problem.start = framed->data();
+                status        = multigrid->solve(problem, framed->data());
+                iterations += multigrid->iterations();
+            }
+            qp_capped = multigrid->capped();
+            // A stall is that of a body with next to no stiffness against a turn, of either sign.
+            qp_curved = multigrid->met_negative_curvature() || multigrid->stalled();
+            return status;
+        }
+
+        // The last QP's step.
+        void get_step(real_t *const dx) {
+            if (multigrid) {
+                blas->copy(ndofs, framed->data(), dx);
+            } else {
+                contact->from_frame(scale->data(), framed->data(), dx);
+            }
+            // MPRGP's recurrences leave rounding in the identity rows of the constrained dofs.
+            f->copy_constrained_dofs(lift->data(), dx);
         }
 
         /// The merit at x with residual r: the KKT residual, penetration counted as k_max of it.
@@ -289,6 +386,12 @@ namespace sfem {
         impl.qp->set_max_it(options.qp_max_it);
         // The QP's tolerance is the step's forcing term (update_scaling), not relative to its start.
         impl.qp->set_rtol(0);
+        if (options.qp_solver == ObstacleQP::MULTIGRID) {
+            ObstacleMultigrid::Options multigrid;
+            multigrid.amg  = options.amg;
+            impl.multigrid = ObstacleMultigrid::create(f, contact, multigrid);
+            if (!impl.multigrid) return nullptr;
+        }
         return ret;
     }
 
@@ -335,6 +438,7 @@ namespace sfem {
             impl.k_ref_shift = shift;
         }
         impl.first_measure = true;
+        impl.soft_shift    = 0;
         return SFEM_SUCCESS;
     }
 
@@ -372,8 +476,9 @@ namespace sfem {
         impl.tangent_team = impl.tangent->team();
         // On the projected tangent the obstacle's curvature is projected too, node by node: the QP
         // is then convex, as the material's share alone would leave it.
-        const int curvature = impl.tangent_projected ? NODE_OBSTACLE_CURVATURE_PSD : NODE_OBSTACLE_CURVATURE_FULL;
-        if (impl.options.curvature && impl.tangent->set_curvature(x, r, impl.k_ref->data(), curvature) != SFEM_SUCCESS) return SFEM_FAILURE;
+        impl.curvature = impl.tangent_projected ? NODE_OBSTACLE_CURVATURE_PSD : NODE_OBSTACLE_CURVATURE_FULL;
+        if (impl.options.curvature && impl.tangent->set_curvature(x, r, impl.k_ref->data(), impl.curvature) != SFEM_SUCCESS)
+            return SFEM_FAILURE;
         impl.contact->upper_bound(impl.qp->infty, impl.upper_bound->data());
         return SFEM_SUCCESS;
     }
@@ -384,8 +489,9 @@ namespace sfem {
         auto &impl      = *impl_;
         auto &tangent   = *impl.tangent;
         impl.iterations       = 0;
-        impl.capped_curvature = false;
+        impl.projected_curvature = false;
         impl.shift            = 0;
+        impl.past_curvature      = false;
         impl.curvature_set    = true;  // linearize's, which Newton agreed on
         impl.blas->copy(impl.ndofs, dx, impl.lift->data());
 
@@ -401,18 +507,16 @@ namespace sfem {
             return status;
         };
 
-        int status = impl.solve_qp(r);
+        int status = impl.solve_qp(x, r);
         // Unset with the curvature on and every diagonal there (a bound the curvature made
-        // non-finite, or a curvature not set), the capped curvature below may mend it: the QP that
+        // non-finite, or a curvature not set), the projected curvature below may mend it: the QP that
         // did not run has no cap, curvature or divergence of its own, and the retry follows.
         // Otherwise no retry helps; nor on the projected tangent, whose curvature linearize
         // already set to the PSD one the retry would set again. Every flag here is every rank's.
         const bool unset = impl.qp_unset;
         if (unset && (!impl.options.curvature || impl.qp_unscaled || impl.tangent_projected)) return not_solved(status);
-        const bool capped = !unset && status != SFEM_SUCCESS && impl.qp->iterations() >= impl.options.qp_max_it;
-        // A QP whose projected gradient rose far past its least has an energy that falls without
-        // end: negative curvature that no conjugate direction met.
-        impl.negative_curvature = !unset && (impl.qp->met_negative_curvature() || impl.qp->met_divergence());
+        const bool capped       = !unset && impl.qp_capped;
+        impl.negative_curvature = !unset && impl.qp_curved;
         if (!impl.negative_curvature && capped && impl.options.qp_capped_projects && impl.projection_managed &&
             !impl.tangent_projected && !impl.carries_increment) {
             // So does one that max_it stopped on the tangent itself (qp_capped_projects), but not
@@ -427,54 +531,62 @@ namespace sfem {
             // The material's tangent is indefinite here: Newton repeats the iteration on the
             // projected one (tangent_projection: on_failure) rather than on a shifted one. Not the
             // step that carries the boundary's increment, which Newton takes whole: it falls back.
-            impl.contact->from_frame(impl.scale->data(), impl.framed->data(), dx);
-            impl.f->copy_constrained_dofs(impl.lift->data(), dx);
+            impl.get_step(dx);
             return status;
         }
         if (status != SFEM_SUCCESS && !(capped && impl.options.qp_accept_capped)) {
             // MPRGP stops at negative curvature. Away from the solution the residual overstates the
             // reactions and the curvature term can make the tangent indefinite: solve again with
-            // it capped.
-            const int capped = impl.tangent_projected ? NODE_OBSTACLE_CURVATURE_PSD : NODE_OBSTACLE_CURVATURE_CAPPED;
+            // that projected.
+            impl.curvature = NODE_OBSTACLE_CURVATURE_PSD;
             if (log_enabled(LOG_CONTACT, LOG_VERBOSE)) {
                 log_printf(LOG_CONTACT,
                            LOG_VERBOSE,
                            LOG_EVENT,
-                           "contact QP failed%s: again with the curvature %s",
-                           impl.negative_curvature ? " on negative curvature" : "",
-                           impl.tangent_projected ? "projected" : "capped");
+                           "contact QP failed%s: again with the curvature projected",
+                           impl.negative_curvature ? " on negative curvature" : "");
             }
             // A curvature not set on this rank stops the next QP on every rank, through its bound.
-            impl.curvature_set    = !impl.options.curvature || tangent.set_curvature(x, r, impl.k_ref->data(), capped) == SFEM_SUCCESS;
-            impl.capped_curvature = impl.options.curvature;
+            impl.curvature_set =
+                    !impl.options.curvature || tangent.set_curvature(x, r, impl.k_ref->data(), impl.curvature) == SFEM_SUCCESS;
+            impl.projected_curvature = impl.options.curvature;
 
             // The material's tangent can be indefinite too (a hyperelastic block under
             // compression, on a mesh fine enough that c0 M no longer outweighs it): shift its
             // diagonal by a growing fraction of itself until the step solves. A shifted step still
             // descends, and a stable solution needs no shift.
-            real_t shift = 0;
-            while ((status = impl.solve_qp(r)) != SFEM_SUCCESS) {
+            while ((status = impl.solve_qp(x, r)) != SFEM_SUCCESS) {
                 if (impl.qp_unset) return not_solved(status);  // on every rank: no shift helps
-                if (shift >= 100) {
+                // What is left by now is a few squashed elements' own, which a shift mends only where it all but stops the
+                // step. MPRGP reaches its tolerance before it meets such directions; the levels find them, and go past them.
+                // The nodes there need not settle: ten times the tolerance is a step, too.
+                if (impl.multigrid && !impl.past_curvature && impl.shift <= Impl::SMALL_SHIFT &&
+                    (impl.qp_curved || impl.qp_capped)) {
+                    impl.past_curvature = true;
+                    if (log_enabled(LOG_CONTACT, LOG_VERBOSE)) {
+                        log_printf(LOG_CONTACT, LOG_VERBOSE, LOG_EVENT, "contact QP: past directions of negative curvature");
+                    }
+                    continue;
+                }
+                impl.past_curvature = false;
+                if (impl.shift >= 100) {
                     if (log_enabled(LOG_CONTACT, LOG_NORMAL)) {
                         log_printf(LOG_CONTACT, LOG_NORMAL, LOG_EVENT, "contact QP did not reach its tolerance");
                     }
                     break;
                 }
-                if (shift == 0) tangent.diagonal(impl.diag->data());
-                const real_t next = shift == 0 ? real_t(1e-2) : 10 * shift;
-                tangent.shift_diagonal(next - shift, impl.diag->data());
-                shift      = next;
-                impl.shift = shift;
+                impl.shift_to(impl.shift < real_t(1e-2) ? real_t(1e-2) : 10 * impl.shift);
                 if (log_enabled(LOG_CONTACT, LOG_VERBOSE)) {
-                    log_printf(LOG_CONTACT, LOG_VERBOSE, LOG_EVENT, "contact QP: tangent shifted by %g of its diagonal", (double)shift);
+                    log_printf(LOG_CONTACT,
+                               LOG_VERBOSE,
+                               LOG_EVENT,
+                               "contact QP: tangent shifted by %g of its diagonal",
+                               (double)impl.shift);
                 }
             }
         }
 
-        impl.contact->from_frame(impl.scale->data(), impl.framed->data(), dx);
-        // MPRGP's recurrences leave rounding in the identity rows of the constrained dofs.
-        impl.f->copy_constrained_dofs(impl.lift->data(), dx);
+        impl.get_step(dx);
         return status;
     }
 
@@ -507,6 +619,8 @@ namespace sfem {
     int NodeObstacleStep::write_state(Checkpoint &c) const {
         auto      &impl = *impl_;
         auto       p0   = impl.contact->penetration_to_release();
+        // A restarted run has no levels, and no nodes that the last QP held: no more has the one that goes on.
+        if (impl.multigrid) impl.multigrid->reset();
         const bool eig  = impl.eigen_vector != nullptr;
         if (c.put_numbers("node_obstacle",
                           {{"k_max", (double)impl.k_max},
@@ -564,12 +678,13 @@ namespace sfem {
                        impl.qp->workspace_bytes(),
                        impl.f->execution_space() == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST);
         }
+        if (impl.multigrid) impl.multigrid->account(ledger);
         if (impl.contact) impl.contact->account(ledger);
     }
 
     bool NodeObstacleStep::met_negative_curvature() const { return impl_->negative_curvature; }
 
-    bool NodeObstacleStep::capped_curvature() const { return impl_->capped_curvature; }
+    bool NodeObstacleStep::projected_curvature() const { return impl_->projected_curvature; }
 
     real_t NodeObstacleStep::diagonal_shift() const { return impl_->shift; }
 

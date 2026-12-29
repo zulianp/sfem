@@ -85,6 +85,7 @@ namespace sfem {
                 "contact.node_sdf.gap_tol",
                 "contact.node_sdf.curvature",
                 "contact.node_sdf.release.*",
+                "contact.node_sdf.qp.solver",
                 "contact.node_sdf.qp.max_it",
                 "contact.node_sdf.qp.rtol",
                 "contact.node_sdf.qp.accept_capped",

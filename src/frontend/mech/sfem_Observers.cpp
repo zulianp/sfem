@@ -1071,7 +1071,7 @@ namespace sfem {
                     (double)record.report.final_measure,
                     (double)record.report.min_alpha,
                     record.report.projections,
-                    record.report.curvature_caps,
+                    record.report.curvature_projections,
                     record.report.shifted_solves,
                     (double)record.report.max_shift,
                     record.report.linearized_references);

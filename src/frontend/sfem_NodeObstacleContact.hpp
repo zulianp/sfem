@@ -61,6 +61,7 @@ namespace sfem {
         const idx_t                *frame_of() const { return frame_of_->data(); }
         // In the execution space.
         const SharedBuffer<real_t> &gap() const { return gap_; }
+        const real_t               *normal(const int d) const { return normals_->data() + d * size(); }
         ExecutionSpace              execution_space() const { return context_.space(); }
 
         /// Its nodes' state (CONTACT) and its obstacle's (Obstacle::account).

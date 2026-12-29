@@ -88,11 +88,9 @@ SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_kkt(const real_t *const n,
 enum NodeObstacleCurvature : int {
     // The whole term.
     NODE_OBSTACLE_CURVATURE_FULL = 0,
-    // Scaled so that each node's most negative part stays within k / 2.
-    NODE_OBSTACLE_CURVATURE_CAPPED = 1,
     // Each node's block without its negative eigenvalues: positive semidefinite, as the material's
     // tangent projected per quadrature point (Newton's tangent_projection).
-    NODE_OBSTACLE_CURVATURE_PSD = 2,
+    NODE_OBSTACLE_CURVATURE_PSD = 1,
 };
 
 // The symmetric 3x3 A (row major) with its negative eigenvalues set to zero: cyclic Jacobi
@@ -162,17 +160,6 @@ SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_curvature(const real_t *const n,
 
     if (mode == NODE_OBSTACLE_CURVATURE_PSD) {
         node_obstacle_psd3(H);
-    } else if (mode == NODE_OBSTACLE_CURVATURE_CAPPED) {
-        real_t lowest = 0;
-        for (int a = 0; a < 3; ++a) {
-            real_t off = 0;
-            for (int b = 0; b < 3; ++b) {
-                if (b != a) off += fabs(H[a * 3 + b]);
-            }
-            lowest = fmin(lowest, H[a * 3 + a] - off);
-        }
-        const real_t scale = lowest < -k / 2 ? k / (2 * -lowest) : 1;
-        for (int c = 0; c < 9; ++c) H[c] *= scale;
     }
 
     for (int c = 0; c < 9; ++c) {

@@ -35,7 +35,7 @@ namespace sfem {
     /// hierarchy is rebuilt when the scheme's alpha changes (its coarse operators are assembled).
     /// With `curvature` the tangent is K + mu_i C_i (ContactConditions::curvature) and the step solves
     /// (K + C)(x + dx) = (K + C) x - r; when SSMGC fails with it, the step is solved again with the
-    /// term capped as the node-SDF step caps it (node_obstacle_curvature).
+    /// term projected as the node-SDF step projects it (node_obstacle_curvature).
     ///
     /// Convergence is measured on KKT as the node-SDF step does: the residual with the admissible
     /// reaction mu_i = max(-n_i . r_i, 0) removed, complementarity min(mu_i, k_i max(gap_i, 0)) with

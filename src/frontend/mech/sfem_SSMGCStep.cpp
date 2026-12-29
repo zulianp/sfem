@@ -14,6 +14,7 @@
 #include "sfem_Function.hpp"
 #include "sfem_NewmarkScheme.hpp"
 #include "sfem_NodeObstacleView.hpp"
+#include "sfem_node_obstacle_kernels.hpp"
 #include "sfem_ssmgc.hpp"
 
 namespace sfem {
@@ -111,8 +112,8 @@ namespace sfem {
         }
 
         /// The tangent's curvature blocks mu_i C_i (packed, symmetric) at x for the reactions of r, given
-        /// to SSMGC; with `capped` scaled as the node-SDF step caps them (node_obstacle_curvature).
-        int set_curvature(const real_t *const x, const real_t *const r, const bool capped) {
+        /// to SSMGC; as much of them as `mode` takes (NodeObstacleCurvature).
+        int set_curvature(const real_t *const x, const real_t *const r, const NodeObstacleCurvature mode) {
             SFEM_TRACE_SCOPE("SSMGCStep::set_curvature");
             const ptrdiff_t n = contact->n_constrained_dofs();
             if (!blocks) {
@@ -125,7 +126,7 @@ namespace sfem {
             real_t *C[6];
             for (int c = 0; c < 6; ++c) C[c] = obstacle->curvature->data() + c * n;
             if (contact->curvature(C) != SFEM_SUCCESS) return SFEM_FAILURE;
-            node_obstacle_curvature_blocks(view(), r, k->data(), capped, blocks->data());
+            node_obstacle_curvature_blocks(view(), r, k->data(), mode, blocks->data());
             ssmgc->set_curvature(blocks);
             return SFEM_SUCCESS;
         }
@@ -248,7 +249,7 @@ namespace sfem {
             impl.ssmgc->set_curvature(nullptr);
             return SFEM_SUCCESS;
         }
-        return impl.set_curvature(x, r, false);
+        return impl.set_curvature(x, r, NODE_OBSTACLE_CURVATURE_FULL);
     }
 
     int SSMGCStep::solve(const real_t *const x, const real_t *const r, real_t *const dx) {
@@ -281,9 +282,9 @@ namespace sfem {
         int status      = run();
         if (status != SFEM_SUCCESS && impl.blocks) {
             // Away from the solution the residual overstates the reactions and the curvature term can
-            // make the tangent indefinite: solve again with it capped, as the node-SDF step does.
-            printf("  ssmgc: solving again with the curvature capped\n");
-            if (impl.set_curvature(x, r, true) != SFEM_SUCCESS) return SFEM_FAILURE;
+            // make the tangent indefinite: solve again with it projected, as the node-SDF step does.
+            printf("  ssmgc: solving again with the curvature projected\n");
+            if (impl.set_curvature(x, r, NODE_OBSTACLE_CURVATURE_PSD) != SFEM_SUCCESS) return SFEM_FAILURE;
             status = run();
         }
 
