@@ -2,8 +2,6 @@
 // CG's preconditioner: the solution of CG with (block) Jacobi, in a number of iterations that does not
 // grow with the mesh. SFEM_EXECUTION_SPACE=device runs the cycle on the device.
 
-#include <omp.h>
-
 #include <cmath>
 #include <cstdio>
 #include <set>
@@ -25,12 +23,19 @@
 #include "sfem_cg.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_mask.hpp"
+#include "sfem_team.h"
 #include "sfem_test.hpp"
 #include "smesh_env.hpp"
 
 using namespace sfem;
 
 namespace {
+    void set_threads(const int threads) {
+#ifdef _OPENMP
+        omp_set_num_threads(threads);
+#endif
+        SFEM_UNUSED(threads);
+    }
 
     ExecutionSpace execution_space() {
         return execution_space_from_string(smesh::Env::read_string("SFEM_EXECUTION_SPACE", "host"));
@@ -231,10 +236,10 @@ int test_aggregates() {
             coupling->data()[k] = a == 7 || b == 7 ? 0.f : float((a * 7919 + b * 104729) % 1000) / 1000;
         }
     }
-    const int                threads = omp_get_max_threads();
+    const int                threads = sfem_team_max_threads();
     std::vector<idx_t>       first;
     for (const int t : {1, 3, threads}) {
-        omp_set_num_threads(t);
+        set_threads(t);
         const auto   strong     = strong_graph(n, rowptr, colidx, coupling->data(), 0.5f);
         const auto   aggregates = aggregate(n, strong);
         const idx_t *of         = aggregates.of_node->data();
@@ -268,21 +273,21 @@ int test_aggregates() {
         printf("  %td nodes in %td aggregates\n", n, aggregates.count);
         SFEM_TEST_ASSERT(aggregates.count * 4 < n);
     }
-    omp_set_num_threads(threads);
+    set_threads(threads);
     return SFEM_TEST_SUCCESS;
 }
 
 // The levels are the same, to the last digit, for any number of threads.
 int test_levels_for_any_threads() {
-    const int threads = omp_get_max_threads();
+    const int threads = sfem_team_max_threads();
     for (const auto &c : {Case{"Laplace", smesh::HEX8, 1, 0.1}, Case{"LinearElasticity", smesh::TET4, 3, 1}}) {
         const auto   p = problem(c, 14, EXECUTION_SPACE_HOST);
         const auto   A = assembled(p);
         AMGHierarchy first;
         for (const int t : {threads, 1, 3}) {
-            omp_set_num_threads(t);
+            set_threads(t);
             auto h = smoothed_aggregation(A, modes_of(p), {});
-            omp_set_num_threads(threads);
+            set_threads(threads);
             if (first.levels.empty()) {
                 first = std::move(h);
                 SFEM_TEST_ASSERT(first.levels.size() >= 2);

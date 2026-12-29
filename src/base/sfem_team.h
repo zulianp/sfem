@@ -39,6 +39,15 @@ static inline sfem_team_t sfem_team_current(const int reserve_first) {
     return t;
 }
 
+/// The threads of the next region that does not say how many it wants.
+static inline int sfem_team_max_threads(void) {
+#ifdef _OPENMP
+    return omp_get_max_threads();
+#else
+    return 1;
+#endif
+}
+
 /// The calling thread's share [*b, *e) of n items cut at multiples of `align`: contiguous, the
 /// first n / align % workers threads one unit more, as a static schedule assigns them, so a loop
 /// over the share takes the iterations `omp for schedule(static)` would. `all` counts the reserved

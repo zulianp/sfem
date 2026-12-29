@@ -1,6 +1,5 @@
 #include "sfem_smoothed_aggregation.hpp"
 
-#include <omp.h>
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
@@ -17,6 +16,7 @@
 #include "sfem_independent_set.hpp"
 #include "sfem_invert_semidefinite.hpp"
 #include "sfem_precision.hpp"
+#include "sfem_team.h"
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_amg_steps_cuda.hpp"
@@ -59,7 +59,7 @@ namespace sfem {
         }
 
         // For rows of unequal cost: a level of a few hundred rows must still occupy every thread.
-        ptrdiff_t rows_at_a_time(const ptrdiff_t n) { return std::max(ptrdiff_t(1), std::min(ptrdiff_t(256), n / (16 * omp_get_max_threads()))); }
+        ptrdiff_t rows_at_a_time(const ptrdiff_t n) { return std::max(ptrdiff_t(1), std::min(ptrdiff_t(256), n / (16 * sfem_team_max_threads()))); }
 
         void accumulate(const ptrdiff_t n, count_t *const rowptr) {
             for (ptrdiff_t i = 0; i < n; ++i) rowptr[i + 1] += rowptr[i];
