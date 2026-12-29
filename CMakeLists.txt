@@ -137,6 +137,7 @@ if(SFEM_ENABLE_CUDA)
         algebra/cuda
         algebra/bsr/cuda
         frontend/cuda
+        frontend/mech/cuda
         operators/boundary_conditions/cuda
         operators/contact/cuda
         operators/sstet4/cuda

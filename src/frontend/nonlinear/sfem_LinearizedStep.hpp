@@ -36,6 +36,9 @@ namespace sfem {
         /// The measure at x, whose residual is r (the constrained rows zero).
         virtual StepMeasure measure(const real_t *const x, const real_t *const r) = 0;
 
+        /// What Newton goes on to with the measure: once per step, before its first linearisation.
+        virtual void set_tolerance(const real_t) {}
+
         /// Build the linearisation at x.
         virtual int linearize(const real_t *const x, const real_t *const r) = 0;
 
@@ -93,6 +96,10 @@ namespace sfem {
         /// Whether the last `solve` stopped on a direction of non-positive curvature: the
         /// linearisation is indefinite at the iterate.
         virtual bool met_negative_curvature() const { return false; }
+
+        /// Whether the last `solve` followed the nonlinear problem itself, dx leading to its solution or
+        /// to an iterate of less merit: Newton takes it whole, with no line search.
+        virtual bool solved_nonlinear() const { return false; }
 
         /// Whether the last `solve` was repeated with the obstacle's curvature projected, and the
         /// largest fraction of its diagonal the tangent was shifted by (0: none).

@@ -222,6 +222,7 @@ namespace sfem {
                 if (count == 0) {
                     report.reference = log.measure.reference;
                     tol              = std::max(opts.atol, opts.rtol * report.reference);
+                    impl.step->set_tolerance(tol);
                 }
                 log.tolerance = tol;
                 impl.notify(log);
@@ -271,8 +272,9 @@ namespace sfem {
                     continue;
                 }
 
-                bool descends = false;
-                if (merit) {
+                bool       descends = false;
+                const bool searched = merit && !impl.step->solved_nonlinear();
+                if (searched) {
                     const real_t m0    = merit->at(x, r);
                     const real_t slope = merit->slope(x, r, dx, m0);
                     if (!repeated) {
@@ -360,7 +362,7 @@ namespace sfem {
                 }
                 if (opts.stop_after_full_step && log.line_search.alpha == 1) return NonlinearReport::Status::FULL_STEP;
                 solved = linear && !log.linear_capped && log.line_search.alpha == 1;
-                known  = descends || (merit && merit->residual_at(log.line_search.alpha, r));
+                known  = descends || (searched && merit->residual_at(log.line_search.alpha, r));
             }
         };
 
@@ -420,6 +422,7 @@ namespace sfem {
             }
         }
         tol           = std::max(opts.atol, opts.rtol * report.reference);
+        impl.step->set_tolerance(tol);
         log.x         = start;
         log.tolerance = tol;
         impl.notify(log);

@@ -58,6 +58,10 @@ namespace sfem {
         std::shared_ptr<TeamOperator<real_t>> tangent_team;
         std::shared_ptr<MPRGP<real_t>>       qp;
         std::shared_ptr<ObstacleMultigrid>    multigrid;  // instead of qp (options.qp_solver)
+        std::shared_ptr<ObstacleCycle>        cycle;      // before a QP
+        // The cycle did not get to the solution of this load step; and the last solve was its.
+        bool cycle_failed{false};
+        bool cycled{false};
         // The QP's operator, and the power method that bounds its spectrum when the tangent has no
         // bound to offer: its vector kept from one solve to the next.
         std::shared_ptr<Operator<real_t>>    qp_op;
@@ -122,6 +126,9 @@ namespace sfem {
         }
 
         real_t qp_atol() const { return std::max(real_t(0.1) * tol, options.qp_rtol * merit); }
+
+        // The curvature's blocks at the contact nodes (add_to_blocks), from the first use on.
+        SharedBuffer<real_t> curved;
 
         // The largest eigenvalue of the QP's operator by the power method, started from the last
         // solve's vector (a Newton step changes the operator little), with a margin: MPRGP's step
@@ -213,27 +220,119 @@ namespace sfem {
         static constexpr real_t LEAST_SHIFT = real_t(1e-5);
         static constexpr real_t SMALL_SHIFT = real_t(1e-4);
 
+        bool stored_tangent() const {
+            return options.tangent.format == op_type::INEXACT || options.tangent.format == op_type::SELL;
+        }
+
+        // Adds to the diagonal blocks of the function's Hessian what else the tangent has.
+        int add_to_blocks(const real_t *const x, const real_t *const r, const int curvature_now, real_t *const blocks) {
+            if (options.curvature) {
+                if (!curved) curved = create_buffer<real_t>(6 * contact->size(), contact->execution_space());
+                contact->curvature_blocks(x, r, k_ref->data(), curvature_now, curved->data());
+            }
+            contact->add_to_node_blocks(curved ? curved->data() : nullptr, shift, diag->data(), blocks);
+            return SFEM_SUCCESS;
+        }
+
+        // The tangent at x with the obstacle's curvature for the residual r.
+        int linearize(const real_t *const x, const real_t *const r, const int curvature_now) {
+            if (tangent->assemble(x) != SFEM_SUCCESS) return SFEM_FAILURE;
+            // y = K x: the QP's product writes tmp whole.
+            tangent_op   = tangent->op();
+            tangent_team = tangent->team();
+            curvature    = curvature_now;
+            return options.curvature ? tangent->set_curvature(x, r, k_ref->data(), curvature) : SFEM_SUCCESS;
+        }
+
+        // For the QP at x.
+        int linearize_qp(const real_t *const x, const real_t *const r) {
+            // On the projected tangent the obstacle's curvature is projected too, node by node: the QP
+            // is then convex, as the material's share alone would leave it.
+            if (linearize(x, r, tangent_projected ? NODE_OBSTACLE_CURVATURE_PSD : NODE_OBSTACLE_CURVATURE_FULL) != SFEM_SUCCESS) {
+                return SFEM_FAILURE;
+            }
+            contact->upper_bound(qp->infty, upper_bound->data());
+            return SFEM_SUCCESS;
+        }
+
+        // Whether the next solve is the cycle's, on tangents of its own.
+        bool cycles() const { return cycle && !cycle_failed; }
+
+        // x + dx to the solution of the load step, or as far as the cycle gets; `framed` is x + dx. False where that is
+        // nowhere better.
+        bool solve_cycle(const real_t *const x, real_t *const dx, int &status) {
+            real_t *const u = framed->data();
+            blas->zaxpby(ndofs, 1, x, 1, dx, u);
+            bool closer = false;
+            if (!(carries_increment && cycle->collapses(x, u))) {
+                ObstacleCycle::Problem problem;
+                problem.k     = k_ref->data();
+                problem.tol   = real_t(0.9) * tol;
+                problem.merit = [this](const real_t *const, const real_t *const r) {
+                    real_t       penetration = 0;
+                    const real_t value       = kkt(r, penetration);
+                    const real_t all         = value + k_max * penetration;
+                    // Newton asks for the penetration by itself.
+                    return penetration > options.gap_tol ? std::max(all, tol) : all;
+                };
+                problem.linearize =
+                        [this](const real_t *const at, const real_t *const r, const bool whole, ObstacleLevels::Tangent &to) {
+                            const bool all = whole && !tangent_projected;
+                            if (linearize(at, r, all ? NODE_OBSTACLE_CURVATURE_FULL : NODE_OBSTACLE_CURVATURE_PSD) !=
+                                SFEM_SUCCESS) {
+                                return SFEM_FAILURE;
+                            }
+                            to.K      = tangent_op;
+                            to.team_K = tangent_team;
+                            to.stored = stored_tangent();
+                            return SFEM_SUCCESS;
+                        };
+                problem.add_to_blocks = [this](const real_t *const at, const real_t *const r, real_t *const blocks) {
+                    return add_to_blocks(at, r, NODE_OBSTACLE_CURVATURE_PSD, blocks);
+                };
+                // The QP's levels are the cycle's, too, which makes its own.
+                multigrid->reset();
+                status = cycle->solve(problem, u);
+                iterations += cycle->iterations();
+                closer = status == SFEM_SUCCESS || cycle->last_merit() < cycle->first_merit();
+                // Above the tolerance it ended at its rounding, and what is left is the QP's.
+                cycle_failed = status != SFEM_SUCCESS || !(cycle->last_merit() <= problem.tol);
+                if (status != SFEM_SUCCESS && log_enabled(LOG_CONTACT, LOG_VERBOSE)) {
+                    log_printf(LOG_CONTACT,
+                               LOG_VERBOSE,
+                               LOG_EVENT,
+                               "contact cycle %s after %d at the merit %g: on with the QP",
+                               cycle->stalled()  ? "stalled"
+                               : cycle->capped() ? "stopped"
+                                                 : "failed",
+                               cycle->iterations(),
+                               (double)cycle->last_merit());
+                }
+                // From x on the QP is to find the nodes in contact itself.
+                if (!closer) multigrid->reset();
+            }
+            if (closer) {
+                blas->zaxpby(ndofs, 1, u, -1, x, dx);
+                f->copy_constrained_dofs(lift->data(), dx);
+            }
+            f->update(x);
+            contact->update(x);
+            return closer;
+        }
+
         // The step itself in `framed`.
         int solve_multigrid(const real_t *const x, const real_t *const r, const real_t max_eig) {
             ObstacleMultigrid::Problem problem;
             problem.K       = tangent_op;
             problem.team_K  = tangent_team;
-            problem.stored  = options.tangent.format == op_type::INEXACT || options.tangent.format == op_type::SELL;
+            problem.stored  = stored_tangent();
             problem.state   = x;
             problem.r       = r;
             problem.start   = lift->data();
             problem.scale   = scale->data();
             problem.max_eig = max_eig;
             problem.atol    = qp_atol();
-            problem.add     = [this, x, r](real_t *const blocks) {
-                SharedBuffer<real_t> curved;
-                if (options.curvature) {
-                    curved = create_buffer<real_t>(6 * contact->size(), contact->execution_space());
-                    contact->curvature_blocks(x, r, k_ref->data(), curvature, curved->data());
-                }
-                contact->add_to_node_blocks(curved ? curved->data() : nullptr, shift, diag->data(), blocks);
-                return SFEM_SUCCESS;
-            };
+            problem.add     = [this, x, r](real_t *const blocks) { return add_to_blocks(x, r, curvature, blocks); };
             problem.inverse_scale = inverse_scale->data();
 
             // The coarse spaces find what MPRGP stops before: a body that nothing but the obstacle holds turns with next to no
@@ -327,7 +426,7 @@ namespace sfem {
         impl.ndofs                             = f->space()->n_dofs();
         impl.reductions                        = std::make_unique<OwnedReductions>(f->space(), es);
         auto tangent                           = options.tangent;
-        tangent.inexact.few_products           = options.qp_solver == ObstacleQP::MULTIGRID;
+        tangent.inexact.few_products           = options.qp_solver != ObstacleQP::MPRGP;
         impl.tangent                           = ObstacleTangent::create(f, contact, tangent);
         if (!impl.tangent) return nullptr;
         // The tangent's product runs inside the QP's region where it has a team form (team()): the
@@ -391,11 +490,15 @@ namespace sfem {
         impl.qp->set_max_it(options.qp_max_it);
         // The QP's tolerance is the step's forcing term (update_scaling), not relative to its start.
         impl.qp->set_rtol(0);
-        if (options.qp_solver == ObstacleQP::MULTIGRID) {
+        if (options.qp_solver != ObstacleQP::MPRGP) {
             ObstacleMultigrid::Options multigrid;
             multigrid.amg  = options.amg;
             impl.multigrid = ObstacleMultigrid::create(f, contact, multigrid);
             if (!impl.multigrid) return nullptr;
+        }
+        if (options.qp_solver == ObstacleQP::CYCLE) {
+            impl.cycle = ObstacleCycle::create(f, contact, *impl.multigrid, options.cycle);
+            if (!impl.cycle) return nullptr;
         }
         return ret;
     }
@@ -444,6 +547,7 @@ namespace sfem {
         }
         impl.first_measure = true;
         impl.soft_shift    = 0;
+        impl.cycle_failed  = false;
         return SFEM_SUCCESS;
     }
 
@@ -471,21 +575,12 @@ namespace sfem {
         return m;
     }
 
+    void NodeObstacleStep::set_tolerance(const real_t tol) { impl_->tol = tol; }
+
     int NodeObstacleStep::linearize(const real_t *const x, const real_t *const r) {
         SFEM_TRACE_SCOPE("NodeObstacleStep::linearize");
 
-        auto &impl = *impl_;
-        if (impl.tangent->assemble(x) != SFEM_SUCCESS) return SFEM_FAILURE;
-        // y = K x: the QP's product writes tmp whole.
-        impl.tangent_op   = impl.tangent->op();
-        impl.tangent_team = impl.tangent->team();
-        // On the projected tangent the obstacle's curvature is projected too, node by node: the QP
-        // is then convex, as the material's share alone would leave it.
-        impl.curvature = impl.tangent_projected ? NODE_OBSTACLE_CURVATURE_PSD : NODE_OBSTACLE_CURVATURE_FULL;
-        if (impl.options.curvature && impl.tangent->set_curvature(x, r, impl.k_ref->data(), impl.curvature) != SFEM_SUCCESS)
-            return SFEM_FAILURE;
-        impl.contact->upper_bound(impl.qp->infty, impl.upper_bound->data());
-        return SFEM_SUCCESS;
+        return impl_->cycles() ? SFEM_SUCCESS : impl_->linearize_qp(x, r);
     }
 
     int NodeObstacleStep::solve(const real_t *const x, const real_t *const r, real_t *const dx) {
@@ -499,6 +594,16 @@ namespace sfem {
         impl.past_curvature      = false;
         impl.curvature_set    = true;  // linearize's, which Newton agreed on
         impl.blas->copy(impl.ndofs, dx, impl.lift->data());
+
+        impl.cycled = false;
+        if (impl.cycles()) {
+            impl.negative_curvature = false;
+            int status              = SFEM_FAILURE;
+            impl.cycled             = impl.solve_cycle(x, dx, status);
+            if (impl.cycled) return status;
+            impl.blas->copy(impl.ndofs, impl.lift->data(), dx);
+            if (impl.linearize_qp(x, r) != SFEM_SUCCESS) return SFEM_FAILURE;
+        }
 
         // A QP that stopped before its iterations (qp_unset: the scaling or the curvature failed on
         // some rank, decided on every rank) has no iterations, curvature or step of its own to
@@ -626,6 +731,7 @@ namespace sfem {
         auto       p0   = impl.contact->penetration_to_release();
         // A restarted run has no levels, and no nodes that the last QP held: no more has the one that goes on.
         if (impl.multigrid) impl.multigrid->reset();
+        if (impl.cycle) impl.cycle->reset();
         const bool eig  = impl.eigen_vector != nullptr;
         if (c.put_numbers("node_obstacle",
                           {{"k_max", (double)impl.k_max},
@@ -678,16 +784,20 @@ namespace sfem {
                              &impl.trial_r, &impl.scale, &impl.inverse_scale, &impl.scaled_bound, &impl.qp_tmp}) {
             ledger.add(MemoryLedger::STEP, *buffer);
         }
+        if (impl.curved) ledger.add(MemoryLedger::STEP, impl.curved);
         if (impl.qp) {
             ledger.add(MemoryLedger::STEP,
                        impl.qp->workspace_bytes(),
                        impl.f->execution_space() == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST);
         }
         if (impl.multigrid) impl.multigrid->account(ledger);
+        if (impl.cycle) impl.cycle->account(ledger);
         if (impl.contact) impl.contact->account(ledger);
     }
 
     bool NodeObstacleStep::met_negative_curvature() const { return impl_->negative_curvature; }
+
+    bool NodeObstacleStep::solved_nonlinear() const { return impl_->cycled; }
 
     bool NodeObstacleStep::projected_curvature() const { return impl_->projected_curvature; }
 

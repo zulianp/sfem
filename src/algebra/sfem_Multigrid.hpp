@@ -78,12 +78,12 @@ namespace sfem {
             return status_;
         }
 
-        /// x += the correction of the coarser levels, two at least, for the residual r of the finest: a cycle without the
-        /// finest level's smoothing and without a product with its operator. For smoothing of another kind around it.
+        /// x += the correction of the coarser levels for the residual r of the finest: a cycle without the finest level's
+        /// smoothing and without a product with its operator. For smoothing of another kind around it. Fails with one level.
         int correct(const T* const r, T* const x) {
             SFEM_TRACE_SCOPE("Multigrid::correct");
             ensure_init();
-            assert(n_levels() > 1);
+            if (n_levels() < 2) return SFEM_FAILURE;
             if (!team_capable()) {
                 BlasLevels levels{*this};
                 auto       lv = levels.make(finest_level());

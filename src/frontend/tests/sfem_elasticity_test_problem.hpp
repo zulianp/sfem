@@ -1,6 +1,6 @@
 #pragma once
 
-// A unit cube of HEX8 elements, clamped at x = 0 and pulled along x at x = 1, for the tests of the
+// A unit cube of HEX8 or TET4 elements, clamped at x = 0 and pulled along x at x = 1, for the tests of the
 // nonlinear solver components.
 
 #include <cmath>
@@ -24,10 +24,12 @@ namespace sfem {
         inline CubeProblem make_cube_problem(const std::string   &op_name,
                                              const int            n,
                                              const real_t         stretch,
-                                             const ExecutionSpace es = EXECUTION_SPACE_HOST) {
+                                             const ExecutionSpace es         = EXECUTION_SPACE_HOST,
+                                             const bool           tetrahedra = false) {
             CubeProblem p;
             auto        comm = Communicator::world();
-            p.mesh           = Mesh::create_hex8_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1);
+            p.mesh           = tetrahedra ? Mesh::create_tet4_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1)
+                                          : Mesh::create_hex8_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1);
             p.fs             = FunctionSpace::create(p.mesh, 3);
             p.f              = Function::create(p.fs);
 
