@@ -35,7 +35,7 @@ namespace sfem {
         std::shared_ptr<CRSGraph>              dof_to_dof_graph;
         std::shared_ptr<CRSGraph>              element_node_graph;
         std::weak_ptr<CRSGraph>                device_element_node_graph;
-        std::shared_ptr<CornerTransfer>            corner_transfer;
+        std::shared_ptr<CornerTransfer>        corner_transfer;
         SemiStructuredBasis                    basis{SemiStructuredBasis::MICRO};
         std::shared_ptr<FunctionSpace::PackedMesh> packed_mesh;
         //: old node id -> new node id, for the renumbering `packed_mesh` applied
