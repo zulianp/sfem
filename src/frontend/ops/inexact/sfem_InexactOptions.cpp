@@ -190,6 +190,11 @@ namespace sfem {
             ret.store    = s;
             ret.encoding = e;
         };
+        if (few_products && (element == smesh::TET10 || element == smesh::HEX8)) {
+            set(Store::POINTS, device ? Encoding::F16 : Encoding::I8_MEAN_DEVIATION);
+            ret.validate();
+            return ret;
+        }
         switch (element) {
             case smesh::TET4:
                 set(Store::BSR, Encoding::F16);

@@ -374,6 +374,14 @@ int test_auto() {
     SFEM_TEST_ASSERT(has(a.resolve(smesh::PROTEUS_HEX27, host), "element_matrix", "f16"));
     SFEM_TEST_ASSERT(has(a.resolve(smesh::HEX27, device), "points", "f16"));
     SFEM_TEST_ASSERT(has(O::from_strings("points", "f64").resolve(smesh::TET4, host), "points", "f64"));
+    auto few         = a;
+    few.few_products = true;
+    SFEM_TEST_ASSERT(has(few.resolve(smesh::TET10, device), "points", "f16"));
+    SFEM_TEST_ASSERT(has(few.resolve(smesh::TET10, host), "points", "i8md"));
+    SFEM_TEST_ASSERT(has(few.resolve(smesh::HEX8, device), "points", "f16"));
+    SFEM_TEST_ASSERT(has(few.resolve(smesh::HEX8, host), "points", "i8md"));
+    SFEM_TEST_ASSERT(has(few.resolve(smesh::TET4, device), "bsr", "f16"));
+    SFEM_TEST_ASSERT(has(few.resolve(smesh::TET4, host), "bsr", "f16"));
 
     // Through the function, on a TET10 space: the bsr store, f16.
     auto mesh = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1));

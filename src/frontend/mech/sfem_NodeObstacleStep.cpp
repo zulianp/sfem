@@ -326,7 +326,9 @@ namespace sfem {
         impl.blas                              = blas<real_t>(es);
         impl.ndofs                             = f->space()->n_dofs();
         impl.reductions                        = std::make_unique<OwnedReductions>(f->space(), es);
-        impl.tangent = ObstacleTangent::create(f, contact, options.tangent);
+        auto tangent                           = options.tangent;
+        tangent.inexact.few_products           = options.qp_solver == ObstacleQP::MULTIGRID;
+        impl.tangent                           = ObstacleTangent::create(f, contact, tangent);
         if (!impl.tangent) return nullptr;
         // The tangent's product runs inside the QP's region where it has a team form (team()): the
         // assembled host tangent, and the composed one over a team material (sfem_TeamOperator.hpp).

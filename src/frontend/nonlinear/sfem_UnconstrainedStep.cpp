@@ -620,7 +620,9 @@ namespace sfem {
                 if (impl.f->inexact_supported()) {
                     if (!impl.op) {
                         // Before the first store is built: the options decide its type.
-                        impl.f->set_inexact_options(impl.options.inexact);
+                        auto inexact         = impl.options.inexact;
+                        inexact.few_products = impl.amg;
+                        impl.f->set_inexact_options(inexact);
                         if (impl.options.type == "cg" && !impl.f->tangent_is_symmetric()) {
                             fprintf(stderr,
                                     "UnconstrainedStep: the stored tangent is not symmetric (a residual's Jacobian), "

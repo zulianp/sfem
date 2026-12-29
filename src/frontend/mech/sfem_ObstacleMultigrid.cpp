@@ -23,6 +23,26 @@
 
 namespace sfem {
 
+    namespace {
+        // The root mean square distance of points in 3D from their centre.
+        real_t radius_of(const geom_t *const *const points, const ptrdiff_t n) {
+            double square = 0;
+            for (int d = 0; d < 3; ++d) {
+                const geom_t *const x   = points[d];
+                double              sum = 0, squares = 0;
+#pragma omp parallel for simd schedule(static) reduction(+ : sum, squares)
+                for (ptrdiff_t i = 0; i < n; ++i) {
+                    // From the first, for the cancellation of a body far from the origin.
+                    const double at = double(x[i]) - double(x[0]);
+                    sum += at;
+                    squares += at * at;
+                }
+                square += squares / double(n) - (sum / double(n)) * (sum / double(n));
+            }
+            return real_t(std::sqrt(std::max(0., square)));
+        }
+    }  // namespace
+
     class ObstacleMultigrid::Impl {
     public:
         // The iterations of CG that making the levels costs, and the share of the nodes held that may have changed since the
@@ -30,6 +50,7 @@ namespace sfem {
         // tenth), more costs iterations.
         static constexpr int    SETUP_COST = 10;
         static constexpr real_t CHANGED    = real_t(0.1);
+        static constexpr real_t MOST_TURN  = real_t(0.1);
 
         std::shared_ptr<Function>                  f;
         std::shared_ptr<NodeObstacleContact>       contact;
@@ -55,6 +76,8 @@ namespace sfem {
         int                                   iterations{0};
         bool                                  negative_curvature{false}, stalled{false}, capped{false};
         real_t                                deficit{0};
+        // The root mean square distance of the nodes from their centre.
+        real_t radius{0};
 
         // CG holds the cycle, too.
         void drop_levels() {
@@ -148,15 +171,28 @@ namespace sfem {
             return {sums[0], sums[1]};
         }
 
-        // Ends the solve at d, a direction of no positive curvature.
-        int curved(const real_t *const d, const real_t *const inverse_scale) {
+        // The curvature along d over the diagonal's, S^-2.
+        real_t relative_curvature(const real_t *const d, const real_t *const inverse_scale) {
             K->apply(d, K_direction->data());
             const real_t curvature = blas->dot(n, d, K_direction->data());
             blas->xypaz(n, inverse_scale, d, 0, K_direction->data());
-            const real_t size  = blas->dot(n, K_direction->data(), K_direction->data());
-            deficit            = size > 0 ? std::max(real_t(0), -curvature / size) : real_t(0);
+            const real_t size = blas->dot(n, K_direction->data(), K_direction->data());
+            return size > 0 ? curvature / size : real_t(0);
+        }
+
+        // Ends the solve at d, a direction of no positive curvature.
+        int curved(const real_t *const d, const real_t *const inverse_scale) {
+            deficit            = std::max(real_t(0), -relative_curvature(d, inverse_scale));
             negative_curvature = true;
             return SFEM_FAILURE;
+        }
+
+        // Whether s is a body that turns in its seat by more than a tangent is good for: by a tenth of its size, against
+        // next to no stiffness. In such a direction the curvature may as well have come out negative, by the rounding of K.
+        // Not a step that carries the boundary along.
+        bool turned(const Problem &p, const real_t *const s) {
+            if (!(blas->norm2(n, s) > MOST_TURN * radius * std::sqrt(real_t(n / 3)))) return false;
+            return blas->norm2(n, p.start) == 0 && relative_curvature(s, p.inverse_scale) < options.least_curvature;
         }
 
         // From s towards s + direction, the minimiser over the free part; false on negative curvature.
@@ -256,6 +292,12 @@ namespace sfem {
                 }
                 if (!std::isfinite(residual)) return SFEM_FAILURE;
                 if (residual <= p.atol) {
+                    if (turned(p, s)) {
+                        // What is next starts where this did.
+                        blas->zeros(n, s);
+                        negative_curvature = true;
+                        return SFEM_FAILURE;
+                    }
                     if (made) usual = real_t(iterations - made_after) / (it - made_at);
                     return SFEM_SUCCESS;
                 }
@@ -325,6 +367,7 @@ namespace sfem {
         impl.es                                 = f->execution_space();
         impl.n                                  = fs->n_dofs();
         impl.blas                               = blas<real_t>(impl.es);
+        impl.radius                             = radius_of(fs->points()->data(), impl.n / 3);
         impl.bounds                             = NodeBounds::create(contact->nodes(), impl.n / 3, impl.es);
         impl.mask                               = create_buffer<mask_t>(mask_count(impl.n), impl.es);
         for (auto *buffer :
