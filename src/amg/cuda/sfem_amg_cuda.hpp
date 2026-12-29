@@ -2,6 +2,7 @@
 #define SFEM_AMG_CUDA_HPP
 
 #include <cstddef>
+#include <memory>
 
 #include "sfem_base.hpp"
 #include "sfem_mask.hpp"
@@ -40,6 +41,9 @@ namespace sfem {
                            const real_t *const  blocks,
                            float *const         values,
                            void *const          stream);
+
+    /// While it is held, the steps of a set-up in this thread take their work memory from one pool (DeviceWork::share).
+    std::shared_ptr<void> d_shared_work();
 
 }  // namespace sfem
 

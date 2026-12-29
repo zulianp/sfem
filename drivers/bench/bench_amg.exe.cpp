@@ -176,7 +176,10 @@ namespace {
     std::shared_ptr<Mesh> create_mesh(const smesh::ElemType element) {
         const auto folder = smesh::Env::read_string("SFEM_BENCH_MESH", std::string());
         auto       comm   = Communicator::world();
-        if (!folder.empty()) return Mesh::create_from_file(comm, smesh::Path(folder));
+        if (!folder.empty()) {
+            const auto mesh = Mesh::create_from_file(comm, smesh::Path(folder));
+            return element == smesh::TET10 && mesh->element_type(0) == smesh::TET4 ? smesh::promote_to(element, mesh) : mesh;
+        }
         const int    n       = smesh::Env::read("SFEM_BENCH_N", 32);
         const int    length  = smesh::Env::read("SFEM_BENCH_LENGTH", 1);
         const geom_t stretch = smesh::Env::read("SFEM_BENCH_STRETCH", geom_t(1));

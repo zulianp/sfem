@@ -13,6 +13,7 @@
 namespace sfem {
 
     class AMGHalo;
+    struct JoinedNodes;
 
     /// The matrices of a hierarchy are stored in single precision: a preconditioner's entries need no
     /// more, and the traffic of a product is half.
@@ -28,14 +29,15 @@ namespace sfem {
         ptrdiff_t rows() const { return ptrdiff_t(row_ptr->size()) - 1; }
     };
 
-    /// One level: A x = b with A in blocks, the inverses of its diagonal blocks, the largest eigenvalue of
-    /// D^-1 A; the prolongation from the next level (null on the last) and its transpose.
-    /// Distributed, the rows of A are the nodes owned here and its columns these and the ghosts (`halo`). The
-    /// prolongation has rows for the ghosts too, its columns the next level's nodes here; the restriction those for the
-    /// owned nodes of the next level, which read the ghosts' entries.
+    /// One level: A x = b with A in blocks, the inverses of its diagonal blocks, on the finest one those of the nodes that are
+    /// joined (null for none), the largest eigenvalue of D^-1 A for the D^-1 that they make; the prolongation from the next level
+    /// (null on the last) and its transpose. Distributed, the rows of A are the nodes owned here and its columns these and the
+    /// ghosts (`halo`). The prolongation has rows for the ghosts too, its columns the next level's nodes here; the restriction
+    /// those for the owned nodes of the next level, which read the ghosts' entries.
     struct AMGLevel {
         std::shared_ptr<AMGMatrix> A;
         SharedBuffer<float>        inverse_diagonal;
+        std::shared_ptr<JoinedNodes> joined;
         real_t                     lambda{0};
         std::shared_ptr<AMGMatrix> prolongation;
         AMGTranspose               restriction;

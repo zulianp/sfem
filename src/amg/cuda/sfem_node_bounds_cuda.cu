@@ -4,6 +4,7 @@
 
 #include "sfem_device_work.cuh"
 #include "sfem_execution_context.hpp"
+#include "sfem_reduction_scratch_cuda.hpp"
 
 namespace sfem {
 
@@ -163,10 +164,8 @@ namespace sfem {
 
     NodeBounds::Held d_node_bounds_hold(NodeBounds &b, const real_t *const x, const real_t *const g, real_t *const free) {
         const auto stream = stream_now();
-        const auto work   = DeviceWork::create(stream);
-        const auto sums   = work->buffer<double>(3);
-        double     ret[3] = {0, 0, 0};
-        SFEM_CUDA_CHECK(cudaMemsetAsync(sums->data(), 0, sizeof(ret), stream));
+        const auto sums   = reduction_scratch<double>(3);
+        SFEM_CUDA_CHECK(cudaMemsetAsync(sums.device, 0, 3 * sizeof(double), stream));
         SFEM_LAUNCH_ITEMS(hold_kernel,
                           b.size(),
                           stream,
@@ -179,10 +178,10 @@ namespace sfem {
                           g,
                           b.held->normal->data(),
                           free,
-                          sums->data());
-        SFEM_CUDA_CHECK(cudaMemcpyAsync(ret, sums->data(), sizeof(ret), cudaMemcpyDeviceToHost, stream));
+                          sums.device);
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(sums.host, sums.device, 3 * sizeof(double), cudaMemcpyDeviceToHost, stream));
         SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
-        return {ptrdiff_t(ret[0]), ptrdiff_t(ret[1]), real_t(sqrt(ret[2]))};
+        return {ptrdiff_t(sums.host[0]), ptrdiff_t(sums.host[1]), real_t(sqrt(sums.host[2]))};
     }
 
     void d_node_bounds_block(NodeBounds &b, const real_t *const x, const real_t *const d, const real_t reach) {
@@ -210,12 +209,10 @@ namespace sfem {
     }
 
     real_t d_node_bounds_first_bound(const NodeBounds &b, const real_t *const x, const real_t *const d) {
-        const auto   stream = stream_now();
-        const auto   work   = DeviceWork::create(stream);
-        const auto   least  = work->buffer<double>(1);
-        const double none   = std::numeric_limits<double>::infinity();
-        double       ret    = none;
-        SFEM_CUDA_CHECK(cudaMemcpyAsync(least->data(), &none, sizeof(none), cudaMemcpyHostToDevice, stream));
+        const auto stream = stream_now();
+        const auto least  = reduction_scratch<double>(1);
+        *least.host       = std::numeric_limits<double>::infinity();
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(least.device, least.host, sizeof(double), cudaMemcpyHostToDevice, stream));
         SFEM_LAUNCH_ITEMS(first_bound_kernel,
                           b.size(),
                           stream,
@@ -226,10 +223,10 @@ namespace sfem {
                           b.held->normal->data(),
                           x,
                           d,
-                          least->data());
-        SFEM_CUDA_CHECK(cudaMemcpyAsync(&ret, least->data(), sizeof(ret), cudaMemcpyDeviceToHost, stream));
+                          least.device);
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(least.host, least.device, sizeof(double), cudaMemcpyDeviceToHost, stream));
         SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
-        return real_t(ret);
+        return real_t(*least.host);
     }
 
     void d_hold_normals(const HeldNormals &held, const float *const free_blocks, float *const blocks) {

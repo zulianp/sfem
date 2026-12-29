@@ -52,37 +52,36 @@ namespace sfem {
     /// the matrix in float32.
     AMGCodes encode(const AMGMatrix &A, const bool with_rest, const SharedBuffer<real_t> &frame = nullptr);
 
-    /// D += (E T + (E T)^T) / 2 for blocks of n x n: E what the codes of the block (i, j) leave out, T takes the functions
-    /// of group i, of which those with a slope are F - 1 in each component, to those of group j.
+    /// T takes the functions of group i, of which those with a slope are F - 1 in each component, to those of group j.
+    /// E what the codes of the block (i, j) leave out, the diagonal block of row i gets (E T + (E T)^T) / 2.
     template <typename T>
-    SFEM_HOST_DEVICE inline void add_affine_rest(const int           n,
-                                                 const int           F,
-                                                 const real_t *const frame_i,
-                                                 const real_t *const frame_j,
-                                                 const float *const  E,
-                                                 T *const            D) {
-        const T ratio = T(frame_i[3] / frame_j[3]);
-        for (int c = 0; c < n; c += F) {
-            for (int p = 0; p < F; ++p) {
-                const T shift = p > 0 ? T((frame_j[p - 1] - frame_i[p - 1]) * frame_i[3]) : T(1);
-                for (int r = 0; r < n; ++r) {
-                    const T half = T(0.5) * (shift * E[r * n + c] + (p > 0 ? ratio * E[r * n + c + p] : T(0)));
-                    D[r * n + c + p] += half;
-                    D[(c + p) * n + r] += half;
-                }
+    struct AffineRest {
+        T shift[4], ratio;
+
+        SFEM_HOST_DEVICE AffineRest(const int F, const real_t *const frame_i, const real_t *const frame_j)
+            : ratio(T(frame_i[3] / frame_j[3])) {
+            for (int p = 1; p < F; ++p) shift[p] = T((frame_j[p - 1] - frame_i[p - 1]) * frame_i[3]);
+        }
+
+        /// half += E T / 2, a row of n of each.
+        SFEM_HOST_DEVICE void add_row(const int n, const int F, const float *const E, T *const half) const {
+            for (int c = 0; c < n; c += F) {
+                half[c] += T(0.5) * E[c];
+                for (int p = 1; p < F; ++p) half[c + p] += T(0.5) * (shift[p] * E[c] + ratio * E[c + p]);
             }
         }
-    }
+    };
 
     /// The product with a level's codes on the device: y = A x, and in the same pass over the rows what a cycle does with it.
     class SmoothedProduct : public Operator<real_t> {
     public:
-        /// p = beta p + D (A x - b), D the inverse diagonal blocks, on the device; x null for zero.
+        /// p = beta p + D (A x - b), D the inverse diagonal blocks, on the device; x null for zero. r = A x - b, if not null.
         virtual void smooth(const float *const  D,
                             const real_t *const b,
                             const real_t *const x,
                             const real_t        beta,
-                            real_t *const       p) = 0;
+                            real_t *const       p,
+                            real_t *const       r) = 0;
     };
 
     /// A x for a y of zeros (OperatorOutput: what else it may hold), where the arrays of A are.

@@ -19,12 +19,14 @@
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_amg_cuda.hpp"
 #include "sfem_amg_steps_cuda.hpp"
+#include "sfem_joined_nodes_cuda.hpp"
 #endif
 #include "sfem_amg.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_element_level.hpp"
+#include "sfem_joined_nodes.hpp"
 #include "sfem_mask.hpp"
 #include "sfem_node_bounds.hpp"
 #include "sfem_team.h"
@@ -80,7 +82,32 @@ namespace {
         int             length{1};  // of a box, along x, its elements as in a cube
         int             level{1};   // of a semi-structured mesh, its elements with a lattice of nodes
         bool            split{false};  // the elements near x = 0 in a block of their own
+        real_t          flat{0};       // if positive, the thickness left to some tetrahedra
     };
+
+    // Nodes far apart from each other move onto a face of one of their tetrahedra, up to `thickness` of the way.
+    void flatten(Mesh &mesh, const real_t thickness) {
+        const auto        points = mesh.points()->data();
+        const auto        tets   = mesh.elements(0)->data();
+        std::vector<bool> near(mesh.n_nodes(), false);
+        const ptrdiff_t   n = mesh.n_elements();
+        for (ptrdiff_t e = 0; e < n; e += 7) {
+            const idx_t top    = tets[3][e];
+            bool        inside = true, taken = false;
+            for (int d = 0; d < 3; ++d) inside = inside && points[d][top] > 1e-3 && points[d][top] < 1 - 1e-3;
+            for (int v = 0; v < 4; ++v) taken = taken || near[tets[v][e]];
+            if (!inside || taken) continue;
+            for (int d = 0; d < 3; ++d) {
+                const real_t middle = (real_t(points[d][tets[0][e]]) + points[d][tets[1][e]] + points[d][tets[2][e]]) / 3;
+                points[d][top]      = geom_t(middle + thickness * (points[d][top] - middle));
+            }
+            for (ptrdiff_t o = 0; o < n; ++o) {
+                bool touches = false;
+                for (int v = 0; v < 4; ++v) touches = touches || tets[v][o] == top;
+                for (int v = 0; touches && v < 4; ++v) near[tets[v][o]] = true;
+            }
+        }
+    }
 
     std::shared_ptr<FunctionSpace> space_of(const Case &c, const int n) {
         const bool high_order = c.element == smesh::PROTEUS_HEX27;
@@ -104,6 +131,7 @@ namespace {
             const auto near = mesh->select_elements([](const geom_t x, const geom_t, const geom_t) { return x < 0.4; });
             if (near.size() != 1 || mesh->split_block(near[0].second, "near") != SFEM_SUCCESS) return nullptr;
         }
+        if (c.flat > 0) flatten(*mesh, c.flat);
         if (promoted) mesh = smesh::promote_to(c.element, mesh);
         if (high_order) mesh = smesh::to_semistructured(2, mesh, true, false);
         if (c.level > 1) mesh = smesh::to_semistructured(c.level, mesh, true, false);
@@ -1524,6 +1552,151 @@ int test_affine_matrices() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The nodes of flat tetrahedra are joined, those of the others are not. What a group adds to the inverses of the nodes' own
+// blocks makes the inverse of its matrix, with normals held that between the directions orthogonal to them. CG takes about as
+// many iterations as without flat tetrahedra.
+int test_joined_nodes() {
+    const auto es = execution_space();
+    {
+        const auto regular = problem({"LinearElasticity", smesh::TET4, 3, 1}, 8, EXECUTION_SPACE_HOST);
+        const auto level   = smoothed_level(amg_matrix(regular.f, regular.x->data(), EXECUTION_SPACE_HOST));
+        // Those at the edges of the box, with one tetrahedron or two.
+        const ptrdiff_t count = level.joined ? ptrdiff_t(level.joined->place->size()) : 0;
+        printf("  a regular mesh: %td nodes of %td\n", count, regular.n / 3);
+        SFEM_TEST_ASSERT(count < regular.n / 3 / 20);
+    }
+    for (const char *const op : {"LinearElasticity", "Laplace"}) {
+        const int       b     = op[1] == 'i' ? 3 : 1;
+        const auto      p     = problem({op, smesh::TET4, b, 1, 1, 1, false, 0.02}, 10, EXECUTION_SPACE_HOST);
+        const auto      A     = b == 3 ? amg_matrix(p.f, p.x->data(), EXECUTION_SPACE_HOST) : assembled(p);
+        const auto      level = smoothed_level(A);
+        const ptrdiff_t n     = p.n / b;
+        constexpr int   MOST  = JoinedNodes::MOST;
+        SFEM_TEST_ASSERT(level.joined && level.joined->groups() > 5);
+        const auto        &joined = *level.joined;
+        const idx_t *const nodes  = joined.nodes->data();
+        std::vector<int>   seen(n, 0);
+        ptrdiff_t          count = 0;
+        for (ptrdiff_t g = 0; g < joined.groups(); ++g) {
+            int size = 0;
+            while (size < MOST && nodes[g * MOST + size] != SFEM_IDX_INVALID) ++size;
+            SFEM_TEST_ASSERT(size >= 2);
+            for (int k = 0; k < MOST; ++k) {
+                const idx_t i = nodes[g * MOST + k];
+                SFEM_TEST_ASSERT((i == SFEM_IDX_INVALID) == (k >= size) && (k == 0 || k >= size || nodes[g * MOST + k - 1] < i));
+                if (k < size) SFEM_TEST_ASSERT(++seen[i] == 1);
+            }
+            count += size;
+        }
+        SFEM_TEST_ASSERT(ptrdiff_t(joined.place->size()) == count && count < n / 2);
+        for (ptrdiff_t k = 1; k < count; ++k)
+            SFEM_TEST_ASSERT(nodes[joined.place->data()[k - 1]] < nodes[joined.place->data()[k]]);
+
+        // H v = (D + what the group adds) v, for v on the groups' nodes; G v the product with the groups' matrices.
+        const auto by_inverse = [&](const JoinedNodes &j, const float *const D, const std::vector<real_t> &v) {
+            std::vector<real_t> ret(p.n, 0);
+            for (ptrdiff_t i = 0; i < p.n; ++i) {
+                for (int e = 0; seen[i / b] && e < b; ++e) ret[i] += real_t(D[i * b + e]) * v[i / b * b + e];
+            }
+            // In parts, as threads do.
+            for (ptrdiff_t begin = 0; begin < n; begin += n / 3 + 1)
+                add_joined(j, begin, std::min(n, begin + n / 3 + 1), v.data(), ret.data());
+            return ret;
+        };
+        const auto by_matrix = [&](const std::vector<real_t> &v) {
+            std::vector<real_t> ret(p.n, 0);
+            for (ptrdiff_t at = 0; at < joined.groups() * MOST * MOST; ++at) {
+                const idx_t i = nodes[at / MOST], j = nodes[at / MOST / MOST * MOST + at % MOST];
+                if (i == SFEM_IDX_INVALID || j == SFEM_IDX_INVALID) continue;
+                for (count_t k = A->row_ptr->data()[i]; k < A->row_ptr->data()[i + 1]; ++k) {
+                    if (A->col_idx->data()[k] != j) continue;
+                    for (int e = 0; e < b * b; ++e)
+                        ret[i * b + e / b] += real_t(A->values->data()[k * b * b + e]) * v[j * b + e % b];
+                }
+            }
+            return ret;
+        };
+        const auto apart = [&](const std::vector<real_t> &x, const std::vector<real_t> &y) {
+            double most = 0, largest = 0;
+            for (ptrdiff_t i = 0; i < p.n; ++i) {
+                most    = std::max(most, std::abs(double(x[i]) - y[i]));
+                largest = std::max(largest, std::abs(double(y[i])));
+            }
+            return most / largest;
+        };
+        std::vector<real_t> v(p.n, 0);
+        for (ptrdiff_t i = 0; i < p.n; ++i) v[i] = seen[i / b] ? std::sin(real_t(0.37) * i) : 0;
+        const double inverse = apart(by_inverse(joined, level.inverse_diagonal->data(), by_matrix(v)), v);
+
+        double held = 0, along_them = 0, largest = 0;
+        auto   normals = std::shared_ptr<HeldNormals>();
+        auto   now     = create_host_buffer<float>(level.inverse_diagonal->size());
+        if (b == 3) {
+            const auto mask = create_host_buffer<mask_t>(mask_count(p.n));
+            p.f->constraints_mask(mask->data());
+            normals = some_normals(p.n, mask);
+            std::copy_n(level.inverse_diagonal->data(), now->size(), now->data());
+            hold_normals(*normals, 3, level.inverse_diagonal->data(), now->data(), EXECUTION_SPACE_HOST);
+            hold_joined(*level.joined, normals.get(), now);
+            // H G H = H, and no part of H v along a normal.
+            const auto H = by_inverse(joined, now->data(), v);
+            held         = apart(by_inverse(joined, now->data(), by_matrix(H)), H);
+            for (ptrdiff_t k = 0; k < ptrdiff_t(normals->nodes->size()); ++k) {
+                real_t dot = 0;
+                for (int d = 0; d < 3; ++d)
+                    dot += normals->normal->data()[3 * k + d] * H[3 * ptrdiff_t(normals->nodes->data()[k]) + d];
+                along_them = std::max(along_them, std::abs(double(dot)));
+            }
+            for (const real_t h : H) largest = std::max(largest, std::abs(double(h)));
+            along_them /= largest;
+        }
+        double device = 0;
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) {
+            const auto there = smoothed_level(on_device(*A));
+            SFEM_TEST_ASSERT(there.joined && same(there.joined->nodes, joined.nodes) && same(there.joined->place, joined.place));
+            device = std::max(std::abs(double(there.lambda) - level.lambda) / level.lambda,
+                              difference(joined.inverse, there.joined->inverse));
+            if (normals) hold_joined(*there.joined, to_space(normals, es).get(), smesh::to_device(now));
+            device       = std::max(device, difference(joined.beside, there.joined->beside));
+            const auto x = create_host_buffer<real_t>(p.n), y = create_host_buffer<real_t>(p.n);
+            std::copy(v.begin(), v.end(), x->data());
+            add_joined(joined, 0, n, x->data(), y->data());
+            const auto d_y = smesh::create_device_buffer<real_t>(p.n);
+            d_add_joined(*there.joined, smesh::to_device(x)->data(), d_y->data(), default_device_stream());
+            device = std::max(device, difference(y, d_y));
+        }
+#endif
+        printf("  %s: %td nodes of %td in %td groups; off the inverse by %.1e, with normals held %.1e, along them %.1e; "
+               "device %.1e\n",
+               op,
+               count,
+               n,
+               joined.groups(),
+               inverse,
+               held,
+               along_them,
+               device);
+        SFEM_TEST_ASSERT(inverse < 1e-3 && held < 1e-3 && along_them < 1e-4 && device < 1e-3);
+    }
+    for (const auto space : {AMGCoarseSpace::SMOOTHED_MODES, AMGCoarseSpace::AFFINE}) {
+        int its[2];
+        for (const real_t flat : {real_t(0), real_t(0.01)}) {
+            const auto p         = problem({"LinearElasticity", smesh::TET4, 3, 1, 1, 1, false, flat}, 16, es);
+            auto       options   = affine();
+            options.coarse_space = space;
+            SharedBuffer<real_t> x;
+            its[flat > 0] = solve(p, create_amg(p.f, p.x, es, options), es, x);
+        }
+        printf("  %s: %d iterations, %d with flat tetrahedra\n",
+               space == AMGCoarseSpace::AFFINE ? "affine" : "aggregation",
+               its[0],
+               its[1]);
+        SFEM_TEST_ASSERT(its[0] > 0 && its[1] > 0 && its[1] <= 2 * its[0]);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // Levels made with no normals held follow those that are: their corrections have no part along them, and CG on the
 // rest takes no more iterations than with levels made for them. Once none is held they are again as they were.
 int test_affine_normals_of(const smesh::ElemType element, const int elements, const bool assembled) {
@@ -1845,6 +2018,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_affine_many_bodies);
     SFEM_RUN_TEST(test_node_bounds);
     SFEM_RUN_TEST(test_affine_matrices);
+    SFEM_RUN_TEST(test_joined_nodes);
     SFEM_RUN_TEST(test_affine_normals);
     SFEM_RUN_TEST(test_element_level);
     SFEM_RUN_TEST(test_dots);
