@@ -29,7 +29,7 @@ initial state:
 | `step`, `t`, `dt` | Step number, time at its end, length. |
 | `status` | `initial`, `converged`, `converged_at_resolution`, `iterations_done` (with `newton.fixed_iterations`), ... |
 | `attempts` | 1, plus the cutbacks the step needed. |
-| `newton`, `linear` | Newton and linear (or QP) iterations. |
+| `newton`, `linear` | Newton and linear (or QP) iterations; with `qp.solver: nonlinear_multigrid` its cycles. |
 | `capped` | Linear or QP solves stopped by their iteration limit. |
 | `reference`, `final` | The convergence measure's reference (its first value) and its final value; `final / reference` is the `|r|/|r0|` printed per step. |
 | `min_alpha` | The smallest line-search step taken. |

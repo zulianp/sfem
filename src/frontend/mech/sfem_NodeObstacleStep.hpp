@@ -6,6 +6,7 @@
 #include "sfem_AMGOptions.hpp"
 #include "sfem_LinearizedStep.hpp"
 #include "sfem_Observers.hpp"
+#include "sfem_ObstacleCycle.hpp"
 #include "sfem_ObstacleTangent.hpp"
 #include "sfem_precision.hpp"
 
@@ -16,8 +17,11 @@ namespace sfem {
     class NodeObstacleContact;
 
     enum class ObstacleQP {
-        MPRGP,     ///< gradient projections and CG with the diagonal's scaling
-        MULTIGRID  ///< ObstacleMultigrid, on one rank
+        MPRGP,      ///< gradient projections and CG with the diagonal's scaling
+        MULTIGRID,  ///< ObstacleMultigrid, on one rank
+        /// No QP but ObstacleCycle, on one rank, and MULTIGRID for the rest of a load step where that does not get to the
+        /// solution, and for a step of the boundary that would squash the elements next to it.
+        CYCLE
     };
 
     struct NodeObstacleStepOptions {
@@ -44,8 +48,9 @@ namespace sfem {
         /// which Newton takes whole: there a capped QP falls back as without this option.
         bool qp_capped_projects{false};
         ObstacleQP qp_solver{ObstacleQP::MPRGP};
-        /// MULTIGRID: its levels.
+        /// MULTIGRID and CYCLE: their levels.
         AMGOptions amg;
+        ObstacleCycle::Options cycle;
         /// The obstacle's curvature in the tangent.
         bool curvature{true};
         /// The QP's tangent: assembled (BSR, with its storage_bytes) or applied term by term
@@ -94,8 +99,12 @@ namespace sfem {
         /// an assembled tangent of operators that project theirs.
         bool tangent_projection_supported() const override;
         void set_tangent_projection(const bool on) override;
+        /// Of the measure, for the QP and the cycles; until then what atol and rtol make of the step's first.
+        void set_tolerance(const real_t tol) override;
         /// The last solve's QP met a direction of no positive curvature.
         bool met_negative_curvature() const override;
+        /// It was ObstacleCycle's.
+        bool solved_nonlinear() const override;
         /// The last solve's fallbacks: the obstacle's curvature projected, the diagonal shifted.
         bool   projected_curvature() const override;
         real_t diagonal_shift() const override;

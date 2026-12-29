@@ -13,13 +13,8 @@
 #include "sfem_ParallelOperator.hpp"
 #include "sfem_amg.hpp"
 #include "sfem_blas_factory.hpp"
-#include "sfem_fresh_buffer.hpp"
 #include "sfem_log.hpp"
 #include "sfem_node_bounds.hpp"
-
-#ifdef SFEM_ENABLE_CUDA
-#include "sfem_BLAS_cuda.hpp"
-#endif
 
 namespace sfem {
 
@@ -60,14 +55,11 @@ namespace sfem {
         std::shared_ptr<BLAS<real_t>>              blas;
         std::shared_ptr<ConjugateGradient<real_t>> cg;
         NodeBounds                                 bounds;
-        std::shared_ptr<AffineSpaces>              spaces;
-        std::shared_ptr<AffineMultigrid>           levels;
+        std::shared_ptr<ObstacleLevels>            levels;
         // CG's iterations in one minimisation with the levels new, those it has taken more with them for other tangents, and
         // the nodes changed since the coarse matrices were made.
         real_t    usual{0}, excess{0};
         ptrdiff_t changed{0};
-        // The constrained dofs, and their copy on the host for which `spaces` is.
-        SharedBuffer<mask_t> mask, spaces_mask;
         // The gradient K s + r and its part nothing holds; the direction, the step along it and their products with K.
         SharedBuffer<real_t>                  g, free, direction, step, K_direction, K_step;
         SharedBuffer<real_t>                  step_length;
@@ -81,34 +73,8 @@ namespace sfem {
 
         // CG holds the cycle, too.
         void drop_levels() {
-            levels = nullptr;
+            levels->drop();
             cg->set_preconditioner_op(nullptr);
-        }
-
-        // The groups are the mesh's: only other constrained dofs change them.
-        void update_spaces() {
-            // It gains bits only, and a constraint may have been released since.
-#ifdef SFEM_ENABLE_CUDA
-            if (es == EXECUTION_SPACE_DEVICE) {
-                d_memset(mask->data(), 0, mask->size() * sizeof(mask_t));
-            } else
-#endif
-            {
-                std::fill(mask->data(), mask->data() + mask->size(), mask_t(0));
-            }
-            f->constraints_mask(mask->data());
-            const auto now = copy_to_host(mask);
-            if (spaces && std::equal(now->data(), now->data() + now->size(), spaces_mask->data())) return;
-            drop_levels();
-            spaces_mask     = now == mask ? copy(now) : now;
-            spaces          = create_affine_spaces(f, es, options.amg);
-            spaces->normals = bounds.held;
-        }
-
-        static SharedBuffer<mask_t> copy(const SharedBuffer<mask_t> &from) {
-            auto ret = create_host_buffer<mask_t>(from->size());
-            std::copy(from->data(), from->data() + from->size(), ret->data());
-            return ret;
         }
 
         // K between the parts that nothing holds. Its directions have no part in the constrained dofs, whose rows in K are
@@ -224,17 +190,6 @@ namespace sfem {
             return true;
         }
 
-        // From the elements' tangents where the first coarse matrix can be made of them, with K on the finest level
-        // (Problem::stored).
-        std::shared_ptr<AffineMultigrid> make_levels(const Problem &p) const {
-            if (p.stored && element_level_supported(*f, spaces->corners.get())) {
-                const auto mesh = create_element_level(f, p.state, p.K, *spaces->corners, p.add);
-                return mesh ? AffineMultigrid::create(spaces, *mesh, options.amg) : nullptr;
-            }
-            const auto matrix = amg_matrix(f, p.state, es, p.add);
-            return matrix ? AffineMultigrid::create(spaces, matrix, options.amg) : nullptr;
-        }
-
         // The levels stay for the next tangents, until CG has taken as many iterations more with them as new ones cost. Not
         // after a solve that failed: the next is for a tangent that is shifted or projected.
         int solve(const Problem &p, real_t *const s) {
@@ -249,9 +204,9 @@ namespace sfem {
             iterations         = 0;
             negative_curvature = stalled = capped = false;
             deficit                               = 0;
-            update_spaces();
+            levels->update_constraints();
             const real_t *const normals[3] = {contact->normal(0), contact->normal(1), contact->normal(2)};
-            bounds.set(normals, contact->gap()->data(), mask->data(), p.start);
+            bounds.set(normals, contact->gap()->data(), levels->constrained()->data(), p.start);
             // After a step shortened the nodes in contact are off the obstacle, and the gradient tells few of them: the last
             // solve's start at their bounds, and stay there until a step gets through.
             bounds.block_held();
@@ -310,18 +265,17 @@ namespace sfem {
                 }
 
                 if (!made && excess > SETUP_COST) drop_levels();
-                if (!levels) {
-                    levels = make_levels(p);
-                    if (!levels) return SFEM_FAILURE;
+                if (!levels->get()) {
+                    if (levels->make(p) != SFEM_SUCCESS) return SFEM_FAILURE;
                     made       = true;
                     made_at    = it;
                     made_after = iterations;
                     changed    = 0;
                     excess     = 0;
-                    cg->set_preconditioner_op(levels->cycle());
+                    cg->set_preconditioner_op(levels->get()->cycle());
                 } else if (held.changed || it == 0) {
                     const bool coarse = changed > CHANGED * held.count;
-                    levels->update_normals(coarse);
+                    levels->get()->update_normals(coarse);
                     if (coarse) changed = 0;
                 }
                 blas->scal(n, -1, free->data());
@@ -350,26 +304,20 @@ namespace sfem {
                                                                  const std::shared_ptr<NodeObstacleContact> &contact,
                                                                  const Options                              &options) {
         const auto fs = f->space();
-        if (fs->mesh()->comm()->size() > 1) {
-            fprintf(stderr, "ObstacleMultigrid: runs on one rank\n");
-            return nullptr;
-        }
-        if (fs->block_size() != 3 || !f->tangent_is_symmetric()) {
-            fprintf(stderr, "ObstacleMultigrid: needs a displacement in 3D and a symmetric tangent\n");
-            return nullptr;
-        }
+        const auto bounds = NodeBounds::create(contact->nodes(), fs->n_dofs() / 3, f->execution_space());
+        const auto levels = ObstacleLevels::create(f, bounds.held, options.amg);
+        if (!levels) return nullptr;
         std::shared_ptr<ObstacleMultigrid> ret(new ObstacleMultigrid());
         auto                              &impl = *ret->impl_;
         impl.f                                  = f;
         impl.contact                            = contact;
         impl.options                            = options;
-        impl.options.amg.coarse_space           = AMGCoarseSpace::AFFINE;
         impl.es                                 = f->execution_space();
         impl.n                                  = fs->n_dofs();
         impl.blas                               = blas<real_t>(impl.es);
         impl.radius                             = radius_of(fs->points()->data(), impl.n / 3);
-        impl.bounds                             = NodeBounds::create(contact->nodes(), impl.n / 3, impl.es);
-        impl.mask                               = create_buffer<mask_t>(mask_count(impl.n), impl.es);
+        impl.bounds                             = bounds;
+        impl.levels                             = levels;
         for (auto *buffer :
              {&impl.g, &impl.free, &impl.direction, &impl.step, &impl.K_direction, &impl.K_step, &impl.step_length}) {
             *buffer = create_buffer<real_t>(impl.n, impl.es);
@@ -399,17 +347,16 @@ namespace sfem {
 
     real_t ObstacleMultigrid::deficit() const { return impl_->deficit; }
 
+    const std::shared_ptr<ObstacleLevels> &ObstacleMultigrid::levels() const { return impl_->levels; }
+    const NodeBounds                      &ObstacleMultigrid::bounds() const { return impl_->bounds; }
+
+    std::array<SharedBuffer<real_t>, 7> ObstacleMultigrid::vectors() const {
+        return {impl_->g, impl_->free, impl_->direction, impl_->step, impl_->K_direction, impl_->K_step, impl_->step_length};
+    }
+
     void ObstacleMultigrid::account(MemoryLedger &ledger) const {
-        for (auto *buffer : {&impl_->g,
-                             &impl_->free,
-                             &impl_->direction,
-                             &impl_->step,
-                             &impl_->K_direction,
-                             &impl_->K_step,
-                             &impl_->step_length}) {
-            ledger.add(MemoryLedger::STEP, *buffer);
-        }
-        if (impl_->levels) impl_->levels->account(ledger);
+        for (const auto &buffer : vectors()) ledger.add(MemoryLedger::STEP, buffer);
+        impl_->levels->account(ledger);
     }
 
 }  // namespace sfem

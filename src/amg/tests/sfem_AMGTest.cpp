@@ -1787,6 +1787,39 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
     return SFEM_TEST_SUCCESS;
 }
 
+// A cycle is its smoothing, the coarse levels' correction (Multigrid::correct) and its smoothing again.
+int test_cycle_by_parts() {
+    const auto es = execution_space();
+    for (const auto space : {AMGCoarseSpace::AFFINE, AMGCoarseSpace::SMOOTHED_MODES}) {
+        const auto p         = problem({"LinearElasticity", smesh::HEX8, 3, 1}, 12, es);
+        auto       options   = affine();
+        options.coarse_space = space;
+        const auto blas      = sfem::blas<real_t>(es);
+        const auto cycle     = create_amg(p.f, p.x, es, options);
+        SFEM_TEST_ASSERT(cycle != nullptr && cycle->n_levels() > 1);
+        const auto whole = create_buffer<real_t>(p.n, es), parts = create_buffer<real_t>(p.n, es),
+                   left = create_buffer<real_t>(p.n, es), correction = create_buffer<real_t>(p.n, es);
+        cycle->apply(p.b->data(), whole->data());
+        const auto smoother = cycle->smoothers()[0], A = cycle->operators()[0];
+        smoother->apply(p.b->data(), parts->data());
+        A->apply(parts->data(), left->data());
+        blas->axpby(p.n, 1, p.b->data(), -1, left->data());
+        SFEM_TEST_ASSERT(cycle->correct(left->data(), correction->data()) == SFEM_SUCCESS);
+        const double size = blas->norm2(p.n, correction->data()) / blas->norm2(p.n, whole->data());
+        blas->axpy(p.n, 1, correction->data(), parts->data());
+        smoother->apply(p.b->data(), parts->data());
+        const double apart = relative_difference(whole, parts, es);
+        printf("  %s, %d levels: %.1e apart, the correction %.2f of the cycle's\n",
+               space == AMGCoarseSpace::AFFINE ? "affine" : "aggregation",
+               cycle->n_levels(),
+               apart,
+               size);
+        SFEM_TEST_ASSERT(size > 0.1);
+        SFEM_TEST_ASSERT(apart < sfem::test::tol(1e-12, 1e-4));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int test_affine_normals() {
     SFEM_TEST_ASSERT(test_affine_normals_of(smesh::TET4, 16, true) == SFEM_TEST_SUCCESS);
     SFEM_TEST_ASSERT(test_affine_normals_of(smesh::TET10, 10, true) == SFEM_TEST_SUCCESS);
@@ -2025,6 +2058,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_node_bounds);
     SFEM_RUN_TEST(test_affine_matrices);
     SFEM_RUN_TEST(test_joined_nodes);
+    SFEM_RUN_TEST(test_cycle_by_parts);
     SFEM_RUN_TEST(test_affine_normals);
     SFEM_RUN_TEST(test_element_level);
     SFEM_RUN_TEST(test_dots);

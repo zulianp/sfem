@@ -688,10 +688,14 @@ solver: {newton: {verbose: false}}
 output:
   probes: [{type: contact}]
 )";
-    for (const std::string format : {"BSR", "INEXACT"}) {
+    for (const std::string format : {"BSR", "INEXACT", "INEXACT, nonlinear_multigrid"}) {
         const std::string csv = "test_tet10_contact.csv";
-        auto pg = assemble(yaml.c_str(), {"solver.linear.format=" + format, "solver.linear.inexact={store: auto, encoding: auto}",
-                                          "output.history_csv=" + csv});
+        const std::string solver = format.find("nonlinear") == std::string::npos ? "mprgp" : "nonlinear_multigrid";
+        auto              pg     = assemble(yaml.c_str(),
+                                            {"solver.linear.format=" + format.substr(0, format.find(',')),
+                                             "solver.linear.inexact={store: auto, encoding: auto}",
+                                             "contact.node_sdf.qp={solver: " + solver + "}",
+                                             "output.history_csv=" + csv});
         SFEM_TEST_ASSERT(pg != nullptr);
         SFEM_TEST_ASSERT(pg->function()->space()->element_type() == smesh::TET10);
         SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
@@ -699,6 +703,7 @@ output:
         printf("  TET10 %s: reaction_z %.12g (load 0.5)\n", format.c_str(), rows[1]["reaction_z"]);
         SFEM_TEST_ASSERT(rows[1]["touched"] == 1);
         SFEM_TEST_ASSERT(std::abs(rows[1]["reaction_z"] - 0.5) < sfem::test::tol(1e-8, 3e-5));
+        if (solver != "mprgp") SFEM_TEST_ASSERT(rows[1]["newton"] == 1 && rows[1]["capped"] == 0);
         std::remove(csv.c_str());
     }
     SFEM_TEST_ASSERT(assemble(yaml.c_str(), {"initial_conditions={displacement: {components: [a, b, c]}}"}) == nullptr);
@@ -706,9 +711,10 @@ output:
     return SFEM_TEST_SUCCESS;
 }
 
-// contact.node_sdf.qp.solver: multigrid against MPRGP: a rubber block pressed onto a hemisphere in four load steps, the
-// levels of one tangent serving others, host and device. The steps are the same, and a run restarted at the second from a
-// checkpoint takes those of the run that wrote it, to the bit on one thread.
+// contact.node_sdf.qp.solver: multigrid and nonlinear_multigrid against MPRGP: a rubber block pressed onto a hemisphere in
+// four load steps, the levels of one tangent serving others, host and device. The steps are the same, those of the
+// nonlinear cycles one Newton iteration each whatever length its line search starts from, and a run restarted at the second
+// from a checkpoint takes those of the run that wrote it, to the bit on one thread.
 int test_multigrid_qp_in_a_case() {
     const char *const yaml = R"(
 mesh:
@@ -750,30 +756,95 @@ output:
 #endif
     std::vector<real_t> reference;
     for (const auto &es : spaces) {
-        for (const std::string solver : {"mprgp", "multigrid"}) {
-            const std::string                 csv = dir + "/history.csv";
-            std::shared_ptr<sfem::Playground> pg  = assemble(
-                    yaml, {"execution_space=" + es, "contact.node_sdf.qp={solver: " + solver + "}", "output.history_csv=" + csv});
+        for (const std::string solver : {"mprgp", "multigrid", "nonlinear_multigrid", "nonlinear_multigrid, damped"}) {
+            const bool               cycles = solver.find("nonlinear") == 0, damped = solver.find("damped") != std::string::npos;
+            const std::string        csv = dir + "/history.csv";
+            std::vector<std::string> set = {"execution_space=" + es,
+                                            "contact.node_sdf.qp={solver: " + solver.substr(0, solver.find(',')) + "}",
+                                            "output.history_csv=" + csv};
+            if (damped) set.push_back("solver.newton.line_search={rule: damped, damping: 0.8}");
+            std::shared_ptr<sfem::Playground> pg = assemble(yaml, set);
             SFEM_TEST_ASSERT(pg != nullptr);
             SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
             const auto x = last(pg);
             if (reference.empty()) reference = x;
             const double off    = apart(reference, x);
-            int          newton = 0, linear = 0, attempts = 0;
+            int          newton = 0, linear = 0, attempts = 0, capped = 0;
             auto         rows = sfem::test::read_history(csv);
             for (size_t k = 1; k < rows.size(); ++k) {
                 newton += int(rows[k]["newton"]);
                 linear += int(rows[k]["linear"]);
                 attempts += int(rows[k]["attempts"]);
+                capped += int(rows[k]["capped"]);
             }
-            printf("  %s, %s: %d Newton, %d QP iterations, %.1e from the first's displacements\n",
+            printf("  %s, %s: %d Newton, %d QP iterations, %d solves stopped, %.1e from the first's displacements\n",
                    es.c_str(),
                    solver.c_str(),
                    newton,
                    linear,
+                   capped,
                    off);
             SFEM_TEST_ASSERT(rows.size() == 5 && attempts == 4 && rows.back()["touched"] == 1);
             SFEM_TEST_ASSERT(off < sfem::test::tol(1e-6, 1e-2));
+            // In single precision a cycle may end where Newton still finds something to do.
+            if (cycles) SFEM_TEST_ASSERT(newton <= sfem::test::tol(4, 12) && capped == 0);
+            std::remove(csv.c_str());
+        }
+        // With a tangent that is projected throughout, of a material that has one.
+        std::vector<real_t> projected[2];
+        for (const int cycles : {0, 1}) {
+            const std::string                 csv = dir + "/history.csv";
+            std::shared_ptr<sfem::Playground> pg =
+                    assemble(yaml,
+                             {"execution_space=" + es,
+                              "material={type: MooneyRivlinProny, C10: 0.4, C01: 0.1, K: 3}",
+                              "solver.newton.tangent_projection=always",
+                              "solver.linear.format=BSR",
+                              std::string("contact.node_sdf.qp={solver: ") + (cycles ? "nonlinear_multigrid}" : "mprgp}"),
+                              "output.history_csv=" + csv});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            projected[cycles] = last(pg);
+            auto rows         = sfem::test::read_history(csv);
+            int  newton = 0, capped = 0;
+            for (size_t k = 1; k < rows.size(); ++k) {
+                newton += int(rows[k]["newton"]);
+                capped += int(rows[k]["capped"]);
+            }
+            const double off = apart(projected[0], projected[cycles]);
+            printf("  %s, projected tangent, %s: %d Newton, %d solves stopped, %.1e from MPRGP's displacements\n",
+                   es.c_str(),
+                   cycles ? "nonlinear_multigrid" : "mprgp",
+                   newton,
+                   capped,
+                   off);
+            SFEM_TEST_ASSERT(rows.size() == 5 && off < sfem::test::tol(1e-6, 1e-2));
+            if (cycles) SFEM_TEST_ASSERT(newton <= sfem::test::tol(4, 12) && capped == 0);
+            std::remove(csv.c_str());
+        }
+        // All of it in one step, whose start turns elements inside out: Newton measures against the start's forces to first
+        // order, and so do the cycles, after the QP that carries the increment.
+        {
+            const std::string                 csv = dir + "/history.csv";
+            std::shared_ptr<sfem::Playground> pg  = assemble(
+                    yaml,
+                    {"execution_space=" + es,
+                     "contact.node_sdf.qp={solver: nonlinear_multigrid}",
+                     "time.dt=4",
+                     std::string("solver.newton={verbose: false, atol: 0, rtol: ") + (sizeof(real_t) == 8 ? "1e-8}" : "1e-4}"),
+                     "output.history_csv=" + csv});
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            auto         rows = sfem::test::read_history(csv);
+            const double off  = apart(reference, last(pg));
+            printf("  %s, nonlinear_multigrid in one step: %g Newton, %g iterations, %g solves stopped, %.1e from the first's\n",
+                   es.c_str(),
+                   rows[1]["newton"],
+                   rows[1]["linear"],
+                   rows[1]["capped"],
+                   off);
+            SFEM_TEST_ASSERT(rows.size() == 2 && rows[1]["attempts"] == 1 && rows[1]["linearized_references"] == 1);
+            SFEM_TEST_ASSERT(rows[1]["capped"] == 0 && rows[1]["linear"] < 100 && off < sfem::test::tol(1e-6, 1e-2));
             std::remove(csv.c_str());
         }
     }
@@ -782,20 +853,25 @@ output:
     const int threads = omp_get_max_threads();
     omp_set_num_threads(1);
 #endif
-    const std::string                 mg = "contact.node_sdf.qp={solver: multigrid}";
-    std::shared_ptr<sfem::Playground> whole =
-            assemble(yaml, {mg, "output.checkpoint={path: " + dir + "/state, every_steps: 2, keep: 9, async: false}"});
-    SFEM_TEST_ASSERT(whole != nullptr);
-    SFEM_TEST_ASSERT(whole->run() == SFEM_SUCCESS);
-    std::shared_ptr<sfem::Playground> rest = assemble(yaml, {mg, "restart=" + dir + "/state/step_00000002.ckpt"});
-    SFEM_TEST_ASSERT(rest != nullptr);
-    SFEM_TEST_ASSERT(rest->stepper().step() == 2);
-    SFEM_TEST_ASSERT(rest->run() == SFEM_SUCCESS);
+    std::vector<std::vector<real_t>> ends;
+    for (const std::string solver : {"multigrid", "nonlinear_multigrid"}) {
+        const std::string                 mg = "contact.node_sdf.qp={solver: " + solver + "}", state = dir + "/" + solver;
+        std::shared_ptr<sfem::Playground> whole =
+                assemble(yaml, {mg, "output.checkpoint={path: " + state + ", every_steps: 2, keep: 9, async: false}"});
+        SFEM_TEST_ASSERT(whole != nullptr);
+        SFEM_TEST_ASSERT(whole->run() == SFEM_SUCCESS);
+        std::shared_ptr<sfem::Playground> rest = assemble(yaml, {mg, "restart=" + state + "/step_00000002.ckpt"});
+        SFEM_TEST_ASSERT(rest != nullptr);
+        SFEM_TEST_ASSERT(rest->stepper().step() == 2);
+        SFEM_TEST_ASSERT(rest->run() == SFEM_SUCCESS);
+        printf("  %s restarted at step 2: %g apart\n", solver.c_str(), apart(last(whole), last(rest)));
+        ends.push_back(last(whole));
+        ends.push_back(last(rest));
+    }
 #ifdef _OPENMP
     omp_set_num_threads(threads);
 #endif
-    printf("  restarted at step 2: %g apart\n", apart(last(whole), last(rest)));
-    SFEM_TEST_ASSERT(last(whole) == last(rest));
+    SFEM_TEST_ASSERT(ends[0] == ends[1] && ends[2] == ends[3]);
     std::filesystem::remove_all(dir);
     return SFEM_TEST_SUCCESS;
 }

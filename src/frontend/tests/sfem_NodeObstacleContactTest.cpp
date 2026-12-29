@@ -850,6 +850,165 @@ int test_multigrid_released_constraint() {
     return SFEM_TEST_SUCCESS;
 }
 
+// ObstacleQP::CYCLE on a rubber cube over a ball whose top is inside it, from a state out of equilibrium: one solve goes to
+// the solution that Newton with MPRGP finds. A cycle that stops short, or at once, hands the step on to the QP, which gets
+// there, too, and one with no tolerance ends where rounding leaves nothing to gain. A move of the boundary that would squash
+// the elements next to it is the QP's, a small one the cycle's; the contact is left where the solve began. In HEX8 and
+// in TET4.
+int test_cycle_of(const bool tetrahedra) {
+    auto comm = sfem::Communicator::world();
+    auto sdf  = smesh::create_sdf(
+            comm, 81, 81, 81, -1, -1, -1.5, 2, 2, 1.5, [](const geom_t x, const geom_t y, const geom_t z) -> geom_t {
+                return geom_t(0.6) - std::sqrt((x - 0.7) * (x - 0.7) + (y - 0.5) * (y - 0.5) + (z + 0.53) * (z + 0.53));
+            });
+    std::vector<sfem::ExecutionSpace> spaces = {sfem::EXECUTION_SPACE_HOST};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
+#endif
+    for (const auto es : spaces) {
+        auto            p = sfem::test::make_cube_problem("NeoHookeanOgden", 10, real_t(0.02), es, tetrahedra);
+        const ptrdiff_t n = p.fs->n_dofs(), n_nodes = p.mesh->n_nodes();
+        const auto      points = p.mesh->points()->data();
+        const auto      blas   = sfem::blas<real_t>(es);
+        auto            nodes  = sfem::create_host_buffer<idx_t>(n_nodes);
+        ptrdiff_t       size   = 0;
+        for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+            if (points[0][i] > 0.01 && points[0][i] < 0.99) nodes->data()[size++] = (idx_t)i;
+        }
+        auto on = sfem::create_host_buffer<idx_t>(size);
+        std::copy(nodes->data(), nodes->data() + size, on->data());
+        auto contact = std::make_shared<sfem::NodeObstacleContact>(sdf, comm, on, p.mesh->points(), n, n, 2, es);
+
+        sfem::StepContext context;
+        context.dt = 1;
+        sfem::NodeObstacleStepOptions options;
+        options.atol        = 0;
+        options.rtol        = sfem::by_precision<real_t>(1e-8, 1e-4);
+        options.gap_tol     = sfem::by_precision<real_t>(1e-9, 1e-5);
+        auto       r        = sfem::create_buffer<real_t>(n, es);
+        const auto residual = [&](const real_t *const x) {
+            p.f->update(x);
+            blas->zeros(n, r->data());
+            p.f->gradient(x, r->data());
+            p.f->set_value_to_constrained_dofs(0, r->data());
+        };
+        struct Run {
+            sfem::SharedBuffer<real_t> x;
+            int                        by_cycle{0}, by_qp{0}, failed{0}, iterations{0};
+        };
+        // Newton's iterations with whole steps; null where they do not get there.
+        const auto newton = [&](const sfem::ObstacleQP solver, const int most) {
+            Run ret;
+            options.qp_solver    = solver;
+            options.cycle.max_it = most;
+            auto step            = sfem::NodeObstacleStep::create(p.f, contact, nullptr, options);
+            if (!step || step->begin_step(context) != SFEM_SUCCESS) return ret;
+            auto x = sfem::create_buffer<real_t>(n, es), dx = sfem::create_buffer<real_t>(n, es);
+            blas->copy(n, p.x->data(), x->data());
+            real_t tol = 0;
+            for (int it = 0; it < 30; ++it) {
+                residual(x->data());
+                const auto measure = step->measure(x->data(), r->data());
+                if (it == 0) tol = options.rtol * measure.reference;
+                if (measure.value <= tol && measure.admissible) {
+                    ret.x = on_host(x);
+                    return ret;
+                }
+                blas->zeros(n, dx->data());
+                if (step->linearize(x->data(), r->data()) != SFEM_SUCCESS) return ret;
+                ret.failed += step->solve(x->data(), r->data(), dx->data()) != SFEM_SUCCESS;
+                (step->solved_nonlinear() ? ret.by_cycle : ret.by_qp)++;
+                ret.iterations += step->iterations();
+                blas->axpy(n, 1, dx->data(), x->data());
+            }
+            return ret;
+        };
+        const std::string about =
+                std::string(es == sfem::EXECUTION_SPACE_HOST ? "host" : "device") + (tetrahedra ? ", TET4" : ", HEX8");
+        const char *const name  = about.c_str();
+        const int         most  = options.cycle.max_it;
+        const Run         mprgp = newton(sfem::ObstacleQP::MPRGP, most);
+        SFEM_TEST_ASSERT(mprgp.x != nullptr);
+        for (const int stop : {most, 3, 0}) {
+            const Run run = newton(sfem::ObstacleQP::CYCLE, stop);
+            SFEM_TEST_ASSERT(run.x != nullptr);
+            double apart = 0, largest = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                apart   = std::max(apart, std::abs(double(run.x->data()[i]) - mprgp.x->data()[i]));
+                largest = std::max(largest, std::abs(double(mprgp.x->data()[i])));
+            }
+            printf("  %s, %s: %d solves by cycles, %d by the QP, %d iterations (MPRGP %d solves), %.1e apart\n",
+                   name,
+                   stop == most ? "to the end"
+                   : stop > 0   ? "stopped after 3"
+                                : "stopped at once",
+                   run.by_cycle,
+                   run.by_qp,
+                   run.iterations,
+                   mprgp.by_qp,
+                   apart / largest);
+            SFEM_TEST_ASSERT(mprgp.by_cycle == 0 && run.by_cycle == (stop > 0));
+            SFEM_TEST_ASSERT((run.by_qp == 0) == (stop == most) && run.failed == (stop == 3));
+            SFEM_TEST_ASSERT(apart < sfem::test::tol(1e-6, 1e-2) * largest);
+        }
+
+        // With no tolerance.
+        {
+            auto exact      = options;
+            exact.rtol      = 0;
+            exact.qp_solver = sfem::ObstacleQP::CYCLE;
+            exact.cycle     = {};
+            auto step       = sfem::NodeObstacleStep::create(p.f, contact, nullptr, exact);
+            SFEM_TEST_ASSERT(step != nullptr && step->begin_step(context) == SFEM_SUCCESS);
+            residual(p.x->data());
+            step->measure(p.x->data(), r->data());
+            auto dx = sfem::create_buffer<real_t>(n, es);
+            SFEM_TEST_ASSERT(step->linearize(p.x->data(), r->data()) == SFEM_SUCCESS);
+            const int status = step->solve(p.x->data(), r->data(), dx->data());
+            printf("  %s, without a tolerance: %d iterations, status %d\n", name, step->iterations(), status);
+            SFEM_TEST_ASSERT(status == SFEM_SUCCESS && step->solved_nonlinear() && step->iterations() < 100);
+        }
+
+        // The boundary's increment, a tenth of an element and three.
+        options.qp_solver    = sfem::ObstacleQP::CYCLE;
+        options.cycle.max_it = most;
+        for (const real_t increment : {real_t(0.01), real_t(0.3)}) {
+            auto step = sfem::NodeObstacleStep::create(p.f, contact, nullptr, options);
+            SFEM_TEST_ASSERT(step != nullptr && step->begin_step(context) == SFEM_SUCCESS);
+            residual(p.x->data());
+            step->measure(p.x->data(), r->data());
+            const auto                before = on_host(contact->gap());
+            const std::vector<real_t> gap(before->data(), before->data() + size);
+            auto                      dx = sfem::create_buffer<real_t>(n, es);
+            p.f->set_value_to_constrained_dofs(increment, dx->data());
+            const auto                start = on_host(dx);
+            const std::vector<real_t> lift(start->data(), start->data() + n);
+            SFEM_TEST_ASSERT(step->linearize(p.x->data(), r->data()) == SFEM_SUCCESS);
+            step->set_carries_increment(true);
+            const int status = step->solve(p.x->data(), r->data(), dx->data());
+            step->set_carries_increment(false);
+            const auto end  = on_host(dx);
+            bool       kept = true;
+            for (ptrdiff_t i = 0; i < n; ++i) kept = kept && (lift[i] == 0 || end->data()[i] == lift[i]);
+            printf("  %s, the boundary moves by %g: by %s, status %d\n",
+                   name,
+                   double(increment),
+                   step->solved_nonlinear() ? "cycles" : "the QP",
+                   status);
+            SFEM_TEST_ASSERT(kept && step->solved_nonlinear() == (increment < real_t(0.1)));
+            if (step->solved_nonlinear()) SFEM_TEST_ASSERT(status == SFEM_SUCCESS);
+            const auto after = on_host(contact->gap());
+            SFEM_TEST_ASSERT(std::equal(gap.begin(), gap.end(), after->data()));
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+int test_cycle() {
+    for (const bool tetrahedra : {false, true}) SFEM_TEST_ASSERT(test_cycle_of(tetrahedra) == SFEM_TEST_SUCCESS);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The QP by multigrid with a tangent that one node inside the body makes indefinite, as a squashed element does: the solve
 // stops at the node's direction of negative curvature and tells how much is missing, and goes past it to a stationary point
 // within the bounds when that will do.
@@ -1170,6 +1329,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_negative_curvature_increment_falls_back);
     SFEM_RUN_TEST(test_multigrid_qp);
     SFEM_RUN_TEST(test_multigrid_released_constraint);
+    SFEM_RUN_TEST(test_cycle);
     SFEM_RUN_TEST(test_locally_indefinite_qp);
     SFEM_RUN_TEST(test_turned_body);
     SFEM_RUN_TEST(test_free_body);
