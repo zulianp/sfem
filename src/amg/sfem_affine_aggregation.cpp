@@ -349,6 +349,25 @@ namespace sfem {
             for (ptrdiff_t g = 0; g < count; ++g) row[g + 1] += row[g];
             ret.col_idx = create_host_buffer<idx_t>(row[count]);
             fills(false, ret.col_idx->data());
+
+            int most_nodes = 0, most_places = 0, most_entries = 0, most_upper = 0;
+#pragma omp parallel for schedule(dynamic, 16) reduction(max : most_nodes, most_places, most_entries, most_upper)
+            for (ptrdiff_t g = 0; g < count; ++g) {
+                count_t entries = 0, upper = 0;
+                for (count_t m = first[g]; m < first[g + 1]; ++m) {
+                    const idx_t i = node[m];
+                    entries += nodes.rowptr[i + 1] - nodes.rowptr[i];
+                    for (count_t k = nodes.rowptr[i]; k < nodes.rowptr[i + 1]; ++k) {
+                        const idx_t j = nodes.colidx[k], to = j < nodes.n ? of[j] : SFEM_IDX_INVALID;
+                        if (to != SFEM_IDX_INVALID && (to > g || (to == g && j >= i))) ++upper;
+                    }
+                }
+                most_nodes   = std::max(most_nodes, int(first[g + 1] - first[g]));
+                most_places  = std::max(most_places, int(row[g + 1] - row[g]));
+                most_entries = std::max(most_entries, int(entries));
+                most_upper   = std::max(most_upper, int(upper));
+            }
+            ret.most = {most_nodes, most_places, most_entries, most_upper};
             return ret;
         }
 

@@ -1055,20 +1055,26 @@ namespace {
 
 // The coarse spaces of affine functions on groups: a rigid motion comes through all levels exactly, the restriction is
 // the transpose of the prolongation, the coarse matrices are the products of the transfers with the matrix, with
-// normals held at some nodes too; on the device the same. The groups of elements of order two are of the corners.
+// normals held at some nodes too; on the device the same. The groups of elements of order two are of the corners. Those of
+// 300 nodes are more than the device's kernel for a group takes.
 int test_affine_spaces() {
     const auto es = execution_space();
-    for (const auto &c : {Case{"LinearElasticity", smesh::TET4, 3, 0.2},
-                          Case{"LinearElasticity", smesh::HEX8, 3, 1},
-                          Case{"LinearElasticity", smesh::TET10, 3, 1},
-                          Case{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 1},
-                          Case{"LinearElasticity", smesh::TRI3, 2, 1},
-                          Case{"Laplace", smesh::HEX8, 1, 1}}) {
+    struct Grouped {
+        Case c;
+        int  group_nodes;
+    };
+    for (const auto &[c, group_nodes] : {Grouped{{"LinearElasticity", smesh::TET4, 3, 0.2}, 30},
+                                         Grouped{{"LinearElasticity", smesh::TET4, 3, 0.2}, 300},
+                                         Grouped{{"LinearElasticity", smesh::HEX8, 3, 1}, 30},
+                                         Grouped{{"LinearElasticity", smesh::TET10, 3, 1}, 30},
+                                         Grouped{{"LinearElasticity", smesh::PROTEUS_HEX27, 3, 1}, 30},
+                                         Grouped{{"LinearElasticity", smesh::TRI3, 2, 1}, 30},
+                                         Grouped{{"Laplace", smesh::HEX8, 1, 1}, 30}}) {
         for (const bool with_normals : {false, true}) {
             if (with_normals && c.components != 3) continue;
             const auto p          = problem(c, c.components == 2 ? 40 : 14, EXECUTION_SPACE_HOST);
             auto       options    = affine();
-            options.group_nodes   = 30;
+            options.group_nodes   = group_nodes;
             options.group_groups  = 5;
             options.coarsest_dofs = 100;
             const auto spaces     = create_affine_spaces(p.f, EXECUTION_SPACE_HOST, options);

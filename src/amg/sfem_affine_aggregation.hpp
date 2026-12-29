@@ -21,6 +21,12 @@ namespace sfem {
         SharedBuffer<count_t> row_ptr;  ///< the matrix on the groups
         SharedBuffer<idx_t>   col_idx;
 
+        /// The most a group has: nodes, blocks in its row of the matrix on the groups, blocks in the rows of its nodes in the
+        /// matrix that this one is made of, and those of them in the upper half: a later group's node, or a later one of its own.
+        struct Most {
+            int nodes{0}, places{0}, entries{0}, upper{0};
+        } most;
+
         ptrdiff_t count() const { return ptrdiff_t(first->size()) - 1; }
     };
 
