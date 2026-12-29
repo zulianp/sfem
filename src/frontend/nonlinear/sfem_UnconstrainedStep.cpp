@@ -355,14 +355,20 @@ namespace sfem {
             return false;
         }
 
+        /// The iterations a set-up costs: 12 to 34 of them measured on Grace and a GH200, about 10 with affine coarse
+        /// spaces.
+        int setup_cost() const { return options.amg.coarse_space == AMGCoarseSpace::AFFINE ? 10 : 20; }
+
+        /// The iterations of a solve with levels of an earlier linearisation. Where the tangent has left the smoothers'
+        /// bounds CG may converge no more: new levels take over then.
+        int most_with_old_levels() const { return 3 * amg_first + 2 * setup_cost(); }
+
         /// The levels are those of the linearisation they were built at. They are built anew once the solves have taken
-        /// about as many iterations more than the first one as a set-up costs: 12 to 34 of them measured on Grace and
-        /// a GH200, about 10 with affine coarse spaces.
+        /// about as many iterations more than the first one as a set-up costs.
         int update_amg() {
-            const bool affine     = options.amg.coarse_space == AMGCoarseSpace::AFFINE;
-            const int  setup_cost = affine ? 10 : 20;
-            const bool same       = multigrid_stands();
-            if (same && amg_excess <= setup_cost) return SFEM_SUCCESS;
+            const bool affine = options.amg.coarse_space == AMGCoarseSpace::AFFINE;
+            const bool same   = multigrid_stands();
+            if (same && amg_excess <= setup_cost()) return SFEM_SUCCESS;
             if (!f->tangent_is_symmetric()) {
                 fprintf(stderr, "UnconstrainedStep: preconditioner amg needs a symmetric tangent\n");
                 return SFEM_FAILURE;
@@ -373,7 +379,10 @@ namespace sfem {
             // The groups are the mesh's: only other constrained dofs change them.
             if (!same) amg_spaces = nullptr;
             if (affine && !amg_spaces) amg_spaces = create_affine_spaces(f, es, options.amg);
-            multigrid = create_amg(f, state, es, options.amg, nullptr, amg_spaces);
+            // The finest level applies the stored tangent, as the solver does: as fast as a copy of the matrix in 16 bits,
+            // which a double precision BSR and the matrix-free product of most materials are not.
+            const bool stored = options.format == op_type::INEXACT || is_sell();
+            multigrid         = create_amg(f, state, es, options.amg, stored ? op : nullptr, amg_spaces);
             amg_first = amg_excess = 0;
             ++amg_setups;
             return SFEM_SUCCESS;
@@ -725,14 +734,30 @@ namespace sfem {
             impl.iterations  = impl.multigrid->iterations();
             return status;
         }
-        const int status = impl.solver->apply(impl.rhs->data(), dx);
-        impl.iterations  = impl.solver->iterations();
+        const int  most       = impl.amg && impl.multigrid && impl.amg_first ? impl.most_with_old_levels() : impl.options.max_it;
+        const bool old_levels = most < impl.options.max_it;
+        if (old_levels) impl.solver->set_max_it(most);
+        int status      = impl.solver->apply(impl.rhs->data(), dx);
+        impl.iterations = impl.solver->iterations();
+        if (old_levels) {
+            impl.solver->set_max_it(impl.options.max_it);
+            if (status != SFEM_SUCCESS && impl.iterations >= most) {
+                impl.multigrid = nullptr;
+                if (impl.update_amg() != SFEM_SUCCESS) return SFEM_FAILURE;
+                impl.give_preconditioner();
+                impl.blas->zeros(impl.ndofs, dx);
+                impl.f->copy_constrained_dofs(impl.rhs->data(), dx);
+                status         = impl.solver->apply(impl.rhs->data(), dx);
+                impl.amg_first = impl.solver->iterations();
+                impl.iterations += impl.amg_first;
+            }
+        }
         if (impl.probe) impl.report_probe(dx);
         auto cg          = std::dynamic_pointer_cast<ConjugateGradient<real_t>>(impl.solver);
         impl.negative_curvature = cg && cg->negative_curvature();
         if (impl.amg) {
             if (!impl.amg_first) impl.amg_first = impl.iterations;
-            impl.amg_excess += std::max(0, impl.iterations - impl.amg_first);
+            impl.amg_excess += std::max(0, impl.solver->iterations() - impl.amg_first);
             impl.indefinite = impl.negative_curvature;
             // The next cycle has levels of its own.
             if (impl.indefinite || status != SFEM_SUCCESS) impl.multigrid = nullptr;
