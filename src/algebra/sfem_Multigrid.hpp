@@ -78,6 +78,32 @@ namespace sfem {
             return status_;
         }
 
+        /// x += the correction of the coarser levels, two at least, for the residual r of the finest: a cycle without the
+        /// finest level's smoothing and without a product with its operator. For smoothing of another kind around it.
+        int correct(const T* const r, T* const x) {
+            SFEM_TRACE_SCOPE("Multigrid::correct");
+            ensure_init();
+            assert(n_levels() > 1);
+            if (!team_capable()) {
+                BlasLevels levels{*this};
+                auto       lv = levels.make(finest_level());
+                RunState   s;
+                return coarse_correction(levels, lv.e, finest_level(), r, x, s) == CYCLE_FAILURE ? SFEM_FAILURE : SFEM_SUCCESS;
+            }
+            if (prepare() != SFEM_SUCCESS) return SFEM_FAILURE;
+            int status = SFEM_SUCCESS;
+#pragma omp parallel
+            {
+                const Team            team = this->team();
+                TeamLevels            levels{*this, team.tid, team.threads};
+                auto                  lv = levels.make(finest_level());
+                RunState              s;
+                const CycleReturnCode ret = coarse_correction(levels, lv.e, finest_level(), r, x, s);
+                if (lv.e.leader() && ret == CYCLE_FAILURE) status = SFEM_FAILURE;
+            }
+            return status;
+        }
+
         /// The cycles of the last apply.
         int iterations() const { return iterations_; }
 
@@ -414,6 +440,44 @@ namespace sfem {
             e.axpby(second, d, first - second * dAx / xAx, x);
         }
 
+        /// x += the correction of the levels coarser than `level` for its residual r, which may be its work vector.
+        template <class Levels, class E>
+        CycleReturnCode coarse_correction(Levels& levels, E& e, const int level, const T* const r, T* const x, RunState& s) {
+            const int coarse   = coarser_level(level);
+            auto      lc       = levels.make(coarse);
+            auto&     ec       = lc.e;
+            T* const  b_coarse = memory_[coarse]->rhs->data();
+            T* const  x_coarse = memory_[coarse]->solution->data();
+            T* const  work     = memory_[level]->work->data();
+
+            // Restriction
+            levels.zero_ghosts(ec, coarse, b_coarse);
+            ec.apply(levels.restriction(level), r, b_coarse, false);
+            ec.zeros(x_coarse);
+
+            CycleReturnCode ret = CYCLE_CONTINUE;
+            if (cycle_type_ == CycleType::K && coarse != coarsest_level()) {
+                krylov_cycle(levels, ec, coarse, b_coarse, x_coarse, s);
+            } else {
+                ret = cycle(levels, coarse, b_coarse, x_coarse, s);
+            }
+
+            if (debug) {
+                const T c = norm2(ec, x_coarse);
+                if (e.leader()) printf("|| c_H || = %g\n", (double)c);
+            }
+
+            if (debug) {
+                e.apply(levels.prolongation(coarse), x_coarse, work, false);
+                const T c = norm2(e, work);
+                if (e.leader()) printf("|| c_h || = %g\n", (double)c);
+            }
+
+            // Prolongation of the coarse space correction
+            e.add(levels.prolongation(coarse), x_coarse, x, work);
+            return ret;
+        }
+
         template <class Levels>
         CycleReturnCode cycle(Levels& levels, const int level, const T* const b, T* const x, RunState& s) {
             auto  lv   = levels.make(level);
@@ -433,12 +497,6 @@ namespace sfem {
                 // One level: its solver's solution is the solution.
                 return level == finest_level() ? CYCLE_CONVERGED : CYCLE_CONTINUE;
             }
-
-            const int  coarse   = coarser_level(level);
-            auto       lc       = levels.make(coarse);
-            auto&      ec       = lc.e;
-            T* const   b_coarse = memory_[coarse]->rhs->data();
-            T* const   x_coarse = memory_[coarse]->solution->data();
 
             const int visits = cycle_type_ == CycleType::K ? 1 : static_cast<int>(cycle_type_);
             for (int k = 0; k < visits; k++) {
@@ -501,34 +559,9 @@ namespace sfem {
                     }
                 }
 
-                // Restriction
-                levels.zero_ghosts(ec, coarse, b_coarse);
-                ec.apply(levels.restriction(level), work, b_coarse, false);
-                ec.zeros(x_coarse);
-
                 // A coarse solve that stopped short of its tolerance is still a correction: the
                 // finest level's residual decides.
-                if (cycle_type_ == CycleType::K && coarse != coarsest_level()) {
-                    krylov_cycle(levels, ec, coarse, b_coarse, x_coarse, s);
-                } else {
-                    cycle(levels, coarse, b_coarse, x_coarse, s);
-                }
-
-                {
-                    if (debug) {
-                        const T c = norm2(ec, x_coarse);
-                        if (e.leader()) printf("|| c_H || = %g\n", (double)c);
-                    }
-
-                    if (debug) {
-                        e.apply(levels.prolongation(coarse), x_coarse, work, false);
-                        const T c = norm2(e, work);
-                        if (e.leader()) printf("|| c_h || = %g\n", (double)c);
-                    }
-
-                    // Prolongation of the coarse space correction
-                    e.add(levels.prolongation(coarse), x_coarse, x, work);
-                }
+                coarse_correction(levels, e, level, work, x, s);
 
                 if (debug) {
                     e.apply(levels.op(level), x, work, false);
