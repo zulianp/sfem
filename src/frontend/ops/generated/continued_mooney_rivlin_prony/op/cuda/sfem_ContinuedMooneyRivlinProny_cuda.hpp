@@ -62,6 +62,8 @@ namespace sfem {
     std::size_t inexact_bytes() const override;
     int inexact_diag(real_t *const diag) override;
     bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;
+    bool element_tangents_supported() const override;
+    int element_tangents(const real_t *const x, const inexact::ElementTangents &out) override;
     bool tangent_projection_supported() const override;
     void set_tangent_projection(const bool on) override;
     std::size_t geometry_bytes() const override;
@@ -119,6 +121,7 @@ namespace sfem {
     void *stream{nullptr};
 
   private:
+    int fill_stores(const real_t *const x, const inexact::ElementTangents *const sums);
     class Impl;
     std::unique_ptr<Impl> impl_;
   };

@@ -161,6 +161,13 @@ namespace sfem {
         template <class M>
         using LayoutOf = TangentLayout<typename M::element, typename M::contraction, M::symmetric>;
 
+        /// Whether the sum of a unit's tangents over an element is all that the linear functions on its corners see of them
+        /// (InexactOptions::Store::ELEMENT_SUM): their gradients are constant on tetrahedra.
+        template <class M>
+        constexpr bool sums_elements() {
+            return M::symmetric && M::NC == 45 && (M::element::N == 4 || M::element::N == 10);
+        }
+
         /// No fold: an element whose lines have no point to spare.
         template <class M>
         struct NoFold {

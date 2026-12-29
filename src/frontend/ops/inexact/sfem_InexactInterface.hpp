@@ -12,6 +12,7 @@
 #include "sfem_Team.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
+#include "smesh_elem_type.hpp"
 #include "smesh_types.hpp"
 
 // What a generated operator sees of its stored tangent, wherever the stores run: the set-up's
@@ -46,7 +47,21 @@ namespace sfem {
             ptrdiff_t                quadrature_stride{0};
             // Every point's tangent projected to positive semidefinite (Op::set_tangent_projection).
             bool                     project{false};
+            // Where InexactOptions::Store::ELEMENT_SUM adds: [element][45], where the vectors live.
+            float *sums{nullptr};
         };
+
+        /// What Op::element_tangents fills, where the operator runs. S of an element is the sum over its points of the
+        /// weighted tangents, pulled back to its reference directions: the energy of a field of constant reference gradient
+        /// du_c/dxi_m = g_(3c+m) is g . S g / 2. Its upper triangle by rows (detail::packed_slot).
+        struct ElementTangents {
+            static constexpr int                      ENTRIES = 45;
+            std::function<float *(const void *block)> of_block;           ///< [element][ENTRIES] of a block of the mesh, added to
+            real_t                                   *diagonal{nullptr};  ///< per dof, added to: a lumped inertia, which no S has
+        };
+
+        /// Whether a block of these elements has such sums (sfem_InexactElement.hpp).
+        inline bool sums_elements(const smesh::ElemType type) { return type == smesh::TET4 || type == smesh::TET10; }
 
         /// The nodes the threads share when they split a block's elements as codegen::ElementShare does, a byte
         /// per node, for a region of `threads` threads (NodeSharing::View); without marks any node may be.

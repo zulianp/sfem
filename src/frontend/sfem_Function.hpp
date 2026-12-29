@@ -34,6 +34,7 @@
 namespace sfem {
     namespace inexact {
         struct DiagonalExtra;
+        struct ElementTangents;
     }
     class MemoryLedger;
 
@@ -120,6 +121,10 @@ namespace sfem {
         int hessian_block_diag_sym(const real_t *const x, real_t *const values);
         /// Whether every operator with a tangent assembles them (Op::hessian_block_diag_sym_supported).
         bool hessian_block_diag_sym_supported() const;
+
+        /// The elements' tangents of every operator with one, added up (Op::element_tangents).
+        int  element_tangents(const real_t *const x, const inexact::ElementTangents &out);
+        bool element_tangents_supported() const;
 
         int update(const real_t *const x);
 

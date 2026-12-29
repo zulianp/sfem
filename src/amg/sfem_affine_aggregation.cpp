@@ -9,6 +9,7 @@
 
 #include "sfem_API.hpp"
 #include "sfem_TeamOperator.hpp"
+#include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_mask.hpp"
 #include "sfem_team.h"
@@ -630,6 +631,7 @@ namespace sfem {
             auto ret    = std::make_shared<AffineSpaces>(*spaces);
             ret->points = smesh::to_device(spaces->points);
             ret->held   = smesh::to_device(spaces->held);
+            ret->corners = to_space(spaces->corners, es);
             for (auto &level : ret->levels) {
                 level.of_node = smesh::to_device(level.of_node);
                 level.first   = smesh::to_device(level.first);

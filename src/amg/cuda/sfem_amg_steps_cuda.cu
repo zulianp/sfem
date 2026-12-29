@@ -1,5 +1,6 @@
 #include "sfem_amg_steps_cuda.hpp"
 
+#include "mask_cuda.cuh"
 #include "sfem_aggregation_cuda.hpp"
 #include "sfem_amg_codes.hpp"
 #include "sfem_amg_cuda.hpp"
@@ -38,9 +39,9 @@ namespace sfem {
             invert_semidefinite(bs, a, &inverse[i * bs * bs]);
         }
 
-        __global__ void random_kernel(const ptrdiff_t n, real_t *const r) {
+        __global__ void random_kernel(const ptrdiff_t n, const mask_t *const held, real_t *const r) {
             SFEM_THREAD_ITEM(i, n);
-            r[i] = random_entry(uint64_t(i));
+            r[i] = held && cu_mask_get(i, held) ? 0 : random_entry(uint64_t(i));
         }
 
         constexpr int DOT_THREADS = 128;
@@ -78,12 +79,13 @@ namespace sfem {
 
         // The vectors of sfem::largest_eigenvalue.
         struct LanczosVectors {
-            const AMGMatrix                    &A;
+            Operator<real_t>                   &A;
+            const int                           bs;
             const float *const                  inverse_diagonal;
             const std::shared_ptr<DeviceWork>   work;
             const AMGHalo *const                halo;
+            const mask_t *const                 held;
             const ptrdiff_t                     dofs  = A.rows();
-            const int                           bs    = A.block_size();
             const std::shared_ptr<BLAS<real_t>> blas  = sfem::blas<real_t>(ExecutionContext::device(work->stream()));
             const SharedBuffer<real_t>          space = work->buffer<real_t>(3 * dofs);
             // Over the ranks its ghosts are messages: not of the pool, see DeviceMessages.
@@ -108,7 +110,7 @@ namespace sfem {
             }
 
             double start() {
-                SFEM_LAUNCH_ITEMS(random_kernel, dofs, work->stream(), dofs, r);
+                SFEM_LAUNCH_ITEMS(random_kernel, dofs, work->stream(), dofs, held, r);
                 clear(p);
                 return precondition();
             }
@@ -117,7 +119,7 @@ namespace sfem {
                 blas->axpby(dofs, 1, z, real_t(beta), p);
                 clear(Ap);
                 if (halo) halo->gather(p, bs, EXECUTION_SPACE_DEVICE);
-                A.apply_(p, Ap);
+                A.apply(p, Ap);
                 return dot(p, Ap);
             }
 
@@ -275,11 +277,14 @@ namespace sfem {
                 return inverse_diagonal_blocks(A, Keep::RESULT);
             }
 
-            double largest_eigenvalue(const AMGMatrix           &A,
-                                      const SharedBuffer<float> &inverse_diagonal,
-                                      const AMGHalo *const       halo = nullptr) override {
+            double largest_eigenvalue(Operator<real_t>           &A,
+                                      const SharedBuffer<float>  &inverse_diagonal,
+                                      const AMGHalo *const        halo = nullptr,
+                                      const SharedBuffer<mask_t> &held = nullptr) override {
                 SFEM_TRACE_SCOPE("amg::d_largest_eigenvalue");
-                return sfem::largest_eigenvalue(LanczosVectors{A, inverse_diagonal->data(), work_, halo});
+                const int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
+                return sfem::largest_eigenvalue(
+                        LanczosVectors{A, bs, inverse_diagonal->data(), work_, halo, held ? held->data() : nullptr});
             }
 
             StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {

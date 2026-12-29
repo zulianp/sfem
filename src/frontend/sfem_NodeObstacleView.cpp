@@ -249,6 +249,22 @@ namespace sfem {
         }
     }
 
+    void node_obstacle_add_to_node_blocks(const NodeObstacleView &c,
+                                          const real_t *const     blocks,
+                                          const real_t            shift,
+                                          const real_t *const     reference,
+                                          real_t *const           out) {
+#ifdef SFEM_ENABLE_CUDA
+        if (c.es == EXECUTION_SPACE_DEVICE) return d_node_obstacle_add_to_node_blocks(c, blocks, shift, reference, out);
+#endif
+#pragma omp parallel for
+        for (ptrdiff_t node = 0; node < c.n_nodes; ++node) {
+            const ptrdiff_t i = c.frame_of[node];
+            ::node_obstacle_add_to_block(
+                    blocks && i >= 0 ? &blocks[6 * i] : nullptr, shift, &reference[node * 3], &out[node * 6]);
+        }
+    }
+
     void node_obstacle_apply_blocks(const NodeObstacleView &c,
                                     const real_t *const     blocks,
                                     const real_t *const     in,

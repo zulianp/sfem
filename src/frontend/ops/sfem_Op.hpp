@@ -30,6 +30,7 @@ namespace sfem {
 
     namespace inexact {
         struct DiagonalExtra;
+        struct ElementTangents;
     }
 
     /**
@@ -124,6 +125,19 @@ namespace sfem {
          * stored path ignores it.
          */
         virtual void set_inexact_options(const InexactOptions & /*options*/) {}
+
+        /**
+         * @brief Whether `element_tangents` gives all of the tangent that fields linear on each element see
+         */
+        virtual bool element_tangents_supported() const { return false; }
+
+        /**
+         * @brief Adds the tangent of each element at x, summed over its points
+         *
+         * On tetrahedra of any order the operator between linear functions, whose gradients are constant, needs no
+         * more of it: the first coarse level of a multigrid on TET10. Projected where the assembled tangents are.
+         */
+        virtual int element_tangents(const real_t *const /*x*/, const inexact::ElementTangents & /*out*/) { return SFEM_FAILURE; }
 
         /** @brief Bytes held by the stored tangent, 0 before `inexact_update`. */
         virtual std::size_t inexact_bytes() const { return 0; }

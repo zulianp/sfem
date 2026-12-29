@@ -2,6 +2,7 @@
 
 #include "sfem_BSR_cuda.hpp"
 #include "sfem_cuda_base.hpp"
+#include "sfem_element_level.hpp"
 #include "sfem_execution_context.hpp"
 
 #include "mask_cuda.cuh"
@@ -45,6 +46,18 @@ namespace sfem {
 #pragma unroll
             for (int o = G / 2; o > 0; o /= 2) sum += __shfl_down_sync(0xffffffffu, sum, o, G);
             if (active && lane == 0) y[c] += sum;
+        }
+
+        __global__ void add_node_blocks_kernel(const ptrdiff_t      n,
+                                               const count_t *const rowptr,
+                                               const idx_t *const   colidx,
+                                               const real_t *const  blocks,
+                                               float *const         values) {
+            const ptrdiff_t i = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x;
+            if (i >= n) return;
+            for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
+                if (colidx[k] == i) add_node_block(&blocks[6 * i], &values[ptrdiff_t(k) * 9]);
+            }
         }
 
         __global__ void constrain_kernel(const ptrdiff_t      n,
@@ -124,6 +137,19 @@ namespace sfem {
         const int threads = 256;
         constrain_kernel<<<(n + threads - 1) / threads, threads, 0, (cudaStream_t)stream>>>(
                 n, A.block_size(), A.row_ptr->data(), A.col_idx->data(), constrained, A.values->data());
+        SFEM_CHECK_LAUNCH(stream);
+    }
+
+    void d_add_node_blocks(const ptrdiff_t      n,
+                           const count_t *const rowptr,
+                           const idx_t *const   colidx,
+                           const real_t *const  blocks,
+                           float *const         values,
+                           void *const          stream) {
+        if (n <= 0) return;
+        const int threads = 256;
+        add_node_blocks_kernel<<<(n + threads - 1) / threads, threads, 0, (cudaStream_t)stream>>>(
+                n, rowptr, colidx, blocks, values);
         SFEM_CHECK_LAUNCH(stream);
     }
 

@@ -188,6 +188,17 @@ namespace sfem {
             return true;
         }
 
+        // From the elements' tangents where the first coarse matrix can be made of them, with K on the finest level
+        // (Problem::stored).
+        std::shared_ptr<AffineMultigrid> make_levels(const Problem &p) const {
+            if (p.stored && element_level_supported(*f, spaces->corners.get())) {
+                const auto mesh = create_element_level(f, p.state, p.K, *spaces->corners, p.add);
+                return mesh ? AffineMultigrid::create(spaces, *mesh, options.amg) : nullptr;
+            }
+            const auto matrix = amg_matrix(f, p.state, es, p.add);
+            return matrix ? AffineMultigrid::create(spaces, matrix, options.amg) : nullptr;
+        }
+
         // The levels stay for the next tangents, until CG has taken as many iterations more with them as new ones cost. Not
         // after a solve that failed: the next is for a tangent that is shifted or projected.
         int solve(const Problem &p, real_t *const s) {
@@ -258,9 +269,8 @@ namespace sfem {
 
                 if (!made && excess > SETUP_COST) drop_levels();
                 if (!levels) {
-                    const auto matrix = amg_matrix(f, p.state, es, p.add);
-                    if (!matrix) return SFEM_FAILURE;
-                    levels     = AffineMultigrid::create(spaces, matrix, options.amg);
+                    levels = make_levels(p);
+                    if (!levels) return SFEM_FAILURE;
                     made       = true;
                     made_at    = it;
                     made_after = iterations;

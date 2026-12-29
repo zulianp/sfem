@@ -185,7 +185,7 @@ int test_amg() {
     spaces.push_back(sfem::EXECUTION_SPACE_DEVICE);
 #endif
     for (const auto es : spaces) {
-        for (const char *format : {sfem::op_type::BSR, sfem::op_type::MATRIX_FREE}) {
+        for (const char *format : {sfem::op_type::BSR, sfem::op_type::MATRIX_FREE, sfem::op_type::INEXACT}) {
             sfem::SharedBuffer<real_t> reference;
             ptrdiff_t                  linear_iterations = 0;
             for (const char *preconditioner : {"block_jacobi", "amg"}) {
@@ -301,8 +301,8 @@ int test_amg_levels_built_anew() {
     SFEM_TEST_ASSERT(iterations() == first);
     SFEM_TEST_ASSERT(step->amg_setups() == 1);
 
-    // Nearly incompressible of a sudden: the old levels are poor ones for it.
-    for (const auto &block : p.mesh->blocks()) p.op->set_value_in_block(block->name(), "lmbda", 200);
+    // Less compressible of a sudden: the old levels are poorer ones for it.
+    for (const auto &block : p.mesh->blocks()) p.op->set_value_in_block(block->name(), "lmbda", 20);
     int old_levels = 0, solves = 0;
     while (step->amg_setups() == 1 && ++solves < 20) {
         old_levels = std::max(old_levels, iterations());
@@ -329,6 +329,54 @@ int test_amg_levels_built_anew() {
     std::filesystem::remove_all(folder);
     SFEM_TEST_ASSERT(iterations() > 0);
     SFEM_TEST_ASSERT(step->amg_setups() == 4);
+    return SFEM_TEST_SUCCESS;
+}
+
+// The finest level applies the stored tangent, which moves on while the levels stay. Where it leaves the bounds of the
+// smoothers CG converges no more: the solve is given up soon, and done with new levels.
+int test_amg_tangent_out_of_bounds() {
+    for (const auto space : {sfem::AMGCoarseSpace::SMOOTHED_MODES, sfem::AMGCoarseSpace::AFFINE}) {
+        auto                      p = sfem::test::make_cube_problem("LinearElasticity", 12, real_t(0.1));
+        const ptrdiff_t           n = p.fs->n_dofs();
+        sfem::LinearSolverOptions linear;
+        linear.preconditioner   = "amg";
+        linear.format           = sfem::op_type::INEXACT;
+        linear.amg.coarse_space = space;
+        linear.rtol             = sfem::by_precision<real_t>(1e-6, 1e-4);
+        linear.max_it           = 5000;
+        auto step               = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
+        SFEM_TEST_ASSERT(step != nullptr);
+        auto r = sfem::create_host_buffer<real_t>(n), dx = sfem::create_host_buffer<real_t>(n),
+             K_dx          = sfem::create_host_buffer<real_t>(n);
+        int  iterations[2] = {0, 0};
+        for (const int k : {0, 1}) {
+            // Nearly incompressible of a sudden.
+            if (k) {
+                for (const auto &block : p.mesh->blocks()) p.op->set_value_in_block(block->name(), "lmbda", 200);
+            }
+            std::fill(r->data(), r->data() + n, real_t(0));
+            std::fill(dx->data(), dx->data() + n, real_t(0));
+            p.f->gradient(p.x->data(), r->data());
+            SFEM_TEST_ASSERT(step->linearize(p.x->data(), r->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(step->solve(p.x->data(), r->data(), dx->data()) == SFEM_SUCCESS);
+            iterations[k] = step->iterations();
+            SFEM_TEST_ASSERT(step->amg_setups() == k + 1);
+            // r + K dx, and what it was.
+            std::copy(r->data(), r->data() + n, K_dx->data());
+            SFEM_TEST_ASSERT(p.f->apply(p.x->data(), dx->data(), K_dx->data()) == SFEM_SUCCESS);
+            p.f->apply_zero_constraints(K_dx->data());
+            p.f->apply_zero_constraints(r->data());
+            const auto   blas = sfem::blas<real_t>(sfem::EXECUTION_SPACE_HOST);
+            const double left = blas->norm2(n, K_dx->data()) / blas->norm2(n, r->data());
+            printf("  %s: %d iterations, levels built %d times, %.1e of the residual left\n",
+                   space == sfem::AMGCoarseSpace::AFFINE ? "affine" : "smoothed modes",
+                   iterations[k],
+                   step->amg_setups(),
+                   left);
+            SFEM_TEST_ASSERT(left < sfem::test::tol(1e-4, 1e-2));
+        }
+        SFEM_TEST_ASSERT(iterations[1] < 200);
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1174,6 +1222,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_amg);
     SFEM_RUN_TEST(test_amg_on_indefinite_tangent);
     SFEM_RUN_TEST(test_amg_levels_built_anew);
+    SFEM_RUN_TEST(test_amg_tangent_out_of_bounds);
     SFEM_RUN_TEST(test_default_preconditioner);
     SFEM_RUN_TEST(test_linear_elasticity_blocks);
     SFEM_RUN_TEST(test_default_preconditioner_of_a_late_operator);

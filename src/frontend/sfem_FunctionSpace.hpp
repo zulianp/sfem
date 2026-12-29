@@ -19,6 +19,7 @@ namespace smesh {
 
 namespace sfem {
     class MemoryLedger;
+    struct CornerTransfer;
 
     class FunctionSpace final {
     public:
@@ -122,6 +123,9 @@ namespace sfem {
         /// The same in `es`. On the device it is built there, without the host's, and kept only as long as
         /// someone holds it.
         std::shared_ptr<CRSGraph> element_node_graph(const ExecutionSpace es);
+        /// To the linear elements on the corners of elements of order two (sfem_corner_transfer.hpp), on the host; null for a
+        /// space that has none.
+        std::shared_ptr<CornerTransfer> corner_transfer();
 
         /// The mesh's coordinates and connectivity (MESH; their device copies too in a device run,
         /// es) and the graphs built so far (GRAPH).

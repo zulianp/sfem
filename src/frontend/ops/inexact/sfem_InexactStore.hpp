@@ -54,6 +54,8 @@ namespace sfem {
             void                                                      *stream{nullptr};
             InexactOptions                                             options;
             std::map<const void *, std::unique_ptr<InexactStore>>      stores;
+            /// Those of Op::element_tangents, which hold the element's tables alone.
+            std::map<const void *, std::unique_ptr<InexactStore>>      sums;
             std::map<int, SharedBuffer<real_t>>                        ghost;
             std::unique_ptr<BsrStore>                                  bsr;
             const real_t                                              *state{nullptr};
@@ -73,6 +75,13 @@ namespace sfem {
                 std::size_t ret = bsr ? bsr->bytes() : 0;
                 if (inertia_fused && inertia_diagonal) ret += inertia_diagonal->size() * sizeof(real_t);
                 for (const auto &entry : stores) ret += entry.second ? entry.second->bytes() : 0;
+                return ret;
+            }
+
+            /// What Op::element_tangents makes its stores with.
+            static InexactOptions sum_options() {
+                InexactOptions ret;
+                ret.store = InexactOptions::Store::ELEMENT_SUM;
                 return ret;
             }
 
