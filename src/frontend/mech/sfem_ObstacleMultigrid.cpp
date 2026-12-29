@@ -227,7 +227,7 @@ namespace sfem {
             // The levels are of this tangent, since `made_at`, when CG had taken `made_after` iterations.
             bool   made    = false;
             int    made_at = 0, made_after = 0;
-            real_t least = std::numeric_limits<real_t>::infinity();
+            real_t least = std::numeric_limits<real_t>::infinity(), before = least;
             for (int it = 0, since = 0;; ++it) {
                 blas->copy(n, g->data(), free->data());
                 const auto held = bounds.hold(s, g->data(), free->data());
@@ -256,6 +256,12 @@ namespace sfem {
                     if (made) usual = real_t(iterations - made_after) / (it - made_at);
                     return SFEM_SUCCESS;
                 }
+                // The cycle leaves out nodes whose blocks are not positive definite, and CG, which measures by it, does not
+                // see what is left there: the gradient steps go down in them for ever.
+                if (residual > before && !p.stationary && blas->dot(n, step->data(), K_step->data()) < 0) {
+                    return curved(step->data(), p.inverse_scale);
+                }
+                before = residual;
                 if (it >= options.max_it) break;
                 since = residual < real_t(0.9) * least ? 0 : since + 1;
                 if (since == 0) least = residual;
