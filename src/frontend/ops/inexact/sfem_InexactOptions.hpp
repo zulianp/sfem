@@ -61,6 +61,9 @@ namespace sfem {
         Traversal traversal{Traversal::AUTO};
         Layout    layout{Layout::AUTO};
         Inertia   inertia{Inertia::AUTO};
+        /// For `auto`, set by who solves with it: a set-up serves the tens of products of a solve by algebraic multigrid
+        /// rather than hundreds or thousands.
+        bool few_products{false};
 
         /// Refuses a combination the stores do not offer.
         void validate() const;
@@ -78,7 +81,19 @@ namespace sfem {
         /// Device TET10 was points i8md, the fastest to one Newton solution with its set-up; a
         /// contact QP applies the tangent thousands of times per set-up, and there bsr i8 is 15%
         /// faster per QP iteration with the same Newton counts and utopia metrics (LDP
-        /// FF200_mesh_refined on TET10, 8.5M dof).  points f32 for any other element. Options that are not `auto` are returned as they are.
+        /// FF200_mesh_refined on TET10, 8.5M dof).  points f32 for any other element. Options that are not `auto` are returned as
+        /// they are.
+        ///
+        /// With `few_products` the set-up counts as much as the products, and TET10 and HEX8 are points f16 on the device,
+        /// points i8md on the host. Newton's time in seconds against that of the format above, on a GH200:
+        ///
+        ///                                      host            device
+        ///   TET10, valve with contact, 3.3M dof    8.4 for 10.2    1.41 for 1.63
+        ///   TET10, bent bar, 1.6M and 3.1M dof     3.0 for 3.5     1.11 for 1.75
+        ///   HEX8, valve with contact, 0.2M dof     0.52 for 0.98   0.47 for 0.60
+        ///   HEX8, bent bar, 0.8M and 1.6M dof      1.6 for 1.9     0.63 for 1.38
+        ///
+        /// TET4 stays bsr f16, and semi-structured HEX8, not measured, bsr i8.
         InexactOptions resolve(const smesh::ElemType element, const smesh::ExecutionSpace space) const;
 
         static InexactOptions from_strings(const std::string &store,
