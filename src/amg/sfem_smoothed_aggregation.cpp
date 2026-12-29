@@ -15,6 +15,7 @@
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_independent_set.hpp"
 #include "sfem_invert_semidefinite.hpp"
+#include "sfem_joined_nodes.hpp"
 #include "sfem_mask.hpp"
 #include "sfem_precision.hpp"
 #include "sfem_team.h"
@@ -190,6 +191,7 @@ namespace sfem {
             const float *const   inverse_diagonal;
             const AMGHalo *const halo;
             const mask_t *const  held;
+            const JoinedNodes *const joined;
             const ptrdiff_t      dofs = A.rows();
             // Its sums are the same in every run and for any number of threads, and so is the prolongation.
             const std::shared_ptr<BLAS<real_t>> blas = sfem::blas<real_t>(EXECUTION_SPACE_HOST);
@@ -210,6 +212,7 @@ namespace sfem {
                         z[i * bs + d] = sum;
                     }
                 }
+                if (joined) add_joined(*joined, 0, dofs / bs, r, z);
                 return dot(r, z);
             }
 
@@ -240,10 +243,11 @@ namespace sfem {
         double largest_eigenvalue_of(Operator<real_t>          &A,
                                      const SharedBuffer<float> &inverse_diagonal,
                                      const AMGHalo *const       halo,
-                                     const mask_t *const        held = nullptr) {
+                                     const mask_t *const        held   = nullptr,
+                                     const JoinedNodes *const   joined = nullptr) {
             SFEM_TRACE_SCOPE("amg::largest_eigenvalue");
             const int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
-            return largest_eigenvalue(LanczosVectors{A, bs, inverse_diagonal->data(), halo, held});
+            return largest_eigenvalue(LanczosVectors{A, bs, inverse_diagonal->data(), halo, held, joined});
         }
 
         // What the prolongation is smoothed with.
@@ -956,8 +960,9 @@ namespace sfem {
             double largest_eigenvalue(Operator<real_t>           &A,
                                       const SharedBuffer<float>  &inverse_diagonal,
                                       const AMGHalo *const        halo,
-                                      const SharedBuffer<mask_t> &held) override {
-                return largest_eigenvalue_of(A, inverse_diagonal, halo, held ? held->data() : nullptr);
+                                      const SharedBuffer<mask_t> &held,
+                                      const JoinedNodes *const    joined) override {
+                return largest_eigenvalue_of(A, inverse_diagonal, halo, held ? held->data() : nullptr, joined);
             }
 
             StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {
@@ -1090,7 +1095,9 @@ namespace sfem {
         ret.A                = A;
         ret.halo             = halo;
         ret.inverse_diagonal = steps->inverse_diagonal_blocks(*A);
-        ret.lambda           = real_t(AMG_LAMBDA_SAFETY * steps->largest_eigenvalue(*A, ret.inverse_diagonal, halo.get()));
+        if (A->block_size() <= 3) ret.joined = join_nodes(*A, ret.inverse_diagonal);
+        ret.lambda = real_t(AMG_LAMBDA_SAFETY *
+                            steps->largest_eigenvalue(*A, ret.inverse_diagonal, halo.get(), nullptr, ret.joined.get()));
         return ret;
     }
 
@@ -1170,6 +1177,16 @@ namespace sfem {
                 graph      = StrongGraph{copy_to_host(graph.rowptr), copy_to_host(graph.colidx), copy_to_host(graph.coupling)};
                 aggregates = Aggregates{copy_to_host(aggregates.of_node), aggregates.count};
                 next.A     = steps->coarsen(level, graph, aggregates, space, double(options.prolongation_damping), &next.halo);
+            }
+            if (ret.levels.empty() && level.A->block_size() <= 3) {
+                // The prolongation took the eigenvalue without them, being smoothed without.
+                level.joined = join_nodes(*level.A, level.inverse_diagonal);
+                if (total(level.joined != nullptr) > 0) {
+                    level.lambda =
+                            real_t(AMG_LAMBDA_SAFETY *
+                                   steps->largest_eigenvalue(
+                                           *level.A, level.inverse_diagonal, level.halo.get(), nullptr, level.joined.get()));
+                }
             }
             ret.levels.push_back(level);
             level = next;

@@ -21,10 +21,12 @@ namespace sfem {
         virtual SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) = 0;
         /// The largest eigenvalue of D^-1 A, estimated from below (largest_eigenvalue); of all ranks with `halo`. With
         /// `held`, a bit per dof, on the others: a matrix-free A has the rows of the identity there, and its columns still.
+        /// `joined`: with what it adds to D^-1.
         virtual double largest_eigenvalue(Operator<real_t>           &A,
                                           const SharedBuffer<float>  &inverse_diagonal,
-                                          const AMGHalo *const        halo = nullptr,
-                                          const SharedBuffer<mask_t> &held = nullptr) = 0;
+                                          const AMGHalo *const        halo   = nullptr,
+                                          const SharedBuffer<mask_t> &held   = nullptr,
+                                          const JoinedNodes *const    joined = nullptr) = 0;
         /// Of the nodes owned here.
         virtual StrongGraph strong_graph(const AMGMatrix &A, const float strength)                             = 0;
         virtual Aggregates  aggregate(const StrongGraph &graph)                                                = 0;

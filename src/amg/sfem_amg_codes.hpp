@@ -77,12 +77,13 @@ namespace sfem {
     /// The product with a level's codes on the device: y = A x, and in the same pass over the rows what a cycle does with it.
     class SmoothedProduct : public Operator<real_t> {
     public:
-        /// p = beta p + D (A x - b), D the inverse diagonal blocks, on the device; x null for zero.
+        /// p = beta p + D (A x - b), D the inverse diagonal blocks, on the device; x null for zero. r = A x - b, if not null.
         virtual void smooth(const float *const  D,
                             const real_t *const b,
                             const real_t *const x,
                             const real_t        beta,
-                            real_t *const       p) = 0;
+                            real_t *const       p,
+                            real_t *const       r) = 0;
     };
 
     /// A x for a y of zeros (OperatorOutput: what else it may hold), where the arrays of A are.

@@ -9,6 +9,7 @@
 #include "sfem_device_work.cuh"
 #include "sfem_independent_set.hpp"
 #include "sfem_invert_semidefinite.hpp"
+#include "sfem_joined_nodes_cuda.hpp"
 #include "sfem_precision.hpp"
 #include "sfem_reduction_scratch_cuda.hpp"
 #include "sfem_sparse_product_cuda.cuh"
@@ -85,6 +86,7 @@ namespace sfem {
             const std::shared_ptr<DeviceWork>   work;
             const AMGHalo *const                halo;
             const mask_t *const                 held;
+            const JoinedNodes *const            joined;
             const ptrdiff_t                     dofs  = A.rows();
             const std::shared_ptr<BLAS<real_t>> blas  = sfem::blas<real_t>(ExecutionContext::device(work->stream()));
             const SharedBuffer<real_t>          space = work->buffer<real_t>(3 * dofs);
@@ -106,6 +108,7 @@ namespace sfem {
                 if (d_block_diagonal_apply(dofs / bs, bs, inverse_diagonal, r, z, work->stream()) != SFEM_SUCCESS) {
                     SFEM_ERROR("smoothed_aggregation: no device kernel for diagonal blocks of %d\n", bs);
                 }
+                if (joined) d_add_joined(*joined, r, z, work->stream());
                 return dot(r, z);
             }
 
@@ -279,12 +282,13 @@ namespace sfem {
 
             double largest_eigenvalue(Operator<real_t>           &A,
                                       const SharedBuffer<float>  &inverse_diagonal,
-                                      const AMGHalo *const        halo = nullptr,
-                                      const SharedBuffer<mask_t> &held = nullptr) override {
+                                      const AMGHalo *const        halo   = nullptr,
+                                      const SharedBuffer<mask_t> &held   = nullptr,
+                                      const JoinedNodes *const    joined = nullptr) override {
                 SFEM_TRACE_SCOPE("amg::d_largest_eigenvalue");
                 const int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
                 return sfem::largest_eigenvalue(
-                        LanczosVectors{A, bs, inverse_diagonal->data(), work_, halo, held ? held->data() : nullptr});
+                        LanczosVectors{A, bs, inverse_diagonal->data(), work_, halo, held ? held->data() : nullptr, joined});
             }
 
             StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {

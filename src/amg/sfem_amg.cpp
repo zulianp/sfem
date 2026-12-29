@@ -17,6 +17,7 @@
 #include "sfem_blas_factory.hpp"
 #include "sfem_corner_transfer.hpp"
 #include "sfem_fresh_buffer.hpp"
+#include "sfem_joined_nodes.hpp"
 #include "sfem_mask.hpp"
 #include "sfem_node_bounds.hpp"
 
@@ -24,6 +25,7 @@
 #include "sfem_BLAS_cuda.hpp"
 #include "sfem_amg_cuda.hpp"
 #include "sfem_dense_inverse_cuda.hpp"
+#include "sfem_joined_nodes_cuda.hpp"
 #endif
 
 namespace sfem {
@@ -104,11 +106,12 @@ namespace sfem {
             }
         }
 
-        // y += D x, D in blocks
-        std::shared_ptr<Operator<real_t>> block_diagonal_op(const ptrdiff_t            rows,
-                                                            const int                  bs,
-                                                            const SharedBuffer<float> &D,
-                                                            const ExecutionSpace       es) {
+        // y += D x, D in blocks and with what `joined`, if given, adds to them
+        std::shared_ptr<Operator<real_t>> block_diagonal_op(const ptrdiff_t                     rows,
+                                                            const int                           bs,
+                                                            const SharedBuffer<float>          &D,
+                                                            const std::shared_ptr<JoinedNodes> &joined,
+                                                            const ExecutionSpace                es) {
 #ifdef SFEM_ENABLE_CUDA
             if (es == EXECUTION_SPACE_DEVICE) {
                 const auto  d_D    = smesh::to_device(D);
@@ -120,6 +123,7 @@ namespace sfem {
                             if (d_block_diagonal_apply(rows / bs, bs, d_D->data(), x, y, stream) != SFEM_SUCCESS) {
                                 SFEM_ERROR("create_amg: no device kernel for diagonal blocks of %d\n", bs);
                             }
+                            if (joined) d_add_joined(*joined, x, y, stream);
                         },
                         EXECUTION_SPACE_DEVICE);
             }
@@ -128,12 +132,16 @@ namespace sfem {
                     rows,
                     rows,
                     false,
-                    [bs, D](const Team &team, const real_t *const x, real_t *const y) {
+                    [bs, D, joined](const Team &team, const real_t *const x, real_t *const y) {
                         const ptrdiff_t begin = team.begin / bs, end = team.end / bs;
+                        if (joined) add_joined(*joined, begin, end, x, y);
                         switch (bs) {
-                            case 1: return add_block_diagonal<1>(begin, end, D->data(), x, y);
-                            case 2: return add_block_diagonal<2>(begin, end, D->data(), x, y);
-                            case 3: return add_block_diagonal<3>(begin, end, D->data(), x, y);
+                            case 1:
+                                return add_block_diagonal<1>(begin, end, D->data(), x, y);
+                            case 2:
+                                return add_block_diagonal<2>(begin, end, D->data(), x, y);
+                            case 3:
+                                return add_block_diagonal<3>(begin, end, D->data(), x, y);
                             case 4:
                                 return add_block_diagonal<4>(begin, end, D->data(), x, y);
                             case 6:
@@ -143,7 +151,7 @@ namespace sfem {
                         }
                     },
                     {},
-                    true);
+                    !joined);
         }
 
         // y += M x, M dense
@@ -168,18 +176,23 @@ namespace sfem {
         void set_operator(Chebyshev3<real_t>                      &cheb,
                           const std::shared_ptr<Operator<real_t>> &A,
                           const SharedBuffer<float>               &inverse_diagonal,
+                          const std::shared_ptr<JoinedNodes>      &joined,
                           const int                                bs,
                           const ExecutionSpace                     es) {
             const real_t bound = cheb.eig_max;
             cheb.set_op(A);
-            cheb.set_preconditioner_op(block_diagonal_op(ptrdiff_t(inverse_diagonal->size()) / bs, bs, inverse_diagonal, es));
+            cheb.set_preconditioner_op(
+                    block_diagonal_op(ptrdiff_t(inverse_diagonal->size()) / bs, bs, inverse_diagonal, joined, es));
             cheb.eig_max = bound;
 #ifdef SFEM_ENABLE_CUDA
             if (const auto product = std::dynamic_pointer_cast<SmoothedProduct>(A)) {
-                const auto D = smesh::to_device(inverse_diagonal);
+                const auto D      = smesh::to_device(inverse_diagonal);
+                const auto r      = joined ? smesh::create_device_buffer<real_t>(A->rows()) : nullptr;
+                const auto stream = default_device_stream();
                 cheb.preconditioned_residual =
-                        [product, D](const real_t *const rhs, const real_t *const x, const real_t beta, real_t *const p) {
-                            product->smooth(D->data(), rhs, x, beta, p);
+                        [=](const real_t *const rhs, const real_t *const x, const real_t beta, real_t *const p) {
+                            product->smooth(D->data(), rhs, x, beta, p, r ? r->data() : nullptr);
+                            if (joined) d_add_joined(*joined, r->data(), p, stream);
                         };
             }
 #endif
@@ -187,12 +200,13 @@ namespace sfem {
 
         std::shared_ptr<Chebyshev3<real_t>> smoother(const std::shared_ptr<Operator<real_t>> &A,
                                                      const SharedBuffer<float>               &inverse_diagonal,
+                                                     const std::shared_ptr<JoinedNodes>      &joined,
                                                      const int                                bs,
                                                      const real_t                             lambda,
                                                      const AMGOptions                        &options,
                                                      const ExecutionSpace                     es) {
             auto ret = create_cheb3<real_t>(A, es);
-            set_operator(*ret, A, inverse_diagonal, bs, es);
+            set_operator(*ret, A, inverse_diagonal, joined, bs, es);
             ret->scale_eig_max = 1;
             ret->scale_eig_min = options.resolved(es).smoother_band;
             ret->set_max_it(options.smoothing_steps);
@@ -209,7 +223,7 @@ namespace sfem {
                                                      const AMGLevel                          &level,
                                                      const AMGOptions                        &options,
                                                      const ExecutionSpace                     es) {
-            return smoother(A, level.inverse_diagonal, level.A->block_size(), level.lambda, options, es);
+            return smoother(A, level.inverse_diagonal, level.joined, level.A->block_size(), level.lambda, options, es);
         }
 
         // The nodes of a level's vectors on this rank, `block` entries each.
@@ -516,8 +530,10 @@ namespace sfem {
         struct HeldBlocks {
             std::shared_ptr<HeldNormals> normals;
             SharedBuffer<float>          free, now;
+            std::shared_ptr<JoinedNodes> joined;
         };
         std::vector<HeldBlocks> held;
+        std::vector<std::shared_ptr<JoinedNodes>> joins;  // of the levels that have some
         // What the levels' operators read, for `account`.
         std::vector<AMGCodes> codes;
 
@@ -547,9 +563,11 @@ namespace sfem {
         }
 
         // The inverse blocks with the normals held, if there are any.
-        SharedBuffer<float> hold(const std::shared_ptr<HeldNormals> &normals, const SharedBuffer<float> &inverse_diagonal) {
+        SharedBuffer<float> hold(const std::shared_ptr<HeldNormals> &normals,
+                                 const SharedBuffer<float>          &inverse_diagonal,
+                                 const std::shared_ptr<JoinedNodes> &joined) {
             if (!normals) return inverse_diagonal;
-            held.push_back({normals, inverse_diagonal, create_buffer<float>(inverse_diagonal->size(), es)});
+            held.push_back({normals, inverse_diagonal, create_buffer<float>(inverse_diagonal->size(), es), joined});
             blas<float>(es)->copy(held.back().now->size(), held.back().free->data(), held.back().now->data());
             hold_blocks(held.back());
             return held.back().now;
@@ -566,10 +584,12 @@ namespace sfem {
         void add_level(const std::shared_ptr<HeldNormals>      &normals,
                        const std::shared_ptr<Operator<real_t>> &op,
                        const SharedBuffer<float>               &inverse_diagonal,
+                       const std::shared_ptr<JoinedNodes>      &joined,
                        const int                                bs,
                        const real_t                             lambda,
                        const std::shared_ptr<Operator<real_t>> &restriction) {
-            smoothers.push_back(smoother(op, hold(normals, inverse_diagonal), bs, lambda, options, es));
+            if (joined) joins.push_back(joined);
+            smoothers.push_back(smoother(op, hold(normals, inverse_diagonal, joined), joined, bs, lambda, options, es));
             cycle->add_level(op, smoothers.back(), prolongation, restriction);
         }
 
@@ -578,7 +598,13 @@ namespace sfem {
             const auto &corners = spaces->corners;
             const auto &normals = spaces->normals;
             before              = 1;
-            add_level(normals, mesh.op, mesh.inverse_diagonal, spaces->components, mesh.lambda, restriction_op(corners, normals));
+            add_level(normals,
+                      mesh.op,
+                      mesh.inverse_diagonal,
+                      mesh.joined,
+                      spaces->components,
+                      mesh.lambda,
+                      restriction_op(corners, normals));
             prolongation = prolongation_op(corners, normals);
             if (normals) {
                 if (!spaces->corner_normals) spaces->corner_normals = create_corner_normals(*corners, *normals);
@@ -608,7 +634,7 @@ namespace sfem {
                 const real_t lambda = (given && l == before ? GIVEN_ALLOWANCE : 1) * level.lambda;
                 // Of too few nodes for groups there is but this one.
                 const auto restriction = l == last ? nullptr : restriction_op(spaces, g);
-                add_level(normals, op, level.inverse_diagonal, A->block_size(), lambda, restriction);
+                add_level(normals, op, level.inverse_diagonal, level.joined, A->block_size(), lambda, restriction);
                 if (l == last) break;
                 if (normals) finest = A;
                 prolongation = prolongation_op(spaces, g);
@@ -618,6 +644,7 @@ namespace sfem {
 
         void hold_blocks(const HeldBlocks &h) const {
             hold_normals(*h.normals, spaces->components, h.free->data(), h.now->data(), es);
+            if (h.joined) hold_joined(*h.joined, h.normals.get(), h.now);
         }
     };
 
@@ -639,7 +666,8 @@ namespace sfem {
         if (spaces->corners) {
             const auto   level  = smoothed_level(A);
             const real_t lambda = (finest ? GIVEN_ALLOWANCE : 1) * level.lambda;
-            impl.add_mesh({impl.op_of(0, A, finest), level.inverse_diagonal, lambda, galerkin(*spaces->corners, *A)});
+            impl.add_mesh(
+                    {impl.op_of(0, A, finest), level.inverse_diagonal, level.joined, lambda, galerkin(*spaces->corners, *A)});
         } else {
             impl.add_levels(A, finest);
         }
@@ -673,7 +701,7 @@ namespace sfem {
                 impl.cycle->set_level(l, op, impl.solver_of(op, matrix));
                 break;
             }
-            set_operator(*impl.smoothers[l], op, inverse_diagonal_blocks(*matrix), matrix->block_size(), impl.es);
+            set_operator(*impl.smoothers[l], op, inverse_diagonal_blocks(*matrix), nullptr, matrix->block_size(), impl.es);
             impl.cycle->set_level(l, op, impl.smoothers[l]);
         }
     }
@@ -683,6 +711,7 @@ namespace sfem {
         for (const auto &c : impl_->codes) add(c.row_ptr, c.col_idx, c.codes, c.rest);
         for (const auto &level : impl_->spaces->levels) add(level.of_node, level.first, level.nodes, level.frame);
         for (const auto &h : impl_->held) add(h.free, h.now);
+        for (const auto &j : impl_->joins) add(j->nodes, j->place, j->inverse, j->beside);
         if (impl_->finest) add(impl_->finest->values);
     }
 
@@ -765,7 +794,8 @@ namespace sfem {
             real_t       lambda      = 0;
             if (const auto mesh = by_elements(corners)) {
                 lambda = mesh->lambda;
-                ret->add_level(A, smoother(A, mesh->inverse_diagonal, bs, lambda, options, es), nullptr, restriction);
+                ret->add_level(
+                        A, smoother(A, mesh->inverse_diagonal, mesh->joined, bs, lambda, options, es), nullptr, restriction);
                 matrix = mesh->corners;
             } else {
                 matrix           = assembled();

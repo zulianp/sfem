@@ -32,6 +32,7 @@ namespace sfem {
     struct ElementLevel {
         std::shared_ptr<Operator<real_t>> op;                ///< K, as given
         SharedBuffer<float>               inverse_diagonal;  ///< of its 3 x 3 blocks
+        std::shared_ptr<JoinedNodes>      joined;            ///< null for none
         real_t                            lambda{0};         ///< a bound on the eigenvalues of D^-1 K
         std::shared_ptr<AMGMatrix>        corners;
     };

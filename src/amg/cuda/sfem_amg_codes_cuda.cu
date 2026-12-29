@@ -70,6 +70,7 @@ namespace sfem {
             const real_t *b{nullptr};   // y = b - A x
             const float  *D{nullptr};   // y = beta y + D (A x - b), D a block for each row; x null for zero
             real_t        beta{0};
+            real_t       *r{nullptr};  // with D: A x - b
         };
 
         // A x, or A^T x with the blocks `entry` of A in its rows `col`; blocks of B x M. G threads for each row,
@@ -129,6 +130,7 @@ namespace sfem {
 #pragma unroll
                 for (int o = 0; o < OUT; ++o) {
                     if (active && lane == 0) sum[o] -= to.b[row * OUT + o];
+                    if (active && lane == 0 && to.r) to.r[row * OUT + o] = sum[o];
                     if (G > 1) sum[o] = __shfl_sync(0xffffffffu, sum[o], 0, G);
                 }
                 if (!active) return;
@@ -184,11 +186,13 @@ namespace sfem {
                         const real_t *const b,
                         const real_t *const x,
                         const real_t        beta,
-                        real_t *const       p) override {
+                        real_t *const       p,
+                        real_t *const       r) override {
                 RowOutput to;
                 to.b    = b;
                 to.D    = D;
                 to.beta = beta;
+                to.r    = r;
                 run_(x, p, to);
             }
         };
