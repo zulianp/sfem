@@ -722,8 +722,15 @@ def _inexact_declarations(material, publishes_inexact, team=False):
     int inexact_apply(const real_t *const h, real_t *const out) override;
     std::size_t inexact_bytes() const override;
     int inexact_diag(real_t *const diag) override;
-    bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;""" + _INEXACT_TEAM_DECLARATION[bool(team)]
+    bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;
+    bool element_tangents_supported() const override;
+    int element_tangents(const real_t *const x, const inexact::ElementTangents &out) override;""" + _INEXACT_TEAM_DECLARATION[bool(team)]
 
+
+#: The set-up that `inexact_update` and `element_tangents` share.
+_INEXACT_PRIVATE_METHODS = (
+    "    int fill_stores(const real_t *const x, const inexact::ElementTangents *const sums);\n"
+)
 
 _INEXACT_TEAM_DECLARATION = {
     False: "",
@@ -995,7 +1002,7 @@ namespace sfem {
     enum smesh::PrimitiveType real_type{smesh::SMESH_DEFAULT};
 %(stream_member)s
   private:
-%(load_methods)s    class Impl;
+%(load_methods)s%(inexact_private_methods)s    class Impl;
     std::unique_ptr<Impl> impl_;
   };
 }  // namespace sfem
@@ -1006,6 +1013,9 @@ namespace sfem {
         "linear": "true" if linear else "false",
         "header_stem": _op_file_stem(material),
         "load_methods": _CACHED_LOAD_METHODS if caches_load else "",
+        "inexact_private_methods": _INEXACT_PRIVATE_METHODS
+        if _emits_inexact_apply(material) and publishes_inexact
+        else "",
         "stream_member": _op_stream_member(),
         "gradient_recordable": _gradient_recordable_declaration(holds_scheme),
         "extra": extra,
@@ -1277,7 +1287,6 @@ def _inexact_definitions(
 
   int %(op)s::inexact_update(const real_t *const x) {
     SFEM_TRACE_SCOPE("%(op)s::inexact_update");
-    auto mesh = impl_->space->mesh();
     impl_->inexact.state = x;
 %(stream_binding)s    if (impl_->inexact.assembled()) {
       // The material's tangent alone: the inertia is applied beside the store (inexact_apply).
@@ -1290,12 +1299,31 @@ def _inexact_definitions(
             return hessian_bsr_typed(x, rowptr, colidx, type, values);
           }%(bsr_inertia_argument)s);
     }
+    return fill_stores(x, nullptr);
+  }
+
+  bool %(op)s::element_tangents_supported() const {
+    if (!inexact_supported() || !tangent_is_symmetric()) return false;
+    for (const auto &entry : impl_->domains->domains()) {
+      if (!inexact::sums_elements(entry.second.element_type)) return false;
+    }
+%(sums_inertia_supported)s    return true;
+  }
+
+  int %(op)s::element_tangents(const real_t *const x, const inexact::ElementTangents &out) {
+    SFEM_TRACE_SCOPE("%(op)s::element_tangents");
+%(stream_binding)s%(sums_inertia)s    return fill_stores(x, &out);
+  }
+
+  int %(op)s::fill_stores(const real_t *const x, const inexact::ElementTangents *const sums) {
+    auto mesh = impl_->space->mesh();
+    const InexactOptions options = sums ? inexact::OpState::sum_options() : impl_->inexact.options;
     return impl_->domains->iterate([&](const OpDomain &domain) {
-      auto &store = impl_->inexact.stores[domain.block.get()];
+      auto &store = (sums ? impl_->inexact.sums : impl_->inexact.stores)[domain.block.get()];
       if (!store) {
-        store = create_inexact_store(domain.element_type, domain.block->n_elements(), %(level_argument)simpl_->inexact.options%(stream_argument)s);
+        store = create_inexact_store(domain.element_type, domain.block->n_elements(), %(level_argument)soptions%(stream_argument)s);
         if (!store) {
-          SFEM_ERROR("%(op)s::inexact_update has no stored tangent for element %%d\\n", (int)domain.element_type);
+          SFEM_ERROR("%(op)s has no stored tangent for element %%d\\n", (int)domain.element_type);
           return SFEM_FAILURE;
         }
       }
@@ -1312,7 +1340,8 @@ def _inexact_definitions(
       input.parameters = %(parameter_pointer)s;
       input.u_stride = 3;
       input.u = x;
-%(previous)s%(projection)s      store->update(input);
+%(previous)s%(projection)s      if (sums) input.sums = sums->of_block(domain.block.get());
+      store->update(input);
       return SFEM_SUCCESS;
     }%(whole)s);
   }
@@ -1331,6 +1360,8 @@ def _inexact_definitions(
         "inertia": inertia,
         "inertia_diagonal": inertia_diagonal,
         "bsr_inertia": _INEXACT_BSR_INERTIA[bool(holds_scheme)],
+        "sums_inertia_supported": _INEXACT_SUMS_INERTIA_SUPPORTED[bool(holds_scheme)],
+        "sums_inertia": _INEXACT_SUMS_INERTIA[bool(holds_scheme)],
         # Whether the BSR assembly visits only the rows of a window's graph (owner computes on the host):
         # then the host store assembles by windows, otherwise in one piece.
         "bsr_window_rows": "true"
@@ -1434,6 +1465,20 @@ _INEXACT_BSR_INERTIA = {
         inertia.diagonal = term->hessian_is_diagonal();
         inertia.add_diagonal = [term, x](real_t *const d) { return term->hessian_diag(x, d); };
       }
+""",
+}
+
+#: The scheme's inertia beside the sums of the elements' tangents (`element_tangents`): its diagonal.
+_INEXACT_SUMS_INERTIA_SUPPORTED = {
+    False: "",
+    True: """    if (auto term = time_scheme_term(impl_->time_scheme)) return term->hessian_is_diagonal();
+""",
+}
+_INEXACT_SUMS_INERTIA = {
+    False: "",
+    True: """    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (!out.diagonal || term->hessian_diag(x, out.diagonal) != SFEM_SUCCESS) return SFEM_FAILURE;
+    }
 """,
 }
 

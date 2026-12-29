@@ -365,6 +365,10 @@ namespace sfem {
                 return a;
             }
 
+            /// Whether a sink takes the points' weighted tangents on an element whose stores keep their moments.
+            template <class Sink>
+            constexpr bool TAKES_POINTS = false;
+
             /// The set-up's shared memory per element, in doubles: the gathered state, previous
             /// state and coordinates, the weighted point tangents, the stored tensors (the moments,
             /// on TET10), the partial maxima, then the store's own (`Sink::extra_doubles`).  The
@@ -374,10 +378,11 @@ namespace sfem {
             struct SetupShared {
                 using El               = typename M::element;
                 static constexpr int N = El::N, NQ = El::NQ, NV = El::NV, NC = M::NC;
+                static constexpr bool MOMENTS = El::moments && !TAKES_POINTS<Sink>;
                 static constexpr int H        = 0;
                 static constexpr int TS       = H + std::max(9 * N, Sink::scratch_doubles);
                 static constexpr int S        = TS + NQ * NC;
-                static constexpr int TOPS     = S + (El::moments ? NV * NC : 0);
+                static constexpr int TOPS     = S + (MOMENTS ? NV * NC : 0);
                 static constexpr int EXTRA    = TOPS + NQ;
                 static constexpr int per_element = EXTRA + Sink::extra_doubles;
             };
@@ -421,7 +426,7 @@ namespace sfem {
                 double(*const hz)[N]   = hu + 3;
                 double(*const hx)[N]   = hz + 3;
                 double(*const Ts)[NC]  = reinterpret_cast<double(*)[NC]>(base + L::TS);
-                double(*const S)[NC]   = El::moments ? reinterpret_cast<double(*)[NC]>(base + L::S) : Ts;
+                double(*const S)[NC]   = L::MOMENTS ? reinterpret_cast<double(*)[NC]>(base + L::S) : Ts;
                 double *const tops     = base + L::TOPS;
 
                 if (active) {
@@ -463,7 +468,7 @@ namespace sfem {
                     for (int c = 0; c < NC; ++c) Ts[q][c] = w * T[c];
                 }
                 __syncthreads();
-                if constexpr (El::moments) {
+                if constexpr (L::MOMENTS) {
                     // The moments in the host's order: the points ascending, from zero.
                     if (active)
                         for (int j = q; j < NV; j += NQ)

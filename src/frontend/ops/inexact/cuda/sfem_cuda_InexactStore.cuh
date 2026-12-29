@@ -969,6 +969,64 @@ namespace sfem {
                 StagedConnectivity<El>                  connectivity_;
             };
 
+            /// The points' tangents of an element summed (InexactOptions::Store::ELEMENT_SUM), an entry per thread.
+            template <class M>
+            struct SumSink {
+                static constexpr int NQ = M::element::NQ, NC = M::NC;
+                static constexpr int extra_doubles = 0, scratch_doubles = 0;
+
+                float *to{nullptr};
+
+                __device__ void encode(const TablesView &,
+                                       const ptrdiff_t e,
+                                       const bool      active,
+                                       const int       q,
+                                       double (*const T)[NC],
+                                       double *const,
+                                       double *const,
+                                       double *const) const {
+                    if (!active) return;
+                    for (int c = q; c < NC; c += NQ) {
+                        double sum = 0;
+                        for (int p = 0; p < NQ; ++p) sum += T[p][c];
+                        to[(size_t)e * NC + c] += (float)sum;
+                    }
+                }
+            };
+
+            template <class M>
+            constexpr bool TAKES_POINTS<SumSink<M>> = true;
+
+            template <class M>
+            class ElementSum final : public InexactStore {
+            public:
+                explicit ElementSum(void *const stream) : stream_((cudaStream_t)stream) {}
+
+                void update(const SetupInput &in) override {
+                    launch_setup<M>(
+                            setup_args<M>(in, connectivity_.bind(in.elements)), tables_.view(), SumSink<M>{in.sums}, stream_);
+                }
+                void apply(const ptrdiff_t,
+                           const idx_t *const *const,
+                           const PackedView *const,
+                           const SharedNodes &,
+                           const ptrdiff_t,
+                           const real_t *const,
+                           real_t *const) const override {
+                    SFEM_ERROR("inexact: element sums are not an operator\n");
+                }
+                void diagonal(const ptrdiff_t, const idx_t *const *const, const ptrdiff_t, real_t *const) const override {
+                    SFEM_ERROR("inexact: element sums are not an operator\n");
+                }
+                std::size_t bytes() const override { return 0; }
+                std::string describe() const override { return std::string("element sums ") + M::element::name + " (device)"; }
+
+            private:
+                cudaStream_t                            stream_;
+                Tables<M, false>                        tables_;
+                StagedConnectivity<typename M::element> connectivity_;
+            };
+
             template <class M, bool FOLD>
             std::unique_ptr<InexactStore> make_points(const ptrdiff_t n, const InexactOptions &options, void *const stream) {
                 using E           = InexactOptions::Encoding;
@@ -1018,6 +1076,13 @@ namespace sfem {
                 options.validate();
                 if (options.store == InexactOptions::Store::BSR) {
                     SFEM_ERROR("inexact: the bsr store is the operator's, not a domain's (OpState::update_bsr)\n");
+                }
+                if (options.store == InexactOptions::Store::ELEMENT_SUM) {
+                    if constexpr (sums_elements<M>()) {
+                        return std::make_unique<ElementSum<M>>(stream);
+                    } else {
+                        SFEM_ERROR("inexact: element sums are of tetrahedra with a symmetric tangent, not of %s\n", El::name);
+                    }
                 }
                 if (options.traversal != InexactOptions::Traversal::AUTO) {
                     SFEM_ERROR("inexact: traversal %s asked for on the device, which chooses its own\n", options.describe().c_str());

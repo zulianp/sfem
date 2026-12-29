@@ -132,6 +132,50 @@ namespace sfem {
             std::string          name_;
         };
 
+        /// ELEMENT_SUM: `update` adds to SetupInput::sums, and nothing is kept.
+        template <class M>
+        class ElementSum final : public InexactStore, private TangentSink<M, HOST_VS> {
+        public:
+            explicit ElementSum(const TangentSetup<M> setup) : setup_(setup) {}
+
+            void update(const SetupInput &input) override {
+                to_ = input.sums;
+                setup_(*this, input);
+            }
+
+            void apply(const ptrdiff_t,
+                       const idx_t *const *const,
+                       const PackedView *const,
+                       const SharedNodes &,
+                       const ptrdiff_t,
+                       const real_t *const,
+                       real_t *const) const override {
+                SFEM_ERROR("inexact: element sums are not an operator\n");
+            }
+            void diagonal(const ptrdiff_t, const idx_t *const *const, const ptrdiff_t, real_t *const) const override {
+                SFEM_ERROR("inexact: element sums are not an operator\n");
+            }
+            std::size_t bytes() const override { return 0; }
+            std::string describe() const override { return std::string("element sums ") + M::element::name; }
+
+        private:
+            void encode_block(const int, const ptrdiff_t evb, const int ne, real_t bT[M::element::NV][M::NC][HOST_VS]) override {
+                using Tables = ElementTables<typename M::element>;
+                for (int c = 0; c < M::NC; ++c) {
+                    real_t sum[HOST_VS] = {0};
+                    for (int j = 0; j < M::element::NV; ++j) {
+                        const real_t times = real_t(Tables::mult(j));
+#pragma omp simd
+                        for (int lane = 0; lane < HOST_VS; ++lane) sum[lane] += times * bT[j][c][lane];
+                    }
+                    for (int lane = 0; lane < ne; ++lane) to_[(evb + lane) * M::NC + c] += float(sum[lane]);
+                }
+            }
+
+            TangentSetup<M> setup_;
+            float          *to_{nullptr};
+        };
+
         template <class Store, typename tau>
         std::unique_ptr<InexactStore> make(const ptrdiff_t                            nelements,
                                            const int                                  level,
@@ -194,6 +238,14 @@ namespace sfem {
             if (options.store == InexactOptions::Store::BSR) {
                 SFEM_ERROR("inexact: the bsr store is the operator's, not a domain's (OpState::update_bsr)\n");
                 return nullptr;
+            }
+            if (options.store == InexactOptions::Store::ELEMENT_SUM) {
+                if constexpr (sums_elements<M>()) {
+                    if (level == 0) return std::make_unique<ElementSum<M>>(setup);
+                }
+                SFEM_ERROR("inexact: element sums are of tetrahedra with a symmetric tangent, not of %s at level %d\n",
+                           M::element::name,
+                           level);
             }
             if (options.store == InexactOptions::Store::ELEMENT_MATRIX) {
                 return make_element_matrices<M>(nelements, level, options, setup);

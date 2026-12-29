@@ -1397,7 +1397,6 @@ namespace sfem {
 
   int GPUMooneyRivlinProny::inexact_update(const real_t *const x) {
     SFEM_TRACE_SCOPE("GPUMooneyRivlinProny::inexact_update");
-    auto mesh = impl_->space->mesh();
     impl_->inexact.state = x;
     impl_->inexact.stream = stream;
     if (impl_->inexact.assembled()) {
@@ -1416,12 +1415,36 @@ namespace sfem {
             return hessian_bsr_typed(x, rowptr, colidx, type, values);
           }, inertia);
     }
+    return fill_stores(x, nullptr);
+  }
+
+  bool GPUMooneyRivlinProny::element_tangents_supported() const {
+    if (!inexact_supported() || !tangent_is_symmetric()) return false;
+    for (const auto &entry : impl_->domains->domains()) {
+      if (!inexact::sums_elements(entry.second.element_type)) return false;
+    }
+    if (auto term = time_scheme_term(impl_->time_scheme)) return term->hessian_is_diagonal();
+    return true;
+  }
+
+  int GPUMooneyRivlinProny::element_tangents(const real_t *const x, const inexact::ElementTangents &out) {
+    SFEM_TRACE_SCOPE("GPUMooneyRivlinProny::element_tangents");
+    impl_->inexact.stream = stream;
+    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (!out.diagonal || term->hessian_diag(x, out.diagonal) != SFEM_SUCCESS) return SFEM_FAILURE;
+    }
+    return fill_stores(x, &out);
+  }
+
+  int GPUMooneyRivlinProny::fill_stores(const real_t *const x, const inexact::ElementTangents *const sums) {
+    auto mesh = impl_->space->mesh();
+    const InexactOptions options = sums ? inexact::OpState::sum_options() : impl_->inexact.options;
     return impl_->domains->iterate([&](const OpDomain &domain) {
-      auto &store = impl_->inexact.stores[domain.block.get()];
+      auto &store = (sums ? impl_->inexact.sums : impl_->inexact.stores)[domain.block.get()];
       if (!store) {
-        store = create_inexact_store(domain.element_type, domain.block->n_elements(), impl_->inexact.options, stream);
+        store = create_inexact_store(domain.element_type, domain.block->n_elements(), options, stream);
         if (!store) {
-          SFEM_ERROR("GPUMooneyRivlinProny::inexact_update has no stored tangent for element %d\n", (int)domain.element_type);
+          SFEM_ERROR("GPUMooneyRivlinProny has no stored tangent for element %d\n", (int)domain.element_type);
           return SFEM_FAILURE;
         }
       }
@@ -1447,6 +1470,7 @@ namespace sfem {
       input.quadrature = quadrature;
       input.quadrature_stride = domain.block->n_elements();
       input.project = impl_->project_tangent;
+      if (sums) input.sums = sums->of_block(domain.block.get());
       store->update(input);
       return SFEM_SUCCESS;
     });

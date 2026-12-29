@@ -1403,7 +1403,6 @@ namespace sfem {
 
   int LinearElasticity::inexact_update(const real_t *const x) {
     SFEM_TRACE_SCOPE("LinearElasticity::inexact_update");
-    auto mesh = impl_->space->mesh();
     impl_->inexact.state = x;
     if (impl_->inexact.assembled()) {
       // The material's tangent alone: the inertia is applied beside the store (inexact_apply).
@@ -1421,12 +1420,35 @@ namespace sfem {
             return hessian_bsr_typed(x, rowptr, colidx, type, values);
           }, inertia);
     }
+    return fill_stores(x, nullptr);
+  }
+
+  bool LinearElasticity::element_tangents_supported() const {
+    if (!inexact_supported() || !tangent_is_symmetric()) return false;
+    for (const auto &entry : impl_->domains->domains()) {
+      if (!inexact::sums_elements(entry.second.element_type)) return false;
+    }
+    if (auto term = time_scheme_term(impl_->time_scheme)) return term->hessian_is_diagonal();
+    return true;
+  }
+
+  int LinearElasticity::element_tangents(const real_t *const x, const inexact::ElementTangents &out) {
+    SFEM_TRACE_SCOPE("LinearElasticity::element_tangents");
+    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (!out.diagonal || term->hessian_diag(x, out.diagonal) != SFEM_SUCCESS) return SFEM_FAILURE;
+    }
+    return fill_stores(x, &out);
+  }
+
+  int LinearElasticity::fill_stores(const real_t *const x, const inexact::ElementTangents *const sums) {
+    auto mesh = impl_->space->mesh();
+    const InexactOptions options = sums ? inexact::OpState::sum_options() : impl_->inexact.options;
     return impl_->domains->iterate([&](const OpDomain &domain) {
-      auto &store = impl_->inexact.stores[domain.block.get()];
+      auto &store = (sums ? impl_->inexact.sums : impl_->inexact.stores)[domain.block.get()];
       if (!store) {
-        store = create_inexact_store(domain.element_type, domain.block->n_elements(), domain.macro ? domain.macro->level : 0, impl_->inexact.options);
+        store = create_inexact_store(domain.element_type, domain.block->n_elements(), domain.macro ? domain.macro->level : 0, options);
         if (!store) {
-          SFEM_ERROR("LinearElasticity::inexact_update has no stored tangent for element %d\n", (int)domain.element_type);
+          SFEM_ERROR("LinearElasticity has no stored tangent for element %d\n", (int)domain.element_type);
           return SFEM_FAILURE;
         }
       }
@@ -1446,6 +1468,7 @@ namespace sfem {
       input.parameters = parameters;
       input.u_stride = 3;
       input.u = x;
+      if (sums) input.sums = sums->of_block(domain.block.get());
       store->update(input);
       return SFEM_SUCCESS;
     },

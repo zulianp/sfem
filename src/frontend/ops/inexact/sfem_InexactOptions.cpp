@@ -68,6 +68,8 @@ namespace sfem {
                     return "element_matrix";
                 case InexactOptions::Store::BSR:
                     return "bsr";
+                case InexactOptions::Store::ELEMENT_SUM:
+                    return "element_sum";
             }
             return "?";
         }
@@ -158,6 +160,9 @@ namespace sfem {
                 break;
             case Store::BSR:
                 offered = encoding == Encoding::F32 || encoding == Encoding::F16 || encoding == Encoding::I8_BLOCK;
+                break;
+            case Store::ELEMENT_SUM:
+                offered = encoding == Encoding::F32;
                 break;
         }
         if (!offered) {

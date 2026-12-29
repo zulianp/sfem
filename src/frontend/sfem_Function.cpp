@@ -583,6 +583,25 @@ namespace sfem {
         return true;
     }
 
+    int Function::element_tangents(const real_t *const x, const inexact::ElementTangents &out) {
+        SFEM_TRACE_SCOPE("Function::element_tangents");
+        for (auto &op : impl_->ops) {
+            if (!op->residual_depends_on_state()) continue;
+            if (op->element_tangents(x, out) != SFEM_SUCCESS) {
+                std::cerr << "Failed element_tangents in op: " << op->name() << "\n";
+                return SFEM_FAILURE;
+            }
+        }
+        return SFEM_SUCCESS;
+    }
+
+    bool Function::element_tangents_supported() const {
+        for (auto &op : impl_->ops) {
+            if (op->residual_depends_on_state() && !op->element_tangents_supported()) return false;
+        }
+        return true;
+    }
+
     int Function::gradient(const real_t *const x, real_t *const out, const ElementScope scope) {
         SFEM_TRACE_SCOPE("Function::gradient");
 

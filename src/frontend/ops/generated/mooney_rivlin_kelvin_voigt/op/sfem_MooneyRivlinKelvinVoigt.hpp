@@ -66,6 +66,8 @@ namespace sfem {
     std::size_t inexact_bytes() const override;
     int inexact_diag(real_t *const diag) override;
     bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;
+    bool element_tangents_supported() const override;
+    int element_tangents(const real_t *const x, const inexact::ElementTangents &out) override;
     int team_inexact_apply(const Team &team,
                            const real_t *const h,
                            real_t *const out,
@@ -105,6 +107,7 @@ namespace sfem {
     enum smesh::PrimitiveType real_type{smesh::SMESH_DEFAULT};
 
   private:
+    int fill_stores(const real_t *const x, const inexact::ElementTangents *const sums);
     class Impl;
     std::unique_ptr<Impl> impl_;
   };

@@ -44,8 +44,11 @@ namespace sfem {
     ///
     /// int8 with one scale per element is not offered: it is not a usable Newton operator
     /// (xsesfsi_papers/quantized_ops, RESULTS_QP.md).
+    ///
+    /// ELEMENT_SUM is not a format to apply, and no key names it: its set-up adds the points' tangents of each
+    /// tetrahedron to SetupInput::sums (Op::element_tangents).
     struct InexactOptions {
-        enum class Store { AUTO, POINTS, ELEMENT_MATRIX, BSR };
+        enum class Store { AUTO, POINTS, ELEMENT_MATRIX, BSR, ELEMENT_SUM };
         enum class Encoding { AUTO, F64, F32, F16, I8_MEAN_DEVIATION, I8_PAIR_SCALE, I8_BLOCK };
         enum class Switch { AUTO, ON, OFF };
         enum class Traversal { AUTO, PACKED, ATOMIC };
