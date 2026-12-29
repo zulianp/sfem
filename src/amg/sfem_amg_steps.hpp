@@ -19,10 +19,12 @@ namespace sfem {
         virtual ~AMGSteps() = default;
 
         virtual SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) = 0;
-        /// The largest eigenvalue of D^-1 A, estimated from below (largest_eigenvalue); of all ranks with `halo`.
-        virtual double largest_eigenvalue(const AMGMatrix           &A,
-                                          const SharedBuffer<float> &inverse_diagonal,
-                                          const AMGHalo *const       halo = nullptr) = 0;
+        /// The largest eigenvalue of D^-1 A, estimated from below (largest_eigenvalue); of all ranks with `halo`. With
+        /// `held`, a bit per dof, on the others: a matrix-free A has the rows of the identity there, and its columns still.
+        virtual double largest_eigenvalue(Operator<real_t>           &A,
+                                          const SharedBuffer<float>  &inverse_diagonal,
+                                          const AMGHalo *const        halo = nullptr,
+                                          const SharedBuffer<mask_t> &held = nullptr) = 0;
         /// Of the nodes owned here.
         virtual StrongGraph strong_graph(const AMGMatrix &A, const float strength)                             = 0;
         virtual Aggregates  aggregate(const StrongGraph &graph)                                                = 0;
@@ -58,7 +60,7 @@ namespace sfem {
     /// side: from below, by a few percent at the most after 12 steps. A may be indefinite, as a tangent far
     /// from the solution: below the largest eigenvalue the smoother is positive definite whatever A is, above
     /// it is not. Where no eigenvalue is positive it is a bound of their size. Vectors: start() sets r to random
-    /// entries, z = D^-1 r and returns z.r; direction(beta) p = z + beta p, returns p.Ap;
+    /// entries, zero where held, z = D^-1 r and returns z.r; direction(beta) p = z + beta p, returns p.Ap;
     /// residual(alpha) r -= alpha Ap, z = D^-1 r, returns z.r.
     template <class Vectors>
     double largest_eigenvalue(Vectors &&v) {

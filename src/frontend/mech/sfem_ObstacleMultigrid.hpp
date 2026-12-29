@@ -1,16 +1,15 @@
 #ifndef SFEM_OBSTACLE_MULTIGRID_HPP
 #define SFEM_OBSTACLE_MULTIGRID_HPP
 
-#include <functional>
 #include <memory>
 
 #include "sfem_AMGOptions.hpp"
 #include "sfem_Operator.hpp"
 #include "sfem_base.hpp"
+#include "sfem_element_level.hpp"
 
 namespace sfem {
 
-    class BSRTangent;
     class Function;
     class MemoryLedger;
     class NodeObstacleContact;
@@ -48,10 +47,15 @@ namespace sfem {
             /// y = K x, y overwritten; on the host the one a region runs, too, where there is one.
             std::shared_ptr<Operator<real_t>>     K;
             std::shared_ptr<TeamOperator<real_t>> team_K;
-            /// The state K is of, and what K has beyond the function's Hessian there, to add to an assembled tangent.
-            const real_t                    *state{nullptr};
-            std::function<int(BSRTangent &)> add;
-            const real_t                    *r{nullptr};
+            /// Whether K is a stored tangent (INEXACT, SELL). It is the finest level then, where the coarse matrices can be made
+            /// of the elements' tangents (sfem_element_level.hpp): nothing is assembled. Otherwise that is a copy of the matrix
+            /// in 16 bits, whose cycles are faster than a double precision BSR's (0.39 s against 0.49 for LDP24AT in TET10 on
+            /// a GH200) and the matrix-free product's.
+            bool stored{false};
+            /// The state K is of, and what K has beyond the function's Hessian there.
+            const real_t *state{nullptr};
+            AddNodeBlocks add;
+            const real_t *r{nullptr};
             /// The values of the constrained dofs of s; the rest is where the iteration starts. May be s.
             const real_t *start{nullptr};
             /// S and a bound on the eigenvalues of S K S, one entry for each contact node's three: the gradient steps' lengths.

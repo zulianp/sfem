@@ -11,8 +11,8 @@ namespace sfem {
     /// The blocks of a level's matrix or prolongation as the solve reads them: 16-bit integers times a power
     /// of two of their block, 24 bytes with its column in place of 40 for 3 x 3, 80 in place of 148 for
     /// 6 x 6. An entry is off by up to 2^-15 of the largest of its block, which costs CG no iterations, or
-    /// a few on thin bodies. A diagonal block has two codes, off by 2^-30: LDP25F takes 100 iterations in single
-    /// precision, 107 so, 427 with one.
+    /// a few on thin bodies. A diagonal block has two codes, off by 2^-30: a valve with thin membranes takes 100
+    /// iterations in single precision, 107 so, 427 with one.
     struct AMGCodes {
         int                   row_block{0}, col_block{0};
         ptrdiff_t             block_rows{0}, block_cols{0};

@@ -33,6 +33,8 @@ namespace sfem {
         SharedBuffer<real_t> normal;   ///< [place][component]: of length one and zero in the held dofs, or all zero: not held
     };
 
+    struct CornerTransfer;
+
     /// The coarse spaces of a field on a mesh. They depend on the mesh, the graph of its matrix and the held dofs, not on
     /// the matrix: a new linearisation needs only the products. Affine functions have the rotations of any deformed state
     /// among them, the rigid body modes of the mesh as it was have not.
@@ -43,8 +45,14 @@ namespace sfem {
         SharedBuffer<mask_t>         held;     ///< a bit per dof of the mesh
         std::vector<AffineGroups>    levels;   ///< from the finest down
         std::shared_ptr<HeldNormals> normals;  ///< null for none
+        /// Elements of order two: the first step is to the linear ones on their corners, whose nodes the groups are of, and
+        /// points and held. Null for others.
+        std::shared_ptr<CornerTransfer> corners;
+        std::shared_ptr<HeldNormals>    corner_normals;  ///< those that follow from `normals` there
 
         int functions() const { return components * (dim + 1); }
+        /// At the nodes that the groups are of.
+        const std::shared_ptr<HeldNormals> &group_normals() const { return corners ? corner_normals : normals; }
     };
 
     /// On the host. `rowptr`, `colidx`: the graph of the matrix.
@@ -95,9 +103,10 @@ namespace sfem {
               points(level == 0 ? s.points->data() : nullptr),
               held(level == 0 ? s.held->data() : nullptr),
               parts(level == 0 ? nullptr : s.levels[level - 1].frame->data()) {
-            if (level > 0 || !s.normals) return;
-            place  = s.normals->of_node->data();
-            normal = s.normals->normal->data();
+            const HeldNormals *const normals = level == 0 ? s.group_normals().get() : nullptr;
+            if (!normals) return;
+            place  = normals->of_node->data();
+            normal = normals->normal->data();
         }
 
         SFEM_HOST_DEVICE bool is_held(const ptrdiff_t dof) const {

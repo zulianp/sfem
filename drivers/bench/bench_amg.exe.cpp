@@ -11,7 +11,8 @@
 //   SFEM_BENCH_STRETCH=1              the box, and its elements, scaled along z
 //   SFEM_BENCH_MESH=                  a mesh folder instead of the box, each of its bodies held at one end
 //   SFEM_BENCH_SOLVERS=cg,amg         comma separated; the options of amg as amg:steps=3:band=0.2 (amg_options),
-//                                     amg:matrix_free its finest level without the matrix
+//                                     amg:matrix_free its finest level with CG's operator, without the matrix
+//   SFEM_BENCH_FORMAT=MF              CG's operator: matrix-free, or INEXACT, BSR ... (create_linear_operator)
 //   SFEM_BENCH_LAYOUT=standard        or packed, of the matrix-free operator
 //   SFEM_BENCH_RTOL=1e-8              of the true residual
 //   SFEM_BENCH_REPEAT=3               setup_again_s and solve_s are the fastest of that many
@@ -300,8 +301,18 @@ int main(int argc, char **argv) {
     p.n     = fs->n_dofs();
     p.owned = fs->n_dofs_owned();
     p.comm  = mesh->comm();
-    p.A     = create_linear_operator(
-            es == EXECUTION_SPACE_DEVICE && p.comm->size() > 1 ? op_type::BSR : op_type::MATRIX_FREE, p.f, nullptr, es);
+    // The operator CG applies, and the finest level of "amg:matrix_free".
+    const std::string format = smesh::Env::read_string(
+            "SFEM_BENCH_FORMAT",
+            std::string(es == EXECUTION_SPACE_DEVICE && p.comm->size() > 1 ? op_type::BSR : op_type::MATRIX_FREE));
+    if (format == op_type::INEXACT) {
+        InexactOptions stored;
+        stored.store    = InexactOptions::Store::AUTO;
+        stored.encoding = InexactOptions::Encoding::AUTO;
+        p.f->set_inexact_options(stored);
+        if (p.f->inexact_update(nullptr) != SFEM_SUCCESS) SFEM_ERROR("bench_amg: no stored tangent\n");
+    }
+    p.A = create_linear_operator(format, p.f, nullptr, es);
 
     // A constant load: along the last axis for elasticity.
     auto h_b = create_host_buffer<real_t>(p.n);

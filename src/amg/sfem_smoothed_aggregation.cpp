@@ -15,6 +15,7 @@
 #include "sfem_fresh_buffer.hpp"
 #include "sfem_independent_set.hpp"
 #include "sfem_invert_semidefinite.hpp"
+#include "sfem_mask.hpp"
 #include "sfem_precision.hpp"
 #include "sfem_team.h"
 
@@ -184,11 +185,12 @@ namespace sfem {
 
         // The vectors of sfem::largest_eigenvalue.
         struct LanczosVectors {
-            const AMGMatrix     &A;
+            Operator<real_t>    &A;
+            const int            bs;
             const float *const   inverse_diagonal;
             const AMGHalo *const halo;
+            const mask_t *const  held;
             const ptrdiff_t      dofs = A.rows();
-            const int            bs   = A.block_size();
             // Its sums are the same in every run and for any number of threads, and so is the prolongation.
             const std::shared_ptr<BLAS<real_t>> blas = sfem::blas<real_t>(EXECUTION_SPACE_HOST);
             SharedBuffer<real_t>                work = create_fresh_buffer<real_t>(3 * dofs + A.cols());
@@ -213,7 +215,7 @@ namespace sfem {
 
             double start() {
 #pragma omp parallel for schedule(static)
-                for (ptrdiff_t i = 0; i < dofs; ++i) r[i] = random_entry(uint64_t(i));
+                for (ptrdiff_t i = 0; i < dofs; ++i) r[i] = held && mask_get(i, held) ? 0 : random_entry(uint64_t(i));
                 return precondition();
             }
 
@@ -224,7 +226,7 @@ namespace sfem {
                     Ap[i] = 0;
                 }
                 if (halo) halo->gather(p, bs);
-                A.apply_(p, Ap);
+                A.apply(p, Ap);
                 return dot(p, Ap);
             }
 
@@ -235,9 +237,13 @@ namespace sfem {
             }
         };
 
-        double largest_eigenvalue_of(const AMGMatrix &A, const float *const inverse_diagonal, const AMGHalo *const halo) {
+        double largest_eigenvalue_of(Operator<real_t>          &A,
+                                     const SharedBuffer<float> &inverse_diagonal,
+                                     const AMGHalo *const       halo,
+                                     const mask_t *const        held = nullptr) {
             SFEM_TRACE_SCOPE("amg::largest_eigenvalue");
-            return largest_eigenvalue(LanczosVectors{A, inverse_diagonal, halo});
+            const int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
+            return largest_eigenvalue(LanczosVectors{A, bs, inverse_diagonal->data(), halo, held});
         }
 
         // What the prolongation is smoothed with.
@@ -299,7 +305,7 @@ namespace sfem {
             Smoothing ret;
             ret.A                = matrix(n, A.block_cols_, 1, 1, frow, fcol, fval);
             ret.inverse_diagonal = inverse_diagonal_blocks(*ret.A);
-            ret.lambda           = real_t(AMG_LAMBDA_SAFETY * largest_eigenvalue_of(*ret.A, ret.inverse_diagonal->data(), halo));
+            ret.lambda           = real_t(AMG_LAMBDA_SAFETY * largest_eigenvalue_of(*ret.A, ret.inverse_diagonal, halo));
             return ret;
         }
 
@@ -947,10 +953,11 @@ namespace sfem {
         public:
             SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A) override { return sfem::inverse_diagonal_blocks(A); }
 
-            double largest_eigenvalue(const AMGMatrix           &A,
-                                      const SharedBuffer<float> &inverse_diagonal,
-                                      const AMGHalo *const       halo) override {
-                return largest_eigenvalue_of(A, inverse_diagonal->data(), halo);
+            double largest_eigenvalue(Operator<real_t>           &A,
+                                      const SharedBuffer<float>  &inverse_diagonal,
+                                      const AMGHalo *const        halo,
+                                      const SharedBuffer<mask_t> &held) override {
+                return largest_eigenvalue_of(A, inverse_diagonal, halo, held ? held->data() : nullptr);
             }
 
             StrongGraph strong_graph(const AMGMatrix &A, const float strength) override {

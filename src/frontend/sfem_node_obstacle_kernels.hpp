@@ -199,6 +199,21 @@ SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_pack_sym(const real_t *const B, 
     packed[5] = B[8];
 }
 
+// out += B (null: none) + shift diag(|reference|), both packed.
+SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_add_to_block(const real_t *const B,
+                                                             const real_t        shift,
+                                                             const real_t *const reference,
+                                                             real_t *const       out) {
+    if (B) {
+        for (int k = 0; k < 6; ++k) out[k] += B[k];
+    }
+    if (shift != 0) {
+        out[0] += shift * fabs(reference[0]);
+        out[3] += shift * fabs(reference[1]);
+        out[5] += shift * fabs(reference[2]);
+    }
+}
+
 // out += B in, B a symmetric 3x3 block packed as node_obstacle_pack_sym leaves it.
 SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_packed_sym_apply(const real_t *const B, const real_t *const in, real_t *const out) {
     out[0] += B[0] * in[0] + B[1] * in[1] + B[2] * in[2];

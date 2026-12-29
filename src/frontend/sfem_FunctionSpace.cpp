@@ -7,6 +7,7 @@
 
 #include "sfem_MemoryLedger.hpp"
 #include "sfem_aliases.hpp"
+#include "sfem_corner_transfer.hpp"
 #include "smesh_exchange.hpp"
 #include "smesh_mesh.hpp"
 #include "smesh_multiblock_graph.hpp"
@@ -34,6 +35,7 @@ namespace sfem {
         std::shared_ptr<CRSGraph>              dof_to_dof_graph;
         std::shared_ptr<CRSGraph>              element_node_graph;
         std::weak_ptr<CRSGraph>                device_element_node_graph;
+        std::shared_ptr<CornerTransfer>            corner_transfer;
         SemiStructuredBasis                    basis{SemiStructuredBasis::MICRO};
         std::shared_ptr<FunctionSpace::PackedMesh> packed_mesh;
         //: old node id -> new node id, for the renumbering `packed_mesh` applied
@@ -203,6 +205,7 @@ namespace sfem {
         impl_->basis              = basis;
         impl_->element_node_graph = nullptr;
         impl_->device_element_node_graph.reset();
+        impl_->corner_transfer = nullptr;
     }
 
     FunctionSpace::SemiStructuredBasis FunctionSpace::semi_structured_basis() const { return impl_->basis; }
@@ -259,6 +262,11 @@ namespace sfem {
         return element_node_graph();
     }
 
+    std::shared_ptr<CornerTransfer> FunctionSpace::corner_transfer() {
+        if (!impl_->corner_transfer) impl_->corner_transfer = create_corner_transfer(*this);
+        return impl_->corner_transfer;
+    }
+
     void FunctionSpace::account(MemoryLedger &ledger, const ExecutionSpace es) const {
         auto &mesh = *impl_->mesh;
         ledger.add(MemoryLedger::MESH, mesh.points());
@@ -272,6 +280,10 @@ namespace sfem {
             if (!graph) continue;
             ledger.add(MemoryLedger::GRAPH, graph->rowptr());
             ledger.add(MemoryLedger::GRAPH, graph->colidx());
+        }
+        if (const auto &t = impl_->corner_transfer) {
+            for (auto &a : {t->corners_begin, t->nodes_begin, t->row_ptr, t->tets_begin}) ledger.add(MemoryLedger::GRAPH, a);
+            for (auto &a : {t->corners, t->nodes, t->col_idx, t->tets, t->tets_at}) ledger.add(MemoryLedger::GRAPH, a);
         }
     }
 
@@ -405,6 +417,7 @@ namespace sfem {
         impl_->dof_to_dof_graph.reset();
         impl_->element_node_graph.reset();
         impl_->device_element_node_graph.reset();
+        impl_->corner_transfer.reset();
         return SFEM_SUCCESS;
     }
 

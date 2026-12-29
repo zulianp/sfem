@@ -218,18 +218,21 @@ namespace sfem {
             ObstacleMultigrid::Problem problem;
             problem.K       = tangent_op;
             problem.team_K  = tangent_team;
+            problem.stored  = options.tangent.format == op_type::INEXACT || options.tangent.format == op_type::SELL;
             problem.state   = x;
             problem.r       = r;
             problem.start   = lift->data();
             problem.scale   = scale->data();
             problem.max_eig = max_eig;
             problem.atol    = qp_atol();
-            problem.add     = [this, x, r](BSRTangent &t) {
+            problem.add     = [this, x, r](real_t *const blocks) {
+                SharedBuffer<real_t> curved;
                 if (options.curvature) {
-                    contact->add_curvature(
-                            x, r, k_ref->data(), curvature, 1, t.rowptr(), t.colidx(), t.values_type(), t.values());
+                    curved = create_buffer<real_t>(6 * contact->size(), contact->execution_space());
+                    contact->curvature_blocks(x, r, k_ref->data(), curvature, curved->data());
                 }
-                return shift > 0 ? t.shift_diagonal(shift, diag->data()) : SFEM_SUCCESS;
+                contact->add_to_node_blocks(curved ? curved->data() : nullptr, shift, diag->data(), blocks);
+                return SFEM_SUCCESS;
             };
             problem.inverse_scale = inverse_scale->data();
 

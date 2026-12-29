@@ -33,6 +33,14 @@ namespace sfem {
     /// The rows and columns of the dofs in `constrained` (on the device) become those of the identity.
     void d_constrain(AMGMatrix &A, const mask_t *const constrained, void *const stream);
 
+    /// To the diagonal blocks of a matrix in blocks of 3 x 3 (AddNodeBlocks).
+    void d_add_node_blocks(const ptrdiff_t      n,
+                           const count_t *const rowptr,
+                           const idx_t *const   colidx,
+                           const real_t *const  blocks,
+                           float *const         values,
+                           void *const          stream);
+
 }  // namespace sfem
 
 #endif  // SFEM_AMG_CUDA_HPP

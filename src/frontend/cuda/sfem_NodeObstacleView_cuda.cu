@@ -150,6 +150,18 @@ namespace sfem {
             }
         }
 
+        __global__ void add_to_node_blocks_kernel(const NodeObstacleView c,
+                                                  const real_t *const    blocks,
+                                                  const real_t           shift,
+                                                  const real_t *const    reference,
+                                                  real_t *const          out) {
+            SFEM_NODE_LOOP(node, c.n_nodes) {
+                const ptrdiff_t i = c.frame_of[node];
+                ::node_obstacle_add_to_block(
+                        blocks && i >= 0 ? &blocks[6 * i] : nullptr, shift, &reference[node * 3], &out[node * 6]);
+            }
+        }
+
         __global__ void blocks_diagonal_kernel(const NodeObstacleView c, const real_t *const blocks, real_t *const d) {
             SFEM_NODE_LOOP(i, c.size) {
                 const ptrdiff_t node = c.idx[i];
@@ -273,6 +285,16 @@ namespace sfem {
                                const real_t *const     in,
                                real_t *const           out) {
         extra_kernel<<<blocks_for(c.n_nodes), block_size, 0, (cudaStream_t)c.stream>>>(c, blocks, shift, reference, in, out);
+        SFEM_CHECK_LAUNCH(c.stream);
+    }
+
+    void d_node_obstacle_add_to_node_blocks(const NodeObstacleView &c,
+                                            const real_t *const     blocks,
+                                            const real_t            shift,
+                                            const real_t *const     reference,
+                                            real_t *const           out) {
+        add_to_node_blocks_kernel<<<blocks_for(c.n_nodes), block_size, 0, (cudaStream_t)c.stream>>>(
+                c, blocks, shift, reference, out);
         SFEM_CHECK_LAUNCH(c.stream);
     }
 

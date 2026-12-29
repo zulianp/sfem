@@ -911,7 +911,10 @@ int test_locally_indefinite_qp() {
         problem.inverse_scale = inverse_scale->data();
         problem.max_eig       = K->max_abs_row_sum(scale->data());
         problem.atol          = sfem::by_precision<real_t>(1e-8, 1e-4) * blas->norm2(n, r->data());
-        problem.add           = [weaker](sfem::BSRTangent &t) { return t.shift_diagonal(-1, weaker->data()); };
+        problem.add           = [weaker, contact](real_t *const blocks) {
+            contact->add_to_node_blocks(nullptr, -1, weaker->data(), blocks);
+            return SFEM_SUCCESS;
+        };
         SFEM_TEST_ASSERT(K->shift_diagonal(-1, weaker->data()) == SFEM_SUCCESS);
 
         const auto solver = sfem::ObstacleMultigrid::create(p.f, contact, {});

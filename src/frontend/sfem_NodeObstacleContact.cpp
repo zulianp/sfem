@@ -252,6 +252,13 @@ namespace sfem {
         node_obstacle_extra(view(normals_, gap_), blocks, shift, reference, in, out);
     }
 
+    void NodeObstacleContact::add_to_node_blocks(const real_t *const blocks,
+                                                 const real_t        shift,
+                                                 const real_t *const reference,
+                                                 real_t *const       out) const {
+        node_obstacle_add_to_node_blocks(view(normals_, gap_), blocks, shift, reference, out);
+    }
+
     void NodeObstacleContact::blocks_diagonal(const real_t *const blocks, real_t *const d) const {
         node_obstacle_blocks_diagonal(view(normals_, gap_), blocks, d);
     }

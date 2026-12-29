@@ -58,6 +58,11 @@ namespace sfem {
                                const real_t *const     reference,
                                const real_t *const     in,
                                real_t *const           out);
+    void d_node_obstacle_add_to_node_blocks(const NodeObstacleView &c,
+                                            const real_t *const     blocks,
+                                            const real_t            shift,
+                                            const real_t *const     reference,
+                                            real_t *const           out);
 
     // out (zeroed by the caller) at the contact nodes: -mu n.
     void d_node_obstacle_reaction(const NodeObstacleView &c, real_t *const out);
