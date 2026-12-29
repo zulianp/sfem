@@ -1,20 +1,19 @@
 #ifndef SFEM_OBSTACLE_MULTIGRID_HPP
 #define SFEM_OBSTACLE_MULTIGRID_HPP
 
+#include <array>
 #include <memory>
 
 #include "sfem_AMGOptions.hpp"
-#include "sfem_Operator.hpp"
+#include "sfem_ObstacleLevels.hpp"
 #include "sfem_base.hpp"
-#include "sfem_element_level.hpp"
 
 namespace sfem {
 
     class Function;
     class MemoryLedger;
     class NodeObstacleContact;
-    template <typename T>
-    class TeamOperator;
+    struct NodeBounds;
 
     /// The QP of NodeObstacleStep, min_s s . K s / 2 + r . s with n_i . s_i <= gap_i at the contact nodes, by an active set
     /// method on truncated multigrid (Kornhuber 1994; Graeser and Kornhuber 2009) with affine functions on fixed groups of
@@ -46,18 +45,7 @@ namespace sfem {
             real_t least_curvature{1e-5};
         };
 
-        struct Problem {
-            /// y = K x, y overwritten; on the host the one a region runs, too, where there is one.
-            std::shared_ptr<Operator<real_t>>     K;
-            std::shared_ptr<TeamOperator<real_t>> team_K;
-            /// Whether K is a stored tangent (INEXACT, SELL). It is the finest level then, where the coarse matrices can be made
-            /// of the elements' tangents (sfem_element_level.hpp): nothing is assembled. Otherwise that is a copy of the matrix
-            /// in 16 bits, whose cycles are faster than a double precision BSR's (0.39 s against 0.49 for LDP24AT in TET10 on
-            /// a GH200) and the matrix-free product's.
-            bool stored{false};
-            /// The state K is of, and what K has beyond the function's Hessian there.
-            const real_t *state{nullptr};
-            AddNodeBlocks add;
+        struct Problem : ObstacleLevels::Tangent {
             const real_t *r{nullptr};
             /// The values of the constrained dofs of s; the rest is where the iteration starts. May be s.
             const real_t *start{nullptr};
@@ -92,6 +80,12 @@ namespace sfem {
         /// of it makes the direction one of positive curvature.
         real_t deficit() const;
         bool   capped() const;
+
+        /// For a solver that takes turns with it: its levels, the normals it holds, and its vectors, one entry for each dof,
+        /// which no solve finds anything in.
+        const std::shared_ptr<ObstacleLevels> &levels() const;
+        const NodeBounds                      &bounds() const;
+        std::array<SharedBuffer<real_t>, 7>    vectors() const;
 
         void account(MemoryLedger &ledger) const;
 
