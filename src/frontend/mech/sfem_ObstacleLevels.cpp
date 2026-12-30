@@ -36,9 +36,6 @@ namespace sfem {
         ret->options_              = options;
         ret->options_.coarse_space = AMGCoarseSpace::AFFINE;
         ret->mask_                 = create_buffer<mask_t>(mask_count(fs->n_dofs()), f->execution_space());
-#ifdef SFEM_ENABLE_CUDA
-        if (f->execution_space() == EXECUTION_SPACE_DEVICE) ret->memory_ = d_held_work();
-#endif
         return ret;
     }
 
@@ -70,6 +67,9 @@ namespace sfem {
     // (Tangent::stored).
     int ObstacleLevels::make(const Tangent &tangent) {
         drop();
+#ifdef SFEM_ENABLE_CUDA
+        if (!memory_ && f_->execution_space() == EXECUTION_SPACE_DEVICE) memory_ = d_held_work();
+#endif
         if (tangent.stored && element_level_supported(*f_, spaces_->corners.get())) {
             const auto mesh =
                     create_element_level(f_, tangent.state, tangent.K, *spaces_->corners, tangent.add, tangent.smoothed);

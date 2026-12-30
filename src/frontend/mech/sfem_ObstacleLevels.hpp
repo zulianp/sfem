@@ -56,6 +56,11 @@ namespace sfem {
         /// Null for none.
         const std::shared_ptr<AffineMultigrid> &get() const { return levels_; }
         void                                    drop() { levels_ = nullptr; }
+        /// The same where none follow for now: on the device their memory is free for others then.
+        void release() {
+            drop();
+            memory_ = nullptr;
+        }
 
         void account(MemoryLedger &ledger) const;
 

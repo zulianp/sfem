@@ -386,7 +386,7 @@ namespace sfem {
             // It may have been the smoother's largest eigenvalue.
             if (status != SFEM_SUCCESS) smoother = nullptr;
             // Theirs are the caller's normals no more.
-            levels->drop();
+            levels->release();
             return_to_u();
             tangent = {};
             problem = nullptr;
