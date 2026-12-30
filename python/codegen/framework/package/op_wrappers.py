@@ -1292,7 +1292,7 @@ def _inexact_definitions(
       // The material's tangent alone: the inertia is applied beside the store (inexact_apply).
       impl_->inexact.assembles_window_rows = %(bsr_window_rows)s;
 %(bsr_inertia)s      return impl_->inexact.update_bsr(
-          impl_->space->element_node_graph(),
+          impl_->space->element_node_graph(execution_space()),
           tangent_is_symmetric(),
           [&](const count_t *rowptr, const idx_t *colidx, smesh::PrimitiveType type, void *values) {
             const InertiaLeftOut material_only;

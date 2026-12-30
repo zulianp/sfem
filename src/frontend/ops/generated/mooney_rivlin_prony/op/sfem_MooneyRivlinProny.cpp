@@ -1484,7 +1484,7 @@ namespace sfem {
         inertia.add_diagonal = [term, x](real_t *const d) { return term->hessian_diag(x, d); };
       }
       return impl_->inexact.update_bsr(
-          impl_->space->element_node_graph(),
+          impl_->space->element_node_graph(execution_space()),
           tangent_is_symmetric(),
           [&](const count_t *rowptr, const idx_t *colidx, smesh::PrimitiveType type, void *values) {
             const InertiaLeftOut material_only;

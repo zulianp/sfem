@@ -636,7 +636,7 @@ namespace sfem {
                 // encoded in the node graph's order, the inertia its fused diagonal; the prescribed rows the
                 // identity after the product, the pairs' operator beside it
                 const auto enc  = qbits == 8 ? InexactOptions::Encoding::I8_BLOCK : qbits == 32 ? InexactOptions::Encoding::F32 : InexactOptions::Encoding::F16;
-                auto       grph = f->space()->element_node_graph();
+                auto       grph = f->space()->element_node_graph(EXECUTION_SPACE_DEVICE);
                 qstore          = inexact::cuda::create_bsr_store(grph, enc, true, stream, grph->n_nodes() >= (ptrdiff_t(1) << 20));
                 qdiag           = buffer<real_t>(3 * nn);
                 qstore->set_diagonal(qdiag->data());
