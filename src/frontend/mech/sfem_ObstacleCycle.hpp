@@ -24,21 +24,20 @@ namespace sfem {
     /// element to less than half its volume, and each is halved until the forces at its end no longer pull ahead by more than
     /// half of what they did, or the energy is less. The multipliers are what balances the material's forces along the normals.
     ///
-    /// The tangent serves five cycles and the levels some twenty: LDP24AT in TET4, 467k dofs in 16 load steps, takes 1.8 s on
-    /// a GH200, Newton with ObstacleMultigrid 3.3. Not on every problem less: a membrane pump took 1.3 times as long. On one
-    /// rank.
+    /// The tangent and the levels serve some twenty cycles: LDP24AT in TET4, 467k dofs in 16 load steps, takes 1.6 s on a
+    /// GH200, Newton with ObstacleMultigrid 3.3. A membrane pump takes as long as with Newton, 1.2 times on Grace; with a
+    /// Poisson ratio of 0.46 to 0.485, where Newton fails in two runs of three, it converges. On one rank.
     class ObstacleCycle {
     public:
         struct Options {
-            int max_it{300};
-            /// The cycles without a merit below nine tenths of the least so far before it gives up. Those that converge have 93
+            int max_it{500};
+            /// The cycles without a merit below nine tenths of the least so far before it gives up. Those that converge have 181
             /// at most, a membrane pump's while it buckles.
-            int max_stall{120};
+            int max_stall{200};
             /// Steps of the smoothing's polynomial.
             int degree{3};
-            /// The cycles that a tangent serves, and the levels.
-            int tangent_each{5};
-            int levels_each{21};
+            /// The cycles that a tangent serves with its levels.
+            int tangent_each{21};
         };
 
         struct Problem {

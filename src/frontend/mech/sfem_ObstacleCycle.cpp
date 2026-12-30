@@ -377,7 +377,7 @@ namespace sfem {
             if (!evaluate(u, now, g->data())) return SFEM_FAILURE;
             blas->zeros(n, last->data());
             real_t fit = 1, least = std::numeric_limits<real_t>::infinity();
-            int    since_least = 0, tangent_age = 0, levels_age = 0;
+            int    since_least = 0, age = 0;
             bool   whole = false, stuck = false, moved = true;
             for (int k = 0;; ++k) {
                 // The energy's gradient, and back to the Lagrangian's with the multipliers that balance it.
@@ -405,14 +405,14 @@ namespace sfem {
                 if (stalled || capped) return SFEM_FAILURE;
                 balance(k == 0);
 
-                const bool aged = stuck || (levels_age >= LEAST_AGE && fit < FITTING);
-                if (k == 0 || aged || tangent_age >= options.tangent_each) {
+                // Together: a tangent newer than its levels takes longer and fails more often.
+                const bool aged = stuck || (age >= LEAST_AGE && fit < FITTING);
+                const bool due  = k == 0 || aged || age >= options.tangent_each;
+                if (due) {
                     if (linearize(whole) != SFEM_SUCCESS) return SFEM_FAILURE;
-                    tangent_age = 0;
+                    age = 0;
                 }
-                const bool due = k == 0 || aged || levels_age >= options.levels_each;
-                ++tangent_age;
-                ++levels_age;
+                ++age;
                 shortened = false;
                 blas->copy(n, u, began->data());
 
@@ -426,7 +426,6 @@ namespace sfem {
                     tangent.state         = u;
                     tangent.add           = [this, r](real_t *const blocks) { return problem->add_to_blocks(u, r, blocks); };
                     if (levels->make(tangent) != SFEM_SUCCESS) return SFEM_FAILURE;
-                    levels_age = 1;
                 } else if (moved) {
                     // The coarse matrices stay those of the nodes held when they were made.
                     levels->get()->update_normals(false);
