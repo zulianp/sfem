@@ -31,7 +31,7 @@ namespace sfem {
     /// (inexact::ElementTangents), 45 numbers that are given back once the corners' matrix is there.
     struct ElementLevel {
         std::shared_ptr<Operator<real_t>> op;                ///< K, as given
-        SharedBuffer<float>               inverse_diagonal;  ///< of its 3 x 3 blocks
+        SharedBuffer<float>               inverse_diagonal;  ///< of its 3 x 3 blocks; null for a level nobody smooths
         std::shared_ptr<JoinedNodes>      joined;            ///< null for none
         real_t                            lambda{0};         ///< a bound on the eigenvalues of D^-1 K
         std::shared_ptr<AMGMatrix>        corners;
@@ -41,12 +41,13 @@ namespace sfem {
     bool element_level_supported(const Function &f, const CornerTransfer *const corners);
 
     /// K: the Hessian of f at x, the rows of the constrained dofs those of the identity, and what `add` adds, if given.
-    /// Null where one of them fails.
+    /// Null where one of them fails. Without `smoothed` for Multigrid::correct alone, the corners' matrix is all there is.
     std::shared_ptr<ElementLevel> create_element_level(const std::shared_ptr<Function>         &f,
                                                        const real_t *const                      x,
                                                        const std::shared_ptr<Operator<real_t>> &K,
                                                        const CornerTransfer                    &corners,
-                                                       const AddNodeBlocks                     &add = {});
+                                                       const AddNodeBlocks                     &add      = {},
+                                                       const bool                               smoothed = true);
 
     /// What the loops and kernels read to make P^T K P and the inverse blocks.
     struct ElementLevelView {

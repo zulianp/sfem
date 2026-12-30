@@ -36,6 +36,8 @@ namespace sfem {
             /// The state K is of, and what K has beyond the function's Hessian there.
             const real_t *state{nullptr};
             AddNodeBlocks add;
+            /// Whether the levels' cycle is asked for, or the corrections of the coarse ones alone (Multigrid::correct).
+            bool smoothed{true};
         };
 
         /// Null, with a message, for a function it cannot take.

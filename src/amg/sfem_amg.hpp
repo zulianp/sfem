@@ -48,12 +48,14 @@ namespace sfem {
     /// out the ones held.
     class AffineMultigrid {
     public:
-        /// The finest level applies A, or `finest` where given.
+        /// The finest level applies A, or `finest` where given. Without `smoothed` for Multigrid::correct alone: the finest
+        /// level has neither an operator nor a smoother, A is not kept and the coarse matrices do not follow other normals.
         static std::shared_ptr<AffineMultigrid> create(const std::shared_ptr<AffineSpaces>     &spaces,
                                                        const std::shared_ptr<AMGMatrix>        &A,
                                                        const AMGOptions                        &options,
-                                                       const std::shared_ptr<Operator<real_t>> &finest = nullptr);
-        /// The same from the level of the mesh and the matrix on its corners.
+                                                       const std::shared_ptr<Operator<real_t>> &finest   = nullptr,
+                                                       const bool                               smoothed = true);
+        /// The same from the level of the mesh, smoothed where it has its blocks, and the matrix on its corners.
         static std::shared_ptr<AffineMultigrid> create(const std::shared_ptr<AffineSpaces> &spaces,
                                                        const ElementLevel                  &mesh,
                                                        const AMGOptions                    &options);

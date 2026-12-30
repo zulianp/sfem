@@ -66,11 +66,12 @@ namespace sfem {
     int ObstacleLevels::make(const Tangent &tangent) {
         drop();
         if (tangent.stored && element_level_supported(*f_, spaces_->corners.get())) {
-            const auto mesh = create_element_level(f_, tangent.state, tangent.K, *spaces_->corners, tangent.add);
+            const auto mesh =
+                    create_element_level(f_, tangent.state, tangent.K, *spaces_->corners, tangent.add, tangent.smoothed);
             if (mesh) levels_ = AffineMultigrid::create(spaces_, *mesh, options_);
         } else {
             const auto matrix = amg_matrix(f_, tangent.state, f_->execution_space(), tangent.add);
-            if (matrix) levels_ = AffineMultigrid::create(spaces_, matrix, options_);
+            if (matrix) levels_ = AffineMultigrid::create(spaces_, matrix, options_, nullptr, tangent.smoothed);
         }
         return levels_ ? SFEM_SUCCESS : SFEM_FAILURE;
     }

@@ -424,6 +424,7 @@ namespace sfem {
                     return_to_u();
                     const real_t *const r = reactions();
                     tangent.state         = u;
+                    tangent.smoothed      = false;
                     tangent.add           = [this, r](real_t *const blocks) { return problem->add_to_blocks(u, r, blocks); };
                     if (levels->make(tangent) != SFEM_SUCCESS) return SFEM_FAILURE;
                 } else if (moved) {

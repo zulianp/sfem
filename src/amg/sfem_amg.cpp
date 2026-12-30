@@ -599,18 +599,26 @@ namespace sfem {
             cycle->add_level(op, smoothers.back(), prolongation, restriction);
         }
 
+        // The finest level of Multigrid::correct, which reads its rows and restriction.
+        void add_unsmoothed(const ptrdiff_t rows, const std::shared_ptr<Operator<real_t>> &restriction) {
+            const auto none =
+                    make_team_lambda_op<real_t>(rows, rows, false, [](const Team &, const real_t *const, real_t *const) {
+                        SFEM_ERROR("AffineMultigrid: made for Multigrid::correct alone\n");
+                    });
+            cycle->add_level(none, none, nullptr, restriction);
+        }
+
         // The level of a mesh of elements of order two and those that follow from its corners.
         void add_mesh(const ElementLevel &mesh) {
-            const auto &corners = spaces->corners;
-            const auto &normals = spaces->normals;
-            before              = 1;
-            add_level(normals,
-                      mesh.op,
-                      mesh.inverse_diagonal,
-                      mesh.joined,
-                      spaces->components,
-                      mesh.lambda,
-                      restriction_op(corners, normals));
+            const auto &corners     = spaces->corners;
+            const auto &normals     = spaces->normals;
+            const auto  restriction = restriction_op(corners, normals);
+            before                  = 1;
+            if (mesh.inverse_diagonal) {
+                add_level(normals, mesh.op, mesh.inverse_diagonal, mesh.joined, spaces->components, mesh.lambda, restriction);
+            } else {
+                add_unsmoothed(mesh.op->rows(), restriction);
+            }
             prolongation = prolongation_op(corners, normals);
             if (normals) {
                 if (!spaces->corner_normals) spaces->corner_normals = create_corner_normals(*corners, *normals);
@@ -620,7 +628,9 @@ namespace sfem {
         }
 
         // The levels of the groups' nodes, whose matrix is A, and of the groups.
-        void add_levels(std::shared_ptr<AMGMatrix> A, const std::shared_ptr<Operator<real_t>> &given = nullptr) {
+        void add_levels(std::shared_ptr<AMGMatrix>               A,
+                        const std::shared_ptr<Operator<real_t>> &given    = nullptr,
+                        bool                                     smoothed = true) {
             const int last = before + int(spaces->levels.size());
             for (int l = before; l <= last; ++l) {
                 if (options.verbose) {
@@ -629,8 +639,15 @@ namespace sfem {
                            A->rows(),
                            double(A->col_idx->size()) * A->block_size() / double(A->rows()));
                 }
+                const int g = l - before;
+                if (!smoothed && l < last) {
+                    add_unsmoothed(A->rows(), restriction_op(spaces, g));
+                    prolongation = prolongation_op(spaces, g);
+                    A            = galerkin(*spaces, g, *A);
+                    smoothed     = true;
+                    continue;
+                }
                 const auto op      = op_of(l, A, l == before ? given : nullptr);
-                const int  g       = l - before;
                 const auto normals = g == 0 ? spaces->group_normals() : nullptr;
                 if (l == last && g > 0) {
                     cycle->add_level(op, solver_of(op, A), prolongation, nullptr);
@@ -669,7 +686,8 @@ namespace sfem {
     std::shared_ptr<AffineMultigrid> AffineMultigrid::create(const std::shared_ptr<AffineSpaces>     &spaces,
                                                              const std::shared_ptr<AMGMatrix>        &A,
                                                              const AMGOptions                        &options,
-                                                             const std::shared_ptr<Operator<real_t>> &finest) {
+                                                             const std::shared_ptr<Operator<real_t>> &finest,
+                                                             const bool                               smoothed) {
         SFEM_TRACE_SCOPE("AffineMultigrid::create");
         std::shared_ptr<AffineMultigrid> ret(new AffineMultigrid());
         auto                            &impl = *ret->impl_;
@@ -677,13 +695,15 @@ namespace sfem {
                    options,
                    A->values->mem_space() == smesh::MEMORY_SPACE_DEVICE ? EXECUTION_SPACE_DEVICE : EXECUTION_SPACE_HOST);
         const auto work = impl.shared_work();
-        if (spaces->corners) {
+        if (spaces->corners && !smoothed) {
+            impl.add_mesh({A, nullptr, nullptr, 0, galerkin(*spaces->corners, *A)});
+        } else if (spaces->corners) {
             const auto   level  = smoothed_level(A);
             const real_t lambda = (finest ? GIVEN_ALLOWANCE : 1) * level.lambda;
             impl.add_mesh(
                     {impl.op_of(0, A, finest), level.inverse_diagonal, level.joined, lambda, galerkin(*spaces->corners, *A)});
         } else {
-            impl.add_levels(A, finest);
+            impl.add_levels(A, finest, smoothed);
         }
         return ret;
     }
@@ -702,11 +722,12 @@ namespace sfem {
     void AffineMultigrid::update_normals(const bool coarse) {
         SFEM_TRACE_SCOPE("AffineMultigrid::update_normals");
         auto &impl = *impl_;
-        if (impl.held.empty()) SFEM_ERROR("AffineMultigrid: made for spaces without normals\n");
+        if (!impl.spaces->normals) SFEM_ERROR("AffineMultigrid: made for spaces without normals\n");
         if (impl.spaces->corners)
             update_corner_normals(*impl.spaces->corners, *impl.spaces->normals, *impl.spaces->corner_normals);
         for (const auto &h : impl.held) impl.hold_blocks(h);
         if (!coarse || impl.spaces->levels.empty()) return;
+        if (!impl.finest) SFEM_ERROR("AffineMultigrid: made for Multigrid::correct alone\n");
         const auto work   = impl.shared_work();
         const int last   = impl.before + int(impl.spaces->levels.size());
         auto      matrix = impl.finest;

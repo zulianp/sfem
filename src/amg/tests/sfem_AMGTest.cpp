@@ -1761,9 +1761,26 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
         return z;
     };
     const auto before = cycle(*levels, p.b);
+    // Made for the corrections alone.
+    const auto unsmoothed =
+            assembled ? AffineMultigrid::create(spaces, matrix, options, nullptr, false)
+                      : AffineMultigrid::create(
+                                spaces, *create_element_level(p.f, p.x->data(), p.A, *spaces->corners, {}, false), options);
+    const auto corrections_differ = [&]() {
+        SharedBuffer<real_t> z[2];
+        for (const int alone : {0, 1}) {
+            z[alone] = create_buffer<real_t>(p.n, es);
+            if ((alone ? unsmoothed : levels)->cycle()->correct(p.b->data(), z[alone]->data()) != SFEM_SUCCESS) return 1.;
+        }
+        return difference(z[0], z[1]);
+    };
+    double corrections = corrections_differ();
 
     const ptrdiff_t count = normals->normal->size();
     blas->copy(count, to_space(normals->normal, es)->data(), bounds.held->normal->data());
+    levels->update_normals(false);
+    unsmoothed->update_normals(false);
+    corrections = std::max(corrections, corrections_differ());
     levels->update_normals();
     auto b = create_buffer<real_t>(p.n, es);
     blas->copy(p.n, p.b->data(), b->data());
@@ -1801,7 +1818,7 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
     levels->update_normals();
     const double undone = difference(before, cycle(*levels, p.b));
     printf("  %s%s, %td dofs: along the normals %.1e of the correction, %d iterations with the levels updated, %d with new "
-           "ones, %.1e apart; undone %.1e\n",
+           "ones, %.1e apart; undone %.1e; without the finest smoother %.1e\n",
            type_to_string(element),
            assembled ? "" : " from its elements",
            p.n,
@@ -1809,7 +1826,9 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
            its[0],
            its[1],
            apart,
-           undone);
+           undone,
+           corrections);
+    SFEM_TEST_ASSERT(corrections < sfem::test::tol(1e-10, 1e-4));
     SFEM_TEST_ASSERT(past < 1e-5 * largest);
     SFEM_TEST_ASSERT(its[0] <= its[1] + 2 && its[1] <= 30);
     SFEM_TEST_ASSERT(apart < sfem::test::tol(1e-6, 1e-2));
