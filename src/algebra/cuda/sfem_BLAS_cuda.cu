@@ -555,6 +555,11 @@ namespace sfem {
 
     template <typename T>
     T *GPUBLAS<T>::allocate(const std::size_t n) {
+        if (allocate_) {
+            T *const ret = static_cast<T *>(allocate_(std::max(std::size_t(1), n) * sizeof(T)));
+            zeros(n, ret);
+            return ret;
+        }
         T *ptr = nullptr;
         cudaMalloc((void **)&ptr, n * sizeof(T));
 
@@ -575,6 +580,10 @@ namespace sfem {
 
     template <typename T>
     void GPUBLAS<T>::destroy(void *a) {
+        if (free_) {
+            free_(a);
+            return;
+        }
         d_destroy(a);
     }
 
@@ -621,7 +630,7 @@ namespace sfem {
     }
 
     namespace {
-        constexpr int MOST_DOTS = 4;
+        constexpr int MOST_DOTS = 5;
 
         template <typename T>
         struct DotVectors {
@@ -675,8 +684,11 @@ namespace sfem {
             case 3:
                 dots_kernel<T, 3><<<blocks, threads, 0, stream>>>(n, v, slot.device);
                 break;
-            default:
+            case 4:
                 dots_kernel<T, 4><<<blocks, threads, 0, stream>>>(n, v, slot.device);
+                break;
+            default:
+                dots_kernel<T, 5><<<blocks, threads, 0, stream>>>(n, v, slot.device);
                 break;
         }
         SFEM_CHECK_LAUNCH(stream);

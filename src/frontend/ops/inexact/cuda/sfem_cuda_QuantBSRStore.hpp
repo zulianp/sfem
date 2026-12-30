@@ -15,7 +15,7 @@ namespace sfem {
             /// record per block, applied by a few threads per row as the BSR product is -- with the
             /// same row corrections for a term that does not annihilate translations; with `sell` the
             /// same records in SELL-32-1024 order, a thread per row (the faster on regular rows).
-            /// f32, f16 or i8. `graph` is the host graph; the store keeps its own device copy.
+            /// f32, f16 or i8. The store shares a `graph` on the device and copies one on the host.
             std::unique_ptr<BsrStore> create_bsr_store(const std::shared_ptr<CRSGraph> &graph,
                                                        const InexactOptions::Encoding   encoding,
                                                        const bool                       symmetric,

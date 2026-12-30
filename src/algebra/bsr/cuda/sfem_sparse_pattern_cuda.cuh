@@ -14,7 +14,7 @@ namespace sfem {
 
     template <typename T>
     SharedBuffer<T> d_buffer(const std::shared_ptr<DeviceWork> &work, const Keep keep, const ptrdiff_t n) {
-        return keep == Keep::WORK ? work->buffer<T>(n) : smesh::create_device_buffer<T>(n);
+        return keep == Keep::WORK ? work->buffer<T>(n) : d_result<T>(n);
     }
 
     /// The rows of a sparse matrix on the device.

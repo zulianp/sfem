@@ -279,9 +279,9 @@ namespace sfem {
             const int threads = 128;
             if (count <= 0) return;
             if (s.points) {
-                restrict_kernel<C, D, 16><<<(count * 16 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
+                restrict_kernel<C, D, 32><<<(count * 32 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
             } else {
-                restrict_kernel<C, D, 2><<<(count * 2 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
+                restrict_kernel<C, D, 16><<<(count * 16 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
             }
             SFEM_CHECK_LAUNCH(stream);
         }
@@ -348,7 +348,7 @@ namespace sfem {
         const int          M      = spaces.functions();
         const ptrdiff_t    n = groups.of_node->size(), count = groups.count(), blocks = groups.col_idx->size();
         const auto         work   = DeviceWork::create(default_device_stream());
-        const auto         values = smesh::create_device_buffer<float>(blocks * M * M);
+        const auto         values = d_result<float>(blocks * M * M);
         // In one step where it can be: 134 us instead of 545 on LDP24 (TET4, 466,602 dofs).
         const bool done = level == 0 && d_group_galerkin(spaces, A, *work, values->data());
         if (!done)

@@ -83,6 +83,14 @@ namespace sfem {
     // v += gap n / dt where gap < 0, with the gap and normals of `c` the samples ahead.
     void d_node_obstacle_project_velocity(const NodeObstacleView &c, real_t *const v, const real_t dt);
 
+    void d_node_obstacle_norms(const NodeObstacleView &c,
+                               const ptrdiff_t         n,
+                               const real_t *const     projected,
+                               const real_t *const     complementarity,
+                               const real_t *const     penetration,
+                               real_t                 &squares,
+                               real_t                 &deepest);
+
     // max(0, max_i x_i) over n device values.
     real_t d_max_or_zero(const ptrdiff_t n, const real_t *const x, void *const stream);
 

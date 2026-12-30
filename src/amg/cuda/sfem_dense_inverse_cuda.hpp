@@ -5,6 +5,9 @@
 
 namespace sfem {
 
+    /// Starts to load the library d_dense_inverse works with, where there is one: the first call waits for it otherwise.
+    void d_prepare_dense_inverse();
+
     /// dense_inverse on the device, for A there; `free` is in host memory.
     SharedBuffer<float> d_dense_inverse(const AMGMatrix &A, const FreeModes &free);
 

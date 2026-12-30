@@ -166,9 +166,66 @@ int test_mprgp() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Chebyshev with the preconditioner's blocks in its own pass over the nodes (Chebyshev3::block_step) is Chebyshev with the
+// preconditioner applied by itself, and the host's; its direction is not read where it is not set yet.
+int test_chebyshev() {
+    V blocks(6 * nodes), b(n), start(n);
+    for (ptrdiff_t a = 0; a < nodes; ++a) {
+        const real_t of[6] = {80, 1, -2, 90 + real_t(a % 7), 3, 100};
+        std::copy(of, of + 6, &blocks[6 * a]);
+    }
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        b[i]     = std::sin(real_t(i));
+        start[i] = std::cos(real_t(3 * i)) / 50;
+    }
+    const auto solve = [&](const sfem::ExecutionSpace es, const bool in_step, const bool mixed, const bool zero) {
+        const auto ctx  = sfem::ExecutionContext(es);
+        const auto mask = sfem::create_buffer<mask_t>(mask_count(n), es);
+        auto       s    = sfem::create_cheb3<real_t>(product(ctx, diagonal(false), es), es);
+        if (mixed) {
+            auto M = sfem::create_mixed_precision_shiftable_block_sym_jacobi<real_t, float>(3, buffer(blocks, es), mask, ctx);
+            M->set_relaxation_parameter(1);
+            s->set_preconditioner_op(M);
+        } else {
+            auto M = sfem::ShiftableBlockSymJacobi<real_t>::create(3, buffer(blocks, es), mask, ctx);
+            M->set_relaxation_parameter(1);
+            s->set_preconditioner_op(M);
+        }
+        if (!in_step) s->block_step = nullptr;
+        s->set_verbose(false);
+        s->set_max_it(4);
+        s->set_initial_guess_zero(zero);
+        if (s->init_with_max_eigen_value(1.3) != SFEM_SUCCESS) return V(n, NAN);
+        s->p_  = buffer(V(n, NAN), es);
+        auto x = buffer(zero ? V(n, 0) : start, es);
+        if (s->apply(buffer(b, es)->data(), x->data()) != SFEM_SUCCESS) return V(n, NAN);
+        return host_copy(x, es);
+    };
+    for (const bool mixed : {false, true}) {
+        for (const bool zero : {false, true}) {
+            const V      host  = solve(sfem::EXECUTION_SPACE_HOST, false, mixed, zero);
+            const V      apart = solve(sfem::EXECUTION_SPACE_DEVICE, false, mixed, zero);
+            const V      step  = solve(sfem::EXECUTION_SPACE_DEVICE, true, mixed, zero);
+            const real_t size  = max_difference(host, V(n, 0));
+            printf("  Chebyshev, blocks in %s, %s guess: %.1e from the host, %.1e from the preconditioner apart, of %.1e\n",
+                   mixed ? "float" : "the vectors' type",
+                   zero ? "zero" : "nonzero",
+                   double(max_difference(step, host)),
+                   double(max_difference(step, apart)),
+                   double(size));
+            SFEM_TEST_ASSERT(size > 1e-3);
+            // The blocks are inverted in their type.
+            SFEM_TEST_ASSERT(max_difference(step, host) < (mixed ? real_t(1e-5) : sfem::test::tol(1e-12, 1e-5)) * size);
+            SFEM_TEST_ASSERT(max_difference(step, apart) < sfem::test::tol(1e-12, 1e-5) * size);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_cg);
+    SFEM_RUN_TEST(test_chebyshev);
     SFEM_RUN_TEST(test_mprgp);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();

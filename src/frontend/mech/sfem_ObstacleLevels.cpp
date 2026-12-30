@@ -4,6 +4,7 @@
 #include <cstdio>
 
 #include "sfem_API.hpp"
+#include "sfem_BSRTangent.hpp"
 #include "sfem_Function.hpp"
 #include "sfem_FunctionSpace.hpp"
 #include "sfem_MemoryLedger.hpp"
@@ -12,6 +13,7 @@
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_BLAS_cuda.hpp"
+#include "sfem_amg_cuda.hpp"
 #endif
 
 namespace sfem {
@@ -65,17 +67,23 @@ namespace sfem {
     // (Tangent::stored).
     int ObstacleLevels::make(const Tangent &tangent) {
         drop();
+#ifdef SFEM_ENABLE_CUDA
+        if (!memory_ && f_->execution_space() == EXECUTION_SPACE_DEVICE) memory_ = d_held_work();
+#endif
         if (tangent.stored && element_level_supported(*f_, spaces_->corners.get())) {
-            const auto mesh = create_element_level(f_, tangent.state, tangent.K, *spaces_->corners, tangent.add);
+            const auto mesh =
+                    create_element_level(f_, tangent.state, tangent.K, *spaces_->corners, tangent.add, tangent.smoothed);
             if (mesh) levels_ = AffineMultigrid::create(spaces_, *mesh, options_);
         } else {
-            const auto matrix = amg_matrix(f_, tangent.state, f_->execution_space(), tangent.add);
-            if (matrix) levels_ = AffineMultigrid::create(spaces_, matrix, options_);
+            if (!tangent_) tangent_ = BSRTangent::create(f_, f_->execution_space(), sizeof(float));
+            const auto matrix = amg_matrix(tangent_, tangent.state, mask_, tangent.add);
+            if (matrix) levels_ = AffineMultigrid::create(spaces_, matrix, options_, nullptr, tangent.smoothed);
         }
         return levels_ ? SFEM_SUCCESS : SFEM_FAILURE;
     }
 
     void ObstacleLevels::account(MemoryLedger &ledger) const {
+        if (tangent_) tangent_->account(ledger);
         if (levels_) levels_->account(ledger);
     }
 

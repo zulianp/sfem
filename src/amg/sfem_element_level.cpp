@@ -55,7 +55,8 @@ namespace sfem {
                                                        const real_t *const                      x,
                                                        const std::shared_ptr<Operator<real_t>> &K,
                                                        const CornerTransfer                    &corners,
-                                                       const AddNodeBlocks                     &add) {
+                                                       const AddNodeBlocks                     &add,
+                                                       const bool                               smoothed) {
         SFEM_TRACE_SCOPE("create_element_level");
         const ExecutionSpace es       = f->execution_space();
         const ptrdiff_t      n        = corners.n_nodes();
@@ -87,6 +88,7 @@ namespace sfem {
 #else
         ret->corners = corner_matrix(corners, view);
 #endif
+        if (!smoothed) return ret;
         // The function's own with its inertia, beside what was added.
         if (f->hessian_block_diag_sym(x, blocks->data()) != SFEM_SUCCESS) return nullptr;
         std::unique_ptr<AMGSteps> steps;

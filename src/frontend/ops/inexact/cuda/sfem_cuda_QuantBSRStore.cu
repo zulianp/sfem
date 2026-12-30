@@ -14,6 +14,7 @@
 #include "sfem_base.hpp"
 #include "sfem_InexactSellStructure.hpp"
 #include "sfem_cuda_InexactSetup.cuh"
+#include "smesh_device_buffer.hpp"
 
 namespace sfem {
     namespace inexact {
@@ -115,6 +116,21 @@ namespace sfem {
                         return (gp[p / SELL_C] + (slot(k, i, j) - ((int64_t)rp[i] - i))) * SELL_C + p % SELL_C;
                     }
                 };
+
+                /// The number of rows without a diagonal entry, whose columns ascend.
+                __global__ void no_diagonal_kernel(const ptrdiff_t n, const count_t *const RSTR rp, const idx_t *const RSTR ci, int *const rows) {
+                    const ptrdiff_t i = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x;
+                    if (i >= n) return;
+                    count_t lo = rp[i], hi = rp[i + 1];
+                    while (lo < hi) {
+                        const count_t mid = lo + (hi - lo) / 2;
+                        if (ci[mid] < (idx_t)i)
+                            lo = mid + 1;
+                        else
+                            hi = mid;
+                    }
+                    if (lo == rp[i + 1] || ci[lo] != (idx_t)i) atomicAdd(rows, 1);
+                }
 
                 // ------------------------------------------------------------------ the update, by windows
                 // The tangent is assembled and encoded a window of rows at a time, so the single-precision
@@ -420,9 +436,11 @@ namespace sfem {
                     using rec_t = typename Records<T>::rec_t;
 
                     DeviceBsrStore(const std::shared_ptr<CRSGraph> &graph, std::string name, void *const stream)
-                        : name_(std::move(name)), stream_((cudaStream_t)stream), n_(graph->n_nodes()) {
-                        const count_t *const rp = graph->rowptr()->data();
-                        const idx_t *const   ci = graph->colidx()->data();
+                        : name_(std::move(name)), stream_((cudaStream_t)stream), n_(graph->n_nodes()), graph_(smesh::to_device(graph)) {
+                        rp_ = graph_->rowptr()->data();
+                        ci_ = graph_->colidx()->data();
+                        const auto           rowptr = smesh::to_host(graph->rowptr());
+                        const count_t *const rp     = rowptr->data();
                         // Threads per row from the rows' mean length (off-diagonal blocks): 4 where they
                         // are short (TET4, ~12), 8 where they are long (TET10, ~26); 16 was slower on both.
                         const double mean = n_ > 0 ? (double)(rp[n_] - n_) / (double)n_ : 0;
@@ -437,23 +455,15 @@ namespace sfem {
                         count_t largest = 0;
                         for (size_t w = 0; w + 1 < bounds_.size(); ++w) largest = std::max(largest, rp[bounds_[w + 1]] - rp[bounds_[w]]);
                         for (const ptrdiff_t b : bounds_) host_rp_.push_back(rp[b]);
-                        // The records skip the diagonal (`slot`), which assumes every row has it.
-                        for (ptrdiff_t i = 0; i < n_; ++i) {
-                            if (!std::binary_search(ci + rp[i], ci + rp[i + 1], (idx_t)i)) {
-                                SFEM_ERROR("inexact::cuda::BsrStore: row %ld of the node graph has no diagonal\n", (long)i);
-                            }
-                        }
                         size_t records = (size_t)(rp[n_] - n_);
                         if constexpr (SELL) {
-                            records = sell_structure(rp, ci);
+                            records = sell_structure(rp, smesh::to_host(graph->colidx())->data());
                             name_ += ", SELL-" + std::to_string(SELL_C) + "-" + std::to_string(SELL_SIGMA);
                         } else {
                             name_ += ", " + std::to_string(g_) + " threads per row";
                         }
                         name_ += ", " + std::to_string(bounds_.size() - 1) + " windows";
                         records_ = DeviceArray<rec_t>(records);  // zero: the padding's codes (SELL)
-                        rp_      = DeviceArray<count_t>::from(rp, (std::size_t)n_ + 1);
-                        ci_      = DeviceArray<idx_t>::from(ci, (std::size_t)rp[n_]);
                         largest_ = (size_t)largest;
                         corr_of_ = DeviceArray<idx_t>((size_t)n_);
                         count_   = DeviceArray<int>(1);
@@ -461,6 +471,12 @@ namespace sfem {
                             row_scale_ = DeviceArray<float>((size_t)n_);
                             top_       = DeviceArray<int>(1);
                         }
+                        // The records skip the diagonal (`slot`), which assumes every row has it.
+                        int missing = 0;
+                        if (n_ > 0) no_diagonal_kernel<<<grid(n_, THREADS), THREADS, 0, stream_>>>(n_, rp_, ci_, count_.data);
+                        check(cudaMemcpyAsync(&missing, count_.data, sizeof(int), cudaMemcpyDeviceToHost, stream_), "bsr diagonals");
+                        check(cudaStreamSynchronize(stream_), "bsr diagonals");
+                        if (missing) SFEM_ERROR("inexact::cuda::BsrStore: %d rows of the node graph have no diagonal\n", missing);
                     }
 
                     /// Window by window: its graph, the assembly into its values (both stream-ordered, freed at
@@ -481,23 +497,23 @@ namespace sfem {
                         const auto at     = layout();
                         for (size_t w = 0; w + 1 < bounds_.size() && status == SFEM_SUCCESS; ++w) {
                             const ptrdiff_t r0 = bounds_[w], r1 = bounds_[w + 1];
-                            window_rowptr_kernel<<<grid(n_ + 1, THREADS), THREADS, 0, stream_>>>(n_, rp_.data, r0, r1, window_rp);
+                            window_rowptr_kernel<<<grid(n_ + 1, THREADS), THREADS, 0, stream_>>>(n_, rp_, r0, r1, window_rp);
                             check(cudaMemsetAsync(values, 0, largest_ * 9 * sizeof(float), stream_), "bsr values");
                             const count_t k0 = host_rowptr(r0);
-                            if (assemble(window_rp, ci_.data + k0, smesh::SMESH_FLOAT32, values) != SFEM_SUCCESS) {
+                            if (assemble(window_rp, ci_ + k0, smesh::SMESH_FLOAT32, values) != SFEM_SUCCESS) {
                                 status = SFEM_FAILURE;
                                 break;
                             }
                             if constexpr (scaled_by_row<T>) {
                                 check(cudaMemsetAsync(top_.data, 0, sizeof(int), stream_), "bsr scale");
-                                max_kernel<<<1024, 256, 0, stream_>>>(r0, r1, rp_.data, ci_.data, values, top_.data);
+                                max_kernel<<<1024, 256, 0, stream_>>>(r0, r1, rp_, ci_, values, top_.data);
                             }
-                            rows_kernel<T><<<grid(r1 - r0, THREADS), THREADS, 0, stream_>>>(r0, r1, rp_.data, values, sums, corr_of_.data,
+                            rows_kernel<T><<<grid(r1 - r0, THREADS), THREADS, 0, stream_>>>(r0, r1, rp_, values, sums, corr_of_.data,
                                                                                            count_.data, top_.data, row_scale_.data);
-                            encode_kernel<T, SYM><<<grid(r1 - r0, THREADS), THREADS, 0, stream_>>>(r0, r1, rp_.data, ci_.data, values,
+                            encode_kernel<T, SYM><<<grid(r1 - r0, THREADS), THREADS, 0, stream_>>>(r0, r1, rp_, ci_, values,
                                                                                                   row_scale_.data, records_.data, at);
                             if constexpr (SYM)
-                                transpose_kernel<T><<<grid(r1 - r0, THREADS), THREADS, 0, stream_>>>(r0, r1, rp_.data, ci_.data,
+                                transpose_kernel<T><<<grid(r1 - r0, THREADS), THREADS, 0, stream_>>>(r0, r1, rp_, ci_,
                                                                                                      row_scale_.data, records_.data, at);
                         }
                         check(cudaFreeAsync(values, stream_), "bsr values");
@@ -533,7 +549,7 @@ namespace sfem {
 
                     void add_diagonal(real_t *const diag) const override {
                         if (n_ > 0)
-                            diagonal_kernel<T><<<grid(n_, THREADS), THREADS, 0, stream_>>>(n_, rp_.data, ci_.data, records_.data, row_scale_.data,
+                            diagonal_kernel<T><<<grid(n_, THREADS), THREADS, 0, stream_>>>(n_, rp_, ci_, records_.data, row_scale_.data,
                                                                                            corr_of_.data, corr_.data, diag, layout());
                         check(cudaGetLastError(), "bsr diagonal");
                         SFEM_CHECK_LAUNCH(stream_);
@@ -544,7 +560,7 @@ namespace sfem {
                     /// corrected row) and the scales. A window's single-precision values and row pointers,
                     /// and the rows' sums, exist during the update only.
                     std::size_t bytes() const override {
-                        return records_.bytes() + rp_.bytes() + ci_.bytes() + corr_of_.bytes() + (size_t)n_corr_ * 9 * sizeof(float) +
+                        return records_.bytes() + graph_->rowptr()->nbytes() + graph_->colidx()->nbytes() + corr_of_.bytes() + (size_t)n_corr_ * 9 * sizeof(float) +
                                row_scale_.bytes() + top_.bytes() + count_.bytes() + rows_.bytes() + gp_.bytes() + cols_.bytes() + pos_.bytes();
                     }
 
@@ -556,13 +572,14 @@ namespace sfem {
                     std::string            name_;
                     cudaStream_t           stream_;
                     ptrdiff_t              n_;
+                    std::shared_ptr<CRSGraph> graph_;
+                    const count_t         *rp_{nullptr};  // its rows and columns
+                    const idx_t           *ci_{nullptr};
                     int                    g_{8};
                     std::vector<ptrdiff_t> bounds_;    // the windows' first rows, and n
                     std::vector<count_t>   host_rp_;   // rowptr at the bounds
                     size_t                 largest_{0};
                     DeviceArray<rec_t>     records_;
-                    DeviceArray<count_t>   rp_;
-                    DeviceArray<idx_t>     ci_;
                     DeviceArray<int>       top_;
                     DeviceArray<idx_t>     corr_of_;    // per node: its correction's index, -1 for none
                     DeviceArray<float>     corr_;       // the corrections' blocks R_i (capacity; n_corr_ used)
@@ -582,7 +599,7 @@ namespace sfem {
 
                     auto layout() const {
                         if constexpr (SELL)
-                            return SellOrder{rp_.data, pos_.data, gp_.data};
+                            return SellOrder{rp_, pos_.data, gp_.data};
                         else
                             return GraphOrder{};
                     }
@@ -622,10 +639,10 @@ namespace sfem {
                                     n_groups_, rows_.data, gp_.data, cols_.data, records_.data, row_scale_.data, x, y, co, cb, dg, extra);
                         } else if (g_ == 4) {
                             apply_kernel<T, 4, FUSED, CORR, DIAG><<<grid(n_ * 4, THREADS), THREADS, 0, stream_>>>(
-                                    n_, rp_.data, ci_.data, records_.data, row_scale_.data, x, y, co, cb, dg, extra);
+                                    n_, rp_, ci_, records_.data, row_scale_.data, x, y, co, cb, dg, extra);
                         } else {
                             apply_kernel<T, 8, FUSED, CORR, DIAG><<<grid(n_ * 8, THREADS), THREADS, 0, stream_>>>(
-                                    n_, rp_.data, ci_.data, records_.data, row_scale_.data, x, y, co, cb, dg, extra);
+                                    n_, rp_, ci_, records_.data, row_scale_.data, x, y, co, cb, dg, extra);
                         }
                         check(cudaGetLastError(), "bsr apply");
                         SFEM_CHECK_LAUNCH(stream_);

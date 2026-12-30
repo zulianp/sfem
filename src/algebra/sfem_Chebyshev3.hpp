@@ -38,6 +38,20 @@ namespace sfem {
         /// A and M one after the other, which it must agree with. Of whole vectors: a team does without.
         std::function<void(const T* const rhs, const T* const x, const T beta, T* const p)> preconditioned_residual;
 
+        /// p = beta p + M (Ax - rhs) and x = x - alpha p in one pass over the nodes, Ax null for zero and p not read for
+        /// beta = 0: for a preconditioner of 3 x 3 blocks on the device (ShiftableOperator::device_blocks3), whose iterations
+        /// are four kernels otherwise.
+        std::function<void(const ptrdiff_t   n_blocks,
+                           const void* const blocks,
+                           const int         scalar_bytes,
+                           const T           alpha,
+                           const T           beta,
+                           const T* const    rhs,
+                           const T* const    Ax,
+                           T* const          p,
+                           T* const          x)>
+                block_step;
+
         std::shared_ptr<BLAS<T>>        blas;
         std::shared_ptr<PowerMethod<T>> power_method;
 
@@ -294,6 +308,23 @@ namespace sfem {
                         alpha = T(1) / (eig_avg - (beta / alpha));
                         preconditioned_residual(rhs, x, beta, p);
                         step_x(e, alpha, p, x);
+                    }
+                    iterations_ = max_it;
+                    return;
+                }
+                ptrdiff_t         n_blocks  = 0;
+                int               bytes     = 0;
+                const auto        shiftable = block_step ? dynamic_cast<const ShiftableOperator<T>*>(M) : nullptr;
+                const void* const blocks    = shiftable ? shiftable->device_blocks3(n_blocks, bytes) : nullptr;
+                if (blocks && n_blocks * 3 == e.size()) {
+                    if (!zero_guess) e.apply(A, x, temp, apply_overwrites_output);
+                    block_step(n_blocks, blocks, bytes, alpha, 0, rhs, zero_guess ? nullptr : temp, p, x);
+                    for (int it = 1; it < max_it; it++) {
+                        dea   = eig_diff * alpha;
+                        beta  = (it == 1 ? T(0.5) : T(0.25)) * dea * dea;
+                        alpha = T(1) / (eig_avg - (beta / alpha));
+                        e.apply(A, x, temp, apply_overwrites_output);
+                        block_step(n_blocks, blocks, bytes, alpha, beta, rhs, temp, p, x);
                     }
                     iterations_ = max_it;
                     return;

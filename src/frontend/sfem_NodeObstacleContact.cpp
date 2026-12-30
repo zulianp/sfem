@@ -248,14 +248,13 @@ namespace sfem {
                                              const bool          valid) {
         SFEM_TRACE_SCOPE("NodeObstacleContact::kkt_residual");
 
-        auto blas = sfem::blas<real_t>(context_);
-        blas->copy(ndofs_, r, projected);
-        node_obstacle_kkt(view(normals_, gap_), k, projected, complementarity_->data(), penetration_->data());
+        const auto c = view(normals_, gap_);
+        sfem::blas<real_t>(context_)->copy(ndofs_, r, projected);
+        node_obstacle_kkt(c, k, projected, complementarity_->data(), penetration_->data());
         // Summed over the ranks in one reduction, the penetration with them: a non-finite one on any
         // rank reaches every rank through the sum.
-        real_t local[2] = {blas->dot(owned_dofs_, projected, projected) +
-                                   blas->dot(size(), complementarity_->data(), complementarity_->data()),
-                           max_or_zero(context_, size(), penetration_->data())};
+        real_t local[2];
+        node_obstacle_norms(c, owned_dofs_, projected, complementarity_->data(), penetration_->data(), local[0], local[1]);
         if (!valid) local[0] = std::numeric_limits<real_t>::infinity();
         if (comm_->size() > 1) {
             comm_->sum(&local[0], 1, smesh::TypeToEnum<real_t>::value());

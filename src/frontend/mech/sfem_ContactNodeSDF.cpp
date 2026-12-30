@@ -24,6 +24,7 @@
 #include "sfem_NodeObstacleContact.hpp"
 #include "sfem_NodeObstacleStep.hpp"
 #include "sfem_Obstacle.hpp"
+#include "sfem_amg.hpp"
 #include "sfem_blas_factory.hpp"
 #include "sfem_log.hpp"
 #include "sfem_precision.hpp"
@@ -54,6 +55,21 @@ namespace sfem {
             fprintf(stderr, "Playground: contact needs dynamics.mass lumped\n");
             return SFEM_FAILURE;
         }
+
+        NodeObstacleStepOptions options;
+        const auto              qp     = child(keys, "qp");
+        const auto              solver = read_string(qp, "solver", "mprgp");
+        options.qp_solver              = solver == "multigrid"             ? ObstacleQP::MULTIGRID
+                                         : solver == "nonlinear_multigrid" ? ObstacleQP::CYCLE
+                                                                           : ObstacleQP::MPRGP;
+        if (options.qp_solver == ObstacleQP::MPRGP && solver != "mprgp") {
+            fprintf(stderr,
+                    "contact.node_sdf.qp.solver: %s is neither mprgp, multigrid nor nonlinear_multigrid\n",
+                    solver.c_str());
+            return SFEM_FAILURE;
+        }
+        // Beside the obstacle's distances, which take longer.
+        if (options.qp_solver != ObstacleQP::MPRGP) prepare_amg(build.es);
 
         RigidObstacle obstacle;
         if (read_rigid_obstacle(build, true, &obstacle) != SFEM_SUCCESS) return SFEM_FAILURE;
@@ -115,26 +131,14 @@ namespace sfem {
         // Plain Newmark carries the obstacle's reaction into the next predictor and chatters.
         setup->scheme = newmark ? std::make_shared<ContactStabilisedNewmarkScheme>(newmark, contact) : build.scheme;
 
-        NodeObstacleStepOptions options;
         options.atol = build.newton.atol;
         options.rtol = build.newton.rtol;
         // Contact is resolved to this fraction of the body's size, or to gap_tol (a length).
         const real_t extent = build.box.extent();
         options.gap_tol     = read<real_t>(keys, "gap_tol", by_precision<real_t>(1e-10, 1e-6) * extent);
-        auto qp             = child(keys, "qp");
         options.qp_max_it   = read<int>(qp, "max_it", options.qp_max_it);
         options.qp_rtol     = read<real_t>(qp, "rtol", options.qp_rtol);
-        const auto solver   = read_string(qp, "solver", "mprgp");
-        options.qp_solver   = solver == "multigrid"             ? ObstacleQP::MULTIGRID
-                              : solver == "nonlinear_multigrid" ? ObstacleQP::CYCLE
-                                                                : ObstacleQP::MPRGP;
         options.amg         = build.linear.amg;
-        if (options.qp_solver == ObstacleQP::MPRGP && solver != "mprgp") {
-            fprintf(stderr,
-                    "contact.node_sdf.qp.solver: %s is neither mprgp, multigrid nor nonlinear_multigrid\n",
-                    solver.c_str());
-            return SFEM_FAILURE;
-        }
         options.qp_accept_capped   = read<bool>(qp, "accept_capped", options.qp_accept_capped);
         options.qp_capped_projects = read<bool>(qp, "capped_projects", options.qp_capped_projects);
         if (options.qp_capped_projects && build.newton.tangent_projection != TangentProjection::ON_FAILURE &&

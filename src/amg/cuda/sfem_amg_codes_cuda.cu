@@ -94,9 +94,9 @@ namespace sfem {
             real_t       *r{nullptr};  // with D: A x - b
         };
 
-        // A x, or A^T x with the blocks `entry` of A in its rows `col`; blocks of B x M. G threads for each row,
-        // the rest of a diagonal block the last of its row.
-        template <int B, int M, int G, bool TRANSPOSED>
+        // A x, or A^T x with the blocks `entry` of A in its rows `col`; blocks of B x M. G threads for the blocks of each row,
+        // the rest of a diagonal block the last of them, times S that share the rows of a block.
+        template <int B, int M, int G, int S, bool TRANSPOSED>
         __global__ void product_kernel(const ptrdiff_t      n,
                                        const count_t *const rowptr,
                                        const idx_t *const   col,
@@ -106,30 +106,32 @@ namespace sfem {
                                        const real_t *const  x,
                                        real_t *const        y,
                                        const RowOutput      to) {
-            constexpr int   ENTRIES = B * M, OUT = TRANSPOSED ? M : B, IN = TRANSPOSED ? B : M;
+            constexpr int   ENTRIES = B * M, OUT = TRANSPOSED ? M : B, IN = TRANSPOSED ? B : M, THREADS = G * S;
+            constexpr int   OWN = OUT / S, OWN_WORDS = S == 1 ? WORDS<ENTRIES> : ENTRIES / S / 2;
             const ptrdiff_t thread = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x;
-            const ptrdiff_t row    = thread / G;
-            const int       lane   = int(thread % G);
+            const ptrdiff_t row    = thread / THREADS;
+            const int       lane = int(thread % THREADS), across = lane % G, part_of_block = lane / G;
             const bool      active = row < n;
-            real_t          sum[OUT];
+            real_t          sum[OWN];
+            static_assert(S == 1 || (!TRANSPOSED && OUT % S == 0 && ENTRIES / S % 2 == 0), "whole rows in whole words");
 #pragma unroll
-            for (int o = 0; o < OUT; ++o) sum[o] = 0;
+            for (int o = 0; o < OWN; ++o) sum[o] = 0;
             if (active && x) {
                 const count_t end = rowptr[row + 1];
-                for (count_t k = rowptr[row] + lane; k < end + (rest ? 1 : 0); k += G) {
+                for (count_t k = rowptr[row] + across; k < end + (rest ? 1 : 0); k += G) {
                     const bool       last = k == end;
                     const int *const words =
                             last ? &rest[row * WORDS<ENTRIES>] : &codes[ptrdiff_t(TRANSPOSED ? entry[k] : k) * WORDS<ENTRIES>];
                     const real_t *const xk = &x[(last ? row : ptrdiff_t(col[k])) * IN];
-                    real_t              in[IN], part[OUT];
+                    real_t              in[IN], part[OWN];
 #pragma unroll
                     for (int i = 0; i < IN; ++i) in[i] = xk[i];
 #pragma unroll
-                    for (int o = 0; o < OUT; ++o) part[o] = 0;
-                    int exponent = 0;
+                    for (int o = 0; o < OWN; ++o) part[o] = 0;
+                    int exponent = S == 1 ? 0 : int(((const short *)words)[ENTRIES]);
 #pragma unroll
-                    for (int w = 0; w < WORDS<ENTRIES>; ++w) {
-                        const int word = words[w];
+                    for (int w = 0; w < OWN_WORDS; ++w) {
+                        const int word = words[part_of_block * OWN_WORDS + w];
 #pragma unroll
                         for (int half = 0; half < 2; ++half) {
                             const int e = 2 * w + half, code = half ? word >> 16 : int(short(word));
@@ -139,34 +141,39 @@ namespace sfem {
                     }
                     const real_t factor = __int_as_float(exponent << 23);
 #pragma unroll
-                    for (int o = 0; o < OUT; ++o) sum[o] += part[o] * factor;
+                    for (int o = 0; o < OWN; ++o) sum[o] += part[o] * factor;
                 }
             }
 #pragma unroll
-            for (int o = 0; o < OUT; ++o)
+            for (int o = 0; o < OWN; ++o)
 #pragma unroll
                 for (int s = G / 2; s > 0; s /= 2) sum[o] += __shfl_down_sync(0xffffffffu, sum[o], s, G);
+            const ptrdiff_t first = row * OUT + part_of_block * OWN;
             if (to.D) {
                 // The threads share the rows of D.
 #pragma unroll
+                for (int o = 0; o < OWN; ++o) {
+                    if (active && across == 0) sum[o] -= to.b[first + o];
+                    if (active && across == 0 && to.r) to.r[first + o] = sum[o];
+                }
+                real_t all[OUT];
+#pragma unroll
                 for (int o = 0; o < OUT; ++o) {
-                    if (active && lane == 0) sum[o] -= to.b[row * OUT + o];
-                    if (active && lane == 0 && to.r) to.r[row * OUT + o] = sum[o];
-                    if (G > 1) sum[o] = __shfl_sync(0xffffffffu, sum[o], 0, G);
+                    all[o] = THREADS > 1 ? __shfl_sync(0xffffffffu, sum[o % OWN], o / OWN * G, THREADS) : sum[o % OWN];
                 }
                 if (!active) return;
-                for (int o = lane; o < OUT; o += G) {
+                for (int o = lane; o < OUT; o += THREADS) {
                     real_t by_row = 0;
 #pragma unroll
-                    for (int e = 0; e < OUT; ++e) by_row += real_t(to.D[(row * OUT + o) * OUT + e]) * sum[e];
+                    for (int e = 0; e < OUT; ++e) by_row += real_t(to.D[(row * OUT + o) * OUT + e]) * all[e];
                     y[row * OUT + o] = (to.beta != 0 ? to.beta * y[row * OUT + o] : real_t(0)) + by_row;
                 }
                 return;
             }
-            if (active && lane == 0) {
+            if (active && across == 0) {
 #pragma unroll
-                for (int o = 0; o < OUT; ++o) {
-                    y[row * OUT + o] = to.adds ? y[row * OUT + o] + sum[o] : (to.b ? to.b[row * OUT + o] - sum[o] : sum[o]);
+                for (int o = 0; o < OWN; ++o) {
+                    y[first + o] = to.adds ? y[first + o] + sum[o] : (to.b ? to.b[first + o] - sum[o] : sum[o]);
                 }
             }
         }
@@ -224,10 +231,12 @@ namespace sfem {
             const auto      rowptr = TRANSPOSED ? R.row_ptr : A.row_ptr;
             const auto      col    = TRANSPOSED ? R.row : A.col_idx;
             const auto      stream = (cudaStream_t)default_device_stream();
-            // Threads per row: about two blocks for each.
-            const double mean  = double(col->size()) / double(std::max(ptrdiff_t(1), n));
-            int          group = 1;
-            while (group < 32 && 2 * group < mean) group *= 2;
+            // Threads per row: about two blocks for each, times those that share the rows of a large block. LDP24's first coarse
+            // matrix, 2,404 rows of 14 blocks of 12 x 12, takes 8 us on a GH200 instead of 14, with 12,000 rows 41 instead of 76.
+            constexpr int SPLIT = TRANSPOSED || B * M % 4 != 0 || B % 6 != 0 ? 1 : B / 6 * 2, MOST = 32 / SPLIT;
+            const double  mean  = double(col->size()) / double(std::max(ptrdiff_t(1), n));
+            int           group = 1;
+            while (group < MOST && 2 * group < mean) group *= 2;
             // A prolongation adds its correction, what else there is replaces.
             return std::make_shared<CodedProduct>(
                     n * (TRANSPOSED ? M : B),
@@ -238,7 +247,7 @@ namespace sfem {
                         if (n <= 0) return;
                         const auto run = [&](auto *const kernel) {
                             const int threads = 128;
-                            kernel<<<(n * group + threads - 1) / threads, threads, 0, stream>>>(
+                            kernel<<<(n * group * SPLIT + threads - 1) / threads, threads, 0, stream>>>(
                                     n,
                                     rowptr->data(),
                                     col->data(),
@@ -252,17 +261,18 @@ namespace sfem {
                         };
                         switch (group) {
                             case 1:
-                                return run(product_kernel<B, M, 1, TRANSPOSED>);
+                                return run(product_kernel<B, M, 1, SPLIT, TRANSPOSED>);
                             case 2:
-                                return run(product_kernel<B, M, 2, TRANSPOSED>);
+                                return run(product_kernel<B, M, 2, SPLIT, TRANSPOSED>);
                             case 4:
-                                return run(product_kernel<B, M, 4, TRANSPOSED>);
+                                return run(product_kernel<B, M, 4, SPLIT, TRANSPOSED>);
                             case 8:
-                                return run(product_kernel<B, M, 8, TRANSPOSED>);
+                                return run(product_kernel<B, M, 8, SPLIT, TRANSPOSED>);
                             case 16:
-                                return run(product_kernel<B, M, 16, TRANSPOSED>);
+                                if constexpr (MOST >= 16) return run(product_kernel<B, M, 16, SPLIT, TRANSPOSED>);
+                                break;
                             default:
-                                return run(product_kernel<B, M, 32, TRANSPOSED>);
+                                if constexpr (MOST >= 32) return run(product_kernel<B, M, 32, SPLIT, TRANSPOSED>);
                         }
                     });
         }
@@ -274,17 +284,10 @@ namespace sfem {
         const int       rb = A.row_block_size(), cb = A.col_block_size(), entries = rb * cb, words = amg_code_words(entries);
         const ptrdiff_t n = ptrdiff_t(A.row_ptr->size()) - 1, blocks = A.col_idx->size();
         const auto      stream = (cudaStream_t)default_device_stream();
-        AMGCodes        ret{rb,
-                            cb,
-                            n,
-                            A.block_cols_,
-                            A.row_ptr,
-                            A.col_idx,
-                            create_buffer<int>(blocks * words, EXECUTION_SPACE_DEVICE),
-                            nullptr};
+        AMGCodes        ret{rb, cb, n, A.block_cols_, A.row_ptr, A.col_idx, d_result<int>(blocks * words), nullptr};
         SFEM_LAUNCH_ITEMS(encode_kernel, blocks, stream, blocks, entries, words, A.values->data(), ret.codes->data());
         if (with_rest) {
-            ret.rest = create_buffer<int>(n * words, EXECUTION_SPACE_DEVICE);
+            ret.rest = d_result<int>(n * words);
             if (n > 0) {
                 rest_kernel<<<(n + REST_ROWS - 1) / REST_ROWS, REST_ROWS * rb, 0, stream>>>(n,
                                                                                             rb,

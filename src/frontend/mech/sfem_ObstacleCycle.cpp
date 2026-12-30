@@ -85,8 +85,8 @@ namespace sfem {
         real_t first{0}, merit{0};
         int    iterations{0};
         bool   stalled{false}, capped{false};
-        // Whether a step was shortened in this cycle.
-        bool shortened{false};
+        // Whether a step was shortened in this cycle, and whether an element collapsed in the last step.
+        bool shortened{false}, collapsed{false};
 
         bool device() const { return es == EXECUTION_SPACE_DEVICE; }
 
@@ -176,17 +176,22 @@ namespace sfem {
             return double(of_f) + sum;
         }
 
+#ifdef SFEM_ENABLE_CUDA
+        void ask_collapses(const real_t *const from, const real_t *const to) const {
+            const auto points = f->space()->mesh()->device_points_SoA();
+            d_cycle_ask_collapses(corners.data(), int(corners.size()), points->data(), from, to);
+        }
+#endif
+
         bool collapses(const real_t *const from, const real_t *const to) const {
             SFEM_TRACE_SCOPE("ObstacleCycle::collapses");
-            const auto mesh = f->space()->mesh();
 #ifdef SFEM_ENABLE_CUDA
             if (device()) {
-                for (const auto &c : corners) {
-                    if (d_cycle_collapses(c, mesh->device_points_SoA()->data(), from, to)) return true;
-                }
-                return false;
+                ask_collapses(from, to);
+                return d_cycle_collapsed(true);
             }
 #endif
+            const auto                 mesh   = f->space()->mesh();
             const geom_t *const *const points = mesh->points()->data();
             for (const auto &c : corners) {
                 bool any = false;
@@ -238,15 +243,34 @@ namespace sfem {
         bool take(const real_t share, const real_t *const d) {
             double energy_here = std::numeric_limits<double>::quiet_NaN();
             real_t length      = share;
+            // Whether the device's answer comes with the slopes, one wait less for an evaluation in vain where an element does
+            // collapse: not where one did in this step or the last.
+            bool with_slopes = device() && !collapsed;
+            collapsed        = false;
             for (int halving = 0; halving <= HALVINGS; ++halving, length /= 2) {
                 if (halving > 0) shortened = true;
                 blas->zaxpby(n, length, d, 0, d, step->data());
                 clip(step->data());
                 blas->zaxpby(n, 1, u, 1, step->data(), trial_u->data());
-                if (collapses(u, trial_u->data()) || !evaluate(trial_u->data(), trial, trial_g->data())) continue;
+                if (with_slopes) {
+#ifdef SFEM_ENABLE_CUDA
+                    ask_collapses(u, trial_u->data());
+#endif
+                } else if (collapses(u, trial_u->data())) {
+                    collapsed = true;
+                    continue;
+                }
+                if (!evaluate(trial_u->data(), trial, trial_g->data())) continue;
                 const real_t *const l[2] = {g->data(), trial_g->data()}, *const r[2] = {step->data(), step->data()};
                 real_t slopes[2];
                 blas->dots(2, n, l, r, slopes);
+#ifdef SFEM_ENABLE_CUDA
+                if (with_slopes && d_cycle_collapsed(false)) {
+                    collapsed   = true;
+                    with_slopes = false;
+                    continue;
+                }
+#endif
                 if (!std::isfinite(slopes[1])) continue;
                 // The obstacle's normal is the gradient of the gap on its surface only, and close to the solution the energy
                 // is all rounding: the slopes tell, and the energy where they do not.
@@ -328,19 +352,18 @@ namespace sfem {
             bounds.remove_held(d);
             ++iterations;
 
-            // The least of the model over -a d + b last.
+            // The least of the model over -a d + b last. The trial's gradient is not in use here.
             with_springs->apply(d, product->data());
-            const real_t *const l[4] = {d, d, last->data(), last->data()};
-            const real_t *const r[4] = {product->data(), g->data(), product->data(), g->data()};
-            real_t              sums[4];
-            blas->dots(with_last ? 4 : 2, n, l, r, sums);
+            if (with_last) with_springs->apply(last->data(), trial_g->data());
+            const real_t *const l[5] = {d, d, last->data(), last->data(), last->data()};
+            const real_t *const r[5] = {product->data(), g->data(), product->data(), g->data(), trial_g->data()};
+            real_t              sums[5];
+            blas->dots(with_last ? 5 : 2, n, l, r, sums);
             const double dKd = sums[0], dg = sums[1];
             fit      = real_t(dg / dKd);
             double a = dKd > 0 ? dg / dKd : 1, b = 0;
             if (with_last) {
-                const double lKd = sums[2], lg = sums[3];
-                with_springs->apply(last->data(), product->data());
-                const double lKl         = blas->dot(n, last->data(), product->data());
+                const double lKd = sums[2], lg = sums[3], lKl = sums[4];
                 const double determinant = dKd * lKl - lKd * lKd;
                 if (dKd > 0 && lKl > 0 && determinant > 1e-8 * dKd * lKl) {
                     a = (lKl * dg - lKd * lg) / determinant;
@@ -363,7 +386,7 @@ namespace sfem {
             // It may have been the smoother's largest eigenvalue.
             if (status != SFEM_SUCCESS) smoother = nullptr;
             // Theirs are the caller's normals no more.
-            levels->drop();
+            levels->release();
             return_to_u();
             tangent = {};
             problem = nullptr;
@@ -373,6 +396,7 @@ namespace sfem {
 
         int solve_from_here() {
             clear_state();
+            collapsed = false;
             merit = first = std::numeric_limits<real_t>::infinity();
             if (!evaluate(u, now, g->data())) return SFEM_FAILURE;
             blas->zeros(n, last->data());
@@ -420,10 +444,11 @@ namespace sfem {
                 moved             = before || moved;
                 hold();
                 if (due) {
-                    // Of the present state, which the tangent need not be of.
+                    // Of the state the tangent is of, with what the contact adds in the present one.
                     return_to_u();
                     const real_t *const r = reactions();
-                    tangent.state         = u;
+                    tangent.state         = began->data();
+                    tangent.smoothed      = false;
                     tangent.add           = [this, r](real_t *const blocks) { return problem->add_to_blocks(u, r, blocks); };
                     if (levels->make(tangent) != SFEM_SUCCESS) return SFEM_FAILURE;
                 } else if (moved) {

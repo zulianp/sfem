@@ -13,6 +13,7 @@
 
 namespace sfem {
 
+    class BSRTangent;
     class MemoryLedger;
 
     /// One cycle of algebraic multigrid, a preconditioner for CG on the Hessian of `f` at `x` (null for a
@@ -33,23 +34,35 @@ namespace sfem {
                                                   const std::shared_ptr<Operator<real_t>> &A       = nullptr,
                                                   const std::shared_ptr<AffineSpaces>     &spaces  = nullptr);
 
+    /// Starts what the first set-up in `es` would wait for, tens of milliseconds on the device: the library that inverts
+    /// the coarsest matrix loads meanwhile. For solvers that make their levels later.
+    void prepare_amg(const ExecutionSpace es);
+
     /// The Hessian of `f` at `x` as create_amg coarsens it: in single precision, the rows and columns of the constrained
     /// dofs those of the identity. `add` adds to its diagonal blocks before they are, if given. Null where it fails.
     std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<Function> &f,
                                           const real_t *const              x,
                                           const ExecutionSpace             es,
                                           const AddNodeBlocks             &add = {});
+    /// The same in the values of a tangent there is, of 4 bytes each, which the matrix shows: for one linearisation after
+    /// the other. `constrained`: a bit per dof, where the tangent is.
+    std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<BSRTangent> &tangent,
+                                          const real_t *const                x,
+                                          const SharedBuffer<mask_t>        &constrained,
+                                          const AddNodeBlocks               &add = {});
 
     /// The multigrid of AMGCoarseSpace::AFFINE for A. Where the spaces have normals (HeldNormals) its corrections leave
     /// out the ones held.
     class AffineMultigrid {
     public:
-        /// The finest level applies A, or `finest` where given.
+        /// The finest level applies A, or `finest` where given. Without `smoothed` for Multigrid::correct alone: the finest
+        /// level has neither an operator nor a smoother, A is not kept and the coarse matrices do not follow other normals.
         static std::shared_ptr<AffineMultigrid> create(const std::shared_ptr<AffineSpaces>     &spaces,
                                                        const std::shared_ptr<AMGMatrix>        &A,
                                                        const AMGOptions                        &options,
-                                                       const std::shared_ptr<Operator<real_t>> &finest = nullptr);
-        /// The same from the level of the mesh and the matrix on its corners.
+                                                       const std::shared_ptr<Operator<real_t>> &finest   = nullptr,
+                                                       const bool                               smoothed = true);
+        /// The same from the level of the mesh, smoothed where it has its blocks, and the matrix on its corners.
         static std::shared_ptr<AffineMultigrid> create(const std::shared_ptr<AffineSpaces> &spaces,
                                                        const ElementLevel                  &mesh,
                                                        const AMGOptions                    &options);

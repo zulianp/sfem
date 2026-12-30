@@ -4,6 +4,7 @@
 #include "sfem_base.hpp"
 #include "sfem_tpl_blas.hpp"
 
+#include <functional>
 #include <memory>
 
 #ifdef __cplusplus
@@ -77,6 +78,11 @@ namespace sfem {
 
         T* allocate(const std::size_t n) override;
         void destroy(void* a) override;
+        /// Memory for `allocate` other than cudaMalloc's, given and taken back in the order of the stream.
+        void set_memory(const std::function<void*(std::size_t bytes)>& allocate, const std::function<void(void*)>& free) {
+            allocate_ = allocate;
+            free_     = free;
+        }
 
         void zeros(const std::size_t size, T* const x) override;
         void values(const std::size_t size, const T value, T* const x) override;
@@ -93,6 +99,10 @@ namespace sfem {
         T norm2(const ptrdiff_t n, const T* const x) override;
         void zaxpby(const ptrdiff_t n, const T alpha, const T* const x, const T beta, const T* const y, T* const z) override;
         void xypaz(const ptrdiff_t n, const T* const x, const T* const y, const T alpha, T* const z) override;
+
+    private:
+        std::function<void*(std::size_t)> allocate_;
+        std::function<void(void*)>        free_;
     };
 
     void device_synchronize();
