@@ -45,6 +45,15 @@ namespace sfem {
     /// While it is held, the steps of a set-up in this thread take their work memory from one pool (DeviceWork::share).
     std::shared_ptr<void> d_shared_work();
 
+    /// While it is held, the levels that this thread makes one after the other take their memory from one pool, too
+    /// (DeviceWork::hold).
+    std::shared_ptr<void> d_held_work();
+
+    /// Memory of a level, of any value (d_result), and the BLAS whose vectors are from there.
+    template <typename T>
+    SharedBuffer<T>               d_level_buffer(const ptrdiff_t n);
+    std::shared_ptr<BLAS<real_t>> d_level_blas();
+
 }  // namespace sfem
 
 #endif  // SFEM_AMG_CUDA_HPP

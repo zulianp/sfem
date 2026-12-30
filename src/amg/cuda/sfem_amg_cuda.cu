@@ -183,5 +183,23 @@ namespace sfem {
     }
 
     std::shared_ptr<void> d_shared_work() { return DeviceWork::share(default_device_stream()); }
+    std::shared_ptr<void> d_held_work() { return DeviceWork::hold(default_device_stream()); }
+
+    template <typename T>
+    SharedBuffer<T> d_level_buffer(const ptrdiff_t n) {
+        return d_result<T>(n);
+    }
+
+    template SharedBuffer<float>  d_level_buffer<float>(const ptrdiff_t);
+    template SharedBuffer<double> d_level_buffer<double>(const ptrdiff_t);
+
+    std::shared_ptr<BLAS<real_t>> d_level_blas() {
+        const auto ret = GPUBLAS<real_t>::create();
+        if (const auto held = DeviceWork::held(default_device_stream())) {
+            ret->set_memory([held](const std::size_t bytes) { return held->allocate(bytes); },
+                            [held](void *const p) { held->free(p); });
+        }
+        return ret;
+    }
 
 }  // namespace sfem

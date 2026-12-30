@@ -555,6 +555,11 @@ namespace sfem {
 
     template <typename T>
     T *GPUBLAS<T>::allocate(const std::size_t n) {
+        if (allocate_) {
+            T *const ret = static_cast<T *>(allocate_(std::max(std::size_t(1), n) * sizeof(T)));
+            zeros(n, ret);
+            return ret;
+        }
         T *ptr = nullptr;
         cudaMalloc((void **)&ptr, n * sizeof(T));
 
@@ -575,6 +580,10 @@ namespace sfem {
 
     template <typename T>
     void GPUBLAS<T>::destroy(void *a) {
+        if (free_) {
+            free_(a);
+            return;
+        }
         d_destroy(a);
     }
 

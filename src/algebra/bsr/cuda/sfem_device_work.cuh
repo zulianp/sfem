@@ -15,6 +15,8 @@
 
 #include "sfem_aliases.hpp"
 #include "sfem_cuda_base.hpp"
+#include "sfem_execution_context.hpp"
+#include "smesh_device_buffer.hpp"
 
 namespace sfem {
 
@@ -37,6 +39,25 @@ namespace sfem {
             return ret;
         }
 
+        /// While this is held what the computations of the calling thread leave (d_result) comes from the shared pool, too,
+        /// which lives on between them: for one that is repeated with the same sizes. An allocation of its own costs a
+        /// tenth of a millisecond each time, and a cudaFree waits for the device besides.
+        static std::shared_ptr<void> hold(void *const stream) {
+            const auto work = share(stream);
+            ++work->holders_;
+            return std::shared_ptr<void>(work.get(), [work](void *) {
+                --work->holders_;
+                work->trim();
+            });
+        }
+
+        /// The calling thread's one on this stream that is held, or null.
+        static std::shared_ptr<DeviceWork> held(void *const stream) {
+            const auto now = shared().lock();
+            return now && now->holders_ > 0 && now->stream_ == (cudaStream_t)stream && now->device_ == current_device() ? now
+                                                                                                                       : nullptr;
+        }
+
         DeviceWork(const DeviceWork &)            = delete;
         DeviceWork &operator=(const DeviceWork &) = delete;
 
@@ -52,20 +73,29 @@ namespace sfem {
         /// n entries, of any value.
         template <typename T>
         SharedBuffer<T> buffer(const ptrdiff_t n) {
-            void        *p     = nullptr;
-            const size_t bytes = std::max(ptrdiff_t(1), n) * sizeof(T);
+            const auto self = shared_from_this();
+            return smesh::Buffer<T>::own(
+                    size_t(n),
+                    static_cast<T *>(allocate(std::max(ptrdiff_t(1), n) * sizeof(T))),
+                    [self](void *const q) { self->free(q); },
+                    smesh::MEMORY_SPACE_DEVICE);
+        }
+
+        void *allocate(const size_t bytes) {
+            void *p = nullptr;
 #if defined(__HIP_PLATFORM_SPIRV__)
             SFEM_CUDA_CHECK(cudaMallocAsync(&p, bytes, stream_));  // chipStar has no pools
 #else
             SFEM_CUDA_CHECK(cudaMallocFromPoolAsync(&p, bytes, pool_, stream_));
 #endif
-            const auto self = shared_from_this();
-            return smesh::Buffer<T>::own(
-                    size_t(n),
-                    static_cast<T *>(p),
-                    [self](void *const q) { SFEM_CUDA_CHECK(cudaFreeAsync(q, self->stream_)); },
-                    smesh::MEMORY_SPACE_DEVICE);
+#ifndef NDEBUG
+            // Whoever reads what nobody has written gets a NaN.
+            SFEM_CUDA_CHECK(cudaMemsetAsync(p, 0xff, bytes, stream_));
+#endif
+            return p;
         }
+
+        void free(void *const p) { SFEM_CUDA_CHECK(cudaFreeAsync(p, stream_)); }
 
         /// *p on the device, after the work issued so far.
         template <typename T>
@@ -109,10 +139,27 @@ namespace sfem {
 #endif
         }
 
+        // What is not in use goes back to the device.
+        void trim() {
+#if !defined(__HIP_PLATFORM_SPIRV__)
+            cudaStreamSynchronize(stream_);
+            cudaMemPoolTrimTo(pool_, 0);
+#endif
+        }
+
+        int           holders_{0};
         cudaStream_t  stream_{nullptr};
         int           device_{0};
         cudaMemPool_t pool_{};
     };
+
+    /// n entries, of any value, for what outlives a computation on the default stream: of the pool where one is held
+    /// (DeviceWork::hold), else an allocation of their own.
+    template <typename T>
+    SharedBuffer<T> d_result(const ptrdiff_t n) {
+        const auto held = DeviceWork::held(default_device_stream());
+        return held ? held->buffer<T>(n) : smesh::create_device_buffer<T>(n);
+    }
 
     /// Threads per block of the kernels with one thread per item, and their blocks for n items.
     constexpr int ITEM_THREADS = 256;

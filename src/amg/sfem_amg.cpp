@@ -187,7 +187,7 @@ namespace sfem {
 #ifdef SFEM_ENABLE_CUDA
             if (const auto product = std::dynamic_pointer_cast<SmoothedProduct>(A)) {
                 const auto D      = smesh::to_device(inverse_diagonal);
-                const auto r      = joined ? smesh::create_device_buffer<real_t>(A->rows()) : nullptr;
+                const auto r      = joined ? d_level_buffer<real_t>(A->rows()) : nullptr;
                 const auto stream = default_device_stream();
                 cheb.preconditioned_residual =
                         [=](const real_t *const rhs, const real_t *const x, const real_t beta, real_t *const p) {
@@ -206,6 +206,9 @@ namespace sfem {
                                                      const AMGOptions                        &options,
                                                      const ExecutionSpace                     es) {
             auto ret = create_cheb3<real_t>(A, es);
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) ret->blas = d_level_blas();
+#endif
             set_operator(*ret, A, inverse_diagonal, joined, bs, es);
             ret->scale_eig_max = 1;
             ret->scale_eig_min = options.resolved(es).smoother_band;
@@ -328,6 +331,15 @@ namespace sfem {
         }
 
         // The constrained dofs, of the ghosts too.
+        // Of a level, of any value.
+        template <typename T>
+        SharedBuffer<T> level_buffer(const ptrdiff_t n, const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) return d_level_buffer<T>(n);
+#endif
+            return create_buffer<T>(n, es);
+        }
+
         SharedBuffer<mask_t> constrained_dofs(const std::shared_ptr<Function> &f, const ExecutionSpace es) {
             const auto      fs   = f->space();
             const ptrdiff_t n    = fs->n_dofs();
@@ -359,6 +371,9 @@ namespace sfem {
         // One cycle from zero, a preconditioner.
         std::shared_ptr<Multigrid<real_t>> one_cycle(const ExecutionSpace es) {
             auto ret = create_mg<real_t>(es);
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) ret->blas() = d_level_blas();
+#endif
             ret->set_max_it(1);
             ret->set_atol(0);
             ret->set_initial_guess_zero(true);
@@ -380,7 +395,7 @@ namespace sfem {
                              float *const         values,
                              const ExecutionSpace es) {
             if (bs != 3) SFEM_ERROR("amg_matrix: blocks of %d to add\n", bs);
-            const auto blocks = create_buffer<real_t>(6 * n, es);
+            const auto blocks = level_buffer<real_t>(6 * n, es);
             blas<real_t>(es)->zeros(6 * n, blocks->data());
             if (add(blocks->data()) != SFEM_SUCCESS) return false;
 #ifdef SFEM_ENABLE_CUDA
@@ -397,18 +412,16 @@ namespace sfem {
         }
 
         // Over the ranks the ghosts' rows are there too, of the elements here.
-        std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<Function> &f,
-                                            const real_t *const              x,
-                                            const mask_t *const              constrained,
-                                            const ExecutionSpace             es,
-                                            const AddNodeBlocks             &add = {}) {
+        std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<BSRTangent> &tangent,
+                                            const real_t *const                x,
+                                            const mask_t *const                constrained,
+                                            const AddNodeBlocks               &add = {}) {
             SFEM_TRACE_SCOPE("amg::assemble");
-            const auto      fs      = f->space();
-            const int       bs      = fs->block_size();
-            const ptrdiff_t n       = fs->n_dofs() / bs;
-            const auto      tangent = BSRTangent::create(f, es, sizeof(float));
             if (!tangent || tangent->assemble(x) != SFEM_SUCCESS) return nullptr;
+            const auto      es     = tangent->execution_space();
+            const int       bs     = tangent->block_size();
             const auto      graph  = tangent->graph();
+            const ptrdiff_t n      = graph->n_nodes();
             const auto      rowptr = graph->rowptr();
             const auto      colidx = graph->colidx();
             const ptrdiff_t nnz    = graph->nnz();
@@ -517,7 +530,15 @@ namespace sfem {
                                           const real_t *const              x,
                                           const ExecutionSpace             es,
                                           const AddNodeBlocks             &add) {
-        return assemble(f, x, constrained_dofs(f, es)->data(), es, add);
+        return amg_matrix(BSRTangent::create(f, es, sizeof(float)), x, constrained_dofs(f, es), add);
+    }
+
+    std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<BSRTangent> &tangent,
+                                          const real_t *const                x,
+                                          const SharedBuffer<mask_t>        &constrained,
+                                          const AddNodeBlocks               &add) {
+        if (tangent && tangent->values_type() != smesh::SMESH_FLOAT32) SFEM_ERROR("amg_matrix: a tangent in single precision\n");
+        return assemble(tangent, x, constrained->data(), add);
     }
 
     class AffineMultigrid::Impl {
@@ -573,7 +594,7 @@ namespace sfem {
                                  const SharedBuffer<float>          &inverse_diagonal,
                                  const std::shared_ptr<JoinedNodes> &joined) {
             if (!normals) return inverse_diagonal;
-            held.push_back({normals, inverse_diagonal, create_buffer<float>(inverse_diagonal->size(), es), joined});
+            held.push_back({normals, inverse_diagonal, level_buffer<float>(inverse_diagonal->size(), es), joined});
             blas<float>(es)->copy(held.back().now->size(), held.back().free->data(), held.back().now->data());
             hold_blocks(held.back());
             return held.back().now;
@@ -803,7 +824,7 @@ namespace sfem {
             return ret;
         };
         const auto assembled = [&]() {
-            auto ret = assemble(f, state, mask->data(), es);
+            auto ret = assemble(BSRTangent::create(f, es, sizeof(float)), state, mask->data());
             if (!ret) SFEM_ERROR("create_amg: the Hessian could not be assembled\n");
             return ret;
         };

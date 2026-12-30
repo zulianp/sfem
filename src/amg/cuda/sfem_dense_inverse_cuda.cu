@@ -278,15 +278,23 @@ namespace sfem {
 #endif
     }
 
+    // A copy in the pool: no wait for the kernels before it goes. The host's may go at once, the copy has left it.
+    template <typename T>
+    static SharedBuffer<T> to_work(DeviceWork &work, const smesh::Buffer<T> &host) {
+        auto ret = work.buffer<T>(host.size());
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(ret->data(), host.data(), host.nbytes(), cudaMemcpyHostToDevice, work.stream()));
+        return ret;
+    }
+
     SharedBuffer<float> d_dense_inverse(const AMGMatrix &A, const FreeModes &free) {
         SFEM_TRACE_SCOPE("amg::d_dense_inverse");
         const ptrdiff_t    n      = A.rows();
         const auto         work   = DeviceWork::create(default_device_stream());
         const cudaStream_t stream = work->stream();
-        const auto         ret    = smesh::create_device_buffer<float>(n * n);
+        const auto         ret    = d_result<float>(n * n);
         const auto         L = work->buffer<double>(n * n), diagonal = work->buffer<double>(n);
-        const auto         part = free.modes ? smesh::to_device(free.part) : nullptr;
-        const auto         f    = free.modes ? smesh::to_device(free.values) : nullptr;
+        const auto         part = free.modes ? to_work(*work, *free.part) : nullptr;
+        const auto         f    = free.modes ? to_work(*work, *free.values) : nullptr;
         if (free.modes) {
             SFEM_LAUNCH_ITEMS(free_kernel, n * n, stream, n, free.modes, part->data(), f->data(), free.shift, L->data());
         } else {
@@ -317,8 +325,6 @@ namespace sfem {
                           f ? f->data() : nullptr,
                           free.shift,
                           ret->data());
-        // `part` and `f` are not of the pool.
-        SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
         return ret;
     }
 

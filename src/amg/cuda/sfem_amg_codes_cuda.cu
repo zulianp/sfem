@@ -274,17 +274,10 @@ namespace sfem {
         const int       rb = A.row_block_size(), cb = A.col_block_size(), entries = rb * cb, words = amg_code_words(entries);
         const ptrdiff_t n = ptrdiff_t(A.row_ptr->size()) - 1, blocks = A.col_idx->size();
         const auto      stream = (cudaStream_t)default_device_stream();
-        AMGCodes        ret{rb,
-                            cb,
-                            n,
-                            A.block_cols_,
-                            A.row_ptr,
-                            A.col_idx,
-                            create_buffer<int>(blocks * words, EXECUTION_SPACE_DEVICE),
-                            nullptr};
+        AMGCodes        ret{rb, cb, n, A.block_cols_, A.row_ptr, A.col_idx, d_result<int>(blocks * words), nullptr};
         SFEM_LAUNCH_ITEMS(encode_kernel, blocks, stream, blocks, entries, words, A.values->data(), ret.codes->data());
         if (with_rest) {
-            ret.rest = create_buffer<int>(n * words, EXECUTION_SPACE_DEVICE);
+            ret.rest = d_result<int>(n * words);
             if (n > 0) {
                 rest_kernel<<<(n + REST_ROWS - 1) / REST_ROWS, REST_ROWS * rb, 0, stream>>>(n,
                                                                                             rb,

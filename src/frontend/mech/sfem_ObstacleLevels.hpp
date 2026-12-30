@@ -13,6 +13,7 @@
 namespace sfem {
 
     class AffineMultigrid;
+    class BSRTangent;
     class Function;
     class MemoryLedger;
     template <typename T>
@@ -64,6 +65,8 @@ namespace sfem {
         std::shared_ptr<Function>        f_;
         std::shared_ptr<HeldNormals>     held_;
         AMGOptions                       options_;
+        std::shared_ptr<void>            memory_;   // the device's, for levels one after the other
+        std::shared_ptr<BSRTangent>      tangent_;  // the matrix the levels are made of, where that is assembled
         std::shared_ptr<AffineSpaces>    spaces_;
         std::shared_ptr<AffineMultigrid> levels_;
         SharedBuffer<mask_t>             mask_, spaces_mask_;  // the latter on the host, what `spaces_` are of

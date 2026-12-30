@@ -143,7 +143,7 @@ namespace sfem {
         const ptrdiff_t    nc      = transfer.n_corners();
         const int          bs      = transfer.block_size;
         const ptrdiff_t    entries = ptrdiff_t(transfer.col_idx->size()) * bs * bs;
-        const auto         values  = smesh::create_device_buffer<float>(entries);
+        const auto         values  = d_result<float>(entries);
         const auto         sums    = work->buffer<double>(entries);
         const auto         launch  = [&](auto *const kernel) {
             SFEM_LAUNCH_ITEMS(kernel,

@@ -9,6 +9,7 @@
 #include "sfem_fresh_buffer.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
+#include "sfem_amg_cuda.hpp"
 #include "sfem_joined_nodes_cuda.hpp"
 #endif
 
@@ -124,8 +125,8 @@ namespace sfem {
         if (device) {
             ret->nodes   = smesh::to_device(ret->nodes);
             ret->place   = smesh::to_device(ret->place);
-            ret->inverse = smesh::create_device_buffer<float>(entries);
-            ret->beside  = smesh::create_device_buffer<float>(entries);
+            ret->inverse = d_level_buffer<float>(entries);
+            ret->beside  = d_level_buffer<float>(entries);
             d_joined_inverses(A, *ret);
             hold_joined(*ret, nullptr, inverse_diagonal);
             return ret;
