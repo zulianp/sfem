@@ -507,6 +507,12 @@ namespace sfem {
 
     }  // namespace
 
+    void prepare_amg(const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) d_prepare_dense_inverse();
+#endif
+    }
+
     std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<Function> &f,
                                           const real_t *const              x,
                                           const ExecutionSpace             es,
@@ -757,6 +763,7 @@ namespace sfem {
                                                   const std::shared_ptr<Operator<real_t>> &A,
                                                   const std::shared_ptr<AffineSpaces>     &spaces) {
         SFEM_TRACE_SCOPE("create_amg");
+        prepare_amg(es);
         const auto fs = f->space();
         const int  bs = fs->block_size();
         if (bs > 3 || (bs > 1 && bs != fs->mesh()->spatial_dimension())) {

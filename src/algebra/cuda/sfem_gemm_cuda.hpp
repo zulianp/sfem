@@ -11,6 +11,9 @@
 namespace sfem {
 
 #ifdef SFEM_DEVICE_GEMM
+    /// Starts to load the library, on a thread of its own: it takes 30 to 40 ms, for which the first d_gemm waits.
+    void d_prepare_gemm();
+
     /// C = alpha A B + beta C on the device by the vendor's library, which has the matrix units for it (tensor cores): A is
     /// rows x inner, B inner x columns, all row by row with rows of length lda, ldb and ldc. In the order of the stream.
     void d_gemm(const ptrdiff_t     rows,

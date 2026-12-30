@@ -33,6 +33,10 @@ namespace sfem {
                                                   const std::shared_ptr<Operator<real_t>> &A       = nullptr,
                                                   const std::shared_ptr<AffineSpaces>     &spaces  = nullptr);
 
+    /// Starts what the first set-up in `es` would wait for, tens of milliseconds on the device: the library that inverts
+    /// the coarsest matrix loads meanwhile. For solvers that make their levels later.
+    void prepare_amg(const ExecutionSpace es);
+
     /// The Hessian of `f` at `x` as create_amg coarsens it: in single precision, the rows and columns of the constrained
     /// dofs those of the identity. `add` adds to its diagonal blocks before they are, if given. Null where it fails.
     std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<Function> &f,

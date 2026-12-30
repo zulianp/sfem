@@ -272,6 +272,12 @@ namespace sfem {
 
     }  // namespace
 
+    void d_prepare_dense_inverse() {
+#ifdef SFEM_DEVICE_GEMM
+        d_prepare_gemm();
+#endif
+    }
+
     SharedBuffer<float> d_dense_inverse(const AMGMatrix &A, const FreeModes &free) {
         SFEM_TRACE_SCOPE("amg::d_dense_inverse");
         const ptrdiff_t    n      = A.rows();
