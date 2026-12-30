@@ -106,7 +106,7 @@ namespace sfem {
     ///                                        # element: line_search.damping: 0.8)
     ///                                        # fixed_iterations: true ends the step after max_it
     ///                                        # iterations, its state accepted unconverged
-    ///                                        # tangent_projection: none | on_failure | always;
+    ///                                        # tangent_projection: auto | none | on_failure | always;
     ///                                        # project_below_alpha: 0.1 (on_failure, in [0, 1))
     ///                                        # also projects after a step shortened below 0.1
     ///   linear: {type: cg, format: BSR, preconditioner: auto, rtol: 1e-3, atol: 1e-14, max_it: 2000}

@@ -664,6 +664,51 @@ solver:
     return SFEM_TEST_SUCCESS;
 }
 
+// solver.newton.tangent_projection by itself (auto) is on_failure for a material that projects its tangent and
+// none for one that does not, which on_failure refuses. A capped QP asks for the projection, as above.
+int test_projection_by_default() {
+    const char *const yaml    = R"(
+mesh:
+  box: {n: [4, 4, 4]}
+  sidesets: [{name: top, plane: {axis: z, at: max}}]
+material: {type: NeoHookeanOgden, mu: 1, lmbda: 20}
+dirichlet_conditions:
+  - {type: sideset, format: name, name: top, component: [0, 1, 2], value: [0, 0, 0]}
+contact:
+  backend: node_sdf
+  obstacle:
+    direction: z
+    shape: {type: plane, plane: 0.1}
+  node_sdf: {qp: {max_it: 3, capped_projects: true}}
+regime: quasi_static
+time: {dt: 1, t_end: 1}
+solver:
+  newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search: {rule: damped, damping: 0.8}}
+)";
+    const std::string history = "sfem_projection_by_default_history.csv";
+    const std::string other   = "material={type: SaintVenantKirchhoff, mu: 1, lmbda: 20}";
+    const struct {
+        std::vector<std::string> keys;
+        int                      projections;
+    } cases[] = {{{}, 1}, {{"solver.newton.tangent_projection=none"}, 0}, {{other}, 0}};
+    for (const auto &c : cases) {
+        auto keys = c.keys;
+        keys.push_back("output.history_csv=" + history);
+        auto pg = assemble(yaml, keys);
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        int projections = 0;
+        for (auto &row : sfem::test::read_history(history)) {
+            if (row["status"] >= 0) projections += (int)row["projections"];
+        }
+        std::remove(history.c_str());
+        printf("  %s: %d projections\n", c.keys.empty() ? "by default" : c.keys[0].c_str(), projections);
+        SFEM_TEST_ASSERT(projections == c.projections);
+    }
+    SFEM_TEST_ASSERT(assemble(yaml, {other, "solver.newton.tangent_projection=on_failure"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
 // TET10 (a TET4 cube promoted by the playground) pressed onto a plane by a traction of 0.5 on its
 // unit top face: every node of the TRI6 faces is a contact node, and the obstacle's force balances
 // the load, the QP's tangent assembled (BSR) or stored (INEXACT, auto: bsr f16 on the host). The
@@ -975,6 +1020,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_release_from_penetration);
     SFEM_RUN_TEST(test_utopia_scheme);
     SFEM_RUN_TEST(test_capped_qp_projects);
+    SFEM_RUN_TEST(test_projection_by_default);
     SFEM_RUN_TEST(test_ssmgc_free_flight_matches_node_sdf);
     SFEM_RUN_TEST(test_ssmgc_refusals);
     SFEM_RUN_TEST(test_wide_hemisphere);
