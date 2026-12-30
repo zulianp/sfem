@@ -44,6 +44,9 @@ namespace sfem {
         enum class Status {
             /// The first step of the schedule that satisfies Armijo.
             ACCEPTED,
+            /// The merit rises, but the energy falls along the step (`Merit::energy_falls`): the first
+            /// step of the schedule, or, where none decreases the merit, the first of the others.
+            DESCENT,
             /// None does, but the best of them decreases the merit.
             BEST_DECREASE,
             /// None decreases the merit, but one satisfies Armijo against the largest merit of the

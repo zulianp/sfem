@@ -93,6 +93,8 @@ namespace sfem {
         /// The solve that carries the boundary's increment keeps a failed QP's fallbacks: neither
         /// negative curvature nor qp_capped_projects hands it to the projected tangent.
         void                   set_carries_increment(const bool on) override;
+        /// Bounds nothing: how much of its step Newton takes is what the next shift of the tangent goes by.
+        bool                   bound(const real_t *const dx, const real_t alpha, real_t *const x) override;
         std::shared_ptr<Merit> merit() override;
         int                    iterations() const override;
         /// The material's tangent projected to positive semidefinite (NewtonOptions::tangent_projection):

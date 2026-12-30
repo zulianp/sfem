@@ -96,6 +96,9 @@ namespace sfem {
         bool past_curvature{false};
         // The shift the next QP by multigrid begins with (solve_multigrid).
         real_t soft_shift{0};
+        // The least shift of the next solve by multigrid, the merit the last one started from, and how much of its step
+        // Newton took.
+        real_t least_shift{LEAST_SHIFT}, last_merit{0}, taken{0};
         // The curvature the QP is to solve with was set on this rank (solve's fallback), and the
         // last QP stopped before its iterations on a failure every rank shares (scaling, curvature).
         bool                                 curvature_set{true};
@@ -221,6 +224,28 @@ namespace sfem {
         // The least and the most of its diagonal the tangent is shifted by within a solve by multigrid.
         static constexpr real_t LEAST_SHIFT = real_t(1e-5);
         static constexpr real_t SMALL_SHIFT = real_t(1e-4);
+        // What the least may fall to: about what a body that turns in its seat has for stiffness, of either sign.
+        static constexpr real_t FALLEN_SHIFT = by_precision<real_t>(1e-9, 1e-7);
+
+        // The least shift by what the step on the last shifted tangent did to the merit, before the next solve. Where all of
+        // the step left more than half of it Newton creeps: the shift is many times the stiffness of what is left to turn.
+        // Where the merit rose, or the line search shortened the step, it was too long for its linearisation. (The parameter of
+        // Levenberg and Marquardt; Newton keeps its rate only with a shift that vanishes: Li, Fukushima, Qi and Yamashita,
+        // "Regularized Newton methods for convex minimization problems with singular solutions", Comput. Optim. Appl. 28, 2004.)
+        void adapt_least_shift() {
+            // The line search halves; the damped rule takes most of every step.
+            const bool whole = taken > real_t(0.5);
+            if (shift > 0) {
+                if (merit > last_merit || (taken > 0 && !whole)) {
+                    least_shift = std::min(10 * least_shift, LEAST_SHIFT);
+                } else if (whole && merit > last_merit / 2) {
+                    least_shift = std::max(least_shift / 10, FALLEN_SHIFT);
+                }
+                if (soft_shift > 0) soft_shift = least_shift;
+            }
+            last_merit = merit;
+            taken      = 0;
+        }
 
         bool stored_tangent() const {
             return options.tangent.format == op_type::INEXACT || options.tangent.format == op_type::SELL;
@@ -351,7 +376,7 @@ namespace sfem {
             iterations += multigrid->iterations();
             if (status == SFEM_SUCCESS) soft_shift = 0;
             while (status != SFEM_SUCCESS && (multigrid->met_negative_curvature() || multigrid->stalled())) {
-                const real_t next = std::max({LEAST_SHIFT, 2 * shift, shift + 2 * multigrid->deficit()});
+                const real_t next = std::max({least_shift, 2 * shift, shift + 2 * multigrid->deficit()});
                 if (next > SMALL_SHIFT) break;
                 shift_to(next);
                 soft_shift = shift;
@@ -570,6 +595,8 @@ namespace sfem {
         }
         impl.first_measure = true;
         impl.soft_shift    = 0;
+        impl.least_shift   = Impl::LEAST_SHIFT;
+        impl.shift         = 0;
         impl.cycle_failed  = false;
         return SFEM_SUCCESS;
     }
@@ -613,6 +640,7 @@ namespace sfem {
         auto &tangent   = *impl.tangent;
         impl.iterations       = 0;
         impl.projected_curvature = false;
+        if (impl.multigrid) impl.adapt_least_shift();
         impl.shift            = 0;
         impl.past_curvature      = false;
         impl.curvature_set    = true;  // linearize's, which Newton agreed on
@@ -728,8 +756,8 @@ namespace sfem {
         return std::make_shared<KKTMerit>([self](const real_t *const x, const real_t *const r) { return self->merit_at(x, r); },
                                           [self](const real_t *const x) { return self->merit_value(x); },
                                           impl_->trial_r,
-                                          impl_->blas,
-                                          impl_->ndofs,
+                                          impl_->projected,
+                                          impl_->f->space(),
                                           impl_->f->execution_space());
     }
 
@@ -742,6 +770,11 @@ namespace sfem {
     }
 
     void NodeObstacleStep::set_carries_increment(const bool on) { impl_->carries_increment = on; }
+
+    bool NodeObstacleStep::bound(const real_t *const, const real_t alpha, real_t *const) {
+        impl_->taken = alpha;
+        return false;
+    }
 
     void NodeObstacleStep::set_tangent_projection(const bool on) {
         impl_->projection_managed = true;

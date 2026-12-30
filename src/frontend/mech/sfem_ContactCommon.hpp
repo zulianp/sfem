@@ -7,25 +7,34 @@
 
 #include "sfem_Merit.hpp"
 #include "sfem_Observers.hpp"
+#include "sfem_OwnedReductions.hpp"
 #include "sfem_tpl_blas.hpp"
 
 namespace sfem {
 
         // The KKT residual with the penetration counted as a force, k_max times it. Where the
         // obstacle's normal turns quickly (a crease, a corner) the full step can cycle between two
-        // contact states; a step must decrease this.
+        // contact states; a step must decrease this, or the energy: `stationary` is its gradient
+        // along the obstacle, the residual less the reactions, as `at` and `value` leave it.
         class KKTMerit final : public Merit {
         public:
             using At    = std::function<real_t(const real_t *const, const real_t *const)>;
             using Value = std::function<real_t(const real_t *const)>;
 
-            KKTMerit(const At                            &at,
-                     const Value                         &value,
-                     const SharedBuffer<real_t>          &residual,
-                     const std::shared_ptr<BLAS<real_t>> &blas,
-                     const ptrdiff_t                      ndofs,
-                     const ExecutionSpace                 es)
-                : at_(at), value_(value), residual_(residual), blas_(blas), ndofs_(ndofs), trial_(create_buffer<real_t>(ndofs, es)) {}
+            KKTMerit(const At                             &at,
+                     const Value                          &value,
+                     const SharedBuffer<real_t>           &residual,
+                     const SharedBuffer<real_t>           &stationary,
+                     const std::shared_ptr<FunctionSpace> &space,
+                     const ExecutionSpace                  es)
+                : at_(at),
+                  value_(value),
+                  residual_(residual),
+                  stationary_(stationary),
+                  blas_(blas<real_t>(es)),
+                  reductions_(space, es),
+                  ndofs_(space->n_dofs()),
+                  trial_(create_buffer<real_t>(ndofs_, es)) {}
 
             const char *name() const override { return "kkt"; }
 
@@ -53,8 +62,15 @@ namespace sfem {
 
             real_t at(const real_t *const x, const real_t *const r) override { return at_(x, r); }
 
-            // A decrease in proportion to the merit itself: m(s) <= (1 - c1 s) m0.
-            real_t slope(const real_t *const, const real_t *const, const real_t *const, const real_t m0) override { return -m0; }
+            // A decrease in proportion to the merit itself: m(s) <= (1 - c1 s) m0. The energy's slope follows from `at`.
+            real_t slope(const real_t *const, const real_t *const, const real_t *const h, const real_t m0) override {
+                energy_slope_ = reductions_.dot(stationary_->data(), h);
+                return -m0;
+            }
+
+            bool energy_falls(const real_t *const h) override {
+                return energy_slope_ < 0 && reductions_.dot(stationary_->data(), h) <= 0;
+            }
 
             bool batched() const override { return false; }
 
@@ -62,10 +78,13 @@ namespace sfem {
             At                            at_;
             Value                         value_;
             SharedBuffer<real_t>          residual_;
+            SharedBuffer<real_t>          stationary_;
             std::shared_ptr<BLAS<real_t>> blas_;
+            OwnedReductions               reductions_;
             ptrdiff_t                     ndofs_;
             SharedBuffer<real_t>          trial_;
             real_t                        last_{0};
+            real_t                        energy_slope_{0};
             bool                          known_{false};
         };
 

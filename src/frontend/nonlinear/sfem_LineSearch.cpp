@@ -12,6 +12,8 @@ namespace sfem {
         switch (status) {
             case LineSearchResult::Status::ACCEPTED:
                 return "accepted";
+            case LineSearchResult::Status::DESCENT:
+                return "descent";
             case LineSearchResult::Status::BEST_DECREASE:
                 return "best_decrease";
             case LineSearchResult::Status::NONMONOTONE:
@@ -72,7 +74,14 @@ namespace sfem {
             return slope < 0 && values_[i] <= ref + options_.c1 * steps[i] * slope;
         };
 
-        int accepted = -1;
+        auto take = [&](const LineSearchResult::Status status, const int i) {
+            result.status = status;
+            result.alpha  = steps[i];
+            result.merit  = values_[i];
+            return result;
+        };
+
+        int accepted = -1, falls = -1;
         if (options_.batched && merit.batched()) {
             merit.evaluate(x, h, n, steps.data(), values_.data());
             result.evaluations = n;
@@ -90,39 +99,29 @@ namespace sfem {
                     accepted = i;
                     break;
                 }
+                if (falls < 0 && std::isfinite(values_[i]) && merit.energy_falls(h)) {
+                    if (i == 0) return take(LineSearchResult::Status::DESCENT, i);
+                    falls = i;
+                }
             }
         }
 
-        if (accepted >= 0) {
-            result.status = LineSearchResult::Status::ACCEPTED;
-            result.alpha  = steps[accepted];
-            result.merit  = values_[accepted];
-            return result;
-        }
+        if (accepted >= 0) return take(LineSearchResult::Status::ACCEPTED, accepted);
 
         int best = -1;
         for (int i = 0; i < n; ++i) {
             if (std::isfinite(values_[i]) && (best < 0 || values_[i] < values_[best])) best = i;
         }
 
-        if (best >= 0 && values_[best] < m0) {
-            result.status = LineSearchResult::Status::BEST_DECREASE;
-            result.alpha  = steps[best];
-            result.merit  = values_[best];
-            return result;
-        }
+        if (best >= 0 && values_[best] < m0) return take(LineSearchResult::Status::BEST_DECREASE, best);
+        if (falls >= 0) return take(LineSearchResult::Status::DESCENT, falls);
 
         // No step decreases the merit. Measured against the largest merit of the step's last
         // iterates instead, the first step that satisfies Armijo there is taken: the rise of a
         // residual merit where a few contacts switch near the tolerance. Every step was evaluated.
         if (best >= 0 && reference > m0) {
             for (int i = 0; i < n; ++i) {
-                if (armijo(i, reference)) {
-                    result.status = LineSearchResult::Status::NONMONOTONE;
-                    result.alpha  = steps[i];
-                    result.merit  = values_[i];
-                    return result;
-                }
+                if (armijo(i, reference)) return take(LineSearchResult::Status::NONMONOTONE, i);
             }
         }
 
