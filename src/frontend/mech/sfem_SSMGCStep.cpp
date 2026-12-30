@@ -297,8 +297,8 @@ namespace sfem {
         return std::make_shared<KKTMerit>([self](const real_t *const x, const real_t *const r) { return self->merit_at(x, r); },
                                           [self](const real_t *const x) { return self->merit_value(x); },
                                           impl_->trial_r,
-                                          impl_->blas,
-                                          impl_->ndofs,
+                                          impl_->stationary,
+                                          impl_->f->space(),
                                           impl_->f->execution_space());
     }
 

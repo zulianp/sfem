@@ -34,6 +34,12 @@ namespace sfem {
         /// Whether `slope` is r . h: at any point where the residual is known it is then the merit's slope there.
         virtual bool residual_is_gradient() const { return false; }
 
+        /// For a merit of the residual of a problem that minimises an energy: whether the energy falls along h all the way
+        /// to the last trial, x + step h, by its slopes at both ends: down at x, where `slope` was asked for last, and not up
+        /// at the trial. Where the energy is not convex along h, as for a body that leaves an unstable place in its seat, the
+        /// residual rises on the way down, and no step that decreases it leads on. False for a merit that is the energy.
+        virtual bool energy_falls(const real_t *const /*h*/) { return false; }
+
         /// Whether one call evaluates many steps for about the cost of one, so a line search
         /// asks for its whole schedule at once rather than step by step.
         virtual bool batched() const = 0;

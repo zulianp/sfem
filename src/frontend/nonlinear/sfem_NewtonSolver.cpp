@@ -311,6 +311,7 @@ namespace sfem {
 
                 switch (log.line_search.status) {
                     case LineSearchResult::Status::ACCEPTED:
+                    case LineSearchResult::Status::DESCENT:
                     case LineSearchResult::Status::BEST_DECREASE:
                     case LineSearchResult::Status::NONMONOTONE:
                         if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected &&

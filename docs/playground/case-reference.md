@@ -373,7 +373,7 @@ contact:
 | `newton.project_below_alpha` | `0` | With `tangent_projection: on_failure`: a step the line search shortened below this fraction (in [0, 1)) is not taken, and the iteration is repeated on the projected tangent, as for no decrease. On an indefinite tangent Newton's direction can stay a direction of descent only barely, and Newton then creeps on with tiny steps. The iteration's line reads `discarded, projected`. With `fixed_iterations` the short step of the last iteration is taken, no iteration being left to repeat it. `0`: off. Ignored, with a message, without `on_failure` and under `line_search.rule: damped`, whose step length does not measure the merit. Above the largest of `line_search.steps` it would discard every step, and is refused. |
 | `newton.verbose` | `true` | One line per Newton iteration. |
 | `newton.line_search.enabled` | on for nonlinear materials | |
-| `newton.line_search.steps` | `[1, 1/2, ..., 1/128]` | |
+| `newton.line_search.steps` | `[1, 1/2, ..., 1/128]` | The first that decreases the merit. With an obstacle, whose merit is the residual, a step is also taken where the residual rises but the energy falls along it, by its slopes at both ends (`descent` in the iteration's line): the first of the schedule, or, where none decreases the residual, the first of the others. |
 | `newton.line_search.c1` | `1e-4` | |
 | `newton.line_search.nonmonotone` | `5` | Where no step of the schedule decreases the merit, Armijo against the largest merit of the step's last this-many iterates (Grippo-Lampariello-Lucidi); every other step is the monotone rule's. `1` is the monotone rule. |
 | `newton.line_search.batched` | `true` | |

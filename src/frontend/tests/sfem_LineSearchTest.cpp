@@ -140,6 +140,51 @@ public:
     bool   batched() const override { return true; }
 };
 
+// A merit of the residual that rises while the energy falls, up to the step `falls`, evaluated one step at a time: the
+// full step without any other; a shorter one only where none decreases the merit, before the nonmonotone reference.
+class Unstable final : public sfem::Merit {
+public:
+    const char *name() const override { return "unstable"; }
+    int         evaluate(const real_t *const,
+                         const real_t *const,
+                         const int           nsteps,
+                         const real_t *const steps,
+                         real_t *const       out) override {
+        for (int i = 0; i < nsteps; ++i) {
+            last   = steps[i];
+            out[i] = !finite ? std::numeric_limits<real_t>::infinity() : last <= decreases ? 1 - last / 2 : 1 + last / 10;
+        }
+        return SFEM_SUCCESS;
+    }
+    real_t at(const real_t *const, const real_t *const) override { return 1; }
+    real_t slope(const real_t *const, const real_t *const, const real_t *const, const real_t) override { return -1; }
+    bool   energy_falls(const real_t *const) override { return last <= falls; }
+    bool   batched() const override { return false; }
+
+    real_t falls{1}, decreases{0}, last{0};
+    bool   finite{true};
+};
+
+int test_energy_descent() {
+    Unstable         m;
+    sfem::LineSearch ls;
+    auto             r = ls.search(m, nullptr, nullptr, 1, -1);
+    SFEM_TEST_ASSERT(r.status == sfem::LineSearchResult::Status::DESCENT);
+    SFEM_TEST_ASSERT(r.alpha == real_t(1) && r.merit == real_t(1.1) && r.evaluations == 1);
+    m.falls = real_t(0.25);
+    r       = ls.search(m, nullptr, nullptr, 1, -1, real_t(1.5));
+    SFEM_TEST_ASSERT(r.status == sfem::LineSearchResult::Status::DESCENT && r.alpha == real_t(0.25));
+    m.decreases = real_t(0.0625);
+    r           = ls.search(m, nullptr, nullptr, 1, -1);
+    SFEM_TEST_ASSERT(r.status == sfem::LineSearchResult::Status::ACCEPTED && r.alpha == real_t(0.0625));
+    m.falls = m.decreases = 0;
+    SFEM_TEST_ASSERT(ls.search(m, nullptr, nullptr, 1, -1).status == sfem::LineSearchResult::Status::NO_DECREASE);
+    m.falls  = 1;
+    m.finite = false;
+    SFEM_TEST_ASSERT(ls.search(m, nullptr, nullptr, 1, -1).status == sfem::LineSearchResult::Status::NON_FINITE);
+    return SFEM_TEST_SUCCESS;
+}
+
 // Nonmonotone (Grippo-Lampariello-Lucidi) only where nothing decreases the merit: a larger earlier
 // merit lets the rising full step through; it does not change a step Armijo's rule finds (a = 0.3:
 // s = 1/2 with or without it).
@@ -232,6 +277,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_best_decrease);
     SFEM_RUN_TEST(test_disabled_takes_the_full_step);
     SFEM_RUN_TEST(test_nonmonotone_reference);
+    SFEM_RUN_TEST(test_energy_descent);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

@@ -1432,8 +1432,14 @@ int test_free_body() {
         const auto blas = sfem::blas<real_t>(es);
         auto       load = sfem::create_host_buffer<real_t>(n);
         for (ptrdiff_t i = 0; i < n; ++i) load->data()[i] = real_t(1e-4) * (1 + real_t(0.2) * real_t(i % 3));
+        auto away = sfem::create_host_buffer<real_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) away->data()[i] = real_t(1e-2) * real_t(std::sin(1.7 * double(i)));
+        for (ptrdiff_t i = 0; i < size; ++i) std::fill_n(&away->data()[3 * on->data()[i]], 3, real_t(0));
 #ifdef SFEM_ENABLE_CUDA
-        if (es == sfem::EXECUTION_SPACE_DEVICE) load = smesh::to_device(load);
+        if (es == sfem::EXECUTION_SPACE_DEVICE) {
+            load = smesh::to_device(load);
+            away = smesh::to_device(away);
+        }
 #endif
 
         sfem::SharedBuffer<real_t> of[2];
@@ -1468,6 +1474,18 @@ int test_free_body() {
                 SFEM_TEST_ASSERT(step->diagonal_shift() <= (iteration < 3 && solver == sfem::ObstacleQP::MULTIGRID ? 1e-4 : 0));
             }
             of[int(solver)] = on_host(x);
+
+            // Deformed at the nodes without contact and back: the energy falls along half of the way, not along twice of it.
+            blas->axpy(n, -1, away->data(), x->data());
+            blas->zeros(n, r->data());
+            f->gradient(x->data(), r->data());
+            const auto merit = step->merit();
+            merit->slope(x->data(), r->data(), away->data(), merit->at(x->data(), r->data()));
+            for (const real_t length : {real_t(0.5), real_t(2)}) {
+                real_t m = 0;
+                SFEM_TEST_ASSERT(merit->evaluate(x->data(), away->data(), 1, &length, &m) == SFEM_SUCCESS);
+                SFEM_TEST_ASSERT(std::isfinite(m) && merit->energy_falls(away->data()) == (length < 1));
+            }
         }
         double most = 0, largest = 0;
         for (ptrdiff_t i = 0; i < n; ++i) {
