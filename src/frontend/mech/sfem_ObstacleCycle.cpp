@@ -444,10 +444,10 @@ namespace sfem {
                 moved             = before || moved;
                 hold();
                 if (due) {
-                    // Of the present state, which the tangent need not be of.
+                    // Of the state the tangent is of, with what the contact adds in the present one.
                     return_to_u();
                     const real_t *const r = reactions();
-                    tangent.state         = u;
+                    tangent.state         = began->data();
                     tangent.smoothed      = false;
                     tangent.add           = [this, r](real_t *const blocks) { return problem->add_to_blocks(u, r, blocks); };
                     if (levels->make(tangent) != SFEM_SUCCESS) return SFEM_FAILURE;
