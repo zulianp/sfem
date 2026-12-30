@@ -6,6 +6,7 @@
 #include "sfem_bcgs.hpp"
 #include "sfem_cg.hpp"
 #include "sfem_BLAS_cuda.hpp"
+#include "sfem_Chebyshev3_cuda.hpp"
 #include "sfem_ConjugateGradientKernels_cuda.hpp"
 
 #include <map>
@@ -35,6 +36,17 @@ namespace sfem {
         ret->set_op(op);
 
         ret->blas = GPUBLAS<T>::create();
+        ret->block_step = [stream = ret->blas->context().stream()](const ptrdiff_t   n_blocks,
+                                                                   const void *const blocks,
+                                                                   const int         scalar_bytes,
+                                                                   const T           alpha,
+                                                                   const T           beta,
+                                                                   const T *const    rhs,
+                                                                   const T *const    Ax,
+                                                                   T *const          p,
+                                                                   T *const          x) {
+            d_chebyshev_block_step<T>(n_blocks, blocks, scalar_bytes, alpha, beta, rhs, Ax, p, x, stream);
+        };
         ret->ensure_power_method();
         return ret;
     }
