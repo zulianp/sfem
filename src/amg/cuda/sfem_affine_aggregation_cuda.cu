@@ -279,9 +279,9 @@ namespace sfem {
             const int threads = 128;
             if (count <= 0) return;
             if (s.points) {
-                restrict_kernel<C, D, 16><<<(count * 16 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
+                restrict_kernel<C, D, 32><<<(count * 32 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
             } else {
-                restrict_kernel<C, D, 2><<<(count * 2 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
+                restrict_kernel<C, D, 16><<<(count * 16 + threads - 1) / threads, threads, 0, stream>>>(count, s, x, y);
             }
             SFEM_CHECK_LAUNCH(stream);
         }
