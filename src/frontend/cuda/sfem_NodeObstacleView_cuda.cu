@@ -2,8 +2,13 @@
 
 #include "sfem_cuda_base.hpp"
 #include "sfem_TangentValues.hpp"
+#include "sfem_blas_factory.hpp"
+#include "sfem_execution_context.hpp"
 #include "sfem_max_cuda.hpp"
 #include "sfem_node_obstacle_kernels.hpp"
+#include "sfem_reduction_scratch_cuda.hpp"
+
+#include <algorithm>
 
 namespace sfem {
 
@@ -393,6 +398,28 @@ namespace sfem {
     void d_node_obstacle_project_velocity(const NodeObstacleView &c, real_t *const v, const real_t dt) {
         project_velocity_kernel<<<blocks_for(c.size), block_size, 0, (cudaStream_t)c.stream>>>(c, v, dt);
         SFEM_CHECK_LAUNCH(c.stream);
+    }
+
+    void d_node_obstacle_norms(const NodeObstacleView &c,
+                               const ptrdiff_t         n,
+                               const real_t *const     projected,
+                               const real_t *const     complementarity,
+                               const real_t *const     penetration,
+                               real_t                 &squares,
+                               real_t                 &deepest) {
+        constexpr int DOTS = 2, MOST = 256;
+        const auto    stream  = (cudaStream_t)c.stream;
+        const auto    blas    = sfem::blas<real_t>(ExecutionContext::device(c.stream));
+        const auto    scratch = reduction_scratch<real_t>(DOTS + MOST);
+        blas->dot(n, projected, projected, &scratch.device[0]);
+        blas->dot(c.size, complementarity, complementarity, &scratch.device[1]);
+        const int parts = d_partial_max(c.size, penetration, 0, MOST, &scratch.device[DOTS], c.stream);
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(
+                scratch.host, scratch.device, (DOTS + parts) * sizeof(real_t), cudaMemcpyDeviceToHost, stream));
+        SFEM_CUDA_CHECK(cudaStreamSynchronize(stream));
+        squares = scratch.host[0] + scratch.host[1];
+        deepest = 0;
+        for (int b = 0; b < parts; ++b) deepest = std::max(deepest, scratch.host[DOTS + b]);
     }
 
     real_t d_max_or_zero(const ptrdiff_t n, const real_t *const x, void *const stream) { return d_max(n, x, real_t(0), stream); }

@@ -621,7 +621,7 @@ namespace sfem {
     }
 
     namespace {
-        constexpr int MOST_DOTS = 4;
+        constexpr int MOST_DOTS = 5;
 
         template <typename T>
         struct DotVectors {
@@ -675,8 +675,11 @@ namespace sfem {
             case 3:
                 dots_kernel<T, 3><<<blocks, threads, 0, stream>>>(n, v, slot.device);
                 break;
-            default:
+            case 4:
                 dots_kernel<T, 4><<<blocks, threads, 0, stream>>>(n, v, slot.device);
+                break;
+            default:
+                dots_kernel<T, 5><<<blocks, threads, 0, stream>>>(n, v, slot.device);
                 break;
         }
         SFEM_CHECK_LAUNCH(stream);

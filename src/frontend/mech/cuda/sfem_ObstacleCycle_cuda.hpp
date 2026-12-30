@@ -18,10 +18,15 @@ namespace sfem {
     void   d_cycle_hold(const CycleContact &c, real_t *const held);
     void   d_cycle_springs(const CycleContact &c, real_t *const blocks, real_t *const stiffness);
     double d_cycle_energy(const CycleContact &c);
-    bool   d_cycle_collapses(const CycleCorners        &corners,
-                             const geom_t *const *const points,
-                             const real_t *const        u,
-                             const real_t *const        v);
+
+    /// Asks whether an element of `count` sets of them collapses. The answer is there after the next wait for the default
+    /// stream, the one d_cycle_collapsed is asked for or another.
+    void d_cycle_ask_collapses(const CycleCorners *const  corners,
+                               const int                  count,
+                               const geom_t *const *const points,
+                               const real_t *const        u,
+                               const real_t *const        v);
+    bool d_cycle_collapsed(const bool wait);
 
 }  // namespace sfem
 

@@ -10,6 +10,7 @@
 #include "sfem_BSR.hpp"
 #include "sfem_fixed_chunks.hpp"
 #include "sfem_TangentValues.hpp"
+#include "sfem_blas_factory.hpp"
 #include "sfem_node_obstacle_kernels.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
@@ -379,6 +380,23 @@ namespace sfem {
                 for (int d = 0; d < 3; ++d) v[(ptrdiff_t)c.idx[i] * 3 + d] += c.gap[i] * c.normals[d][i] / dt;
             }
         }
+    }
+
+    void node_obstacle_norms(const NodeObstacleView &c,
+                             const ptrdiff_t         n,
+                             const real_t *const     projected,
+                             const real_t *const     complementarity,
+                             const real_t *const     penetration,
+                             real_t                 &squares,
+                             real_t                 &deepest) {
+#ifdef SFEM_ENABLE_CUDA
+        if (c.es == EXECUTION_SPACE_DEVICE) {
+            return d_node_obstacle_norms(c, n, projected, complementarity, penetration, squares, deepest);
+        }
+#endif
+        const auto blas = sfem::blas<real_t>(c.es);
+        squares         = blas->dot(n, projected, projected) + blas->dot(c.size, complementarity, complementarity);
+        deepest         = max_or_zero(c.es, c.size, penetration);
     }
 
     real_t max_or_zero(const ExecutionContext &context, const ptrdiff_t n, const real_t *const x) {

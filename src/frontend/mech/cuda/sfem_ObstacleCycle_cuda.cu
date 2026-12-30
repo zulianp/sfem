@@ -74,6 +74,11 @@ namespace sfem {
             if (obstacle_cycle::collapses(c, e, points, u, v)) *any = 1;
         }
 
+        // A type of its own has a scratch of its own: the reductions meanwhile leave it alone.
+        struct Collapsed {
+            int any;
+        };
+
         cudaStream_t stream_now() { return (cudaStream_t)default_device_stream(); }
 
         // What `launch` adds to a number that starts at zero.
@@ -126,13 +131,23 @@ namespace sfem {
         return collect<double>([&](double *const sum) { SFEM_LAUNCH_ITEMS(energy_kernel, c.size, stream_now(), c, sum); });
     }
 
-    bool d_cycle_collapses(const CycleCorners        &corners,
-                           const geom_t *const *const points,
-                           const real_t *const        u,
-                           const real_t *const        v) {
-        return collect<int>([&](int *const any) {
-                   SFEM_LAUNCH_ITEMS(collapses_kernel, corners.size, stream_now(), corners, points, u, v, any);
-               }) != 0;
+    void d_cycle_ask_collapses(const CycleCorners *const  corners,
+                               const int                  count,
+                               const geom_t *const *const points,
+                               const real_t *const        u,
+                               const real_t *const        v) {
+        const auto stream = stream_now();
+        const auto answer = reduction_scratch<Collapsed>(1);
+        SFEM_CUDA_CHECK(cudaMemsetAsync(answer.device, 0, sizeof(Collapsed), stream));
+        for (int b = 0; b < count; ++b) {
+            SFEM_LAUNCH_ITEMS(collapses_kernel, corners[b].size, stream, corners[b], points, u, v, &answer.device->any);
+        }
+        SFEM_CUDA_CHECK(cudaMemcpyAsync(answer.host, answer.device, sizeof(Collapsed), cudaMemcpyDeviceToHost, stream));
+    }
+
+    bool d_cycle_collapsed(const bool wait) {
+        if (wait) SFEM_CUDA_CHECK(cudaStreamSynchronize(stream_now()));
+        return reduction_scratch<Collapsed>(1).host->any != 0;
     }
 
 }  // namespace sfem

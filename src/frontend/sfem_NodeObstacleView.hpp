@@ -148,6 +148,16 @@ namespace sfem {
                                   real_t *const           gap,
                                   real_t *const *const    normals);
 
+    // squares = |projected|^2 + |complementarity|^2 of node_obstacle_kkt's n dofs and c.size nodes, and its deepest
+    // penetration, 0 for none; on the device with one wait.
+    void node_obstacle_norms(const NodeObstacleView &c,
+                             const ptrdiff_t         n,
+                             const real_t *const     projected,
+                             const real_t *const     complementarity,
+                             const real_t *const     penetration,
+                             real_t                 &squares,
+                             real_t                 &deepest);
+
     // max(0, max_i x_i) over n values in es.
     real_t max_or_zero(const ExecutionContext &context, const ptrdiff_t n, const real_t *const x);
 
