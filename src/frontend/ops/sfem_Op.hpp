@@ -196,16 +196,6 @@ namespace sfem {
         /// tangent cannot take them (only the assembled store can), and nothing is changed.
         virtual bool set_inexact_extra(const inexact::DiagonalExtra * /*extra*/, const bool /*overwrite*/) { return false; }
 
-        /// values += the stored tangent, of the last `inexact_update`, in blocks on the space's node graph
-        /// (hessian_bsr_typed without its assembly). False where what is stored are not such blocks, or too coarse, and
-        /// nothing is added.
-        virtual bool inexact_bsr(const count_t *const /*rowptr*/,
-                                 const idx_t *const /*colidx*/,
-                                 const enum smesh::PrimitiveType /*values_type*/,
-                                 void *const /*values*/) {
-            return false;
-        }
-
         /**
          * @brief Whether the products (`team_apply`, `team_inexact_apply`) run on the threads
          * of a parallel region their caller opened (sfem_TeamOperator.hpp).

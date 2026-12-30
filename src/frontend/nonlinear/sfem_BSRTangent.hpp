@@ -32,9 +32,8 @@ namespace sfem {
         ~BSRTangent();
 
         /// Zero the values and assemble the Hessian of `f` at `x` (null for operators that do not
-        /// read the state). The constrained rows are what the constraints leave in them. `stored`: from the tangent that
-        /// f stored at x (Function::inexact_update), where its blocks are to be had.
-        int assemble(const real_t *const x, const bool stored = false);
+        /// read the state). The constrained rows are what the constraints leave in them.
+        int assemble(const real_t *const x);
 
         /// y += K x, its constrained rows the identity (on the host the assembled ones; on the
         /// device the constrained dofs of y replaced by those of x). With storage_bytes 2 it reads

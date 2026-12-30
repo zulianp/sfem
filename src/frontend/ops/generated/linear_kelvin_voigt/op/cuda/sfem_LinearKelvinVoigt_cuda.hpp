@@ -60,10 +60,6 @@ namespace sfem {
     std::size_t inexact_bytes() const override;
     int inexact_diag(real_t *const diag) override;
     bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;
-    bool inexact_bsr(const count_t *const rowptr,
-                     const idx_t *const colidx,
-                     const enum smesh::PrimitiveType values_type,
-                     void *const values) override;
     bool element_tangents_supported() const override;
     int element_tangents(const real_t *const x, const inexact::ElementTangents &out) override;
     int hessian_crs(const real_t *const x,

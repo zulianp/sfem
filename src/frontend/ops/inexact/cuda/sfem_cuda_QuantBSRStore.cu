@@ -390,36 +390,6 @@ namespace sfem {
                     finish<T, FUSED, CORR, DIAG>(i, a0, a1, a2, row_scale, x, y, corr_of, corr, diag, extra);
                 }
 
-                /// v += the operator: a row's records, and on its diagonal minus their sum, plus R_i where it has a correction.
-                template <typename T, class L>
-                __global__ void blocks_kernel(const ptrdiff_t n, const count_t *const RSTR rp, const idx_t *const RSTR ci,
-                                              const void *const RSTR records, const float *const RSTR row_scale,
-                                              const idx_t *const RSTR corr_of, const float *const RSTR corr, float *const RSTR v, const L at) {
-                    using rec_t       = typename Records<T>::rec_t;
-                    const ptrdiff_t i = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x;
-                    if (i >= n) return;
-                    const float ms   = scaled_by_row<T> ? row_scale[i] : 1.0f;
-                    float       D[9] = {0};
-                    int64_t     d    = rp[i];
-                    for (int64_t k = rp[i]; k < rp[i + 1]; ++k) {
-                        const idx_t j = ci[k];
-                        if (j == i) {
-                            d = k;
-                            continue;
-                        }
-                        float K[9], sc;
-                        Records<T>::load(reinterpret_cast<const rec_t *>(records) + at(k, i, j), K, sc);
-                        const float f = sc * ms;
-                        for (int x = 0; x < 9; ++x) {
-                            const float b = f * K[x];
-                            v[(size_t)k * 9 + x] += b;
-                            D[x] -= b;
-                        }
-                    }
-                    const idx_t c = corr_of[i];
-                    for (int x = 0; x < 9; ++x) v[(size_t)d * 9 + x] += c >= 0 ? D[x] + corr[(size_t)c * 9 + x] : D[x];
-                }
-
                 /// The diagonal: minus the stored blocks' diagonals of each row, plus R_i's where it has a correction.
                 template <typename T, class L>
                 __global__ void diagonal_kernel(const ptrdiff_t n, const count_t *const RSTR rp, const idx_t *const RSTR ci,
@@ -583,16 +553,6 @@ namespace sfem {
                                                                                            corr_of_.data, corr_.data, diag, layout());
                         check(cudaGetLastError(), "bsr diagonal");
                         SFEM_CHECK_LAUNCH(stream_);
-                    }
-
-                    bool add_blocks(const count_t *const rowptr, const idx_t *const colidx, float *const values) const override {
-                        if (sizeof(T) < 2 || rowptr != rp_ || colidx != ci_) return false;
-                        if (n_ > 0)
-                            blocks_kernel<T><<<grid(n_, THREADS), THREADS, 0, stream_>>>(n_, rp_, ci_, records_.data, row_scale_.data,
-                                                                                         corr_of_.data, corr_.data, values, layout());
-                        check(cudaGetLastError(), "bsr blocks");
-                        SFEM_CHECK_LAUNCH(stream_);
-                        return true;
                     }
 
                     /// The records, their structure (the node graph's device copy; SELL: its rows, steps,

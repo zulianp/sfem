@@ -157,14 +157,6 @@ namespace sfem {
                 return SFEM_SUCCESS;
             }
 
-            /// Op::inexact_bsr's of the store, without the inertia.
-            bool add_blocks(const count_t *const       rowptr,
-                            const idx_t *const         colidx,
-                            const smesh::PrimitiveType type,
-                            void *const                values) const {
-                return bsr && type == smesh::SMESH_FLOAT32 && bsr->add_blocks(rowptr, colidx, static_cast<float *>(values));
-            }
-
             int apply_bsr(const real_t *const h, real_t *const out) const {
                 if (!bsr) {
                     SFEM_ERROR("inexact: the bsr store is applied before inexact_update\n");

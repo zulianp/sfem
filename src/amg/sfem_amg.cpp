@@ -415,10 +415,9 @@ namespace sfem {
         std::shared_ptr<AMGMatrix> assemble(const std::shared_ptr<BSRTangent> &tangent,
                                             const real_t *const                x,
                                             const mask_t *const                constrained,
-                                            const AddNodeBlocks               &add    = {},
-                                            const bool                         stored = false) {
+                                            const AddNodeBlocks               &add = {}) {
             SFEM_TRACE_SCOPE("amg::assemble");
-            if (!tangent || tangent->assemble(x, stored) != SFEM_SUCCESS) return nullptr;
+            if (!tangent || tangent->assemble(x) != SFEM_SUCCESS) return nullptr;
             const auto      es     = tangent->execution_space();
             const int       bs     = tangent->block_size();
             const auto      graph  = tangent->graph();
@@ -537,10 +536,9 @@ namespace sfem {
     std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<BSRTangent> &tangent,
                                           const real_t *const                x,
                                           const SharedBuffer<mask_t>        &constrained,
-                                          const AddNodeBlocks               &add,
-                                          const bool                         stored) {
+                                          const AddNodeBlocks               &add) {
         if (tangent && tangent->values_type() != smesh::SMESH_FLOAT32) SFEM_ERROR("amg_matrix: a tangent in single precision\n");
-        return assemble(tangent, x, constrained->data(), add, stored);
+        return assemble(tangent, x, constrained->data(), add);
     }
 
     class AffineMultigrid::Impl {

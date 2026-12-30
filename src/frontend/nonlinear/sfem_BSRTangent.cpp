@@ -121,7 +121,7 @@ namespace sfem {
         return ret;
     }
 
-    int BSRTangent::assemble(const real_t *const x, const bool stored) {
+    int BSRTangent::assemble(const real_t *const x) {
         SFEM_TRACE_SCOPE("BSRTangent::assemble");
 
         auto &impl = *impl_;
@@ -130,8 +130,7 @@ namespace sfem {
             blas<V>(impl.context)->zeros(values->size(), values->data());
             return SFEM_SUCCESS;
         });
-        return impl.f->hessian_bsr(
-                x, impl.graph->rowptr()->data(), impl.graph->colidx()->data(), values_type(), values(), stored);
+        return impl.f->hessian_bsr(x, impl.graph->rowptr()->data(), impl.graph->colidx()->data(), values_type(), values());
     }
 
     std::shared_ptr<Operator<real_t>> BSRTangent::op(const real_t scale_output) const {

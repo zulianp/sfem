@@ -112,27 +112,6 @@ namespace {
         SFEM_TEST_ASSERT(ey < bound);
         SFEM_TEST_ASSERT(ed < bound);
 
-        // Its blocks added to what is there, the diagonal ones minus the sums of the others.
-        std::vector<float> blocks(v.size(), 0.5f);
-        m.add_to(g.rp.data(), g.ci.data(), blocks.data());
-        double largest = 0, most = 0;
-        for (ptrdiff_t i = 0; i < g.n; ++i) {
-            double  sum[9] = {0};
-            count_t kd     = g.rp[i];
-            for (count_t k = g.rp[i]; k < g.rp[i + 1]; ++k) {
-                if (g.ci[k] == i) kd = k;
-                for (int e = 0; e < 9 && g.ci[k] != i; ++e) {
-                    const double K = v[(size_t)k * 9 + e];
-                    sum[e] += K;
-                    largest = std::max(largest, std::fabs(K));
-                    most    = std::max(most, std::fabs(blocks[(size_t)k * 9 + e] - 0.5 - K));
-                }
-            }
-            for (int e = 0; e < 9; ++e) most = std::max(most, std::fabs(blocks[(size_t)kd * 9 + e] - 0.5 + sum[e]) / 10);
-        }
-        printf("%-30s blocks %.3e of the largest entry\n", label, most / largest);
-        SFEM_TEST_ASSERT(most < bound * largest);
-
         // Twice with the same threads: the same bits (no atomics, fixed orders).
         std::vector<real_t> again((size_t)g.n * 3, 0);
         m.template apply<float, false>(x.data(), again.data());

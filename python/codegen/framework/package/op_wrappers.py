@@ -723,10 +723,6 @@ def _inexact_declarations(material, publishes_inexact, team=False):
     std::size_t inexact_bytes() const override;
     int inexact_diag(real_t *const diag) override;
     bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;
-    bool inexact_bsr(const count_t *const rowptr,
-                     const idx_t *const colidx,
-                     const enum smesh::PrimitiveType values_type,
-                     void *const values) override;
     bool element_tangents_supported() const override;
     int element_tangents(const real_t *const x, const inexact::ElementTangents &out) override;""" + _INEXACT_TEAM_DECLARATION[bool(team)]
 
@@ -1213,17 +1209,6 @@ def _inexact_definitions(
         if holds_scheme
         else ""
     )
-    inertia_blocks = (
-        """    if (auto term = time_scheme_term(impl_->time_scheme)) {
-      if (term->hessian_bsr_typed(impl_->inexact.state, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
-        SFEM_ERROR("%s::inexact_bsr: the time scheme's inertia failed\\n");
-      }
-    }
-"""
-        % op
-        if holds_scheme
-        else ""
-    )
     previous = "      input.z = %s;\n" % previous_state if previous_state else ""
     fields = point_tangent_quadrature_fields((built[0],))
     whole = _INEXACT_WHOLE_MACRO_ELEMENTS[device or bool(fields)] % affine_condition
@@ -1300,15 +1285,6 @@ def _inexact_definitions(
     return impl_->inexact.set_extra(extra, overwrite);
   }
 
-  bool %(op)s::inexact_bsr(const count_t *const rowptr,
-                const idx_t *const colidx,
-                const enum smesh::PrimitiveType values_type,
-                void *const values) {
-    SFEM_TRACE_SCOPE("%(op)s::inexact_bsr");
-    if (!impl_->inexact.add_blocks(rowptr, colidx, values_type, values)) return false;
-%(inertia_blocks)s    return true;
-  }
-
   int %(op)s::inexact_update(const real_t *const x) {
     SFEM_TRACE_SCOPE("%(op)s::inexact_update");
     impl_->inexact.state = x;
@@ -1383,7 +1359,6 @@ def _inexact_definitions(
         "projection": "      input.project = impl_->project_tangent;\n" if projects else "",
         "inertia": inertia,
         "inertia_diagonal": inertia_diagonal,
-        "inertia_blocks": inertia_blocks,
         "bsr_inertia": _INEXACT_BSR_INERTIA[bool(holds_scheme)],
         "sums_inertia_supported": _INEXACT_SUMS_INERTIA_SUPPORTED[bool(holds_scheme)],
         "sums_inertia": _INEXACT_SUMS_INERTIA[bool(holds_scheme)],

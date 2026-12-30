@@ -4,12 +4,10 @@
 #include <algorithm>
 #include <cmath>
 
-#include "../sfem_elasticity_test_problem.hpp"
-#include "sfem_BDF2Scheme.hpp"
 #include "sfem_BSRTangent.hpp"
 #include "sfem_BSR_cuda.hpp"
-#include "sfem_InexactOptions.hpp"
 #include "sfem_node_graph_cuda.hpp"
+#include "../sfem_elasticity_test_problem.hpp"
 #include "sfem_test.hpp"
 
 using namespace sfem;
@@ -110,64 +108,6 @@ int test_device_diagonal_matches_host() {
     return SFEM_TEST_SUCCESS;
 }
 
-// The tangent from the blocks that the function stored (Function::hessian_bsr, stored) against the assembled one, with a
-// time scheme's inertia, which the store leaves out, and constraints. Points' tangents are no blocks: it is assembled.
-static int from_stored_blocks(const ExecutionSpace es) {
-    const auto where = es == EXECUTION_SPACE_DEVICE ? smesh::MEMORY_SPACE_DEVICE : smesh::MEMORY_SPACE_HOST;
-    for (const bool tetrahedra : {true, false}) {
-        auto p      = test::make_cube_problem("NeoHookeanOgden", 5, real_t(0.05), es, tetrahedra);
-        auto scheme = std::make_shared<BDF2Scheme>(p.fs, es);
-        scheme->set_density(1000);
-        SFEM_TEST_ASSERT(scheme->initialize() == SFEM_SUCCESS);
-        scheme->begin_step(0, real_t(0.1));
-        const auto with_scheme = std::dynamic_pointer_cast<TimeSteppable>(p.op);
-        SFEM_TEST_ASSERT(with_scheme != nullptr);
-        const auto tangent = BSRTangent::create(p.f, es, sizeof(float));
-        const auto values  = [&](const bool stored) {
-            const auto shown = smesh::Buffer<float>::own(
-                    tangent->graph()->nnz() * 9, static_cast<float *>(tangent->values()), [](void *) {}, where);
-            if (tangent->assemble(p.x->data(), stored) != SFEM_SUCCESS) return SharedBuffer<float>();
-            if (es == EXECUTION_SPACE_DEVICE) return smesh::to_host(shown);
-            const auto copy = smesh::create_host_buffer<float>(shown->size());
-            std::copy_n(shown->data(), shown->size(), copy->data());
-            return copy;
-        };
-        const auto apart = [](const SharedBuffer<float> &a, const SharedBuffer<float> &b) {
-            double most = 0, largest = 0;
-            for (size_t i = 0; i < b->size(); ++i) {
-                most    = std::max(most, std::abs(double(a->data()[i]) - b->data()[i]));
-                largest = std::max(largest, std::abs(double(b->data()[i])));
-            }
-            return most / largest;
-        };
-        const auto material = values(false);
-        with_scheme->set_time_scheme(scheme);
-        const auto assembled = values(false);
-        SFEM_TEST_ASSERT(material && assembled && apart(material, assembled) > 1e-2);
-        for (const char *const store : {"bsr", "points"}) {
-            p.f->set_inexact_options(InexactOptions::from_strings(store, "f16"));
-            SFEM_TEST_ASSERT(p.f->inexact_update(p.x->data()) == SFEM_SUCCESS);
-            const auto   from_stored = values(true);
-            const double difference  = from_stored ? apart(from_stored, assembled) : 1;
-            printf("  %s, %s, %s: %.1e from the assembled one, the inertia %.1e of it\n",
-                   es == EXECUTION_SPACE_DEVICE ? "device" : "host",
-                   tetrahedra ? "TET4" : "HEX8",
-                   store,
-                   difference,
-                   apart(material, assembled));
-            SFEM_TEST_ASSERT(difference < (store[0] == 'b' ? 2e-3 : 1e-6));
-            SFEM_TEST_ASSERT(store[0] != 'b' || difference > 0);
-        }
-    }
-    return SFEM_TEST_SUCCESS;
-}
-
-int test_from_stored_blocks() {
-    SFEM_TEST_ASSERT(from_stored_blocks(EXECUTION_SPACE_HOST) == SFEM_TEST_SUCCESS);
-    SFEM_TEST_ASSERT(from_stored_blocks(EXECUTION_SPACE_DEVICE) == SFEM_TEST_SUCCESS);
-    return SFEM_TEST_SUCCESS;
-}
-
 // The node graph built on the device against the host's: the same rows, the same columns in the same order.
 static int graphs_agree(const std::shared_ptr<FunctionSpace> &fs, const char *const name) {
     const auto device = fs->element_node_graph(EXECUTION_SPACE_DEVICE);
@@ -238,7 +178,6 @@ int test_device_node_graph_too_wide() {
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_device_diagonal_matches_host);
-    SFEM_RUN_TEST(test_from_stored_blocks);
     SFEM_RUN_TEST(test_device_node_graph);
     SFEM_RUN_TEST(test_device_node_graph_too_wide);
     SFEM_UNIT_TEST_FINALIZE();

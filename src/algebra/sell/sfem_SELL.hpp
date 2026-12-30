@@ -410,67 +410,6 @@ struct SellMatrix {
         }
     }
 
-    // values += the encoded operator on the graph it was encoded from, blocks row-major. A block goes to its own place
-    // and, of the upper form, its transpose to the place across, which no other block has: the threads share the rows.
-    void add_to(const count_t *const rp, const idx_t *const ci, float *const values) const {
-        // A diagonal block is minus the sum of those added to its row: of the row's less what was there before.
-        const auto diagonals = [&](const float sign) {
-#pragma omp parallel for schedule(static)
-            for (ptrdiff_t i = 0; i < n_rows; ++i) {
-                float   sum[9] = {0};
-                count_t d      = rp[i];
-                for (count_t k = rp[i]; k < rp[i + 1]; ++k) {
-                    if (ci[k] == i) {
-                        d = k;
-                        continue;
-                    }
-                    for (int x = 0; x < 9; ++x) sum[x] += values[(size_t)k * 9 + x];
-                }
-                for (int x = 0; x < 9; ++x) values[(size_t)d * 9 + x] += sign * sum[x];
-            }
-        };
-        const auto put = [&](const idx_t i, const count_t k, const code_t *const c, const size_t stride, const float s) {
-            float *const v = &values[(size_t)k * 9];
-            for (int x = 0; x < 9; ++x) v[x] += s * (float)c[x * stride];
-            if constexpr (upper) {
-                const idx_t  j = ci[k];
-                float *const t = &values[(size_t)(std::lower_bound(ci + rp[j], ci + rp[j + 1], i) - ci) * 9];
-                for (int a = 0; a < 3; ++a)
-                    for (int b = 0; b < 3; ++b) t[a * 3 + b] += s * (float)c[(b * 3 + a) * stride];
-            }
-        };
-        diagonals(1);
-#pragma omp parallel for schedule(static)
-        for (ptrdiff_t g = 0; g < n_groups; ++g) {
-            const ptrdiff_t end = upper ? part_end(rows[(size_t)g * VS]) : 0;
-            for (int l = 0; l < VS; ++l) {
-                const idx_t i = rows[(size_t)g * VS + l];
-                if (i < 0) continue;
-                const float all  = matrix_scaled ? window_scale[(size_t)(i / SIGMA)] : 1.f;
-                size_t      step = (size_t)group_ptr[(size_t)g];
-                for (count_t k = rp[i]; k < rp[i + 1]; ++k) {
-                    if (upper ? !in_sell(i, ci[k], end) : ci[k] == i) continue;
-                    put(i, k, step_codes(step) + l, VS, per_block ? step_scales(step)[l] : all);
-                    ++step;
-                }
-            }
-        }
-        if constexpr (upper) {
-#pragma omp parallel for schedule(static)
-            for (ptrdiff_t i = 0; i < n_rows; ++i) {
-                const ptrdiff_t end = part_end(i);
-                const float     all = matrix_scaled ? window_scale[(size_t)(i / SIGMA)] : 1.f;
-                size_t          e   = (size_t)rem_row_ptr[(size_t)i];
-                for (count_t k = rp[i]; k < rp[i + 1]; ++k) {
-                    if (ci[k] <= i || in_sell(i, ci[k], end)) continue;
-                    put((idx_t)i, k, &rem_codes[e * 9], 1, per_block ? rem_scales[e] : all);
-                    ++e;
-                }
-            }
-        }
-        diagonals(-1);
-    }
-
     // y = A x, or y += A x with ADD; components interleaved, arithmetic in tau. One region around
     // team_apply.
     template <typename tau, bool ADD>
