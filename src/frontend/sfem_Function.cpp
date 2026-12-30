@@ -442,16 +442,18 @@ namespace sfem {
         return hessian_bsr(x, rowptr, colidx, smesh::SMESH_DEFAULT, values);
     }
 
-    int Function::hessian_bsr(const real_t *const          x,
-                              const count_t *const         rowptr,
-                              const idx_t *const           colidx,
+    int Function::hessian_bsr(const real_t *const        x,
+                              const count_t *const       rowptr,
+                              const idx_t *const         colidx,
                               const smesh::PrimitiveType values_type,
-                              void *const                  values) {
+                              void *const                values,
+                              const bool                 stored) {
         SFEM_TRACE_SCOPE("Function::hessian_bsr");
 
         for (auto &op : impl_->ops) {
             // A residual that does not read the state (a load) has no tangent.
             if (!op->residual_depends_on_state()) continue;
+            if (stored && op->inexact_bsr(rowptr, colidx, values_type, values)) continue;
             if (op->hessian_bsr_typed(x, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
                 std::cerr << "Failed hessian_bsr in op: " << op->name() << "\n";
                 return SFEM_FAILURE;

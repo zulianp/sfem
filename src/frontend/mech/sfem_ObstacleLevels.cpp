@@ -76,7 +76,7 @@ namespace sfem {
             if (mesh) levels_ = AffineMultigrid::create(spaces_, *mesh, options_);
         } else {
             if (!tangent_) tangent_ = BSRTangent::create(f_, f_->execution_space(), sizeof(float));
-            const auto matrix = amg_matrix(tangent_, tangent.state, mask_, tangent.add);
+            const auto matrix = amg_matrix(tangent_, tangent.state, mask_, tangent.add, tangent.stored);
             if (matrix) levels_ = AffineMultigrid::create(spaces_, matrix, options_, nullptr, tangent.smoothed);
         }
         return levels_ ? SFEM_SUCCESS : SFEM_FAILURE;

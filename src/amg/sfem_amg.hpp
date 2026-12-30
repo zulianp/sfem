@@ -45,11 +45,12 @@ namespace sfem {
                                           const ExecutionSpace             es,
                                           const AddNodeBlocks             &add = {});
     /// The same in the values of a tangent there is, of 4 bytes each, which the matrix shows: for one linearisation after
-    /// the other. `constrained`: a bit per dof, where the tangent is.
+    /// the other. `constrained`: a bit per dof, where the tangent is. `stored`: BSRTangent::assemble.
     std::shared_ptr<AMGMatrix> amg_matrix(const std::shared_ptr<BSRTangent> &tangent,
                                           const real_t *const                x,
                                           const SharedBuffer<mask_t>        &constrained,
-                                          const AddNodeBlocks               &add = {});
+                                          const AddNodeBlocks               &add    = {},
+                                          const bool                         stored = false);
 
     /// The multigrid of AMGCoarseSpace::AFFINE for A. Where the spaces have normals (HeldNormals) its corrections leave
     /// out the ones held.

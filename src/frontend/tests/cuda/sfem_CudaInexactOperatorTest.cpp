@@ -117,6 +117,27 @@ namespace {
         return rc == SFEM_SUCCESS ? from_device(out) : std::vector<real_t>{};
     }
 
+    /// The blocks that the operator gives of its stored tangent (Op::inexact_bsr), applied to h on the host; empty where
+    /// it gives none. They are added to what is there.
+    std::vector<real_t> given_blocks(const std::shared_ptr<sfem::Op>            &op,
+                                     const std::shared_ptr<sfem::FunctionSpace> &fs,
+                                     const std::vector<real_t>                  &h) {
+        const auto g = fs->element_node_graph(sfem::EXECUTION_SPACE_DEVICE);
+        const auto v = sfem::create_buffer<float>(g->nnz() * 9, sfem::EXECUTION_SPACE_DEVICE);
+        for (int twice = 0; twice < 2; ++twice)
+            if (!op->inexact_bsr(g->rowptr()->data(), g->colidx()->data(), smesh::SMESH_FLOAT32, v->data())) return {};
+        const auto          values = smesh::to_host(v);
+        const auto          graph  = fs->element_node_graph();
+        std::vector<real_t> out(h.size(), 0);
+        for (ptrdiff_t i = 0; i < graph->n_nodes(); ++i)
+            for (count_t k = graph->rowptr()->data()[i]; k < graph->rowptr()->data()[i + 1]; ++k)
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b)
+                        out[i * 3 + a] +=
+                                values->data()[(ptrdiff_t)k * 9 + a * 3 + b] / 2 * h[graph->colidx()->data()[k] * 3 + b];
+        return out;
+    }
+
     int check(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const material, const char *const label) {
         auto host   = sfem::create_op(fs, material, sfem::EXECUTION_SPACE_HOST);
         auto device = sfem::create_op(fs, material, sfem::EXECUTION_SPACE_DEVICE);
@@ -157,6 +178,19 @@ namespace {
                    device->inexact_bytes());
             SFEM_TEST_ASSERT(error < c.tolerance);
             SFEM_TEST_ASSERT(agreement < c.agreement);
+            // Its blocks on the node graph, where they are of 16 bits or more.
+            const auto blocks = given_blocks(device, fs, h);
+            SFEM_TEST_ASSERT(blocks.empty() == (strcmp(c.store, "bsr") != 0 || !strcmp(c.encoding, "i8")));
+            if (!blocks.empty()) {
+                const real_t apart = relative_difference(blocks, d);
+                printf("%-14s %-15s %-7s %-4s its blocks against the product %.3e\n",
+                       label,
+                       c.store,
+                       c.encoding,
+                       c.layout,
+                       (double)apart);
+                SFEM_TEST_ASSERT(apart < 1e-5);
+            }
             if (!strcmp(c.store, "bsr")) {
                 // The paper's footprint (eq:tangent-footprint): a record per off-diagonal block, the node
                 // graph, a correction index per node (elasticity annihilates translations: no row is

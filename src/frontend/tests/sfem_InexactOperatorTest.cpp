@@ -69,6 +69,23 @@ namespace {
         return out;
     }
 
+    /// The blocks that the operator gives of its stored tangent (Op::inexact_bsr), applied to h; empty where it gives none.
+    std::vector<real_t> given_blocks(const std::shared_ptr<sfem::Op>            &op,
+                                     const std::shared_ptr<sfem::FunctionSpace> &fs,
+                                     const std::vector<real_t>                  &h) {
+        const auto           graph  = fs->element_node_graph();
+        const count_t *const rowptr = graph->rowptr()->data();
+        const idx_t *const   colidx = graph->colidx()->data();
+        std::vector<float>   values((size_t)graph->nnz() * 9, 0);
+        if (!op->inexact_bsr(rowptr, colidx, smesh::SMESH_FLOAT32, values.data())) return {};
+        std::vector<real_t> out(h.size(), 0);
+        for (ptrdiff_t i = 0; i < graph->n_nodes(); ++i)
+            for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k)
+                for (int a = 0; a < 3; ++a)
+                    for (int b = 0; b < 3; ++b) out[i * 3 + a] += values[(size_t)k * 9 + a * 3 + b] * h[colidx[k] * 3 + b];
+        return out;
+    }
+
     /// `rounding`: of the geometry, where the exact product and the stores do not read the same.
     int check(const std::shared_ptr<sfem::FunctionSpace> &fs,
               const char *const                           material,
@@ -98,6 +115,14 @@ namespace {
                    c.tolerance,
                    op->inexact_bytes());
             SFEM_TEST_ASSERT(error < std::max(c.tolerance, rounding));
+            // Its blocks on the node graph, where they are of 16 bits.
+            const auto blocks = given_blocks(op, fs, h);
+            SFEM_TEST_ASSERT(blocks.empty() == (std::string(c.store) != "bsr" || std::string(c.encoding) == "i8"));
+            if (!blocks.empty()) {
+                const real_t apart = relative_difference(blocks, stored);
+                printf("%-14s %-15s %-7s its blocks against the product %.3e\n", label, c.store, c.encoding, (double)apart);
+                SFEM_TEST_ASSERT(apart < 1e-5);
+            }
         }
 
         // The stored diagonal against the assembled one: the diagonal of the operator applied.

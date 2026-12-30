@@ -1310,6 +1310,20 @@ namespace sfem {
     return impl_->inexact.set_extra(extra, overwrite);
   }
 
+  bool StableNeoHookean::inexact_bsr(const count_t *const rowptr,
+                const idx_t *const colidx,
+                const enum smesh::PrimitiveType values_type,
+                void *const values) {
+    SFEM_TRACE_SCOPE("StableNeoHookean::inexact_bsr");
+    if (!impl_->inexact.add_blocks(rowptr, colidx, values_type, values)) return false;
+    if (auto term = time_scheme_term(impl_->time_scheme)) {
+      if (term->hessian_bsr_typed(impl_->inexact.state, rowptr, colidx, values_type, values) != SFEM_SUCCESS) {
+        SFEM_ERROR("StableNeoHookean::inexact_bsr: the time scheme's inertia failed\n");
+      }
+    }
+    return true;
+  }
+
   int StableNeoHookean::inexact_update(const real_t *const x) {
     SFEM_TRACE_SCOPE("StableNeoHookean::inexact_update");
     impl_->inexact.state = x;

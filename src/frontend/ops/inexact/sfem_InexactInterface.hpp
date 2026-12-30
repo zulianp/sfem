@@ -163,6 +163,9 @@ namespace sfem {
                 SFEM_ERROR("inexact: this bsr store has no team apply with overwrite or dot\n");
             }
             virtual void        add_diagonal(real_t *const diag) const                 = 0;
+            /// values += A in blocks on the node graph it was made with, in single precision. False, with nothing
+            /// added, for another graph and for codes of 8 bits.
+            virtual bool add_blocks(const count_t *const rowptr, const idx_t *const colidx, float *const values) const = 0;
             /// A diagonal added in the store's own pass, y_i += d_i x_i per dof (a lumped inertia beside
             /// the material's tangent), where the store's vectors live; null: none. Kept by pointer and
             /// read at every apply; not in add_diagonal (its owner adds it).

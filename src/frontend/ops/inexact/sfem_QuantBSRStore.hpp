@@ -147,6 +147,18 @@ namespace sfem {
                     for (int d = 0; d < 3; ++d) diag[(size_t)rows_[r] * 3 + d] += blocks_[r * 9 + d * 3 + d];
             }
 
+            bool add_blocks(const count_t *const rowptr, const idx_t *const colidx, float *const values) const override {
+                if (Q::per_block || rowptr != graph_->rowptr()->data() || colidx != graph_->colidx()->data()) return false;
+                quant_.add_to(rowptr, colidx, values);
+                for (size_t r = 0; r < rows_.size(); ++r) {
+                    const count_t k =
+                            (count_t)(std::lower_bound(colidx + rowptr[rows_[r]], colidx + rowptr[rows_[r] + 1], rows_[r]) -
+                                      colidx);
+                    for (int x = 0; x < 9; ++x) values[(size_t)k * 9 + x] += blocks_[r * 9 + x];
+                }
+                return true;
+            }
+
             std::string describe() const override {
                 return name_ + ", " + std::to_string(windows_) + " windows, " + std::to_string(rows_.size()) + " corrected rows";
             }
