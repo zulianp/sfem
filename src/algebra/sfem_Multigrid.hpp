@@ -11,6 +11,7 @@
 #include <functional>
 #include <iostream>
 #include <memory>
+#include <type_traits>
 #include <vector>
 
 #include "sfem_MatrixFreeLinearSolver.hpp"
@@ -55,6 +56,7 @@ namespace sfem {
             SharedBuffer<T> work;
             SharedBuffer<T> diag;
             SharedBuffer<T>  step, step_image;  // of a K-cycle: the second step, and the operator times the first
+            SharedBuffer<T>  sums;              // of KrylovSteps
             inline ptrdiff_t size() const { return solution->size(); }
             ~Memory() {}
         };
@@ -103,6 +105,24 @@ namespace sfem {
             }
             return status;
         }
+
+        /// The lines of a K-cycle around its products (krylov_cycle) with the scalars left on the device, which the host waits
+        /// for otherwise. On one rank.
+        struct KrylovSteps {
+            ptrdiff_t n_sums{0};  // the entries of `sums`, which `first` leaves for `second`
+            /// b -= (x.b / x.Ax) Ax, or nothing unless x.Ax > 0.
+            std::function<void(const ptrdiff_t n, const T* const x, const T* const Ax, T* const b, T* const sums)> first;
+            /// Then x = the two steps along x and d, or nothing.
+            std::function<void(const ptrdiff_t n,
+                               const T* const  d,
+                               const T* const  Ax,
+                               const T* const  Ad,
+                               const T* const  b,
+                               T* const        x,
+                               T* const        sums)>
+                    second;
+        };
+        KrylovSteps krylov_steps;
 
         /// The cycles of the last apply.
         int iterations() const { return iterations_; }
@@ -363,19 +383,19 @@ namespace sfem {
 
                 memory_[l] = std::make_shared<Memory>();
 
-                const size_t n         = static_cast<size_t>(level_alloc_[l]);
-                auto         blas_impl = this->blas();
-                auto         own       = [&]() {
+                auto blas_impl = this->blas();
+                auto own       = [&](const ptrdiff_t n) {
                     return Buffer<T>::own(n, blas_impl->allocate(n), [blas_impl](void* ptr) { blas_impl->destroy(ptr); });
                 };
                 if (l != finest_level()) {
-                    memory_[l]->solution = own();
-                    memory_[l]->rhs      = own();
+                    memory_[l]->solution = own(level_alloc_[l]);
+                    memory_[l]->rhs      = own(level_alloc_[l]);
                 }
-                memory_[l]->work = own();
+                memory_[l]->work = own(level_alloc_[l]);
                 if (cycle_type_ == CycleType::K && l != finest_level() && l != coarsest_level()) {
-                    memory_[l]->step       = own();
-                    memory_[l]->step_image = own();
+                    memory_[l]->step       = own(level_alloc_[l]);
+                    memory_[l]->step_image = own(level_alloc_[l]);
+                    if (krylov_steps.first) memory_[l]->sums = own(krylov_steps.n_sums);
                 }
             }
 
@@ -421,6 +441,17 @@ namespace sfem {
             T* const Ad = memory_[level]->work->data();
             cycle(levels, level, b, x, s);
             e.apply(levels.op(level), x, Ax, false);
+            if constexpr (std::is_same_v<Levels, BlasLevels>) {
+                if (krylov_steps.first && memory_[level]->sums && !level_span_[level].comm) {
+                    T* const sums = memory_[level]->sums->data();
+                    krylov_steps.first(level_owned_[level], x, Ax, b, sums);
+                    e.zeros(d);
+                    cycle(levels, level, b, d, s);
+                    e.apply(levels.op(level), d, Ad, false);
+                    krylov_steps.second(level_owned_[level], d, Ax, Ad, b, x, sums);
+                    return;
+                }
+            }
             const T *const of_x[2] = {x, x}, *const by_x[2] = {Ax, b};
             T xs[2];
             e.dots(2, of_x, by_x, xs);

@@ -1761,6 +1761,16 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
         return z;
     };
     const auto before = cycle(*levels, p.b);
+    // With the scalars of the K-cycle on the host, and for a residual of zero, which has no step along it.
+    const auto steps              = levels->cycle()->krylov_steps;
+    levels->cycle()->krylov_steps = {};
+    const double by_host          = difference(before, cycle(*levels, p.b));
+    levels->cycle()->krylov_steps = steps;
+    const auto   zeros            = create_buffer<real_t>(p.n, es);
+    const double of_zero          = blas->norm2(p.n, cycle(*levels, zeros)->data());
+    SFEM_TEST_ASSERT(bool(steps.first) == (es == EXECUTION_SPACE_DEVICE));
+    SFEM_TEST_ASSERT(by_host < sfem::test::tol(1e-10, 1e-4));
+    SFEM_TEST_ASSERT(of_zero == 0);
     // Made for the corrections alone.
     const auto unsmoothed =
             assembled ? AffineMultigrid::create(spaces, matrix, options, nullptr, false)
@@ -1818,7 +1828,7 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
     levels->update_normals();
     const double undone = difference(before, cycle(*levels, p.b));
     printf("  %s%s, %td dofs: along the normals %.1e of the correction, %d iterations with the levels updated, %d with new "
-           "ones, %.1e apart; undone %.1e; without the finest smoother %.1e\n",
+           "ones, %.1e apart; undone %.1e; without the finest smoother %.1e; with the scalars on the host %.1e\n",
            type_to_string(element),
            assembled ? "" : " from its elements",
            p.n,
@@ -1827,7 +1837,8 @@ int test_affine_normals_of(const smesh::ElemType element, const int elements, co
            its[1],
            apart,
            undone,
-           corrections);
+           corrections,
+           by_host);
     SFEM_TEST_ASSERT(corrections < sfem::test::tol(1e-10, 1e-4));
     SFEM_TEST_ASSERT(past < 1e-5 * largest);
     SFEM_TEST_ASSERT(its[0] <= its[1] + 2 && its[1] <= 30);
