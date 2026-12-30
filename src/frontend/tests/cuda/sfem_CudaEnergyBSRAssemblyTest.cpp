@@ -264,7 +264,8 @@ int test_plane_block_diag_on_device() {
 int test_projected_block_diag_on_device() {
     for (const char *const yaml : {"{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
                                    "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
-                                   "{type: NeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}"}) {
+                                   "{type: NeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}",
+                                   "{type: NeoHookeanOgden, mu: 1, lmbda: 2}"}) {
         SFEM_TEST_ASSERT(block_diag_and_compare(distorted_cube(), yaml, false, true) < sfem::test::tol(1e-10, 5e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(tet_cube(), yaml, false, true) < sfem::test::tol(1e-10, 6e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TET10, tet_cube()), yaml, false, true) < sfem::test::tol(1e-10, 7e-6));

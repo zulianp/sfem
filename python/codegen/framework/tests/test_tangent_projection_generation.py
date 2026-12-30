@@ -67,7 +67,7 @@ class TangentProjectionGenerationTest(unittest.TestCase):
 
         defaults = {f.name: f.default for f in dataclasses.fields(gen.CodeGenerator)}
         self.assertFalse(defaults["tangent_projection"])
-        self.assertFalse(_material("neohookean_ogden").tangent_projection)
+        self.assertFalse(_material("stable_neohookean").tangent_projection)
 
     def test_it_needs_the_bsr_format(self):
         from codegen.framework.plans.matrix_formats import matrix_format_plan_from_request

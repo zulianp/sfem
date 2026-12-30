@@ -212,8 +212,9 @@ namespace {
         return out;
     }
 
-    int check_projected(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label) {
-        auto op = sfem::create_op(fs, "MooneyRivlinProny", sfem::EXECUTION_SPACE_HOST);
+    int check_projected(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label, const char *const material) {
+        printf("%s\n", material);
+        auto op = sfem::create_op(fs, material, sfem::EXECUTION_SPACE_HOST);
         SFEM_TEST_ASSERT(op != nullptr);
         SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(op->tangent_projection_supported());
@@ -327,14 +328,17 @@ int test_tet10_prony() {
 
 // The projected tangent (tangent_projection) in every store, on the affine, isoparametric and folded
 // point stores.
-int test_projected_prony() {
+int check_projected_on_elements(const char *const material) {
     auto tet4 = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1);
-    SFEM_TEST_ASSERT(check_projected(space(tet4), "TET4 projected") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(check_projected(space(tet4), "TET4 projected", material) == SFEM_TEST_SUCCESS);
     auto tet10 = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1));
-    SFEM_TEST_ASSERT(check_projected(space(tet10), "TET10 projected") == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(check_projected(space(tet10), "TET10 projected", material) == SFEM_TEST_SUCCESS);
     auto hex8 = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
-    return check_projected(space(hex8), "HEX8 projected");
+    return check_projected(space(hex8), "HEX8 projected", material);
 }
+
+int test_projected_prony() { return check_projected_on_elements("MooneyRivlinProny"); }
+int test_projected_neohookean() { return check_projected_on_elements("NeoHookeanOgden"); }
 
 // The stores of every point on semi-structured meshes, affine and curved: one per micro element.
 int test_semi_structured() {
@@ -467,6 +471,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_linear_elasticity);
     SFEM_RUN_TEST(test_tet10_prony);
     SFEM_RUN_TEST(test_projected_prony);
+    SFEM_RUN_TEST(test_projected_neohookean);
     SFEM_RUN_TEST(test_semi_structured);
     SFEM_RUN_TEST(test_auto);
     SFEM_RUN_TEST(test_follower_pressure);

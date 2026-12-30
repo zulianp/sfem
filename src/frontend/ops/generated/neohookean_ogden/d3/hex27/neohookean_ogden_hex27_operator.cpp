@@ -83,7 +83,40 @@ extern "C" int neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa(
         const int sharing_threads,
         const uint8_t *const RSTR shared_nodes
 );
+extern "C" int neohookean_ogden_proteus_hex27_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+);
 extern "C" int neohookean_ogden_proteus_hex27_hessian_bsr_i_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        const count_t *const RSTR n2e_ptr,
+        const element_idx_t *const RSTR n2e_idx
+);
+extern "C" int neohookean_ogden_proteus_hex27_hessian_bsr_psd_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
         const ptrdiff_t nelements,
@@ -942,6 +975,52 @@ extern "C" int neohookean_ogden_hex27_hessian_block_diag_sym_i_msoa(
     return neohookean_ogden_proteus_hex27_hessian_block_diag_sym_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, uz, values, sharing_threads, shared_nodes);
 }
 
+extern "C" int neohookean_ogden_hex27_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values
+) {
+    idx_t *proteus_elements[27] = {
+        elements[0],
+        elements[8],
+        elements[1],
+        elements[11],
+        elements[24],
+        elements[9],
+        elements[3],
+        elements[10],
+        elements[2],
+        elements[16],
+        elements[20],
+        elements[17],
+        elements[23],
+        elements[26],
+        elements[21],
+        elements[19],
+        elements[22],
+        elements[18],
+        elements[4],
+        elements[12],
+        elements[5],
+        elements[15],
+        elements[25],
+        elements[13],
+        elements[7],
+        elements[14],
+        elements[6]
+    };
+    return neohookean_ogden_proteus_hex27_hessian_block_diag_sym_psd_i_msoa(scalar_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, uz, values);
+}
+
 extern "C" int neohookean_ogden_hex27_hessian_bsr_i_msoa(
         const int scalar_bytes,
         const int values_bytes,
@@ -991,6 +1070,57 @@ extern "C" int neohookean_ogden_hex27_hessian_bsr_i_msoa(
         elements[6]
     };
     return neohookean_ogden_proteus_hex27_hessian_bsr_i_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, uz, rowptr, colidx, values, n2e_ptr, n2e_idx);
+}
+
+extern "C" int neohookean_ogden_hex27_hessian_bsr_psd_i_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        const count_t *const RSTR n2e_ptr,
+        const element_idx_t *const RSTR n2e_idx
+) {
+    idx_t *proteus_elements[27] = {
+        elements[0],
+        elements[8],
+        elements[1],
+        elements[11],
+        elements[24],
+        elements[9],
+        elements[3],
+        elements[10],
+        elements[2],
+        elements[16],
+        elements[20],
+        elements[17],
+        elements[23],
+        elements[26],
+        elements[21],
+        elements[19],
+        elements[22],
+        elements[18],
+        elements[4],
+        elements[12],
+        elements[5],
+        elements[15],
+        elements[25],
+        elements[13],
+        elements[7],
+        elements[14],
+        elements[6]
+    };
+    return neohookean_ogden_proteus_hex27_hessian_bsr_psd_i_msoa(scalar_bytes, values_bytes, nelements, nnodes, proteus_elements, points, lmbda, mu, u_stride, ux, uy, uz, rowptr, colidx, values, n2e_ptr, n2e_idx);
 }
 
 extern "C" int neohookean_ogden_hex27_hessian_diag_i_msoa(

@@ -52,6 +52,10 @@ material = gen.CodeGenerator(
     # linear_elasticity. It is what the BDF2 driver's Newton step applies
     # through: assemble the tangent once, apply it for every CG iteration.
     inexact_apply=True,
+    # Newton's retry on the tangent projected to positive semidefinite per quadrature
+    # point (solver.newton.tangent_projection): under compression it is indefinite, the
+    # more so the closer to incompressible.
+    tangent_projection=True,
 )
 
 
