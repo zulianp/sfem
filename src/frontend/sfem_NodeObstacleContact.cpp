@@ -14,21 +14,34 @@
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_Function_incore_cuda.hpp"
 #endif
-#include "sfem_NodeObstacleView.hpp"
 #include "sfem_MemoryLedger.hpp"
+#include "sfem_NodeObstacleView.hpp"
 #include "sfem_aliases.hpp"
+#include "sfem_mask.hpp"
 
 namespace sfem {
 
     // normals and curvature are flat: rows of n entries.
     void NodeObstacleContact::account(MemoryLedger &ledger) const {
-        for (auto *buffer : {&complementarity_, &penetration_, &normals_, &curvature_, &gap_, &mu_, &frames_, &ahead_,
-                             &ahead_gap_, &ahead_normals_, &p0_}) {
+        for (auto *buffer : {&complementarity_,
+                             &penetration_,
+                             &normals_,
+                             &curvature_,
+                             &gap_,
+                             &mu_,
+                             &frames_,
+                             &ahead_,
+                             &ahead_gap_,
+                             &ahead_normals_,
+                             &p0_,
+                             &sampled_gap_,
+                             &sampled_normals_}) {
             ledger.add(MemoryLedger::CONTACT, *buffer);
         }
         ledger.add(MemoryLedger::CONTACT, nodes_);
         ledger.add(MemoryLedger::CONTACT, idx_);
         ledger.add(MemoryLedger::CONTACT, frame_of_);
+        ledger.add(MemoryLedger::CONTACT, held_);
         for (auto &row : point_rows_) ledger.add(MemoryLedger::CONTACT, row);
         if (obstacle_) obstacle_->account(ledger);
     }
@@ -46,6 +59,10 @@ namespace sfem {
         c.gap    = gap->data();
         c.frames = frames_->data();
         c.mu     = mu_->data();
+        if (held_) {
+            c.held = held_->data();
+            for (int d = 0; d < 3; ++d) c.sampled[d] = sampled_normals_->data() + d * size();
+        }
         return c;
     }
 
@@ -117,11 +134,54 @@ namespace sfem {
     void NodeObstacleContact::update(const real_t *const x) {
         SFEM_TRACE_SCOPE("NodeObstacleContact::update");
 
-        real_t *nn[3];
-        rows(normals_, 3, nn);
-        obstacle_->sample_nodes(size(), idx_->data(), xyz_, x, gap_->data(), nn);
-        offset(gap_, normals_);
+        if (held_) {
+            sample(x, sampled_gap_, sampled_normals_);
+            real_t *from[3], *to[3];
+            rows(sampled_normals_, 3, from);
+            rows(normals_, 3, to);
+            node_obstacle_hold(context_, size(), held_->data(), sampled_gap_->data(), from, gap_->data(), to);
+        } else {
+            sample(x, gap_, normals_);
+        }
         node_obstacle_frames(view(normals_, gap_), dir_);
+    }
+
+    void NodeObstacleContact::sample(const real_t *const         x,
+                                     const SharedBuffer<real_t> &gap,
+                                     const SharedBuffer<real_t> &normals) {
+        real_t *nn[3];
+        rows(normals, 3, nn);
+        obstacle_->sample_nodes(size(), idx_->data(), xyz_, x, gap->data(), nn);
+        offset(gap, normals);
+    }
+
+    void NodeObstacleContact::set_constrained(const mask_t *const constrained) {
+        auto held = create_host_buffer<mask_t>(size());
+        bool any  = false;
+#pragma omp parallel for reduction(|| : any)
+        for (ptrdiff_t i = 0; i < size(); ++i) {
+            const ptrdiff_t dof  = (ptrdiff_t)nodes_->data()[i] * 3;
+            int             bits = 0;
+            for (int d = 0; d < 3; ++d) bits |= (mask_get(dof + d, constrained) != 0) << d;
+            // One held in all of its dofs has nothing to move: the obstacle's own gap tells whether it is inside.
+            if (bits == 7) bits = 0;
+            held->data()[i] = mask_t(bits);
+            any             = any || bits != 0;
+        }
+        if (any && !sampled_gap_) {
+            sampled_gap_     = create_buffer<real_t>(size(), execution_space());
+            sampled_normals_ = create_buffer<real_t>(3 * size(), execution_space());
+        }
+        if (any && !held_) {
+            // The last update's, for a reaction asked for before the next.
+            const auto blas = sfem::blas<real_t>(context_);
+            blas->copy(size(), gap_->data(), sampled_gap_->data());
+            blas->copy(3 * size(), normals_->data(), sampled_normals_->data());
+        }
+        held_ = any ? held : nullptr;
+#ifdef SFEM_ENABLE_CUDA
+        if (any && execution_space() == EXECUTION_SPACE_DEVICE) held_ = smesh::to_device(held);
+#endif
     }
 
     void NodeObstacleContact::offset(const SharedBuffer<real_t> &gap, const SharedBuffer<real_t> &normals) const {
@@ -135,7 +195,7 @@ namespace sfem {
 
         // The penetration of x with everything admitted so far dropped: what remains to release.
         p0_ = nullptr;
-        update(x);
+        sample(x, gap_, normals_);
         // Once, on the host: p0 = max(0, -gap); unreachable gaps are large and positive, giving 0.
         auto gaps = gap_;
 #ifdef SFEM_ENABLE_CUDA
@@ -170,8 +230,8 @@ namespace sfem {
         node_obstacle_from_frame(view(normals_, gap_), s, in, out, team.begin / 3, team.end / 3);
     }
 
-    void NodeObstacleContact::upper_bound(const real_t unbounded, real_t *const ub) const {
-        node_obstacle_upper_bound(view(normals_, gap_), ndofs_, unbounded, ub);
+    void NodeObstacleContact::upper_bound(const real_t unbounded, const real_t *const lift, real_t *const ub) const {
+        node_obstacle_upper_bound(view(normals_, gap_), ndofs_, unbounded, lift, ub);
     }
 
     void NodeObstacleContact::scaling(const real_t *const ub,
@@ -219,6 +279,7 @@ namespace sfem {
         real_t *Crows[6];
         rows(curvature_, 6, Crows);
         obstacle_->sample_nodes_curvature(size(), idx_->data(), xyz_, x, Crows);
+        if (held_) node_obstacle_hold_curvature(view(normals_, gap_), Crows);
         node_obstacle_curvature_bsr(view(normals_, gap_), r, k, curvature, sign, rowptr, colidx, values_type, values);
     }
 
@@ -232,6 +293,7 @@ namespace sfem {
         real_t *Crows[6];
         rows(curvature_, 6, Crows);
         obstacle_->sample_nodes_curvature(size(), idx_->data(), xyz_, x, Crows);
+        if (held_) node_obstacle_hold_curvature(view(normals_, gap_), Crows);
         node_obstacle_curvature_blocks(view(normals_, gap_), r, k, curvature, blocks);
     }
 
@@ -280,13 +342,13 @@ namespace sfem {
         sfem::blas<real_t>(context_)->zaxpby(ndofs_, 1, x, dt, v, ahead_->data());
         real_t *an[3];
         rows(ahead_normals_, 3, an);
-        obstacle_->sample_nodes(size(), idx_->data(), xyz_, ahead_->data(), ahead_gap_->data(), an);
-        offset(ahead_gap_, ahead_normals_);
+        sample(ahead_->data(), ahead_gap_, ahead_normals_);
+        if (held_) node_obstacle_hold(context_, size(), held_->data(), ahead_gap_->data(), an, ahead_gap_->data(), an);
         node_obstacle_project_velocity(view(ahead_normals_, ahead_gap_), v, dt);
     }
 
     real_t NodeObstacleContact::min_gap() const {
-        auto gaps = gap_;
+        auto gaps = sampled_gap();
 #ifdef SFEM_ENABLE_CUDA
         if (gaps->mem_space() == MEMORY_SPACE_DEVICE) gaps = smesh::to_host(gaps);
 #endif
@@ -299,7 +361,7 @@ namespace sfem {
 
     void NodeObstacleContact::gap_field(real_t *const out) const {
         sfem::blas<real_t>(context_)->zeros(ndofs_, out);
-        node_obstacle_gap_field(view(normals_, gap_), out);
+        node_obstacle_gap_field(view(held_ ? sampled_normals_ : normals_, sampled_gap()), out);
     }
 
 }  // namespace sfem

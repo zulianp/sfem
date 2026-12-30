@@ -189,6 +189,91 @@ SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_offset_gap(const real_t  shift,
     *gap = g;
 }
 
+// What a node sees of the obstacle, constrained in some of its dofs (`held`: 1 << d for dof d; 0 for a node that is not, or in
+// all three), from its sampled gap g and normal s: the bound s . dx <= g is on the others alone, so n is the part of s in
+// them, of length one, and *gap the way along it. A node whose free dofs have next to no part in s neither leaves nor comes
+// closer: n is the held part, *gap is g. n may be s. A frame of n keeps the held dofs apart from the others.
+SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_hold(const int     held,
+                                                     const real_t  g,
+                                                     const real_t  s0,
+                                                     const real_t  s1,
+                                                     const real_t  s2,
+                                                     real_t *const gap,
+                                                     real_t *const n0,
+                                                     real_t *const n1,
+                                                     real_t *const n2) {
+    real_t n[3]       = {s0, s1, s2};
+    real_t squares[2] = {0, 0};
+    *gap              = g;
+    for (int d = 0; d < 3; ++d) squares[(held >> d) & 1] += n[d] * n[d];
+    const int    part   = squares[0] >= real_t(1e-6) ? 0 : 1;
+    const real_t length = sqrt(squares[part]);
+    if (held && length > 0) {
+        for (int d = 0; d < 3; ++d) n[d] = ((held >> d) & 1) == part ? n[d] / length : real_t(0);
+        if (part == 0) *gap = g / length;
+    }
+    *n0 = n[0];
+    *n1 = n[1];
+    *n2 = n[2];
+}
+
+// The share of the sampled normal s along n (node_obstacle_hold), 0 where there is no obstacle.
+SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_share(const real_t *const n, const real_t *const s) {
+    return n[0] * s[0] + n[1] * s[1] + n[2] * s[2];
+}
+
+// The curvature C (6 packed) of the gap that node_obstacle_hold leaves: nothing in the held dofs.
+SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_hold_curvature(const int held, const real_t share, real_t *const C) {
+    if (!held) return;
+    for (int d = 0, at = 0; d < 3; ++d) {
+        for (int e = d; e < 3; ++e, ++at) {
+            C[at] = ((held >> d) | (held >> e)) & 1 || !(share > 0) ? real_t(0) : C[at] / share;
+        }
+    }
+}
+
+// The obstacle's force on a node, -mu along the sampled normal s: mu, the reaction along n, balances what of it the free dofs
+// have. s is read at held nodes only.
+SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_reaction(const int           held,
+                                                         const real_t        mu,
+                                                         const real_t *const n,
+                                                         const real_t *const s,
+                                                         real_t *const       out) {
+    const real_t share = held ? node_obstacle_share(n, s) : real_t(1);
+    for (int d = 0; d < 3; ++d) out[d] = held ? (share > 0 ? -mu / share * s[d] : real_t(0)) : -mu * n[d];
+}
+
+// The bound on a node's step along n: its gap, at a held node less what the step of the held dofs, those of `lift`, takes of
+// it. `unbounded` where only they come closer.
+SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_bound(const int           held,
+                                                        const real_t        gap,
+                                                        const real_t *const n,
+                                                        const real_t *const s,
+                                                        const real_t *const lift,
+                                                        const real_t        unbounded) {
+    if (!held) return gap;
+    real_t taken = 0;
+    for (int d = 0; d < 3; ++d) {
+        if (!((held >> d) & 1)) continue;
+        if (n[d] != 0) return unbounded;
+        taken += s[d] * lift[d];
+    }
+    const real_t share = node_obstacle_share(n, s);
+    return share > 0 ? gap - taken / share : gap;
+}
+
+// The mean of a contact node's diagonal entries d, of its free dofs' at a held one: a constrained row is the identity's.
+SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_mean(const int held, const real_t *const d) {
+    real_t sum   = 0;
+    int    count = 0;
+    for (int k = 0; k < 3; ++k) {
+        if ((held >> k) & 1) continue;
+        sum += d[k];
+        ++count;
+    }
+    return sum / count;
+}
+
 // The upper triangle of a symmetric 3x3 block B, packed [xx, xy, xz, yy, yz, zz].
 SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_pack_sym(const real_t *const B, real_t *const packed) {
     packed[0] = B[0];

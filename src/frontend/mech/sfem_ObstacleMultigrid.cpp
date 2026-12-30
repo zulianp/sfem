@@ -56,9 +56,11 @@ namespace sfem {
         std::shared_ptr<ConjugateGradient<real_t>> cg;
         NodeBounds                                 bounds;
         std::shared_ptr<ObstacleLevels>            levels;
-        // CG's iterations in one minimisation with the levels new, those it has taken more with them for other tangents, and
-        // the nodes changed since the coarse matrices were made.
-        real_t    usual{0}, excess{0};
+        // CG's minimisations with the levels and its iterations in them, those it took for other tangents than theirs over the
+        // average until then, and the nodes changed since the coarse matrices were made. The average, not the count with the
+        // levels new: tangents get easier, too, and the levels' ageing would not show for it.
+        int       minimisations{0}, taken{0};
+        real_t    excess{0};
         ptrdiff_t changed{0};
         // The gradient K s + r and its part nothing holds; the direction, the step along it and their products with K.
         SharedBuffer<real_t>                  g, free, direction, step, K_direction, K_step;
@@ -205,8 +207,8 @@ namespace sfem {
             negative_curvature = stalled = capped = false;
             deficit                               = 0;
             levels->update_constraints();
-            const real_t *const normals[3] = {contact->normal(0), contact->normal(1), contact->normal(2)};
-            bounds.set(normals, contact->gap()->data(), levels->constrained()->data(), p.start);
+            const real_t *const normals[3] = {contact->sampled_normal(0), contact->sampled_normal(1), contact->sampled_normal(2)};
+            bounds.set(normals, contact->sampled_gap()->data(), levels->constrained()->data(), p.start);
             // After a step shortened the nodes in contact are off the obstacle, and the gradient tells few of them: the last
             // solve's start at their bounds, and stay there until a step gets through.
             bounds.block_held();
@@ -224,10 +226,9 @@ namespace sfem {
             blas->scal(n, real_t(-1.95) / p.max_eig, step_length->data());
             gradient_steps(s);
 
-            // The levels are of this tangent, since `made_at`, when CG had taken `made_after` iterations.
-            bool   made    = false;
-            int    made_at = 0, made_after = 0;
-            real_t least = std::numeric_limits<real_t>::infinity();
+            // The levels are of this tangent.
+            bool   made  = false;
+            real_t least = std::numeric_limits<real_t>::infinity(), before = least;
             for (int it = 0, since = 0;; ++it) {
                 blas->copy(n, g->data(), free->data());
                 const auto held = bounds.hold(s, g->data(), free->data());
@@ -253,9 +254,14 @@ namespace sfem {
                         negative_curvature = true;
                         return SFEM_FAILURE;
                     }
-                    if (made) usual = real_t(iterations - made_after) / (it - made_at);
                     return SFEM_SUCCESS;
                 }
+                // The cycle leaves out nodes whose blocks are not positive definite, and CG, which measures by it, does not
+                // see what is left there: the gradient steps go down in them for ever.
+                if (residual > before && !p.stationary && blas->dot(n, step->data(), K_step->data()) < 0) {
+                    return curved(step->data(), p.inverse_scale);
+                }
+                before = residual;
                 if (it >= options.max_it) break;
                 since = residual < real_t(0.9) * least ? 0 : since + 1;
                 if (since == 0) least = residual;
@@ -267,11 +273,10 @@ namespace sfem {
                 if (!made && excess > SETUP_COST) drop_levels();
                 if (!levels->get()) {
                     if (levels->make(p) != SFEM_SUCCESS) return SFEM_FAILURE;
-                    made       = true;
-                    made_at    = it;
-                    made_after = iterations;
-                    changed    = 0;
-                    excess     = 0;
+                    made          = true;
+                    changed       = 0;
+                    excess        = 0;
+                    minimisations = taken = 0;
                     cg->set_preconditioner_op(levels->get()->cycle());
                 } else if (held.changed || it == 0) {
                     const bool coarse = changed > CHANGED * held.count;
@@ -280,11 +285,14 @@ namespace sfem {
                 }
                 blas->scal(n, -1, free->data());
                 blas->zeros(n, direction->data());
+                const real_t usual = minimisations ? real_t(taken) / minimisations : real_t(0);
                 cg->set_max_it(made ? options.cg_max_it : std::min(options.cg_max_it, int(usual) + SETUP_COST));
                 cg->set_stop_on_negative_curvature(!p.stationary);
                 cg->apply(free->data(), direction->data());
                 iterations += cg->iterations();
                 if (!made) excess = std::max(real_t(0), excess + cg->iterations() - usual);
+                taken += cg->iterations();
+                ++minimisations;
                 // The levels work in single precision: what they leave along the held normals takes the nodes off their
                 // bounds by more than the rounding `hold` allows for.
                 bounds.remove_held(direction->data());

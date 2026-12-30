@@ -23,11 +23,25 @@ namespace sfem {
         const real_t  *normals[3]{nullptr, nullptr, nullptr};
         const real_t  *curvature[6]{nullptr, nullptr, nullptr, nullptr, nullptr, nullptr};
         const real_t  *gap{nullptr};
+        // The dofs that are constrained at each node (node_obstacle_hold) and the normals as sampled, 3 rows; null where no
+        // node is held in some of its dofs only.
+        const mask_t  *held{nullptr};
+        const real_t  *sampled[3]{nullptr, nullptr, nullptr};
         real_t        *frames{nullptr};
         real_t        *mu{nullptr};
     };
 
     void node_obstacle_frames(const NodeObstacleView &c, const int dir);
+    // node_obstacle_hold from the sampled gaps and normals (3 rows) to gap and normals, which may be those.
+    void node_obstacle_hold(const ExecutionContext    &context,
+                            const ptrdiff_t            size,
+                            const mask_t *const        held,
+                            const real_t *const        sampled_gap,
+                            const real_t *const *const sampled,
+                            real_t *const              gap,
+                            real_t *const *const       normals);
+    // node_obstacle_hold_curvature of the 6 rows.
+    void node_obstacle_hold_curvature(const NodeObstacleView &c, real_t *const *const curvature);
     // Over every node, in one sweep: out <- s .* (Q in) and out <- Q^T (s .* in), Q the frame at
     // the contact nodes and the identity elsewhere; s per dof, null for none. in may be out.
     void node_obstacle_to_frame(const NodeObstacleView &c, const real_t *const s, const real_t *const in, real_t *const out);
@@ -53,9 +67,14 @@ namespace sfem {
                                     real_t *const           out,
                                     const ptrdiff_t         first,
                                     const ptrdiff_t         end);
-    void node_obstacle_upper_bound(const NodeObstacleView &c, const ptrdiff_t ndofs, const real_t unbounded, real_t *const ub);
+    // node_obstacle_bound on the first of each contact node's entries, `unbounded` elsewhere.
+    void node_obstacle_upper_bound(const NodeObstacleView &c,
+                                   const ptrdiff_t         ndofs,
+                                   const real_t            unbounded,
+                                   const real_t *const     lift,
+                                   real_t *const           ub);
     // The QP's diagonal scaling from a diagonal d, which `inverse_scale` holds on entry: each
-    // contact node's three entries replaced by their mean, then root = sqrt(d) (1 where d <= 0),
+    // contact node's three entries replaced by their mean (node_obstacle_mean), then root = sqrt(d) (1 where d <= 0),
     // inverse_scale = root, scale = 1 / root, scaled_bound = ub root.
     void node_obstacle_scaling(const NodeObstacleView &c,
                                const ptrdiff_t         ndofs,
