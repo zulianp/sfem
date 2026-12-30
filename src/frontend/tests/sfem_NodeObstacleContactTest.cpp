@@ -1476,6 +1476,51 @@ int test_free_body() {
         }
         printf("  the two differ by %.1e of the displacement\n", most / largest);
         SFEM_TEST_ASSERT(most < sfem::test::tol(1e-6, 1e-2) * largest);
+
+        // Without the third plane the cube is free to slide along it, and its tangent needs the shift in every solve. Where
+        // the merit falls by a tenth after a whole step the shift falls tenfold; it rises where the merit does, and after
+        // a step taken by half.
+        ptrdiff_t held = 0;
+        for (ptrdiff_t k = 0; k < size; ++k) {
+            const idx_t i = nodes->data()[k];
+            if (points[2][i] > 1e-6) nodes->data()[held++] = i;
+        }
+        auto walls = sfem::create_host_buffer<idx_t>(held);
+        std::copy(nodes->data(), nodes->data() + held, walls->data());
+        auto sliding = std::make_shared<sfem::NodeObstacleContact>(sdf, comm, walls, mesh->points(), n, n, 2, es);
+        auto push    = sfem::create_host_buffer<real_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) push->data()[i] = i % 3 == 2 ? sfem::by_precision<real_t>(1e-9, 5e-7) : real_t(1e-4);
+#ifdef SFEM_ENABLE_CUDA
+        if (es == sfem::EXECUTION_SPACE_DEVICE) push = smesh::to_device(push);
+#endif
+
+        sfem::NodeObstacleStepOptions options;
+        options.qp_solver = sfem::ObstacleQP::MULTIGRID;
+        options.curvature = false;
+        options.atol      = 0;
+        options.rtol      = sfem::by_precision<real_t>(1e-7, 1e-3);
+        auto step         = sfem::NodeObstacleStep::create(f, sliding, nullptr, options);
+        SFEM_TEST_ASSERT(step != nullptr);
+        sfem::StepContext context;
+        context.dt = 1;
+        SFEM_TEST_ASSERT(step->begin_step(context) == SFEM_SUCCESS);
+        auto         r = sfem::create_buffer<real_t>(n, es), x = sfem::create_buffer<real_t>(n, es),
+                     dx         = sfem::create_buffer<real_t>(n, es);
+        const real_t residual[] = {1, real_t(0.9), real_t(0.8), real_t(0.7), real_t(0.9), real_t(0.2)};
+        const real_t taken[]    = {1, 1, real_t(0.5), 1, 1, 1};
+        const real_t expected[] = {real_t(1e-5), real_t(1e-6), real_t(1e-7), real_t(1e-6), real_t(1e-5), real_t(1e-5)};
+        for (int k = 0; k < 6; ++k) {
+            blas->zeros(n, r->data());
+            blas->axpy(n, residual[k], push->data(), r->data());
+            step->measure(x->data(), r->data());
+            SFEM_TEST_ASSERT(step->linearize(x->data(), r->data()) == SFEM_SUCCESS);
+            blas->zeros(n, dx->data());
+            SFEM_TEST_ASSERT(step->solve(x->data(), r->data(), dx->data()) == SFEM_SUCCESS);
+            SFEM_TEST_ASSERT(!step->bound(dx->data(), taken[k], x->data()));
+            const real_t shift = step->diagonal_shift();
+            printf("  residual %g: the tangent shifted by %.1e of its diagonal\n", double(residual[k]), double(shift));
+            SFEM_TEST_ASSERT(std::abs(shift - expected[k]) < real_t(1e-3) * expected[k]);
+        }
     }
     return SFEM_TEST_SUCCESS;
 }
