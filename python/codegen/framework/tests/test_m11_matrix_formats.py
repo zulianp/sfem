@@ -117,7 +117,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
         # it.  The apply beside it still takes the width, and that is the
         # distinction this pair of assertions holds.
         self.assertIn(
-            "neohookean_ogden_d3_tensor_product_direct_hessian_tensor_product_element_matrix<s_t, NQ, NS>",
+            "neohookean_ogden_d3_tensor_product_direct_hessian_tensor_product_element_matrix<s_t, NQ, NS, PROJECT>",
             hessian_source,
         )
         self.assertIn(
@@ -174,7 +174,7 @@ class M11MatrixFormatAssemblyTest(unittest.TestCase):
         # FORMAT names a scatter it does not have.  No runtime flag, and above
         # all no reduction clause on the element loop.
         self.assertIn(
-            'static_assert(FORMAT == 1,\n'
+            'static_assert(FORMAT == 1 || FORMAT == 6,\n'
             '                "this kernel has no scatter for the requested matrix format");',
             source,
         )

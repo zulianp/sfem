@@ -75,6 +75,21 @@ class TangentProjectionGenerationTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             matrix_format_plan_from_request(("crs",), tangent_projection=True)
 
+    def test_a_run_without_bsr_leaves_the_materials_own_out(self):
+        """The setting is the material's, the formats are the run's; asked for both, the run refuses."""
+        import tempfile
+
+        from sfem import gen
+
+        material = _material("neohookean_ogden")
+        with tempfile.TemporaryDirectory() as out_dir:
+            result = gen.generate(material, out_dir, elements=("TET4",), matrix_formats=("crs",))
+            for path in result.sources:
+                with open(path, encoding="utf-8") as handle:
+                    self.assertNotIn("PROJECT", handle.read(), path)
+            with self.assertRaises(ValueError):
+                gen.generate(material, out_dir, elements=("TET4",), matrix_formats=("crs",), tangent_projection=True)
+
     def test_nothing_is_emitted_unless_asked(self):
         for name, source in self.files("TET10", False).items():
             for absent in ("PROJECT", "_psd_", "project_abs_symmetric", "TangentProjection"):

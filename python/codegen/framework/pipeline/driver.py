@@ -200,6 +200,7 @@ from codegen.framework.plans.matrix_formats import (
     MatrixFormatPlan,
     MatrixMeshLayout,
     PackedAssemblyPass,
+    _normalize_formats,
     matrix_format_plan_from_request,
 )
 from codegen.framework.fem import (
@@ -869,6 +870,9 @@ def generate(
     # The same tri-state for the projected assembly.
     if tangent_projection is not None:
         material = replace(material, tangent_projection=bool(tangent_projection))
+    elif matrix_formats is not None and MatrixFormat.BSR not in _normalize_formats(matrix_formats):
+        # The material's own setting is about its BSR assembly, which this run leaves out.
+        material = replace(material, tangent_projection=False)
 
     available_elements = _generation_available_elements(material.elements)
     selected = _parse_elements(elements, available_elements)
@@ -3011,6 +3015,7 @@ def _compile_operators(paths):
     repo_root = _repo_root()
     include_dirs = [
         os.path.join(repo_root, "src", "base"),
+        os.path.join(repo_root, "src", "frontend", "ops"),
     ]
     include_dirs.extend(generated_include_dirs(paths))
     include_dirs.extend(_smesh_source_include_dirs(repo_root))

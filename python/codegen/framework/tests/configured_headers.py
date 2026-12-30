@@ -46,13 +46,14 @@ def require_configured_headers(test_case):
 
 
 def configured_include_dirs(test_case):
-    """`src/base`, smesh's sources and the configured headers, for a compile line."""
+    """`src/base`, `src/frontend/ops`, smesh's sources and the configured headers, for a compile line."""
     from codegen.framework.pipeline.driver import _smesh_source_include_dirs
 
     require_configured_headers(test_case)
     root = _repo_root()
     return [
         os.path.join(root, "src", "base"),
+        os.path.join(root, "src", "frontend", "ops"),
         *_smesh_source_include_dirs(root),
         *_compile_config_include_dirs(root),
     ]
