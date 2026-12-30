@@ -52,6 +52,7 @@ from codegen.framework.emitters.ast_printer import CLikeKernelASTPrinter
 from codegen.framework.emitters.cprinter import _sfem_math_function_lines
 from codegen.framework.ir.pystencils_adapter import PystencilsKernelASTAdapter
 from codegen.framework.backends.openmp import OpenMPSoABackend
+from codegen.framework.pipeline.driver import _repo_root
 from codegen.framework.plans.reference_data import ReferenceDataPlan, ReferenceDataSetPlan
 
 from .configured_headers import (
@@ -3039,7 +3040,8 @@ int main() {
                     compiler,
                     source_path,
                     os.path.join(out_dir, "%s.o" % label),
-                    result.include_dirs,
+                    # `sfem_TangentProjection.hpp`, of a material with a projected assembly.
+                    (*result.include_dirs, os.path.join(_repo_root(), "src", "frontend", "ops")),
                     report_source,
                     minimum_matches=minimum_matches,
                 )

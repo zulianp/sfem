@@ -243,9 +243,10 @@ namespace {
         return out;
     }
 
-    int check_projected(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label) {
-        auto host   = sfem::create_op(fs, "MooneyRivlinProny", sfem::EXECUTION_SPACE_HOST);
-        auto device = sfem::create_op(fs, "MooneyRivlinProny", sfem::EXECUTION_SPACE_DEVICE);
+    int check_projected(const std::shared_ptr<sfem::FunctionSpace> &fs, const char *const label, const char *const material) {
+        printf("%s\n", material);
+        auto host   = sfem::create_op(fs, material, sfem::EXECUTION_SPACE_HOST);
+        auto device = sfem::create_op(fs, material, sfem::EXECUTION_SPACE_DEVICE);
         SFEM_TEST_ASSERT(host && device);
         SFEM_TEST_ASSERT(host->initialize() == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(device->initialize() == SFEM_SUCCESS);
@@ -471,16 +472,19 @@ int test_windowed() {
     return windowed(space(smesh::promote_to(smesh::TET10, coarse)), "TET10");
 }
 
-int test_projected_prony() {
+int check_projected_on_elements(const char *const material) {
     auto       tet4  = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 4, 4, 3, 0, 0, 0, 1, 1, 1);
     auto       tet10 = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1));
     auto       hex8  = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 5, 4, 4, 0, 0, 0, 1, 1, 1);
-    const bool ok4   = check_projected(space(tet4), "TET4 projected") == SFEM_TEST_SUCCESS;
-    const bool ok10  = check_projected(space(tet10), "TET10 projected") == SFEM_TEST_SUCCESS;
-    const bool ok8   = check_projected(space(hex8), "HEX8 projected") == SFEM_TEST_SUCCESS;
+    const bool ok4   = check_projected(space(tet4), "TET4 projected", material) == SFEM_TEST_SUCCESS;
+    const bool ok10  = check_projected(space(tet10), "TET10 projected", material) == SFEM_TEST_SUCCESS;
+    const bool ok8   = check_projected(space(hex8), "HEX8 projected", material) == SFEM_TEST_SUCCESS;
     SFEM_TEST_ASSERT(ok4 && ok10 && ok8);
     return SFEM_TEST_SUCCESS;
 }
+
+int test_projected_prony() { return check_projected_on_elements("MooneyRivlinProny"); }
+int test_projected_neohookean() { return check_projected_on_elements("NeoHookeanOgden"); }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
@@ -492,6 +496,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_curved_tet10);
     SFEM_RUN_TEST(test_linear_elasticity);
     SFEM_RUN_TEST(test_projected_prony);
+    SFEM_RUN_TEST(test_projected_neohookean);
     SFEM_RUN_TEST(test_fused_extra);
     SFEM_RUN_TEST(test_windowed);
     SFEM_UNIT_TEST_FINALIZE();

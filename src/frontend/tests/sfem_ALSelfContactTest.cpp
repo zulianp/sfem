@@ -924,7 +924,7 @@ int test_material_without_projection_cuts_the_step() {
     const auto mesh = write_sheet(dir);
     SFEM_TEST_ASSERT(!mesh.empty());
     const std::string csv = dir + "/history.csv";
-    auto pg = assemble_twist(mesh, {"material={type: NeoHookeanOgden, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
+    auto pg = assemble_twist(mesh, {"material={type: StableNeoHookean, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
     SFEM_TEST_ASSERT(pg != nullptr);
     const int run  = pg->run();
     double    cuts = 0, steps = 0;

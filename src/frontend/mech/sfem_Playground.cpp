@@ -145,6 +145,7 @@ namespace sfem {
         ContactSetup                                       contact;
         bool                                               consistent_mass{false};
         NewtonOptions                                      newton_options;
+        bool                                               projects_where_supported{false};  // tangent_projection: auto
         LinearSolverOptions                                linear;
         std::shared_ptr<NewmarkScheme>                     newmark;
 
@@ -795,8 +796,12 @@ namespace sfem {
             newton_options.divergence_factor = read<real_t>(nn, "divergence_factor", newton_options.divergence_factor);
             newton_options.merit             = read_string(nn, "merit", newton_options.merit);
             {
-                const auto projection = read_string(nn, "tangent_projection", "none");
-                if (projection == "none") {
+                const auto projection = read_string(nn, "tangent_projection", "auto");
+                if (projection == "auto") {
+                    // Until the step is there, which tells whether it can project its tangent.
+                    newton_options.tangent_projection = TangentProjection::ON_FAILURE;
+                    projects_where_supported          = true;
+                } else if (projection == "none") {
                     newton_options.tangent_projection = TangentProjection::NONE;
                 } else if (projection == "on_failure") {
                     newton_options.tangent_projection = TangentProjection::ON_FAILURE;
@@ -804,7 +809,7 @@ namespace sfem {
                     newton_options.tangent_projection = TangentProjection::ALWAYS;
                 } else {
                     fprintf(stderr,
-                            "Playground: unknown solver.newton.tangent_projection \"%s\" (none, on_failure, always)\n",
+                            "Playground: unknown solver.newton.tangent_projection \"%s\" (auto, none, on_failure, always)\n",
                             projection.c_str());
                     return SFEM_FAILURE;
                 }
@@ -897,6 +902,9 @@ namespace sfem {
             }
             std::shared_ptr<LinearizedStep> step = has_contact ? contact.step : UnconstrainedStep::create(f, es, linear);
             if (!step) return SFEM_FAILURE;
+            if (projects_where_supported && !step->tangent_projection_supported()) {
+                newton_options.tangent_projection = TangentProjection::NONE;
+            }
             if (newton_options.tangent_projection != TangentProjection::NONE && !step->tangent_projection_supported()) {
                 fprintf(stderr,
                         "Playground: solver.newton.tangent_projection needs solver.linear.format BSR or INEXACT and a "

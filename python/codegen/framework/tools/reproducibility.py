@@ -176,6 +176,7 @@ def _include_flags(root, generated_dir):
         # inexact-apply spike.
         os.path.dirname(os.path.abspath(__file__)),
         os.path.join(root, "src", "base"),
+        os.path.join(root, "src", "frontend", "ops"),
         # The simplex CPU kernels reach into SFEM proper: tet4_inline_cpu.hpp
         # includes sfem_sortreduce.hpp, which lives here.  Without it the harness
         # cannot drive TET4 at all, which is how a whole kernel family came to

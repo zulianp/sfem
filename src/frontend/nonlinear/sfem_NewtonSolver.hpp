@@ -25,9 +25,9 @@ namespace sfem {
         /// repeated from the same iterate on the tangent projected to positive semidefinite, which is kept until a
         /// step is taken whole ("project on demand", Longva et al., "Pitfalls of Projection",
         /// 2023). Newton on the projected tangent converges only linearly, so the tangent itself
-        /// is taken back once, as soon as the line search trusts a full step; a tangent that is
+        /// is taken back, as soon as the line search trusts a full step; a tangent that is
         /// positive definite where the iterates converge then keeps Newton's rate. Failing again,
-        /// it is projected for the rest of the step.
+        /// it is taken back once the measure has fallen to a tenth of what it was there.
         ON_FAILURE,
         /// The projected tangent at every iteration (projected Newton).
         ALWAYS

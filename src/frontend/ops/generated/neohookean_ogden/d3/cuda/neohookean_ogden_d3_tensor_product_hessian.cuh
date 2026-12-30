@@ -14,6 +14,7 @@
 #include "sfem_cuda_TensorProductBSRHessian.cuh"
 #include "sfem_cuda_TensorProductBlockDiagonal.cuh"
 #include "tensor_product_diagonal.cuh"
+#include "sfem_TangentProjection.hpp"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -31,7 +32,7 @@ typedef double geom_t;
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, bool PROJECT = false>
 static __host__ __device__ __forceinline__ void neohookean_ogden_d3_tensor_product_direct_hessian_tensor_product_element_matrix(
     const s_t *const RSTR badj0,
     const s_t *const RSTR badj1,
@@ -264,6 +265,9 @@ static __host__ __device__ __forceinline__ void neohookean_ogden_d3_tensor_produ
     D[69] = D[61];
     D[78] = D[62];
     D[79] = D[71];
+    if constexpr (PROJECT) {
+      project_abs_symmetric<s_t, 9>(D);
+    }
     adj_q[0] = adj_value0;
     adj_q[1] = adj_value1;
     adj_q[2] = adj_value2;
@@ -490,7 +494,7 @@ struct neohookean_ogden_d3_tensor_product_point_tangent {
   static constexpr int n_quadrature_fields = 0;
   static __host__ __device__ constexpr int quadrature_components(const int) { return 0; }
 
-  template <typename s_t>
+  template <typename s_t, bool PROJECT = false>
   static __device__ __forceinline__ void point(const s_t *const RSTR parameters,
                                                const s_t *const RSTR gu_ref,
                                                const s_t *const RSTR adj,
@@ -690,6 +694,9 @@ struct neohookean_ogden_d3_tensor_product_point_tangent {
     D[69] = D[61];
     D[78] = D[62];
     D[79] = D[71];
+    if constexpr (PROJECT) {
+      sfem::cooperative::project_abs_symmetric_call<s_t, 9>(D);
+    }
     sfem::cooperative::pullback_symmetric<s_t, 3, 3>(adj, w * idet, D, T);
   }
 };

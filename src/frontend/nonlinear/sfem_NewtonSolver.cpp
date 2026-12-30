@@ -176,9 +176,11 @@ namespace sfem {
 
         // Every step starts on the tangent the options name.
         bool projected = opts.tangent_projection == TangentProjection::ALWAYS;
-        // The tangent itself is taken back once: indefinite again, it is so where the iterates
-        // converge and the projection stays.
-        bool taken_back = false;
+        // The tangent itself is taken back after a full step: the first time at once, and then where the
+        // residual has fallen to a tenth of `indefinite_at`, its measure where the tangent last failed.
+        // At every full step instead Newton can go back and forth between the two without an end.
+        bool   taken_back = false, whole = false;
+        real_t indefinite_at = 0;
         if (opts.tangent_projection != TangentProjection::NONE) {
             if (!impl.step->tangent_projection_supported()) {
                 fprintf(stderr,
@@ -203,6 +205,15 @@ namespace sfem {
         int             count = 0;
         log.x               = x;
         log.residual        = r;
+
+        // The tangent failed at the iterate: the iteration again from there on the projected one.
+        auto project = [&]() {
+            projected     = true;
+            whole         = false;
+            indefinite_at = log.measure.value;
+            ++report.projections;
+            impl.step->set_tangent_projection(true);
+        };
 
         // Newton from x, its constrained values held where they are (the corrections are zero
         // there). `solved`: the step that led to x solved a linear problem.
@@ -237,6 +248,14 @@ namespace sfem {
                 unseen = std::numeric_limits<real_t>::infinity();
                 if (it == opts.max_it) return opts.fixed_iterations ? NonlinearReport::Status::ITERATIONS_DONE : NonlinearReport::Status::MAX_IT;
 
+                if (projected && whole && opts.tangent_projection == TangentProjection::ON_FAILURE &&
+                    (!taken_back || log.measure.value <= indefinite_at / 10)) {
+                    // Back to the tangent itself, whose Newton converges quadratically where it is
+                    // positive definite; a failure there is retried projected again.
+                    projected  = false;
+                    taken_back = true;
+                    impl.step->set_tangent_projection(false);
+                }
                 log.projected = projected;
                 {
                     SFEM_TRACE_SCOPE("NewtonSolver::linearize");
@@ -266,9 +285,7 @@ namespace sfem {
                     // The tangent is indefinite here (CG's curvature is a global sum, the same on
                     // every rank): the iteration again from x on the projected tangent, rather than
                     // along the truncated direction CG returned.
-                    projected = true;
-                    ++report.projections;
-                    impl.step->set_tangent_projection(true);
+                    project();
                     continue;
                 }
 
@@ -323,9 +340,7 @@ namespace sfem {
                             // discarded. On the last of fixed iterations no iteration is left to
                             // repeat, and the short step is taken. The damped rule shortens a step
                             // without comparing merits, which says nothing about the tangent.
-                            projected             = true;
-                            ++report.projections;
-                            impl.step->set_tangent_projection(true);
+                            project();
                             known                 = false;
                             repeated              = true;
                             log.line_search.alpha = 0;
@@ -340,9 +355,7 @@ namespace sfem {
                         if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected) {
                             // The tangent is indefinite here: the iteration again from x, on the
                             // projected tangent.
-                            projected = true;
-                            ++report.projections;
-                            impl.step->set_tangent_projection(true);
+                            project();
                             known    = false;
                             repeated = true;
                             continue;
@@ -353,14 +366,7 @@ namespace sfem {
                 report.min_alpha = std::min(report.min_alpha, log.line_search.alpha);
                 if (impl.step->bound(dx, log.line_search.alpha, x)) return NonlinearReport::Status::BOUNDED;
                 impl.blas->axpy(ndofs, log.line_search.alpha, dx, x);
-                if (projected && !taken_back && opts.tangent_projection == TangentProjection::ON_FAILURE &&
-                    log.line_search.alpha == 1) {
-                    // A full step: back to the tangent itself, whose Newton converges quadratically
-                    // where it is positive definite; a failure there is retried projected again.
-                    projected  = false;
-                    taken_back = true;
-                    impl.step->set_tangent_projection(false);
-                }
+                whole = log.line_search.alpha == 1;
                 if (opts.stop_after_full_step && log.line_search.alpha == 1) return NonlinearReport::Status::FULL_STEP;
                 solved = linear && !log.linear_capped && log.line_search.alpha == 1;
                 known  = descends || (searched && merit->residual_at(log.line_search.alpha, r));

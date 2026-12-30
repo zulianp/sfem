@@ -1320,7 +1320,7 @@ namespace sfem {
         /// step (the paper) or, with exact, until the gradient is below tol. The exact elastic tangent is used
         /// until its step fails (not positive definite and no positive curvature along an LDL^T step, no
         /// descent, longer than newton_cap, or a line search below 1/64); then the projected one, taken back
-        /// once after a full projected step (sfem's TangentProjection::ON_FAILURE).
+        /// once after a full projected step (sfem's TangentProjection::ON_FAILURE does so again further down).
         int subproblem(const ALLinearisation&            lin,
                        real_t* const SFEM_RESTRICT       y,
                        const real_t                      mu,

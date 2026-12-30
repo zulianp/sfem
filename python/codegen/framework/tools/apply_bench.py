@@ -78,6 +78,7 @@ def _include_flags(root, generated_dir, material, dim):
         os.path.join(generated_dir, material),
         generated_dir,
         os.path.join(root, "src", "base"),
+        os.path.join(root, "src", "frontend", "ops"),
         os.path.join(root, "build"),
         os.path.join(root, "build", "external", "smesh"),
         os.path.join(root, "external", "smesh", "src"),

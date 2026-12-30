@@ -536,6 +536,8 @@ namespace {
         int solve(const real_t *const, const real_t *const r, real_t *const dx) override {
             for (ptrdiff_t i = 0; i < ndofs_; ++i) dx[i] = direction * r[i];
             carried.push_back(carries_increment);
+            negative_curvature = !projected && solves_ < indefinite.size() && indefinite[solves_];
+            solves_ += !projected;
             return SFEM_SUCCESS;
         }
 
@@ -547,8 +549,12 @@ namespace {
 
         bool tangent_projection_supported() const override { return true; }
         void set_tangent_projection(const bool on) override { projected = on; }
+        bool met_negative_curvature() const override { return negative_curvature; }
 
         std::vector<real_t>          measures;
+        // Whether the tangent is indefinite in each solve on the tangent itself, in order.
+        std::vector<int>             indefinite;
+        bool                         negative_curvature{false};
         real_t                       direction{0};
         bool                         projected{false};
         bool                         carries_increment{false};
@@ -560,6 +566,7 @@ namespace {
     private:
         ptrdiff_t ndofs_;
         size_t    calls_{0};
+        size_t    solves_{0};
     };
 
     // A merit whose values are scripted: `values` at each iterate Newton measures it at, `trials`
@@ -887,6 +894,33 @@ int test_projects_below_alpha() {
             }
         }
     }
+    return SFEM_TEST_SUCCESS;
+}
+
+// tangent_projection: on_failure takes the tangent itself back after the first full step on the projected one;
+// indefinite again at 0.8, once the measure is at most 0.08. Every step is taken whole.
+int test_takes_the_tangent_back() {
+    auto p           = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
+    auto step        = std::make_shared<ScriptedStep>(p.fs->n_dofs());
+    auto merit       = std::make_shared<ScriptedMerit>();
+    merit->values    = {1};
+    merit->trials    = {0};
+    step->own_merit  = merit;
+    step->direction  = -1e-3;
+    step->measures   = {1, 1, real_t(0.8), real_t(0.8), real_t(0.3), real_t(0.07), 0};
+    step->indefinite = {true, true, false};
+    sfem::NewtonOptions options;
+    options.tangent_projection = sfem::TangentProjection::ON_FAILURE;
+
+    sfem::NewtonSolver newton(p.f, step, options);
+    std::vector<int>   projected;
+    newton.add_monitor([&](const sfem::NewtonIteration &it) { projected.push_back(it.projected); });
+    auto report = newton.solve(sfem::StepContext(), p.x->data());
+    printf("  %s after %d iterations, %d projections\n", sfem::to_string(report.status), report.iterations, report.projections);
+
+    SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED);
+    SFEM_TEST_ASSERT(report.projections == 2);
+    SFEM_TEST_ASSERT(projected == std::vector<int>({0, 0, 1, 0, 1, 1, 0}));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -1230,6 +1264,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_reference_of_a_moved_boundary);
     SFEM_RUN_TEST(test_cg_stops_on_negative_curvature);
     SFEM_RUN_TEST(test_projects_below_alpha);
+    SFEM_RUN_TEST(test_takes_the_tangent_back);
     SFEM_RUN_TEST(test_below_alpha_last_fixed_iteration);
     SFEM_RUN_TEST(test_discarded_step_keeps_window);
     SFEM_RUN_TEST(test_no_decrease_keeps_window);
