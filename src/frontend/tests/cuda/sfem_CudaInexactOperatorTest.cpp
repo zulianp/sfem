@@ -485,6 +485,7 @@ int check_projected_on_elements(const char *const material) {
 
 int test_projected_prony() { return check_projected_on_elements("MooneyRivlinProny"); }
 int test_projected_neohookean() { return check_projected_on_elements("NeoHookeanOgden"); }
+int test_projected_stable_neohookean() { return check_projected_on_elements("StableNeoHookean"); }
 
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
@@ -497,6 +498,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_linear_elasticity);
     SFEM_RUN_TEST(test_projected_prony);
     SFEM_RUN_TEST(test_projected_neohookean);
+    SFEM_RUN_TEST(test_projected_stable_neohookean);
     SFEM_RUN_TEST(test_fused_extra);
     SFEM_RUN_TEST(test_windowed);
     SFEM_UNIT_TEST_FINALIZE();

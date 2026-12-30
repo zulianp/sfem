@@ -11,6 +11,7 @@
 #include "kernel_math.cuh"
 #include "tensor_product_kernels.cuh"
 #include "sfem_cuda_CooperativeAssembly.cuh"
+#include "sfem_TangentProjection.hpp"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -28,7 +29,7 @@ typedef double geom_t;
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, bool PROJECT = false>
 static __host__ __device__ __forceinline__ void modified_mooney_rivlin_d3_simplex_direct_hessian_reference_element_matrix(
     const s_t *const RSTR badj0,
     const s_t *const RSTR badj1,
@@ -471,6 +472,9 @@ static __host__ __device__ __forceinline__ void modified_mooney_rivlin_d3_simple
     D[69] = D[61];
     D[78] = D[62];
     D[79] = D[71];
+    if constexpr (PROJECT) {
+      project_abs_symmetric<s_t, 9>(D);
+    }
     s_t g_ref[ND * NS];
     for (int shape = 0; shape < NS; ++shape) {
       g_ref[0 * NS + shape] = grad_ref_x[q * NS + shape];
@@ -483,7 +487,7 @@ static __host__ __device__ __forceinline__ void modified_mooney_rivlin_d3_simple
   mirror_upper_triangle_scalar<s_t, NDOFS>(element_matrix);
 }
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, bool PROJECT = false>
 static __host__ __device__ __forceinline__ void modified_mooney_rivlin_d3_simplex_direct_hessian_reference_point_tangent(
     const int q,
     const s_t *const RSTR adj,
@@ -913,6 +917,9 @@ static __host__ __device__ __forceinline__ void modified_mooney_rivlin_d3_simple
   D[69] = D[61];
   D[78] = D[62];
   D[79] = D[71];
+  if constexpr (PROJECT) {
+    sfem::cooperative::project_abs_symmetric_call<s_t, 9>(D);
+  }
   const s_t adj_q[ND * ND] = {adj_value0, adj_value1, adj_value2, adj_value3, adj_value4, adj_value5, adj_value6, adj_value7, adj_value8};
   sfem::cooperative::pullback_symmetric<s_t, NC, ND>(adj_q, qw * idet, D, T);
 }

@@ -14,6 +14,7 @@
 #include "sfem_Playground.hpp"
 #include "sfem_playground_test_history.hpp"
 #include "sfem_test.hpp"
+#include "sfem_unprojected_test_material.hpp"
 
 namespace {
     const char *const DROP = R"(
@@ -685,8 +686,9 @@ time: {dt: 1, t_end: 1}
 solver:
   newton: {max_it: 4, fixed_iterations: true, verbose: false, line_search: {rule: damped, damping: 0.8}}
 )";
+    sfem::OpFactory::register_op("Unprojected", sfem::test::Unprojected::create);
     const std::string history = "sfem_projection_by_default_history.csv";
-    const std::string other   = "material={type: SaintVenantKirchhoff, mu: 1, lmbda: 20}";
+    const std::string other   = "material={type: Unprojected, mu: 1, lmbda: 20}";
     const struct {
         std::vector<std::string> keys;
         int                      projections;

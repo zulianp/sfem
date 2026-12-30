@@ -1644,7 +1644,29 @@ __host__ __device__ __forceinline__ void stable_neohookean_tet4_hessian_a_msoa_s
   }
 }
 
-template <typename s_t, typename v_t, typename g_t, int FORMAT>
+template <typename s_t>
+__host__ __device__ __forceinline__ void stable_neohookean_tet4_hessian_a_msoa_scatter_block_diag_sym(
+    const idx_t *const RSTR ev,
+    const s_t *const RSTR element_matrix,
+    s_t *const RSTR values) {
+  static constexpr int NC = 3;
+  static constexpr int NS = 4;
+  static constexpr int NDOFS = NC * NS;
+  static constexpr int SYM_DIM = (NC * (NC + 1)) / 2;
+  for (int i = 0; i < NS; ++i) {
+    s_t *const block = &values[(ptrdiff_t)ev[i] * SYM_DIM];
+    int sym = 0;
+    for (int bi = 0; bi < NC; ++bi) {
+      const int row = bi * NS + i;
+      for (int bj = bi; bj < NC; ++bj) {
+        const int col = bj * NS + i;
+        atomicAdd(&(block[sym++]), element_matrix[row * NDOFS + col]);
+      }
+    }
+  }
+}
+
+template <typename s_t, typename v_t, typename g_t, int FORMAT, bool PROJECT = false>
 __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) stable_neohookean_tet4_hessian_a_msoa_assemble_impl(
     const ptrdiff_t nelements,
     const ptrdiff_t,
@@ -1682,7 +1704,7 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) stable_neohookean_tet4_hessian
   static constexpr int NDOFS = NC * NS;
   const s_t *const u_components[NC] = {ux, uy, uz};
 
-  static_assert(FORMAT == 1,
+  static_assert(FORMAT == 1 || FORMAT == 6,
                 "this kernel has no scatter for the requested matrix format");
   for (ptrdiff_t element = (ptrdiff_t)blockIdx.x * blockDim.x + threadIdx.x; element < nelements; element += (ptrdiff_t)blockDim.x * gridDim.x) {
     idx_t ev[NS];
@@ -1725,10 +1747,20 @@ __global__ void SFEM_GENERATED_LAUNCH_BOUNDS(256) stable_neohookean_tet4_hessian
     badj8[0] = s_t(g_adj8[element]);
     bdet0[0] = s_t(g_det0[element]);
 
-    stable_neohookean_d3_simplex_tet4_direct_hessian_element_matrix<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, lmbda, mu, bu_data, element_matrix);
+    if constexpr (PROJECT) {
+      const s_t projected_grad_ref_x[NS] = {s_t(-1), s_t(1), s_t(0), s_t(0)};
+      const s_t projected_grad_ref_y[NS] = {s_t(-1), s_t(0), s_t(1), s_t(0)};
+      const s_t projected_grad_ref_z[NS] = {s_t(-1), s_t(0), s_t(0), s_t(1)};
+      const s_t projected_q_weight[1] = {s_t(1) / s_t(6)};
+      stable_neohookean_d3_simplex_direct_hessian_reference_element_matrix<s_t, NQ, NS, PROJECT>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, projected_grad_ref_x, projected_grad_ref_y, projected_grad_ref_z, projected_q_weight, lmbda, mu, bu_data, element_matrix);
+    } else {
+      stable_neohookean_d3_simplex_tet4_direct_hessian_element_matrix<s_t, NS>(badj0, badj1, badj2, badj3, badj4, badj5, badj6, badj7, badj8, bdet0, lmbda, mu, bu_data, element_matrix);
+    }
 
     if constexpr (FORMAT == 1) {
       stable_neohookean_tet4_hessian_a_msoa_scatter_bsr(ev, element_matrix, rowptr, colidx, values);
+    } else if constexpr (FORMAT == 6) {
+      stable_neohookean_tet4_hessian_a_msoa_scatter_block_diag_sym(ev, element_matrix, values);
     }
   }
 
@@ -1804,4 +1836,118 @@ extern "C" int cu_stable_neohookean_tet4_hessian_bsr_a_msoa(
       break;
   }
   return sfem::codegen::unsupported_values_dispatch("stable_neohookean_tet4_hessian_bsr_a_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int cu_stable_neohookean_tet4_hessian_bsr_psd_a_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+      switch (values_bytes) {
+        case (int)sizeof(double): {
+            if (nelements <= 0) return SFEM_SUCCESS;
+            const int block_size = 256;
+            const int grid_size = (int)((nelements + block_size - 1) / block_size);
+            sfem::codegen::stable_neohookean_tet4_hessian_a_msoa_assemble_impl<double, double, geom_t, 1, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            return sfem::codegen::launch_status("stable_neohookean_tet4_hessian_a_msoa_assemble_impl");
+        }
+        case (int)sizeof(float): {
+            if (nelements <= 0) return SFEM_SUCCESS;
+            const int block_size = 256;
+            const int grid_size = (int)((nelements + block_size - 1) / block_size);
+            sfem::codegen::stable_neohookean_tet4_hessian_a_msoa_assemble_impl<double, float, geom_t, 1, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            return sfem::codegen::launch_status("stable_neohookean_tet4_hessian_a_msoa_assemble_impl");
+        }
+        default:
+          break;
+      }
+      break;
+    }
+    case (int)sizeof(float): {
+      switch (values_bytes) {
+        case (int)sizeof(float): {
+            if (nelements <= 0) return SFEM_SUCCESS;
+            const int block_size = 256;
+            const int grid_size = (int)((nelements + block_size - 1) / block_size);
+            sfem::codegen::stable_neohookean_tet4_hessian_a_msoa_assemble_impl<float, float, geom_t, 1, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, rowptr, colidx, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            return sfem::codegen::launch_status("stable_neohookean_tet4_hessian_a_msoa_assemble_impl");
+        }
+        default:
+          break;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_values_dispatch("stable_neohookean_tet4_hessian_bsr_psd_a_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
+extern "C" int cu_stable_neohookean_tet4_hessian_block_diag_sym_psd_a_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const RSTR g_adj0,
+        const geom_t *const RSTR g_adj1,
+        const geom_t *const RSTR g_adj2,
+        const geom_t *const RSTR g_adj3,
+        const geom_t *const RSTR g_adj4,
+        const geom_t *const RSTR g_adj5,
+        const geom_t *const RSTR g_adj6,
+        const geom_t *const RSTR g_adj7,
+        const geom_t *const RSTR g_adj8,
+        const geom_t *const RSTR g_det0,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = 256;
+        const int grid_size = (int)((nelements + block_size - 1) / block_size);
+        sfem::codegen::stable_neohookean_tet4_hessian_a_msoa_assemble_impl<double, double, geom_t, 6, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, nullptr, nullptr, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        return sfem::codegen::launch_status("stable_neohookean_tet4_hessian_a_msoa_assemble_impl");
+    }
+    case (int)sizeof(float): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = 256;
+        const int grid_size = (int)((nelements + block_size - 1) / block_size);
+        sfem::codegen::stable_neohookean_tet4_hessian_a_msoa_assemble_impl<float, float, geom_t, 6, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, g_adj0, g_adj1, g_adj2, g_adj3, g_adj4, g_adj5, g_adj6, g_adj7, g_adj8, g_det0, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, nullptr, nullptr, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+        return sfem::codegen::launch_status("stable_neohookean_tet4_hessian_a_msoa_assemble_impl");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("stable_neohookean_tet4_hessian_block_diag_sym_psd_a_msoa", -1, (int)scalar_bytes);
 }

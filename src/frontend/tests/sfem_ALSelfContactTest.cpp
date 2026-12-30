@@ -16,15 +16,15 @@
 #include <omp.h>
 #endif
 
-#include "sfem_API.hpp"
+#include "sfem_ALPairOps.hpp"
 #include "sfem_ALSelfContactSolver.hpp"
+#include "sfem_API.hpp"
 #include "sfem_Checkpoint.hpp"
 #include "sfem_ElasticityCase.hpp"
 #include "sfem_Playground.hpp"
-#include "sfem_ALPairOps.hpp"
-#include "sfem_ALSelfContactSolver.hpp"
 #include "sfem_playground_test_history.hpp"
 #include "sfem_test.hpp"
+#include "sfem_unprojected_test_material.hpp"
 
 using namespace sfem;
 
@@ -917,14 +917,15 @@ output:
     return SFEM_TEST_SUCCESS;
 }
 
-// Without a projected tangent (this material has none) a step whose tangent has no Cholesky factor fails and is halved.
+// Without a projected tangent a step whose tangent has no Cholesky factor fails and is halved.
 // It used to end the process.
 int test_material_without_projection_cuts_the_step() {
     const auto dir  = temp_dir("sfem_al_self_unprojected_");
     const auto mesh = write_sheet(dir);
     SFEM_TEST_ASSERT(!mesh.empty());
     const std::string csv = dir + "/history.csv";
-    auto pg = assemble_twist(mesh, {"material={type: StableNeoHookean, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
+    OpFactory::register_op("Unprojected", sfem::test::Unprojected::create);
+    auto pg = assemble_twist(mesh, {"material={type: Unprojected, mu: 38461.5, lmbda: 57692.3}", "output.history_csv=" + csv});
     SFEM_TEST_ASSERT(pg != nullptr);
     const int run  = pg->run();
     double    cuts = 0, steps = 0;

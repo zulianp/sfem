@@ -395,6 +395,7 @@ namespace sfem {
     CheckedGraph crs_graph;
     CheckedGraph bsr_graph;
     NodeToElementMaps node_to_element;  // the host's owner-computes BSR assembly
+    bool project_tangent{false};
   };
 
   std::unique_ptr<Op> SaintVenantKirchhoff::create(const std::shared_ptr<FunctionSpace> &space) {
@@ -1049,12 +1050,24 @@ namespace sfem {
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TRI3) {
+            return saint_venant_kirchhoff_hessian_bsr_psd_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+          }
+          return saint_venant_kirchhoff_hessian_bsr_psd_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+        }
         if (domain.element_type == smesh::TRI3) {
           return saint_venant_kirchhoff_hessian_bsr_2d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
         }
         return saint_venant_kirchhoff_hessian_bsr_2d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
       }
       else if (dim == 3) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TET4) {
+            return saint_venant_kirchhoff_hessian_bsr_psd_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+          }
+          return saint_venant_kirchhoff_hessian_bsr_psd_3d_i_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
+        }
         if (domain.element_type == smesh::TET4) {
           return saint_venant_kirchhoff_hessian_bsr_3d_a_msoa(domain.element_type, real_type, values_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, rowptr, colidx, values, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).ptr, impl_->node_to_element.of(domain, element_connectivity(domain), mesh->n_nodes()).idx);
         }
@@ -1110,12 +1123,24 @@ namespace sfem {
       }
       const int dim = mesh->spatial_dimension();
       if (dim == 2) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TRI3) {
+            return saint_venant_kirchhoff_hessian_block_diag_sym_psd_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, values);
+          }
+          return saint_venant_kirchhoff_hessian_block_diag_sym_psd_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, values);
+        }
         if (domain.element_type == smesh::TRI3) {
           return saint_venant_kirchhoff_hessian_block_diag_sym_2d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
         return saint_venant_kirchhoff_hessian_block_diag_sym_2d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 2, current + 0, current + 1, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
       }
       else if (dim == 3) {
+        if (impl_->project_tangent) {
+          if (domain.element_type == smesh::TET4) {
+            return saint_venant_kirchhoff_hessian_block_diag_sym_psd_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values);
+          }
+          return saint_venant_kirchhoff_hessian_block_diag_sym_psd_3d_i_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), points, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values);
+        }
         if (impl_->apply_uses_affine || domain.element_type == smesh::TET4) {
           return saint_venant_kirchhoff_hessian_block_diag_sym_3d_a_msoa(domain.element_type, real_type, domain.block->n_elements(), mesh->n_nodes(), element_connectivity(domain), adjugate[0], adjugate[1], adjugate[2], adjugate[3], adjugate[4], adjugate[5], adjugate[6], adjugate[7], adjugate[8], determinant, domain.parameters->require_real_value("lmbda"), domain.parameters->require_real_value("mu"), 3, current + 0, current + 1, current + 2, values, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).threads, domain.sharing->of({0, domain.block->n_elements()}, mesh->n_nodes()).shared);
         }
@@ -1125,6 +1150,7 @@ namespace sfem {
       return SFEM_FAILURE;
     },
       [&](const OpDomain &domain) {
+        if (impl_->project_tangent) return false;
         if (domain.element_type == smesh::PROTEUS_QUAD4 || domain.element_type == smesh::QUAD4) return true;
         if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
         return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
@@ -1133,6 +1159,21 @@ namespace sfem {
 
   int SaintVenantKirchhoff::hessian_diag(const real_t *const x, real_t *const values) {
     SFEM_TRACE_SCOPE("SaintVenantKirchhoff::hessian_diag");
+    if (impl_->project_tangent) {
+      const int n = impl_->space->block_size();
+      const int n_entries = n * (n + 1) / 2;
+      const ptrdiff_t n_nodes = impl_->space->mesh()->n_nodes();
+      auto blocks = create_host_buffer<real_t>(n_nodes * n_entries);
+      if (hessian_block_diag_sym(x, blocks->data()) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+      const real_t *const b = blocks->data();
+#pragma omp parallel for
+      for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+        for (int c = 0, entry = 0; c < n; entry += n - c, ++c) values[i * n + c] += b[i * n_entries + entry];
+      }
+      return SFEM_SUCCESS;
+    }
     if (auto term = time_scheme_term(impl_->time_scheme)) {
       if (term->hessian_diag(x, values) != SFEM_SUCCESS) {
         return SFEM_FAILURE;
@@ -1187,6 +1228,7 @@ namespace sfem {
       return SFEM_FAILURE;
     },
       [&](const OpDomain &domain) {
+        if (impl_->project_tangent) return false;
         if (domain.element_type == smesh::PROTEUS_QUAD4 || domain.element_type == smesh::QUAD4) return true;
         if (impl_->apply_uses_affine || domain.element_type == smesh::TET4 || domain.element_type == smesh::TRI3) return domain.macro->affine && (domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8 || domain.element_type == smesh::TET4);
         return domain.element_type == smesh::HEX8 || domain.element_type == smesh::PROTEUS_HEX8;
@@ -1305,6 +1347,15 @@ namespace sfem {
     return ret;
   }
 #endif  // SFEM_ENABLE_RYAML
+  bool SaintVenantKirchhoff::tangent_projection_supported() const {
+    for (auto type : impl_->space->element_types()) {
+      if (!(type == smesh::HEX27 || type == smesh::HEX8 || type == smesh::PROTEUS_HEX27 || type == smesh::PROTEUS_HEX64 || type == smesh::PROTEUS_HEX8 || type == smesh::PROTEUS_QUAD4 || type == smesh::QUAD4 || type == smesh::TET10 || type == smesh::TET4 || type == smesh::TRI3 || type == smesh::TRI6)) return false;
+    }
+    return true;
+  }
+
+  void SaintVenantKirchhoff::set_tangent_projection(const bool on) { impl_->project_tangent = on; }
+
   std::size_t SaintVenantKirchhoff::geometry_bytes() const {
     std::size_t bytes = 0;
     impl_->domains->each_geometry([&](const std::shared_ptr<void> &cache) {

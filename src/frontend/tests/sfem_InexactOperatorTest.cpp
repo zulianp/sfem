@@ -339,6 +339,7 @@ int check_projected_on_elements(const char *const material) {
 
 int test_projected_prony() { return check_projected_on_elements("MooneyRivlinProny"); }
 int test_projected_neohookean() { return check_projected_on_elements("NeoHookeanOgden"); }
+int test_projected_stable_neohookean() { return check_projected_on_elements("StableNeoHookean"); }
 
 // The stores of every point on semi-structured meshes, affine and curved: one per micro element.
 int test_semi_structured() {
@@ -472,6 +473,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_tet10_prony);
     SFEM_RUN_TEST(test_projected_prony);
     SFEM_RUN_TEST(test_projected_neohookean);
+    SFEM_RUN_TEST(test_projected_stable_neohookean);
     SFEM_RUN_TEST(test_semi_structured);
     SFEM_RUN_TEST(test_auto);
     SFEM_RUN_TEST(test_follower_pressure);

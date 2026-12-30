@@ -47,6 +47,9 @@ material = gen.CodeGenerator(
     matrix_formats=("bsr", "block_diag_sym"),
     inexact_apply=True,
     small_strain_lame=((1, 0), (1, 1)),
+    # Newton's retry on the tangent projected to positive semidefinite per quadrature
+    # point (solver.newton.tangent_projection).
+    tangent_projection=True,
 )
 
 

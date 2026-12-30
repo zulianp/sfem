@@ -46,6 +46,9 @@ material = gen.CodeGenerator(
     op_name="SaintVenantKirchhoff",
     parameter_defaults=(("mu", 1.0), ("lmbda", 1.0)),
     matrix_formats=("bsr", "block_diag_sym"),
+    # Newton's retry on the tangent projected to positive semidefinite per quadrature
+    # point (solver.newton.tangent_projection).
+    tangent_projection=True,
 )
 
 

@@ -4,11 +4,15 @@
 
 #include "sfem_test.hpp"
 
+#include "sfem_API.hpp"
+#include "sfem_OpFactory.hpp"
 #include "sfem_TangentProjection.hpp"
+#include "smesh_promotions.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <random>
+#include <vector>
 
 namespace {
 
@@ -132,6 +136,103 @@ namespace {
         return SFEM_TEST_SUCCESS;
     }
 
+    // The assembled tangent at u, dense.
+    std::vector<real_t> dense(sfem::Op &op, const std::shared_ptr<sfem::FunctionSpace> &fs, const std::vector<real_t> &u) {
+        const auto          graph  = fs->element_node_graph();
+        const count_t      *rowptr = graph->rowptr()->data();
+        const idx_t        *colidx = graph->colidx()->data();
+        const ptrdiff_t     n      = fs->n_dofs();
+        std::vector<real_t> values((size_t)graph->nnz() * 9, 0), K((size_t)(n * n), 0);
+        if (op.hessian_bsr(u.data(), rowptr, colidx, values.data()) != SFEM_SUCCESS) return {};
+        for (ptrdiff_t i = 0; i < graph->n_nodes(); ++i)
+            for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k)
+                for (int d = 0; d < 3; ++d)
+                    for (int e = 0; e < 3; ++e) K[(i * 3 + d) * n + colidx[k] * 3 + e] = values[(size_t)k * 9 + d * 3 + e];
+        return K;
+    }
+
+    real_t largest(const std::vector<real_t> &a, const std::vector<real_t> &b) {
+        real_t m = 0;
+        for (size_t i = 0; i < a.size(); ++i) m = std::max(m, std::abs(a[i] - b[i]));
+        return m;
+    }
+
+    // Whether K + shift I has a Cholesky factor.
+    bool is_positive(const std::vector<real_t> &K, const ptrdiff_t n, const double shift) {
+        std::vector<double> L(K.begin(), K.end());
+        for (ptrdiff_t j = 0; j < n; ++j) {
+            double d = L[j * n + j] + shift;
+            for (ptrdiff_t k = 0; k < j; ++k) d -= L[j * n + k] * L[j * n + k];
+            if (!(d > 0)) return false;
+            d = L[j * n + j] = std::sqrt(d);
+            for (ptrdiff_t i = j + 1; i < n; ++i) {
+                double s = L[i * n + j];
+                for (ptrdiff_t k = 0; k < j; ++k) s -= L[i * n + k] * L[j * n + k];
+                L[i * n + j] = s / d;
+            }
+        }
+        return true;
+    }
+
+    // Every material with a projection, on every kind of kernel: under compression the assembled tangent is indefinite
+    // and the projected one is not; at rest, where the tangent is positive, the projection changes nothing.
+    int test_materials() {
+        const char *const relaxation  = "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}";
+        const std::string materials[] = {
+                "{type: NeoHookeanOgden, mu: 1, lmbda: 20}",
+                "{type: StableNeoHookean, mu: 1, lmbda: 20}",
+                "{type: SaintVenantKirchhoff, mu: 1, lmbda: 20}",
+                "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 20}",
+                "{type: NeoHookeanKelvinVoigt, mu: 1, lmbda: 20, eta_s: 0.1, eta_b: 0.1}",
+                std::string("{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 20, ") + relaxation,
+                std::string("{type: ContinuedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 20, ") + relaxation};
+        const auto self = sfem::Communicator::self();
+        const auto tets = sfem::Mesh::create_tet4_cube(self, 2, 2, 2, 0, 0, 0, 1, 1, 1);
+        const struct {
+            const char                 *name;
+            std::shared_ptr<sfem::Mesh> mesh;
+        } meshes[] = {{"TET4", tets},
+                      {"TET10", smesh::promote_to(smesh::TET10, tets)},
+                      {"HEX8", sfem::Mesh::create_hex8_cube(self, 2, 2, 2, 0, 0, 0, 1, 1, 1)}};
+        for (const auto &m : meshes) {
+            const auto          fs = sfem::FunctionSpace::create(m.mesh, 3);
+            const ptrdiff_t     n  = fs->n_dofs();
+            std::vector<real_t> rest(n, 0), pressed(n);
+            for (ptrdiff_t i = 0; i < n / 3; ++i) {
+                const real_t x = m.mesh->points()->data()[0][i], z = m.mesh->points()->data()[2][i];
+                pressed[i * 3]     = real_t(0.05) * z * z;
+                pressed[i * 3 + 1] = real_t(0.02) * x * z;
+                pressed[i * 3 + 2] = -real_t(0.3) * z;
+            }
+            for (const auto &yaml : materials) {
+                ryml::Tree tree = ryml::parse_in_arena(ryml::to_csubstr(yaml));
+                const auto op   = sfem::create_op_from_yaml(fs, tree.crootref(), sfem::EXECUTION_SPACE_HOST);
+                SFEM_TEST_ASSERT(op != nullptr && op->tangent_projection_supported());
+                const auto exact = dense(*op, fs, pressed), at_rest = dense(*op, fs, rest);
+                op->set_tangent_projection(true);
+                const auto projected = dense(*op, fs, pressed), projected_at_rest = dense(*op, fs, rest);
+                op->set_tangent_projection(false);
+                const auto back = dense(*op, fs, pressed);
+                SFEM_TEST_ASSERT(!exact.empty() && !projected.empty() && !at_rest.empty() && !projected_at_rest.empty());
+                const std::vector<real_t> zero(exact.size(), 0);
+                const real_t              scale = largest(projected, zero), rest_scale = largest(at_rest, zero);
+                const double              shift      = sfem::test::tol(1e-10, 1e-4) * scale;
+                const bool                indefinite = !is_positive(exact, n, shift), positive = is_positive(projected, n, shift);
+                const real_t              change = largest(projected_at_rest, at_rest) / rest_scale;
+                printf("%-6s %-28.28s indefinite %d, projected positive %d, at rest changed by %.1e\n",
+                       m.name,
+                       yaml.c_str() + 7,
+                       indefinite,
+                       positive,
+                       (double)change);
+                SFEM_TEST_ASSERT(indefinite && positive);
+                SFEM_TEST_ASSERT(change < sfem::test::tol(1e-12, 1e-5));
+                SFEM_TEST_ASSERT(largest(back, exact) <= sfem::test::tol(1e-14, 1e-6) * scale);
+            }
+        }
+        return SFEM_TEST_SUCCESS;
+    }
+
 }  // namespace
 
 int main(int argc, char *argv[]) {
@@ -139,6 +240,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_positive_definite_is_unchanged);
     SFEM_RUN_TEST(test_indefinite_becomes_its_absolute_value);
     SFEM_RUN_TEST(test_single_precision_follows_double);
+    SFEM_RUN_TEST(test_materials);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

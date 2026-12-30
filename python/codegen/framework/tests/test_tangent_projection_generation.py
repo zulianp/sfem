@@ -67,7 +67,25 @@ class TangentProjectionGenerationTest(unittest.TestCase):
 
         defaults = {f.name: f.default for f in dataclasses.fields(gen.CodeGenerator)}
         self.assertFalse(defaults["tangent_projection"])
-        self.assertFalse(_material("stable_neohookean").tangent_projection)
+        self.assertFalse(_material("mooney_rivlin_kelvin_voigt").tangent_projection)
+
+    def test_a_residual_has_none(self):
+        """Its tangent is not symmetric, and the flag used to be ignored there."""
+        with self.assertRaises(ValueError):
+            dataclasses.replace(_material("mooney_rivlin_kelvin_voigt"), tangent_projection=True)
+
+    def test_every_nonlinear_energy_of_the_library_has_one(self):
+        for name in (
+            "neohookean_ogden",
+            "neohookean_kelvin_voigt",
+            "stable_neohookean",
+            "modified_mooney_rivlin",
+            "saint_venant_kirchhoff",
+            "mooney_rivlin_prony",
+            "continued_mooney_rivlin_prony",
+        ):
+            with self.subTest(material=name):
+                self.assertTrue(_material(name).tangent_projection)
 
     def test_it_needs_the_bsr_format(self):
         from codegen.framework.plans.matrix_formats import matrix_format_plan_from_request

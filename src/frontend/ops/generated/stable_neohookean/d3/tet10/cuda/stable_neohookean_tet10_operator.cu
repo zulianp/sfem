@@ -2079,7 +2079,7 @@ __host__ __device__ __forceinline__ void stable_neohookean_tet10_hessian_i_msoa_
   }
 }
 
-template <typename s_t, typename v_t, typename g_t, int FORMAT>
+template <typename s_t, typename v_t, typename g_t, int FORMAT, bool PROJECT = false>
 __global__ void __launch_bounds__(sfem::cooperative::threads<11>(), sfem::cooperative::MIN_BLOCKS) stable_neohookean_tet10_hessian_i_msoa_assemble_impl(
     const ptrdiff_t nelements,
     const ptrdiff_t,
@@ -2149,7 +2149,7 @@ __global__ void __launch_bounds__(sfem::cooperative::threads<11>(), sfem::cooper
     s_t adj[ND * ND];
     s_t det;
     sfem::cooperative::point_geometry<s_t, NS, ND>(bcoordinate_data[le], grad_ref, q, adj, det);
-    stable_neohookean_d3_simplex_direct_hessian_reference_point_tangent<s_t, NQ, NS>(q, adj, det, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_grad_ref_z, isoparametric_q_weight, lmbda, mu, bu_data[le], T[le][q]);
+    stable_neohookean_d3_simplex_direct_hessian_reference_point_tangent<s_t, NQ, NS, PROJECT>(q, adj, det, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_grad_ref_z, isoparametric_q_weight, lmbda, mu, bu_data[le], T[le][q]);
   }
   __syncthreads();
   const int count = (int)(nelements - first < NE ? nelements - first : NE);
@@ -2220,10 +2220,70 @@ extern "C" int cu_stable_neohookean_tet10_hessian_bsr_i_msoa(
   return sfem::codegen::unsupported_values_dispatch("stable_neohookean_tet10_hessian_bsr_i_msoa", (int)scalar_bytes, (int)values_bytes);
 }
 
+extern "C" int cu_stable_neohookean_tet10_hessian_bsr_psd_i_msoa(
+        const int scalar_bytes,
+        const int values_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        const count_t *const RSTR rowptr,
+        const idx_t *const RSTR colidx,
+        void *const RSTR values,
+        void *const stream
+) {
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+      switch (values_bytes) {
+        case (int)sizeof(double): {
+            if (nelements <= 0) return SFEM_SUCCESS;
+            const int block_size = sfem::cooperative::threads<11>();
+            const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+            sfem::codegen::stable_neohookean_tet10_hessian_i_msoa_assemble_impl<double, double, geom_t, 1, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (double *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            return sfem::codegen::launch_status("stable_neohookean_tet10_hessian_i_msoa_assemble_impl");
+        }
+        case (int)sizeof(float): {
+            if (nelements <= 0) return SFEM_SUCCESS;
+            const int block_size = sfem::cooperative::threads<11>();
+            const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+            sfem::codegen::stable_neohookean_tet10_hessian_i_msoa_assemble_impl<double, float, geom_t, 1, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, rowptr, colidx, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            return sfem::codegen::launch_status("stable_neohookean_tet10_hessian_i_msoa_assemble_impl");
+        }
+        default:
+          break;
+      }
+      break;
+    }
+    case (int)sizeof(float): {
+      switch (values_bytes) {
+        case (int)sizeof(float): {
+            if (nelements <= 0) return SFEM_SUCCESS;
+            const int block_size = sfem::cooperative::threads<11>();
+            const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+            sfem::codegen::stable_neohookean_tet10_hessian_i_msoa_assemble_impl<float, float, geom_t, 1, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, nnodes, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, rowptr, colidx, (float *)values, nullptr, 0, 0, nullptr, nullptr, nullptr, nullptr);
+            return sfem::codegen::launch_status("stable_neohookean_tet10_hessian_i_msoa_assemble_impl");
+        }
+        default:
+          break;
+      }
+      break;
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_values_dispatch("stable_neohookean_tet10_hessian_bsr_psd_i_msoa", (int)scalar_bytes, (int)values_bytes);
+}
+
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, typename g_t>
+template <typename s_t, typename g_t, bool PROJECT = false>
 __global__ void __launch_bounds__(sfem::cooperative::threads<11>(), sfem::cooperative::MIN_BLOCKS) stable_neohookean_tet10_hessian_i_msoa_block_diag_sym_impl(
     const ptrdiff_t nelements,
     idx_t **const RSTR elements,
@@ -2269,7 +2329,7 @@ __global__ void __launch_bounds__(sfem::cooperative::threads<11>(), sfem::cooper
     s_t adj[ND * ND];
     s_t det;
     sfem::cooperative::point_geometry<s_t, NS, ND>(bcoordinate_data[le], grad_ref, q, adj, det);
-    stable_neohookean_d3_simplex_direct_hessian_reference_point_tangent<s_t, NQ, NS>(q, adj, det, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_grad_ref_z, isoparametric_q_weight, lmbda, mu, bu_data[le], T[le][q]);
+    stable_neohookean_d3_simplex_direct_hessian_reference_point_tangent<s_t, NQ, NS, PROJECT>(q, adj, det, isoparametric_grad_ref_x, isoparametric_grad_ref_y, isoparametric_grad_ref_z, isoparametric_q_weight, lmbda, mu, bu_data[le], T[le][q]);
   }
   __syncthreads();
   const int count = (int)(nelements - first < NE ? nelements - first : NE);
@@ -2314,4 +2374,41 @@ extern "C" int cu_stable_neohookean_tet10_hessian_block_diag_sym_i_msoa(
       break;
   }
   return sfem::codegen::unsupported_dispatch("stable_neohookean_tet10_hessian_block_diag_sym_i_msoa", -1, (int)scalar_bytes);
+}
+
+extern "C" int cu_stable_neohookean_tet10_hessian_block_diag_sym_psd_i_msoa(
+        const int scalar_bytes,
+        const ptrdiff_t nelements,
+        const ptrdiff_t nnodes,
+        idx_t **const RSTR elements,
+        const geom_t *const *const RSTR points,
+        const real_t lmbda,
+        const real_t mu,
+        const ptrdiff_t u_stride,
+        const void *const RSTR ux,
+        const void *const RSTR uy,
+        const void *const RSTR uz,
+        void *const RSTR values,
+        void *const stream
+) {
+  (void)nnodes;
+  switch (scalar_bytes) {
+    case (int)sizeof(double): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = sfem::cooperative::threads<11>();
+        const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+        sfem::codegen::stable_neohookean_tet10_hessian_i_msoa_block_diag_sym_impl<double, geom_t, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, points, lmbda, mu, u_stride, (const double *)ux, (const double *)uy, (const double *)uz, (double *)values);
+        return sfem::codegen::launch_status("stable_neohookean_tet10_hessian_i_msoa_block_diag_sym_impl");
+    }
+    case (int)sizeof(float): {
+        if (nelements <= 0) return SFEM_SUCCESS;
+        const int block_size = sfem::cooperative::threads<11>();
+        const int grid_size = (int)((nelements + sfem::cooperative::ELEMENTS - 1) / sfem::cooperative::ELEMENTS);
+        sfem::codegen::stable_neohookean_tet10_hessian_i_msoa_block_diag_sym_impl<float, geom_t, true><<<grid_size, block_size, 0, (cudaStream_t)stream>>>(nelements, elements, points, lmbda, mu, u_stride, (const float *)ux, (const float *)uy, (const float *)uz, (float *)values);
+        return sfem::codegen::launch_status("stable_neohookean_tet10_hessian_i_msoa_block_diag_sym_impl");
+    }
+    default:
+      break;
+  }
+  return sfem::codegen::unsupported_dispatch("stable_neohookean_tet10_hessian_block_diag_sym_psd_i_msoa", -1, (int)scalar_bytes);
 }

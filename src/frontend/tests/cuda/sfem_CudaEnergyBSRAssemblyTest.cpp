@@ -97,8 +97,12 @@ namespace {
     }
 
     // max |device - host| / max |host| over the BSR values, on `mesh` (a semi-structured one through
-    // its micro elements, or with `high_order` one Lagrange element per macro element).
-    real_t assemble_and_compare(const std::shared_ptr<Mesh> &mesh, const char *const yaml, const bool high_order = false) {
+    // its micro elements, or with `high_order` one Lagrange element per macro element). With `projected`, on the
+    // projected tangent, at a squeezed state where it differs from the exact one.
+    real_t assemble_and_compare(const std::shared_ptr<Mesh> &mesh,
+                                const char *const            yaml,
+                                const bool                   high_order = false,
+                                const bool                   projected  = false) {
         auto fs = FunctionSpace::create(mesh, 3);
         if (high_order) fs->set_semi_structured_basis(FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
 
@@ -107,10 +111,19 @@ namespace {
         auto       dev  = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_DEVICE);
         if (!host || !dev) return 1;
 
-        for (auto &op : {host, dev}) give_history(*op, *mesh, op == dev);
+        for (auto &op : {host, dev}) {
+            if (projected) {
+                if (!op->tangent_projection_supported()) return 1;
+                op->set_tangent_projection(true);
+            }
+            give_history(*op, *mesh, op == dev);
+        }
 
         const ptrdiff_t ndofs = fs->n_dofs();
         auto            x     = deformed(mesh, ndofs);
+        if (projected) {
+            for (ptrdiff_t i = 0; i < ndofs; ++i) x->data()[i] -= real_t(0.25) * mesh->points()->data()[i % 3][i / 3];
+        }
 
         auto       graph  = fs->element_node_graph();
         const auto nvals  = graph->nnz() * 9;
@@ -265,7 +278,13 @@ int test_projected_block_diag_on_device() {
     for (const char *const yaml : {"{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
                                    "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
                                    "{type: NeoHookeanKelvinVoigt, mu: 1, lmbda: 2, eta_s: 0.1, eta_b: 0.1}",
-                                   "{type: NeoHookeanOgden, mu: 1, lmbda: 2}"}) {
+                                   "{type: NeoHookeanOgden, mu: 1, lmbda: 2}",
+                                   "{type: StableNeoHookean, mu: 1, lmbda: 2}",
+                                   "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}",
+                                   "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}"}) {
+        for (const auto &mesh : {distorted_cube(), tet_cube(), smesh::promote_to(smesh::TET10, tet_cube())}) {
+            SFEM_TEST_ASSERT(assemble_and_compare(mesh, yaml, false, true) < sfem::test::tol(1e-10, 7e-6));
+        }
         SFEM_TEST_ASSERT(block_diag_and_compare(distorted_cube(), yaml, false, true) < sfem::test::tol(1e-10, 5e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(tet_cube(), yaml, false, true) < sfem::test::tol(1e-10, 6e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(smesh::promote_to(smesh::TET10, tet_cube()), yaml, false, true) < sfem::test::tol(1e-10, 7e-6));

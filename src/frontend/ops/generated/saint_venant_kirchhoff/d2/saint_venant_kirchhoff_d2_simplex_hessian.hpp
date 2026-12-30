@@ -10,6 +10,7 @@
 #endif
 #include "kernel_math.hpp"
 #include "tensor_product_kernels.hpp"
+#include "sfem_TangentProjection.hpp"
 #ifndef SFEM_INLINE
 #define SFEM_INLINE inline
 #endif
@@ -30,7 +31,7 @@ typedef double geom_t;
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, bool PROJECT = false>
 static SFEM_INLINE void saint_venant_kirchhoff_d2_simplex_direct_hessian_reference_element_matrix(
     const s_t *const RSTR badj0,
     const s_t *const RSTR badj1,
@@ -53,72 +54,154 @@ static SFEM_INLINE void saint_venant_kirchhoff_d2_simplex_direct_hessian_referen
   for (int entry = 0; entry < NDOFS * NDOFS; ++entry) {
     element_matrix[entry] = s_t(0);
   }
-  for (int q = 0; q < NQ; ++q) {
-    const s_t qw = q_weight[q];
-    const ptrdiff_t goff = q;
-    const s_t adj_lane0 = badj0[goff];
-    const s_t adj_lane1 = badj1[goff];
-    const s_t adj_lane2 = badj2[goff];
-    const s_t adj_lane3 = badj3[goff];
-    const s_t det_lane0 = bdet0[goff];
-    const s_t idet = s_t(1) / det_lane0;
-    s_t gu_ref0 = s_t(0);
-    s_t gu_ref1 = s_t(0);
-    s_t gu_ref2 = s_t(0);
-    s_t gu_ref3 = s_t(0);
-    for (int shape = 0; shape < NS; ++shape) {
-      const s_t state_grad_ref0 = grad_ref_x[q * NS + shape];
-      const s_t state_grad_ref1 = grad_ref_y[q * NS + shape];
-      const s_t state_u0 = bu_data[shape * NC];
-      gu_ref0 += state_u0 * state_grad_ref0;
-      gu_ref1 += state_u0 * state_grad_ref1;
-      const s_t state_u1 = bu_data[shape * NC + 1];
-      gu_ref2 += state_u1 * state_grad_ref0;
-      gu_ref3 += state_u1 * state_grad_ref1;
+  if constexpr (PROJECT) {
+    s_t Dq[NQ * 16];
+    for (int q = 0; q < NQ; ++q) {
+      const ptrdiff_t goff = q;
+      const s_t adj_lane0 = badj0[goff];
+      const s_t adj_lane1 = badj1[goff];
+      const s_t adj_lane2 = badj2[goff];
+      const s_t adj_lane3 = badj3[goff];
+      const s_t det_lane0 = bdet0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      s_t gu_ref0 = s_t(0);
+      s_t gu_ref1 = s_t(0);
+      s_t gu_ref2 = s_t(0);
+      s_t gu_ref3 = s_t(0);
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t state_grad_ref0 = grad_ref_x[q * NS + shape];
+        const s_t state_grad_ref1 = grad_ref_y[q * NS + shape];
+        const s_t state_u0 = bu_data[shape * NC];
+        gu_ref0 += state_u0 * state_grad_ref0;
+        gu_ref1 += state_u0 * state_grad_ref1;
+        const s_t state_u1 = bu_data[shape * NC + 1];
+        gu_ref2 += state_u1 * state_grad_ref0;
+        gu_ref3 += state_u1 * state_grad_ref1;
+      }
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+      s_t *const RSTR D = &Dq[q * 16];
+      const s_t weak_hess_tmp0 = gu0 + s_t(1);
+      const s_t weak_hess_tmp1 = pow_2(weak_hess_tmp0);
+      const s_t weak_hess_tmp2 = pow_2(gu1);
+      const s_t weak_hess_tmp3 = pow_2(gu2);
+      const s_t weak_hess_tmp4 = weak_hess_tmp2 + weak_hess_tmp3 + s_t(-1);
+      const s_t weak_hess_tmp5 = lmbda*(((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu3) + gu3 + ((s_t(1) / s_t(2)))*weak_hess_tmp2 + ((s_t(1) / s_t(2)))*weak_hess_tmp3);
+      const s_t weak_hess_tmp6 = gu1*weak_hess_tmp0;
+      const s_t weak_hess_tmp7 = gu3 + s_t(1);
+      const s_t weak_hess_tmp8 = gu2*weak_hess_tmp7;
+      const s_t weak_hess_tmp9 = gu2*weak_hess_tmp0;
+      const s_t weak_hess_tmp10 = gu1*weak_hess_tmp7;
+      const s_t weak_hess_tmp11 = gu1*gu2;
+      const s_t weak_hess_tmp12 = weak_hess_tmp0*weak_hess_tmp7;
+      const s_t weak_hess_tmp13 = pow_2(weak_hess_tmp7);
+      const s_t weak_hess_tmp14 = weak_hess_tmp1 + weak_hess_tmp13 + s_t(-1);
+      D[0] = lmbda*weak_hess_tmp1 + mu*(s_t(3)*weak_hess_tmp1 + weak_hess_tmp4) + weak_hess_tmp5;
+      D[1] = lmbda*weak_hess_tmp6 + mu*(s_t(2)*weak_hess_tmp6 + weak_hess_tmp8);
+      D[2] = lmbda*weak_hess_tmp9 + mu*(weak_hess_tmp10 + s_t(2)*weak_hess_tmp9);
+      D[3] = lmbda*weak_hess_tmp12 + mu*weak_hess_tmp11;
+      D[5] = lmbda*weak_hess_tmp2 + mu*(weak_hess_tmp14 + s_t(3)*weak_hess_tmp2) + weak_hess_tmp5;
+      D[6] = lmbda*weak_hess_tmp11 + mu*weak_hess_tmp12;
+      D[7] = lmbda*weak_hess_tmp10 + mu*(s_t(2)*weak_hess_tmp10 + weak_hess_tmp9);
+      D[10] = lmbda*weak_hess_tmp3 + mu*(weak_hess_tmp14 + s_t(3)*weak_hess_tmp3) + weak_hess_tmp5;
+      D[11] = lmbda*weak_hess_tmp8 + mu*(weak_hess_tmp6 + s_t(2)*weak_hess_tmp8);
+      D[15] = lmbda*weak_hess_tmp13 + mu*(s_t(3)*weak_hess_tmp13 + weak_hess_tmp4) + weak_hess_tmp5;
+      D[4] = D[1];
+      D[8] = D[2];
+      D[12] = D[3];
+      D[9] = D[6];
+      D[13] = D[7];
+      D[14] = D[11];
     }
-    const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
-    const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
-    const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
-    const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
-    s_t D[16];
-    const s_t weak_hess_tmp0 = gu0 + s_t(1);
-    const s_t weak_hess_tmp1 = pow_2(weak_hess_tmp0);
-    const s_t weak_hess_tmp2 = pow_2(gu1);
-    const s_t weak_hess_tmp3 = pow_2(gu2);
-    const s_t weak_hess_tmp4 = weak_hess_tmp2 + weak_hess_tmp3 + s_t(-1);
-    const s_t weak_hess_tmp5 = lmbda*(((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu3) + gu3 + ((s_t(1) / s_t(2)))*weak_hess_tmp2 + ((s_t(1) / s_t(2)))*weak_hess_tmp3);
-    const s_t weak_hess_tmp6 = gu1*weak_hess_tmp0;
-    const s_t weak_hess_tmp7 = gu3 + s_t(1);
-    const s_t weak_hess_tmp8 = gu2*weak_hess_tmp7;
-    const s_t weak_hess_tmp9 = gu2*weak_hess_tmp0;
-    const s_t weak_hess_tmp10 = gu1*weak_hess_tmp7;
-    const s_t weak_hess_tmp11 = gu1*gu2;
-    const s_t weak_hess_tmp12 = weak_hess_tmp0*weak_hess_tmp7;
-    const s_t weak_hess_tmp13 = pow_2(weak_hess_tmp7);
-    const s_t weak_hess_tmp14 = weak_hess_tmp1 + weak_hess_tmp13 + s_t(-1);
-    D[0] = lmbda*weak_hess_tmp1 + mu*(s_t(3)*weak_hess_tmp1 + weak_hess_tmp4) + weak_hess_tmp5;
-    D[1] = lmbda*weak_hess_tmp6 + mu*(s_t(2)*weak_hess_tmp6 + weak_hess_tmp8);
-    D[2] = lmbda*weak_hess_tmp9 + mu*(weak_hess_tmp10 + s_t(2)*weak_hess_tmp9);
-    D[3] = lmbda*weak_hess_tmp12 + mu*weak_hess_tmp11;
-    D[5] = lmbda*weak_hess_tmp2 + mu*(weak_hess_tmp14 + s_t(3)*weak_hess_tmp2) + weak_hess_tmp5;
-    D[6] = lmbda*weak_hess_tmp11 + mu*weak_hess_tmp12;
-    D[7] = lmbda*weak_hess_tmp10 + mu*(s_t(2)*weak_hess_tmp10 + weak_hess_tmp9);
-    D[10] = lmbda*weak_hess_tmp3 + mu*(weak_hess_tmp14 + s_t(3)*weak_hess_tmp3) + weak_hess_tmp5;
-    D[11] = lmbda*weak_hess_tmp8 + mu*(weak_hess_tmp6 + s_t(2)*weak_hess_tmp8);
-    D[15] = lmbda*weak_hess_tmp13 + mu*(s_t(3)*weak_hess_tmp13 + weak_hess_tmp4) + weak_hess_tmp5;
-    D[4] = D[1];
-    D[8] = D[2];
-    D[12] = D[3];
-    D[9] = D[6];
-    D[13] = D[7];
-    D[14] = D[11];
-    s_t g_ref[ND * NS];
-    for (int shape = 0; shape < NS; ++shape) {
-      g_ref[0 * NS + shape] = grad_ref_x[q * NS + shape];
-      g_ref[1 * NS + shape] = grad_ref_y[q * NS + shape];
+    project_abs_symmetric_lanes<s_t, 4, NQ>(Dq);
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      const ptrdiff_t goff = q;
+      const s_t adj_lane0 = badj0[goff];
+      const s_t adj_lane1 = badj1[goff];
+      const s_t adj_lane2 = badj2[goff];
+      const s_t adj_lane3 = badj3[goff];
+      const s_t det_lane0 = bdet0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      const s_t *const RSTR D = &Dq[q * 16];
+      s_t g_ref[ND * NS];
+      for (int shape = 0; shape < NS; ++shape) {
+        g_ref[0 * NS + shape] = grad_ref_x[q * NS + shape];
+        g_ref[1 * NS + shape] = grad_ref_y[q * NS + shape];
+      }
+      const s_t adj_q[ND * ND] = {adj_lane0, adj_lane1, adj_lane2, adj_lane3};
+      point_test_symmetric_scalar<s_t, NS, ND, NC>(g_ref, adj_q, qw * idet, D, element_matrix);
     }
-    const s_t adj_q[ND * ND] = {adj_lane0, adj_lane1, adj_lane2, adj_lane3};
-    point_test_symmetric_scalar<s_t, NS, ND, NC>(g_ref, adj_q, qw * idet, D, element_matrix);
+  } else {
+    for (int q = 0; q < NQ; ++q) {
+      const s_t qw = q_weight[q];
+      const ptrdiff_t goff = q;
+      const s_t adj_lane0 = badj0[goff];
+      const s_t adj_lane1 = badj1[goff];
+      const s_t adj_lane2 = badj2[goff];
+      const s_t adj_lane3 = badj3[goff];
+      const s_t det_lane0 = bdet0[goff];
+      const s_t idet = s_t(1) / det_lane0;
+      s_t gu_ref0 = s_t(0);
+      s_t gu_ref1 = s_t(0);
+      s_t gu_ref2 = s_t(0);
+      s_t gu_ref3 = s_t(0);
+      for (int shape = 0; shape < NS; ++shape) {
+        const s_t state_grad_ref0 = grad_ref_x[q * NS + shape];
+        const s_t state_grad_ref1 = grad_ref_y[q * NS + shape];
+        const s_t state_u0 = bu_data[shape * NC];
+        gu_ref0 += state_u0 * state_grad_ref0;
+        gu_ref1 += state_u0 * state_grad_ref1;
+        const s_t state_u1 = bu_data[shape * NC + 1];
+        gu_ref2 += state_u1 * state_grad_ref0;
+        gu_ref3 += state_u1 * state_grad_ref1;
+      }
+      const s_t gu0 = (gu_ref0 * adj_lane0 + gu_ref1 * adj_lane2) * idet;
+      const s_t gu1 = (gu_ref0 * adj_lane1 + gu_ref1 * adj_lane3) * idet;
+      const s_t gu2 = (gu_ref2 * adj_lane0 + gu_ref3 * adj_lane2) * idet;
+      const s_t gu3 = (gu_ref2 * adj_lane1 + gu_ref3 * adj_lane3) * idet;
+      s_t D[16];
+      const s_t weak_hess_tmp0 = gu0 + s_t(1);
+      const s_t weak_hess_tmp1 = pow_2(weak_hess_tmp0);
+      const s_t weak_hess_tmp2 = pow_2(gu1);
+      const s_t weak_hess_tmp3 = pow_2(gu2);
+      const s_t weak_hess_tmp4 = weak_hess_tmp2 + weak_hess_tmp3 + s_t(-1);
+      const s_t weak_hess_tmp5 = lmbda*(((s_t(1) / s_t(2)))*pow_2(gu0) + gu0 + ((s_t(1) / s_t(2)))*pow_2(gu3) + gu3 + ((s_t(1) / s_t(2)))*weak_hess_tmp2 + ((s_t(1) / s_t(2)))*weak_hess_tmp3);
+      const s_t weak_hess_tmp6 = gu1*weak_hess_tmp0;
+      const s_t weak_hess_tmp7 = gu3 + s_t(1);
+      const s_t weak_hess_tmp8 = gu2*weak_hess_tmp7;
+      const s_t weak_hess_tmp9 = gu2*weak_hess_tmp0;
+      const s_t weak_hess_tmp10 = gu1*weak_hess_tmp7;
+      const s_t weak_hess_tmp11 = gu1*gu2;
+      const s_t weak_hess_tmp12 = weak_hess_tmp0*weak_hess_tmp7;
+      const s_t weak_hess_tmp13 = pow_2(weak_hess_tmp7);
+      const s_t weak_hess_tmp14 = weak_hess_tmp1 + weak_hess_tmp13 + s_t(-1);
+      D[0] = lmbda*weak_hess_tmp1 + mu*(s_t(3)*weak_hess_tmp1 + weak_hess_tmp4) + weak_hess_tmp5;
+      D[1] = lmbda*weak_hess_tmp6 + mu*(s_t(2)*weak_hess_tmp6 + weak_hess_tmp8);
+      D[2] = lmbda*weak_hess_tmp9 + mu*(weak_hess_tmp10 + s_t(2)*weak_hess_tmp9);
+      D[3] = lmbda*weak_hess_tmp12 + mu*weak_hess_tmp11;
+      D[5] = lmbda*weak_hess_tmp2 + mu*(weak_hess_tmp14 + s_t(3)*weak_hess_tmp2) + weak_hess_tmp5;
+      D[6] = lmbda*weak_hess_tmp11 + mu*weak_hess_tmp12;
+      D[7] = lmbda*weak_hess_tmp10 + mu*(s_t(2)*weak_hess_tmp10 + weak_hess_tmp9);
+      D[10] = lmbda*weak_hess_tmp3 + mu*(weak_hess_tmp14 + s_t(3)*weak_hess_tmp3) + weak_hess_tmp5;
+      D[11] = lmbda*weak_hess_tmp8 + mu*(weak_hess_tmp6 + s_t(2)*weak_hess_tmp8);
+      D[15] = lmbda*weak_hess_tmp13 + mu*(s_t(3)*weak_hess_tmp13 + weak_hess_tmp4) + weak_hess_tmp5;
+      D[4] = D[1];
+      D[8] = D[2];
+      D[12] = D[3];
+      D[9] = D[6];
+      D[13] = D[7];
+      D[14] = D[11];
+      s_t g_ref[ND * NS];
+      for (int shape = 0; shape < NS; ++shape) {
+        g_ref[0 * NS + shape] = grad_ref_x[q * NS + shape];
+        g_ref[1 * NS + shape] = grad_ref_y[q * NS + shape];
+      }
+      const s_t adj_q[ND * ND] = {adj_lane0, adj_lane1, adj_lane2, adj_lane3};
+      point_test_symmetric_scalar<s_t, NS, ND, NC>(g_ref, adj_q, qw * idet, D, element_matrix);
+    }
   }
   mirror_upper_triangle_scalar<s_t, NDOFS>(element_matrix);
 }
