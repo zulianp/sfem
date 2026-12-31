@@ -75,6 +75,9 @@ namespace sfem {
         real_t                               k_max{0};
         // The step length and the scheme's shift k_ref was assembled for (0: not yet).
         real_t                               k_ref_dt{0};
+        // k_ref is the checkpoint's, which does not have the nodes that were held then: they are taken for the same.
+        bool                                 k_ref_restored{false};
+        real_t                               held_penetration{0};  // the deepest reported (NodeObstacleContact::held_penetration)
         real_t                               k_ref_shift{0};
         real_t                               tol{0};
         // The merit of the iterate measured last: the reference of the QP's forcing term.
@@ -539,8 +542,8 @@ namespace sfem {
         // The scale of each node's equation, what turns a reaction into a displacement: the
         // tangent's diagonal at the reference configuration, where no element is inverted, with
         // the step's inertia c0 M in it in a dynamic step (the material holds the scheme). It
-        // only scales, so it is assembled again only when the step's length or the scheme's shift
-        // changes: a material with a history is as stiff as its relaxation over the step leaves it,
+        // only scales, so it is assembled again only when the step's length, the scheme's shift or the
+        // held contact nodes change: a material with a history is as stiff as its relaxation over the step leaves it,
         // glassy before its first step, and the inertia follows the shift (BDF2's with the ratio
         // of the step to the last, and its backward-Euler start). A change in the last bits (a
         // length computed as a difference of times, a shift from the ratio of two such lengths)
@@ -553,11 +556,13 @@ namespace sfem {
         if (constrained->mem_space() == MEMORY_SPACE_DEVICE) constrained = smesh::to_host(constrained);
 #endif
         const mask_t *const mask = constrained->data();
-        impl.contact->set_constrained(mask);
+        const bool          others  = impl.reductions->max(real_t(impl.contact->set_constrained(mask))) > 0;
         auto changed = [](const real_t a, const real_t b) {
             return std::fabs(a - b) > real_t(1e-12) * std::max(std::fabs(a), std::fabs(b));
         };
-        if (changed(context.dt, impl.k_ref_dt) || changed(shift, impl.k_ref_shift)) {
+        const bool rebuild  = others && !impl.k_ref_restored;
+        impl.k_ref_restored = false;
+        if (rebuild || changed(context.dt, impl.k_ref_dt) || changed(shift, impl.k_ref_shift)) {
             auto       reference = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());
             // A failure on one rank reaches every rank through k_max's max, as +inf.
             const bool assembled = impl.tangent->assemble(reference->data()) == SFEM_SUCCESS &&
@@ -621,6 +626,14 @@ namespace sfem {
         if (impl.first_measure) {
             impl.tol           = std::max(impl.options.atol, impl.options.rtol * m.reference);
             impl.first_measure = false;
+            // Once, and again where it grows.
+            const real_t held = impl.reductions->max(impl.contact->held_penetration());
+            if (held > std::max(impl.options.gap_tol, 2 * impl.held_penetration)) {
+                impl.held_penetration = held;
+                if (impl.f->space()->mesh()->comm()->rank() == 0) {
+                    printf("NodeObstacleStep: the constraints hold nodes up to %g inside the obstacle\n", (double)held);
+                }
+            }
         }
         return m;
     }
@@ -816,6 +829,7 @@ namespace sfem {
         impl.k_max       = (real_t)k_max;
         impl.k_ref_dt    = (real_t)k_ref_dt;
         impl.k_ref_shift = (real_t)k_ref_shift;
+        impl.k_ref_restored = true;
         impl.eigen_vector.reset();
         if (eig != 0) {
             impl.eigen_vector = create_buffer<real_t>(impl.ndofs, impl.f->execution_space());

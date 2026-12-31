@@ -4,6 +4,7 @@
 
 #include "sfem_base.hpp"
 #include "sfem_cuda_base.hpp"
+#include "sfem_block_sums.cuh"
 #include "sfem_reduction_scratch_cuda.hpp"
 
 #include <algorithm>
@@ -331,7 +332,7 @@ public:
         int       kernel_block_size = 128;
         ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
-        assert(x != y);
+        assert(n == 0 || x != y);
 
         taxpby<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x, (T)1, y);
         SFEM_CHECK_LAUNCH(stream);
@@ -341,7 +342,7 @@ public:
         int       kernel_block_size = 128;
         ptrdiff_t n_blocks          = std::max(ptrdiff_t(1), (n + kernel_block_size - 1) / kernel_block_size);
 
-        assert(x != y);
+        assert(n == 0 || x != y);
 
         taxpby<<<n_blocks, kernel_block_size, 0, stream>>>(n, alpha, x, beta, y);
         SFEM_CHECK_LAUNCH(stream);
@@ -561,7 +562,7 @@ namespace sfem {
             return ret;
         }
         T *ptr = nullptr;
-        cudaMalloc((void **)&ptr, n * sizeof(T));
+        cudaMalloc((void **)&ptr, std::max(std::size_t(1), n) * sizeof(T));  // of 0 bytes it returns null
 
         if (!ptr) {
             size_t free, total;
@@ -645,19 +646,7 @@ namespace sfem {
 #pragma unroll
                 for (int k = 0; k < COUNT; ++k) acc[k] += v.l[k][i] * v.r[k][i];
             }
-            __shared__ T warps[COUNT][32];
-            const int    warp = threadIdx.x / 32, lane = threadIdx.x % 32;
-#pragma unroll
-            for (int k = 0; k < COUNT; ++k) {
-#pragma unroll
-                for (int s = 16; s > 0; s /= 2) acc[k] += __shfl_down_sync(0xffffffffu, acc[k], s, 32);
-                if (lane == 0) warps[k][warp] = acc[k];
-            }
-            __syncthreads();
-            if (int(threadIdx.x) >= COUNT) return;
-            T sum = 0;
-            for (int w = 0; w < int(blockDim.x) / 32; ++w) sum += warps[threadIdx.x][w];
-            atomicAdd(&result[threadIdx.x], sum);
+            add_block_sums(acc, result);
         }
     }  // namespace
 
@@ -830,5 +819,29 @@ namespace sfem {
                                    const double *const,
                                    double *const,
                                    void *const);
+
+    template <typename T>
+    __global__ void add_diagonal_of_sbv_kernel(const ptrdiff_t n_blocks, const int block_size, const T *const dd, T *const y) {
+        const int n_entries = block_size * (block_size + 1) / 2;
+        for (ptrdiff_t i = blockIdx.x * blockDim.x + threadIdx.x; i < n_blocks; i += blockDim.x * gridDim.x) {
+            const T *const di = &dd[i * n_entries];
+            T *const       yi = &y[i * block_size];
+            for (int d = 0, entry = 0; d < block_size; entry += block_size - d, ++d) yi[d] += di[entry];
+        }
+    }
+
+    template <typename T>
+    int add_diagonal_of_sbv(const ptrdiff_t n_blocks, const int block_size, const T *const dd, T *const y, void *const stream) {
+        SFEM_DEBUG_SYNCHRONIZE(stream);
+
+        const int       kernel_block_size = 128;
+        const ptrdiff_t kernel_n_blocks   = std::max(ptrdiff_t(1), (n_blocks + kernel_block_size - 1) / kernel_block_size);
+        add_diagonal_of_sbv_kernel<T><<<kernel_n_blocks, kernel_block_size, 0, (cudaStream_t)stream>>>(n_blocks, block_size, dd, y);
+
+        return sfem::launch_status(stream, __func__);
+    }
+
+    template int add_diagonal_of_sbv<float>(const ptrdiff_t, const int, const float *const, float *const, void *const);
+    template int add_diagonal_of_sbv<double>(const ptrdiff_t, const int, const double *const, double *const, void *const);
 
 }  // namespace sfem

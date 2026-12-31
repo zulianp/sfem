@@ -117,6 +117,10 @@ namespace sfem {
                   T *const           y,
                   void *const        stream);
 
+    /// y += the diagonal of the symmetric blocks `dd`, the upper triangle of each by rows (sbv: hessian_block_diag_sym).
+    template <typename T>
+    int add_diagonal_of_sbv(const ptrdiff_t n_blocks, const int block_size, const T *const dd, T *const y, void *const stream);
+
 }  // namespace sfem
 
 #endif  // SFEM_CUDA_BLAS_HPP
