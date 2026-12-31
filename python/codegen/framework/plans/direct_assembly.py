@@ -263,14 +263,6 @@ def sum_factorized_assembly_admits(*, tensor_product, dependencies, **shared):
     return substituted_assembly_admits(dependencies=dependencies, **shared)
 
 
-# ----------------------------------------------------------------------------- a block per element
-
-#: The element matrix, in double, a device thread holds in its stack. PROTEUS_HEX64's (192 x 192,
-#: 295 KB) is beyond what an AMD GPU gives a thread (128 KB) and what an H100 reserves for a launch;
-#: its device assembly takes a block of threads per element (`block_assembly_admits`).
-PER_THREAD_ELEMENT_MATRIX_BYTES = 96 * 1024
-
-
 def direct_matrix_assembly_available(
     form,
     reference_inputs,
@@ -448,18 +440,15 @@ def block_diagonal_admits(
     )
 
 
-def block_assembly_admits(
-    form, dim, n_nodes, n_qp, formats, *, on_device, tensor_product, tensor_product_geometry, affine
-):
-    """Whether the device assembles the element's BSR a block of threads per element, a thread per
-    point (at most 128), rather than a thread per element holding the element matrix: where that
-    matrix is beyond `PER_THREAD_ELEMENT_MATRIX_BYTES`, for a form that reads the state."""
+def block_assembly_admits(form, dim, n_qp, formats, *, on_device, tensor_product, tensor_product_geometry, affine):
+    """Whether the device assembles the element's BSR a thread per element and point (at most 128 to an
+    element, `sfem::tensor_product::cuda::bsr_hessian`), rather than a thread per element holding the
+    element matrix in its stack. That took HEX8 8.6 times as long and HEX27 8.0 times (Neo-Hookean,
+    GH200), and PROTEUS_HEX64's matrix (295 KB) is beyond what an AMD GPU gives a thread."""
     return bool(
         tensor_product_point_tangent_admits(form, dim, on_device=on_device, tensor_product=tensor_product)
-        and form_reads_current(form, default=True)
         and tensor_product_geometry
         and not affine
         and tuple(formats) == ("bsr",)
         and n_qp <= 128
-        and (form_n_field_components(form, dim) * n_nodes) ** 2 * 8 > PER_THREAD_ELEMENT_MATRIX_BYTES
     )

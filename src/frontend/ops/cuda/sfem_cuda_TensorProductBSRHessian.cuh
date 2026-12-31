@@ -2,13 +2,16 @@
 #define SFEM_CUDA_TENSOR_PRODUCT_BSR_HESSIAN_CUH
 
 // The Hessian of a vector tensor-product element (NS1^3 nodes, NQ1^3 points, 3 components) added to a
-// BSR matrix of 3x3 blocks, a block of threads per element. The element matrix is never held: it is
-// built a trial node at a time and added as it is made.
+// BSR matrix of 3x3 blocks, a thread per element and point (`bsr_hessian`). No thread holds the element
+// matrix: up to 27 nodes it is formed in shared memory, all pairs of nodes at once (`node_pairs_kernel`);
+// beyond, where it does not fit there, a trial node at a time and added as it is made
+// (`bsr_hessian_kernel`). Neo-Hookean on a GH200, against a thread per element with the matrix in its
+// stack: HEX8 (3,090,903 dofs) 4.6 ms and 39.7, HEX27 (2,738,019 dofs) 10.6 ms and 85.2.
 //
-// With w the point weight, G_s(q) the reference gradient of shape s at point q (a product of the 1D
-// tables b, g) and A_q the material's point tangent pulled back to the reference cell (`M::point`,
-// generated per material: symmetric, 45 slots, `sfem::cooperative::packed`), the column of trial dof
-// (cj, j) is
+// A trial node at a time: with w the point weight, G_s(q) the reference gradient of shape s at point q
+// (a product of the 1D tables b, g) and A_q the material's point tangent pulled back to the reference
+// cell (`M::point`, generated per material: symmetric, 45 slots, `sfem::cooperative::packed`), the
+// column of trial dof (cj, j) is
 //
 //   K[(ci, i), (cj, j)] = sum_q G_i(q)^T F_q(ci),   F_q(ci)_a = w_q sum_b A_q[(ci, a), (cj, b)] G_j(q)_b,
 //
@@ -72,9 +75,35 @@ namespace sfem {
                 return n;
             }
 
+            /// Node s of element e into shared memory, its coordinates x and displacement u (left alone where ux is
+            /// null) less those of the element's first node: the gradients do not change, and what the element's
+            /// nodes share is not rounded in their sums. In single precision the HEX8 matrix came to 3.5e-7 of the
+            /// double one so, to 6.5e-6 with the values as they are (Neo-Hookean, elements of 1/100 of the domain).
+            template <typename s_t, typename g_t, int NS>
+            __device__ __forceinline__ idx_t gather_node(idx_t **const SFEM_RESTRICT           elements,
+                                                         const g_t *const *const SFEM_RESTRICT points,
+                                                         const ptrdiff_t                       u_stride,
+                                                         const s_t *const SFEM_RESTRICT        ux,
+                                                         const s_t *const SFEM_RESTRICT        uy,
+                                                         const s_t *const SFEM_RESTRICT        uz,
+                                                         const ptrdiff_t                       e,
+                                                         const int                             s,
+                                                         s_t (*const x)[NS],
+                                                         s_t (*const u)[NS]) {
+                const idx_t node = elements[s][e], origin = elements[0][e];
+#pragma unroll
+                for (int d = 0; d < 3; ++d) x[d][s] = s_t(points[d][node]) - s_t(points[d][origin]);
+                if (ux) {
+                    u[0][s] = ux[node * u_stride] - ux[origin * u_stride];
+                    u[1][s] = uy[node * u_stride] - uy[origin * u_stride];
+                    u[2][s] = uz[node * u_stride] - uz[origin * u_stride];
+                }
+                return node;
+            }
+
             /// w_q A_q at point q: the geometry and the displacement gradient there from the element's
-            /// coordinates x and displacement u (shared memory), then the material's tangent (with PROJECT
-            /// projected to positive semidefinite, for a material generated with the projection).
+            /// coordinates x and displacement u (shared memory, `gather_node`), then the material's tangent (with
+            /// PROJECT projected to positive semidefinite, for a material generated with the projection).
             template <class M, class Quad, typename s_t, int NQ1, int NS1, bool PROJECT = false>
             __device__ __forceinline__ void point_tangent(const s_t *const                         b1,
                                                           const s_t *const                         g1,
@@ -84,20 +113,34 @@ namespace sfem {
                                                           const Parameters<s_t, M::n_parameters> &parameters,
                                                           const s_t *const                         qp,
                                                           s_t (&A)[45]) {
-                static constexpr int NS = NS1 * NS1 * NS1;
                 const s_t(*const b)[NS1] = reinterpret_cast<const s_t(*)[NS1]>(b1);
                 const s_t(*const g)[NS1] = reinterpret_cast<const s_t(*)[NS1]>(g1);
                 const int qx = q % NQ1, qy = (q / NQ1) % NQ1, qz = q / (NQ1 * NQ1);
                 s_t       J[9] = {0}, gu[9] = {0};
-                for (int s = 0; s < NS; ++s) {
-                    const int sx = s % NS1, sy = (s / NS1) % NS1, sz = s / (NS1 * NS1);
-                    const s_t G[3] = {g[qx][sx] * b[qy][sy] * b[qz][sz], b[qx][sx] * g[qy][sy] * b[qz][sz], b[qx][sx] * b[qy][sy] * g[qz][sz]};
+                // A line of nodes along x at a time, then its place along y and z: a node at a time, the block diagonal
+                // of PROTEUS_HEX64 took 1.3 times as long.
 #pragma unroll
-                    for (int d = 0; d < 3; ++d) {
+                for (int sz = 0; sz < NS1; ++sz) {
 #pragma unroll
-                        for (int r = 0; r < 3; ++r) {
-                            J[d * 3 + r] += x[d][s] * G[r];
-                            gu[d * 3 + r] += u[d][s] * G[r];
+                    for (int sy = 0; sy < NS1; ++sy) {
+                        const s_t bb = b[qy][sy] * b[qz][sz], gb = g[qy][sy] * b[qz][sz], bg = b[qy][sy] * g[qz][sz];
+                        const int line = NS1 * (sy + NS1 * sz);
+#pragma unroll
+                        for (int d = 0; d < 3; ++d) {
+                            s_t xb = 0, xg = 0, ub = 0, ug = 0;
+#pragma unroll
+                            for (int sx = 0; sx < NS1; ++sx) {
+                                xb += x[d][line + sx] * b[qx][sx];
+                                xg += x[d][line + sx] * g[qx][sx];
+                                ub += u[d][line + sx] * b[qx][sx];
+                                ug += u[d][line + sx] * g[qx][sx];
+                            }
+                            J[d * 3 + 0] += xg * bb;
+                            J[d * 3 + 1] += xb * gb;
+                            J[d * 3 + 2] += xb * bg;
+                            gu[d * 3 + 0] += ug * bb;
+                            gu[d * 3 + 1] += ub * gb;
+                            gu[d * 3 + 2] += ub * bg;
                         }
                     }
                 }
@@ -283,18 +326,19 @@ namespace sfem {
             /// synchronise among themselves only: two block barriers per node (a column at a time with
             /// block-wide stages took four per column, 1.55 times as long on an H100).
             template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1, bool PROJECT>
-            __global__ void __launch_bounds__(GROUP *GROUPS) bsr_hessian_kernel(const ptrdiff_t nelements,
-                                                                                      idx_t **const SFEM_RESTRICT elements,
-                                                                                      const g_t *const *const SFEM_RESTRICT points,
-                                                                                      const Parameters<s_t, M::n_parameters> parameters,
-                                                                                      const QuadratureFields<s_t, M::n_quadrature_fields> fields,
-                                                                                      const ptrdiff_t                       u_stride,
-                                                                                      const s_t *const SFEM_RESTRICT        ux,
-                                                                                      const s_t *const SFEM_RESTRICT        uy,
-                                                                                      const s_t *const SFEM_RESTRICT        uz,
-                                                                                      const count_t *const SFEM_RESTRICT    rowptr,
-                                                                                      const idx_t *const SFEM_RESTRICT      colidx,
-                                                                                      v_t *const SFEM_RESTRICT              values) {
+            __global__ void __launch_bounds__(GROUP *GROUPS)
+                    bsr_hessian_kernel(const ptrdiff_t                                     nelements,
+                                       idx_t **const SFEM_RESTRICT                         elements,
+                                       const g_t *const *const SFEM_RESTRICT               points,
+                                       const Parameters<s_t, M::n_parameters>              parameters,
+                                       const QuadratureFields<s_t, M::n_quadrature_fields> fields,
+                                       const ptrdiff_t                                     u_stride,
+                                       const s_t *const SFEM_RESTRICT                      ux,
+                                       const s_t *const SFEM_RESTRICT                      uy,
+                                       const s_t *const SFEM_RESTRICT                      uz,
+                                       const count_t *const SFEM_RESTRICT                  rowptr,
+                                       const idx_t *const SFEM_RESTRICT                    colidx,
+                                       v_t *const SFEM_RESTRICT                            values) {
                 using Shared         = BSRHessianShared<s_t, NQ1, NS1>;
                 static constexpr int NQ = Shared::NQ, NS = Shared::NS;
                 __shared__ Shared sh;
@@ -312,14 +356,9 @@ namespace sfem {
                     __syncthreads();
                     if (threadIdx.x == 0) sh.has_row = 0;
                     __syncthreads();
-                    const s_t *const u_components[3] = {ux, uy, uz};
                     for (int s = threadIdx.x; s < NS; s += blockDim.x) {
-                        const idx_t node = elements[s][e];
+                        const idx_t node = gather_node(elements, points, u_stride, ux, uy, uz, e, s, sh.x, sh.u);
                         sh.node[s]       = node;
-                        for (int d = 0; d < 3; ++d) {
-                            sh.x[d][s] = s_t(points[d][node]);
-                            sh.u[d][s] = u_components[d][node * u_stride];
-                        }
                         if (rowptr[node] < rowptr[node + 1]) sh.has_row = 1;
                     }
                     __syncthreads();
@@ -357,9 +396,270 @@ namespace sfem {
                 }
             }
 
+            /// The entries of a row of the graph, [begin, end), in the columns of an element's nodes, given in
+            /// ascending order (`sorted`, node `local[r]` the r-th): entry[t] for node t, left alone where the row has
+            /// none. The row's columns ascend, so one pass over both finds them; a collapsed element has a node more
+            /// than once, each with the same entry. The loads go out in groups and wait together: each waiting for
+            /// the one before, the rows of a million HEX8 took a GH200 2.7 ms, 1.3 so.
+            template <int NS>
+            __device__ __forceinline__ void row_entries(const idx_t *const               sorted,
+                                                        const int *const                 local,
+                                                        const count_t                    begin,
+                                                        const count_t                    end,
+                                                        const idx_t *const SFEM_RESTRICT colidx,
+                                                        count_t *const                   entry) {
+                static constexpr int LOADS  = 9;
+                int                  next   = 0;
+                idx_t                wanted = sorted[0];
+                for (count_t k = begin; k < end && next < NS; k += LOADS) {
+                    idx_t column[LOADS];
+#pragma unroll
+                    for (int i = 0; i < LOADS; ++i) column[i] = colidx[k + i < end ? k + i : end - 1];
+#pragma unroll
+                    for (int i = 0; i < LOADS; ++i) {
+                        while (next < NS && wanted < column[i]) {
+                            if (++next < NS) wanted = sorted[next];
+                        }
+                        while (next < NS && wanted == column[i]) {
+                            entry[local[next]] = k + i;
+                            if (++next < NS) wanted = sorted[next];
+                        }
+                    }
+                }
+            }
+
+            /// The kernel of the small elements: a thread per element and point, 32 threads or more to a block,
+            /// and the element matrix's 6 component pairs (ci <= cj) formed for all pairs of nodes at once.
+            ///
+            ///   K[(s, ci), (t, cj)] = sum_q sum_{m, n} A_q[(ci, m), (cj, n)] G_s(q)_m G_t(q)_n,
+            ///
+            /// where G_s(q)_m G_t(q)_n is a product of 1D tables (b b, b g, g b or g g in each direction), so
+            /// the sum over q is factorised: along x and y at once, the nine (m, n) falling into the four
+            /// products along z, then along z: some 12,000 multiply-adds for a HEX8, where a pair of nodes at a
+            /// time takes 27,648. The threads of a warp read neighbouring words of shared memory at each step.
+            template <int NQ>
+            __host__ __device__ constexpr int node_pairs_elements() {
+                return NQ >= 32 ? 1 : 32 / NQ;
+            }
+
+            template <typename s_t, int NQ1, int NS1>
+            struct NodePairsShared {
+                static constexpr int NQ  = NQ1 * NQ1 * NQ1;
+                static constexpr int NS  = NS1 * NS1 * NS1;
+                static constexpr int NS2 = NS1 * NS1;
+                static constexpr int NE  = node_pairs_elements<NQ>();
+                static_assert(NS <= NQ, "a thread per node");
+                static_assert(6 * NS * NS >= 45 * NQ, "the blocks take the tangents' place");
+
+                s_t buffer[6 * NS * NS][NE];  // the points' tangents, then the blocks (`tangent_at`)
+                union {                       // one after the other
+                    struct {
+                        s_t x[NE][3][NS], u[NE][3][NS];
+                    } state;
+                    s_t line[4 * NQ1][NS2 * NS2][NE];  // [product along z * NQ1 + qz][pair of y * NS2 + pair of x]
+                    struct {
+                        idx_t   sorted[NE][NS];
+                        int     local[NE][NS];
+                        count_t entry[NS][NE][NS];  // [s][element][t]: the block of nodes (s, t) in the matrix, or -1
+                    } rows;
+                };
+                idx_t node[NE][NS];
+                int   has_row;
+            };
+
+            /// The component pairs in the order they are contracted: (0,1) (0,2) (1,2) (0,0) (1,1) (2,2).
+            __host__ __device__ constexpr int pair_row(const int p) { return p < 2 ? 0 : p == 2 ? 1 : p - 3; }
+            __host__ __device__ constexpr int pair_col(const int p) { return p == 0 ? 1 : p < 3 ? 2 : p - 3; }
+            __host__ __device__ constexpr int pair_of(const int ci, const int cj) { return ci == cj ? 3 + ci : ci + cj - 1; }
+
+            /// Where the NQ values A_q[(ci, m), (cj, n)] of component pair p are in the buffer: at its end, so that
+            /// the pairs' blocks, NS^2 numbers a pair from its beginning, only overwrite tangents already contracted.
+            template <int NQ, int NS>
+            __host__ __device__ constexpr int tangent_at(const int p, const int m, const int n) {
+                const int first = p < 3 ? 9 * p : 27 + 6 * (p - 3);
+                const int lo = m < n ? m : n, hi = m < n ? n : m;
+                return 6 * NS * NS - 45 * NQ + (first + (p < 3 ? 3 * m + n : lo * 3 - lo * (lo - 1) / 2 + hi - lo)) * NQ;
+            }
+
+            template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1, bool PROJECT>
+            __global__ void __launch_bounds__(node_pairs_elements<NQ1 * NQ1 * NQ1>() * NQ1 * NQ1 * NQ1)
+                    node_pairs_kernel(const ptrdiff_t                                     nelements,
+                                      idx_t **const SFEM_RESTRICT                         elements,
+                                      const g_t *const *const SFEM_RESTRICT               points,
+                                      const Parameters<s_t, M::n_parameters>              parameters,
+                                      const QuadratureFields<s_t, M::n_quadrature_fields> fields,
+                                      const ptrdiff_t                                     u_stride,
+                                      const s_t *const SFEM_RESTRICT                      ux,
+                                      const s_t *const SFEM_RESTRICT                      uy,
+                                      const s_t *const SFEM_RESTRICT                      uz,
+                                      const count_t *const SFEM_RESTRICT                  rowptr,
+                                      const idx_t *const SFEM_RESTRICT                    colidx,
+                                      v_t *const SFEM_RESTRICT                            values) {
+                using Shared = NodePairsShared<s_t, NQ1, NS1>;
+                static_assert(sizeof(Shared) <= 47 * 1024, "a block has 48 KB of shared memory, 1 KB of it reserved");
+                static constexpr int NQ = Shared::NQ, NS = Shared::NS, NE = Shared::NE, NS2 = Shared::NS2;
+                static constexpr int THREADS = NE * NQ;
+                __shared__ Shared    sh;
+                const s_t *const     b = Ref::shape_1d();  // b[q * NS1 + s]
+                const s_t *const     g = Ref::grad_1d();
+
+                // The thread's element of the block, and its turn there: a node, a point, a pair.
+                const int       le = threadIdx.x % NE, turn = threadIdx.x / NE;
+                const ptrdiff_t first = (ptrdiff_t)blockIdx.x * NE, element = first + le;
+                const bool      active = element < nelements, has_node = active && turn < NS;
+                count_t         row_begin = 0, row_end = 0;
+
+                if (threadIdx.x == 0) sh.has_row = 0;
+                __syncthreads();
+                if (has_node) {
+                    const idx_t node =
+                            gather_node(elements, points, u_stride, ux, uy, uz, element, turn, sh.state.x[le], sh.state.u[le]);
+                    sh.node[le][turn] = node;
+                    row_begin         = rowptr[node];
+                    row_end           = rowptr[node + 1];
+                    if (row_begin < row_end) sh.has_row = 1;
+                }
+                __syncthreads();
+                if (!sh.has_row) return;
+
+                if (active) {
+                    const int qz = turn % NQ1, qxy = turn / NQ1, q = qxy + NQ1 * NQ1 * qz;
+                    s_t       A[45], qp[n_quadrature_components<M>() + 1];
+                    load_quadrature_fields<M, NQ>(fields, nelements, element, q, qp);
+                    point_tangent<M, Quad, s_t, NQ1, NS1, PROJECT>(b, g, sh.state.x[le], sh.state.u[le], q, parameters, qp, A);
+#pragma unroll
+                    for (int p = 0; p < 6; ++p) {
+#pragma unroll
+                        for (int m = 0; m < 3; ++m) {
+#pragma unroll
+                            for (int n = p < 3 ? 0 : m; n < 3; ++n)
+                                sh.buffer[tangent_at<NQ, NS>(p, m, n) + turn][le] =
+                                        A[symmetric_slot(pair_row(p) * 3 + m, pair_col(p) * 3 + n)];
+                        }
+                    }
+                }
+                __syncthreads();
+
+                {
+                    // The thread's pair (s, t) along x and its point along z.
+                    const int  ax = turn / NQ1, qz = turn % NQ1;
+                    const bool on = active && ax < NS2;
+                    s_t        bb[NQ1], bg[NQ1], gb[NQ1], gg[NQ1];
+#pragma unroll
+                    for (int q = 0; q < NQ1; ++q) {
+                        const int s = on ? ax % NS1 : 0, t = on ? ax / NS1 : 0;
+                        bb[q] = b[q * NS1 + s] * b[q * NS1 + t];
+                        bg[q] = b[q * NS1 + s] * g[q * NS1 + t];
+                        gb[q] = g[q * NS1 + s] * b[q * NS1 + t];
+                        gg[q] = g[q * NS1 + s] * g[q * NS1 + t];
+                    }
+#pragma unroll
+                    for (int p = 0; p < 6; ++p) {
+                        if (on) {
+                            s_t v[3][3][NQ1];
+#pragma unroll
+                            for (int m = 0; m < 3; ++m) {
+#pragma unroll
+                                for (int n = 0; n < 3; ++n) {
+                                    const s_t *const table = m == 0 ? (n == 0 ? gg : gb) : (n == 0 ? bg : bb);
+#pragma unroll
+                                    for (int qy = 0; qy < NQ1; ++qy) {
+                                        s_t acc = 0;
+#pragma unroll
+                                        for (int qx = 0; qx < NQ1; ++qx)
+                                            acc += sh.buffer[tangent_at<NQ, NS>(p, m, n) + (qx + NQ1 * qy) * NQ1 + qz][le] *
+                                                   table[qx];
+                                        v[m][n][qy] = acc;
+                                    }
+                                }
+                            }
+#pragma unroll
+                            for (int ay = 0; ay < NS2; ++ay) {
+                                s_t zbb = 0, zbg = 0, zgb = 0, zgg = 0;
+#pragma unroll
+                                for (int q = 0; q < NQ1; ++q) {
+                                    const s_t bs = b[q * NS1 + ay % NS1], bt = b[q * NS1 + ay / NS1];
+                                    const s_t gs = g[q * NS1 + ay % NS1], gt = g[q * NS1 + ay / NS1];
+                                    zbb += (v[0][0][q] * bs + v[1][0][q] * gs) * bt + (v[0][1][q] * bs + v[1][1][q] * gs) * gt;
+                                    zbg += (v[0][2][q] * bs + v[1][2][q] * gs) * bt;
+                                    zgb += (v[2][0][q] * bt + v[2][1][q] * gt) * bs;
+                                    zgg += v[2][2][q] * bs * bt;
+                                }
+                                sh.line[0 * NQ1 + qz][ay * NS2 + ax][le] = zbb;
+                                sh.line[1 * NQ1 + qz][ay * NS2 + ax][le] = zbg;
+                                sh.line[2 * NQ1 + qz][ay * NS2 + ax][le] = zgb;
+                                sh.line[3 * NQ1 + qz][ay * NS2 + ax][le] = zgg;
+                            }
+                        }
+                        __syncthreads();
+#pragma unroll
+                        for (int from = 0; from < NS2 * NS2; from += NQ) {
+                            const int a = from + turn;  // the pair of y * NS2 + the pair of x
+                            if (!active || a >= NS2 * NS2) continue;
+                            s_t in[4][NQ1];
+#pragma unroll
+                            for (int c = 0; c < 4; ++c) {
+#pragma unroll
+                                for (int q = 0; q < NQ1; ++q) in[c][q] = sh.line[c * NQ1 + q][a][le];
+                            }
+#pragma unroll
+                            for (int az = 0; az < NS2; ++az) {
+                                s_t acc = 0;
+#pragma unroll
+                                for (int q = 0; q < NQ1; ++q) {
+                                    const s_t bs = b[q * NS1 + az % NS1], bt = b[q * NS1 + az / NS1];
+                                    const s_t gs = g[q * NS1 + az % NS1], gt = g[q * NS1 + az / NS1];
+                                    acc += (in[0][q] * bs + in[2][q] * gs) * bt + (in[1][q] * bs + in[3][q] * gs) * gt;
+                                }
+                                sh.buffer[(p * NS2 + az) * NS2 * NS2 + a][le] = acc;
+                            }
+                        }
+                        __syncthreads();
+                    }
+                }
+
+                if (has_node) {
+                    const idx_t node = sh.node[le][turn];
+                    int         rank = 0;
+#pragma unroll
+                    for (int t = 0; t < NS; ++t) {
+                        rank += sh.node[le][t] < node || (sh.node[le][t] == node && t < turn);
+                        sh.rows.entry[turn][le][t] = count_t(-1);
+                    }
+                    sh.rows.sorted[le][rank] = node;
+                    sh.rows.local[le][rank]  = turn;
+                }
+                __syncthreads();
+                if (has_node)
+                    row_entries<NS>(sh.rows.sorted[le], sh.rows.local[le], row_begin, row_end, colidx, sh.rows.entry[turn][le]);
+                __syncthreads();
+
+                // Into the matrix: the block's threads take the numbers of row s of its elements in the order of
+                // their places in memory, so that a warp's additions fall on few lines. A block a thread, HEX8 took
+                // 1.5 times as long; adding first what neighbouring elements have in common took twice as long.
+                static constexpr int ROW = NS * NE * 9;
+#pragma unroll
+                for (int from = 0; from < ROW; from += THREADS) {
+                    const int number = from + threadIdx.x;
+                    if (number >= ROW) continue;
+                    const int k = number % 9, t = (number / 9) % NS, l = number / (9 * NS), ci = k / 3, cj = k % 3;
+                    if (first + l >= nelements) continue;
+                    const int p = pair_of(ci, cj);
+                    for (int s = 0; s < NS; ++s) {
+                        const count_t block = sh.rows.entry[s][l][t];
+                        if (block == count_t(-1)) continue;
+                        // Below the diagonal, component pair (cj, ci) of the nodes the other way round.
+                        const int r = ci <= cj ? s : t, c = ci <= cj ? t : s;
+                        const int ax = r % NS1 + NS1 * (c % NS1), ay = (r / NS1) % NS1 + NS1 * ((c / NS1) % NS1),
+                                  az = r / NS2 + NS1 * (c / NS2);
+                        atomicAdd(&values[(ptrdiff_t)block * 9 + k], v_t(sh.buffer[((p * NS2 + az) * NS2 + ay) * NS2 + ax][l]));
+                    }
+                }
+            }
+
 #ifndef NDEBUG
-            /// Debug builds: counts the pairs of an element's nodes whose column is missing from the row
-            /// (row_blocks' precondition), a block per element.
+            /// Debug builds: counts the pairs of an element's nodes whose column is missing from a row the
+            /// graph has, a block per element.
             template <int NS>
             __global__ void bsr_hessian_graph_check_kernel(const ptrdiff_t                    nelements,
                                                            idx_t **const SFEM_RESTRICT        elements,
@@ -369,7 +669,7 @@ namespace sfem {
                 for (ptrdiff_t e = blockIdx.x; e < nelements; e += gridDim.x) {
                     for (int k = threadIdx.x; k < NS * NS; k += blockDim.x) {
                         const idx_t row = elements[k / NS][e], col = elements[k % NS][e];
-                        bool        found = false;
+                        bool        found = rowptr[row] == rowptr[row + 1];
                         for (count_t c = rowptr[row]; c < rowptr[row + 1] && !found; ++c) found = colidx[c] == col;
                         if (!found) atomicAdd(missing, 1ull);
                     }
@@ -377,25 +677,34 @@ namespace sfem {
             }
 #endif
 
-            /// Launches the node kernel: a block of 128 threads per element (at most 125 points). PROJECT: each
-            /// point's tangent projected to positive semidefinite first.
-            template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1, bool PROJECT = false>
-            int bsr_hessian(const ptrdiff_t                       nelements,
-                            idx_t **const                         elements,
-                            const g_t *const *const               points,
-                            const Parameters<s_t, M::n_parameters> parameters,
+            /// Adds the elements' Hessians to the BSR `values` of the element-node graph, or of a window of its rows,
+            /// the others empty; a row's columns ascend. PROJECT: each point's tangent projected to positive
+            /// semidefinite first. ux, uy and uz are null for a material whose tangent does not read the state.
+            template <class M,
+                      class Ref,
+                      class Quad,
+                      typename s_t,
+                      typename v_t,
+                      typename g_t,
+                      int  NQ1,
+                      int  NS1,
+                      bool PROJECT = false>
+            int bsr_hessian(const ptrdiff_t                                     nelements,
+                            idx_t **const                                       elements,
+                            const g_t *const *const                             points,
+                            const Parameters<s_t, M::n_parameters>              parameters,
                             const QuadratureFields<s_t, M::n_quadrature_fields> fields,
-                            const ptrdiff_t                       u_stride,
-                            const s_t *const                      ux,
-                            const s_t *const                      uy,
-                            const s_t *const                      uz,
-                            const count_t *const                  rowptr,
-                            const idx_t *const                    colidx,
-                            v_t *const                            values,
-                            void *const                           stream) {
+                            const ptrdiff_t                                     u_stride,
+                            const s_t *const                                    ux,
+                            const s_t *const                                    uy,
+                            const s_t *const                                    uz,
+                            const count_t *const                                rowptr,
+                            const idx_t *const                                  colidx,
+                            v_t *const                                          values,
+                            void *const                                         stream) {
                 static_assert(NQ1 * NQ1 * NQ1 <= 128, "a thread per point");
                 if (nelements <= 0) return SFEM_SUCCESS;
-                const int grid = (int)(nelements < 65535 * 16 ? nelements : 65535 * 16);
+                [[maybe_unused]] const int grid = (int)(nelements < 65535 * 16 ? nelements : 65535 * 16);
 #ifndef NDEBUG
                 {
                     unsigned long long *d_missing = nullptr, missing = 0;
@@ -413,8 +722,36 @@ namespace sfem {
                     }
                 }
 #endif
-                bsr_hessian_kernel<M, Ref, Quad, s_t, v_t, g_t, NQ1, NS1, PROJECT><<<grid, GROUP * GROUPS, 0, (cudaStream_t)stream>>>(
-                        nelements, elements, points, parameters, fields, u_stride, ux, uy, uz, rowptr, colidx, values);
+                if constexpr (NS1 <= 3) {
+                    static constexpr int NQ = NQ1 * NQ1 * NQ1, NE = node_pairs_elements<NQ>();
+                    node_pairs_kernel<M, Ref, Quad, s_t, v_t, g_t, NQ1, NS1, PROJECT>
+                            <<<(int)((nelements + NE - 1) / NE), NE * NQ, 0, (cudaStream_t)stream>>>(nelements,
+                                                                                                     elements,
+                                                                                                     points,
+                                                                                                     parameters,
+                                                                                                     fields,
+                                                                                                     u_stride,
+                                                                                                     ux,
+                                                                                                     uy,
+                                                                                                     uz,
+                                                                                                     rowptr,
+                                                                                                     colidx,
+                                                                                                     values);
+                } else {
+                    bsr_hessian_kernel<M, Ref, Quad, s_t, v_t, g_t, NQ1, NS1, PROJECT>
+                            <<<grid, GROUP * GROUPS, 0, (cudaStream_t)stream>>>(nelements,
+                                                                                elements,
+                                                                                points,
+                                                                                parameters,
+                                                                                fields,
+                                                                                u_stride,
+                                                                                ux,
+                                                                                uy,
+                                                                                uz,
+                                                                                rowptr,
+                                                                                colidx,
+                                                                                values);
+                }
                 return cudaPeekAtLastError() == cudaSuccess ? SFEM_SUCCESS : SFEM_FAILURE;
             }
 

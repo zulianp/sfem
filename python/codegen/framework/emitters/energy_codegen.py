@@ -1739,9 +1739,8 @@ def _sfem_soa_direct_hessian_point_tangent_name(local_prefix):
 #: The device library of the cooperative assembly (`pullback_symmetric`, `pair_blocks_bsr`, ...).
 COOPERATIVE_ASSEMBLY_HEADER = "sfem_cuda_CooperativeAssembly.cuh"
 
-#: The device library of a tensor-product element's BSR assembly a block of threads per element
-#: (`sfem::tensor_product::cuda::bsr_hessian`), for elements whose matrix a thread cannot hold
-#: (`plans.direct_assembly.block_assembly_admits`).
+#: The device library of a tensor-product element's BSR assembly a thread per element and point
+#: (`sfem::tensor_product::cuda::bsr_hessian`; `plans.direct_assembly.block_assembly_admits`).
 TENSOR_PRODUCT_BSR_HESSIAN_HEADER = "sfem_cuda_TensorProductBSRHessian.cuh"
 
 #: The device library of a tensor-product element's symmetric diagonal blocks, sum-factorized
@@ -1766,12 +1765,27 @@ def _tensor_product_field_arguments(streams, scalar_type):
     )
 
 
+def _tensor_product_state_arguments(scalar_type, dim, uses_current):
+    """The state as the library's launches take it, null for a tangent that does not read it."""
+    if not uses_current:
+        return ", ".join(["0"] + ["nullptr"] * dim)
+    return ", ".join(["u_stride"] + ["(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim)])
+
+
 def _tensor_product_bsr_launch_lines(
-    launch, scalar_type, values_type, material_parameter_names, dim, projected=False, streams=(), indent="  "
+    launch,
+    scalar_type,
+    values_type,
+    material_parameter_names,
+    dim,
+    uses_current=True,
+    projected=False,
+    streams=(),
+    indent="  ",
 ):
-    """The entry point's launch of the library's assembly a block per element, on the caller's stream."""
+    """The entry point's launch of the library's BSR assembly, on the caller's stream."""
     parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
-    state = ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
+    state = _tensor_product_state_arguments(scalar_type, dim, uses_current)
     return (
         "%sreturn sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::%s, %s<%s>, %s<%s>, %s, %s, geom_t, %d, %d%s>("
         % (
@@ -1787,7 +1801,7 @@ def _tensor_product_bsr_launch_lines(
             launch.ns1,
             ", true" if projected else "",
         ),
-        "%s    nelements, elements, points, {{%s}}, %s, u_stride, %s, rowptr, colidx, (%s *)values, stream);"
+        "%s    nelements, elements, points, {{%s}}, %s, %s, rowptr, colidx, (%s *)values, stream);"
         % (indent, parameters, _tensor_product_field_arguments(streams, scalar_type), state, values_type),
     )
 
@@ -1797,11 +1811,7 @@ def _tensor_product_block_diagonal_launch_lines(
 ):
     """The entry point's launch of the library's diagonal blocks, on the caller's stream."""
     parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
-    state = (
-        "u_stride, " + ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
-        if uses_current
-        else "0, " + ", ".join(["nullptr"] * dim)
-    )
+    state = _tensor_product_state_arguments(scalar_type, dim, uses_current)
     return (
         "%sreturn sfem::tensor_product::cuda::block_diag_sym<sfem::codegen::%s, %s<%s>, %s<%s>, %s, geom_t, %d, %d%s>("
         % (
@@ -10268,7 +10278,6 @@ def _holding_one_element_hessian_matrix_assembly_function(
     block_assembly = block_assembly_admits(
         form,
         dim,
-        n_nodes,
         n_qp,
         formats,
         on_device=current_target().supports_device_kernels,
@@ -10308,7 +10317,7 @@ def _holding_one_element_hessian_matrix_assembly_function(
     if not formats:
         return diagonal_lines
     if block_assembly:
-        # A block of threads per element (`TENSOR_PRODUCT_BSR_HESSIAN_HEADER`, included by the hessian
+        # A thread per element and point (`TENSOR_PRODUCT_BSR_HESSIAN_HEADER`, included by the hessian
         # header with the point tangent): no kernel here, so no namespace to close either; the entry
         # points launch the library's.
         return [
@@ -11886,6 +11895,7 @@ def _sfem_soa_hessian_matrix_public_wrapper(
                 values_type or scalar_type,
                 material_parameter_names,
                 dim,
+                uses_current=uses_current,
                 projected=projected,
                 streams=quadrature_streams,
             )
@@ -11903,7 +11913,7 @@ def _sfem_soa_hessian_matrix_public_wrapper(
             )
         ),
         parameter_lines=parameter_list_lines,
-        # The library's assembly a block per element finds its rows in the graph.
+        # The library's assembly finds its rows in the graph.
         discards=("nnodes",) if tensor_product_launch is not None else (),
     )
 
