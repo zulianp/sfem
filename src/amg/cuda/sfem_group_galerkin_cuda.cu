@@ -372,7 +372,7 @@ namespace sfem {
         int          device = 0, limit = 0;
         SFEM_CUDA_CHECK(cudaGetDevice(&device));
         SFEM_CUDA_CHECK(cudaDeviceGetAttribute(&limit, cudaDevAttrMaxSharedMemoryPerBlockOptin, device));
-        if (bytes + sizeof(int) > size_t(limit)) return false;
+        if (bytes + 16 > size_t(limit)) return false;  // `next` is before the pool, which begins at a multiple of 16
         SFEM_CUDA_CHECK(cudaFuncSetAttribute(group_kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, int(bytes)));
 
         const auto               stream = work.stream();

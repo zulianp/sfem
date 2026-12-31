@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "sfem_TangentProjection.hpp"
 #include "sfem_aggregation.hpp"
 #include "sfem_amg_steps.hpp"
 #include "sfem_blas_factory.hpp"
@@ -29,12 +30,10 @@ namespace sfem {
 
     namespace {
 
-        constexpr int MAX_BLOCK = 12;
+        constexpr int MAX_BLOCK = 12, MAX_MODES = 6;
 
-        // The mean energy that single precision leaves the unit modes of a body nothing holds, over the largest
-        // row sum of the coarsest matrix, is below: up to 2e-5 for beams of 1:100. That of a body held at one
-        // end is above: 2e-3 for beams of 1:400.
-        constexpr double ROUNDING = 1e-4;
+        // A mode with this residual is held; the others of its body are free below this share of the bound for rounding.
+        constexpr double HELD = 1e-3, HELD_ROUNDING = 0.05;
 
         // C += A B for row-major blocks.
         template <int N, int K, int M, typename TA, typename TB, typename TC>
@@ -246,7 +245,8 @@ namespace sfem {
                                      const mask_t *const        held   = nullptr,
                                      const JoinedNodes *const   joined = nullptr) {
             SFEM_TRACE_SCOPE("amg::largest_eigenvalue");
-            const int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
+            int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
+            if (halo) bs = halo->comm()->max(bs);  // none on a rank without rows, which gathers all the same
             return largest_eigenvalue(LanczosVectors{A, bs, inverse_diagonal->data(), halo, held, joined});
         }
 
@@ -764,9 +764,34 @@ namespace sfem {
                           copy_to_host(A.values));
         }
 
-        // The modes of the bodies nothing holds: of each connected part of A, orthonormal, where their energy is
-        // that of rounding (a body held anywhere, or with a mass, has more); zero elsewhere. part: the dofs' parts.
-        void free_modes(const AMGMatrix &A, const double *const modes, const int m, idx_t *const part, double *const free) {
+        // V: a symmetric matrix of m rows, on return its eigenvectors by columns; d: the eigenvalues.
+        bool eigensystem(const int m, double *const V, double *const d) {
+            switch (m) {
+                case 1:
+                    d[0] = V[0];
+                    V[0] = 1;
+                    return true;
+                case 3:
+                    return tangent_projection::symmetric_eigensystem<double, 3>(V, d);
+                case 6:
+                    return tangent_projection::symmetric_eigensystem<double, 6>(V, d);
+                default:
+                    SFEM_ERROR("free_modes: no eigensystem of %d modes\n", m);
+            }
+            return false;
+        }
+
+        // The modes of the bodies nothing holds: of each connected part of A, orthonormal, those that A maps to zero up to
+        // `rounding`, of a body that is held in some directions only the others; zero elsewhere. Their energy would not tell: a
+        // beam held at one end bends with as little as rounding leaves. A body too slender for its residual to tell counts as
+        // held if some of its modes are, by HELD_ROUNDING: its inverse without the bending takes 1.6 times the iterations.
+        // part: the dofs' parts.
+        void free_modes(const AMGMatrix    &A,
+                        const double *const modes,
+                        const int           m,
+                        const double        rounding,
+                        idx_t *const        part,
+                        double *const       free) {
             const ptrdiff_t      n      = block_rows(A);
             const int            bs     = A.block_size();
             const count_t *const rowptr = A.row_ptr->data();
@@ -815,7 +840,7 @@ namespace sfem {
                     dofs([&](const ptrdiff_t i) { free[i * m + q] *= by; });
                 }
 
-                double energy = 0, largest = 0;
+                double forces[MAX_MODES * MAX_MODES] = {0}, largest = 0;  // (A V)^T A V
                 for (ptrdiff_t at = begin; at < end; ++at) {
                     const ptrdiff_t i = queue[at];
                     for (int d = 0; d < bs; ++d) {
@@ -830,24 +855,38 @@ namespace sfem {
                             }
                         }
                         largest = std::max(largest, sum);
-                        for (int q = 0; q < m; ++q) energy += v[q] * Av[q];
+                        for (int p = 0; p < m; ++p) {
+                            for (int q = 0; q < m; ++q) forces[p * m + q] += Av[p] * Av[q];
+                        }
                     }
                 }
-                if (energy > ROUNDING * m * largest) {
-                    dofs([&](const ptrdiff_t i) {
-                        for (int q = 0; q < m; ++q) free[i * m + q] = 0;
-                    });
-                }
+                if (largest == 0) continue;
+                double own[MAX_MODES];
+                for (int k = 0; k < m * m; ++k) forces[k] /= largest * largest;
+                const bool   found = eigensystem(m, forces, own);
+                const bool   held  = *std::max_element(own, own + m) > HELD * HELD;
+                const double bound = held ? HELD_ROUNDING * rounding : rounding;
+                dofs([&](const ptrdiff_t i) {
+                    double of_body[MAX_MODES];
+                    for (int q = 0; q < m; ++q) {
+                        of_body[q] = 0;
+                        for (int p = 0; p < m && found && own[q] <= bound * bound; ++p) {
+                            of_body[q] += free[i * m + p] * forces[p * m + q];
+                        }
+                    }
+                    std::copy(of_body, of_body + m, &free[i * m]);
+                });
             }
         }
 
-        FreeModes free_modes(const AMGMatrix &A, const NearNullSpace &space) {
+        FreeModes free_modes(const AMGMatrix &A, const NearNullSpace &space, const double rounding) {
             const ptrdiff_t n = A.rows();
             const int       m = space.modes;
             FreeModes       ret;
             ret.values = create_host_buffer<double>(n * m);
             ret.part   = create_host_buffer<idx_t>(n);
-            free_modes(A, evaluate(space, block_rows(A), A.block_size())->data(), m, ret.part->data(), ret.values->data());
+            free_modes(
+                    A, evaluate(space, block_rows(A), A.block_size())->data(), m, rounding, ret.part->data(), ret.values->data());
             const double *const values = ret.values->data();
             if (std::any_of(values, values + n * m, [](const double v) { return v != 0; })) ret.modes = m;
             for (ptrdiff_t i = 0; i < block_rows(A); ++i) {
@@ -861,14 +900,14 @@ namespace sfem {
 
     }  // namespace
 
-    SharedBuffer<float> dense_inverse(const AMGMatrix &A, const NearNullSpace &space) {
+    SharedBuffer<float> dense_inverse(const AMGMatrix &A, const NearNullSpace &space, const double rounding) {
 #ifdef SFEM_ENABLE_CUDA
-        if (on_device(A)) return d_dense_inverse(A, free_modes(*matrix_on_host(A), copy_to_host(space)));
+        if (on_device(A)) return d_dense_inverse(A, free_modes(*matrix_on_host(A), copy_to_host(space), rounding));
 #endif
         SFEM_TRACE_SCOPE("amg::dense_inverse");
         const ptrdiff_t n     = A.rows();
         const int       bs    = A.block_size();
-        const auto      modes = free_modes(A, space);
+        const auto      modes = free_modes(A, space, rounding);
         const int       m     = modes.modes;
         auto            L_    = create_host_buffer<double>(n * n);
         auto            used_ = create_host_buffer<uint8_t>(n);

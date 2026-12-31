@@ -102,9 +102,17 @@ namespace sfem {
                         }
                     }
                 }
-                n_undecided = compact(n_undecided, undecided, scratch, offset->data(), [=](const idx_t i) {
+                const ptrdiff_t left = compact(n_undecided, undecided, scratch, offset->data(), [=](const idx_t i) {
                     return state[i] != OUT && state[i] != IN_SET;
                 });
+                // Each round decides on the smallest, unless one node has another for a neighbour that does not have it: a
+                // coupling at the threshold, whose two values are a rounding apart. Those left join the others' aggregates.
+                if (left == n_undecided) {
+#pragma omp parallel for schedule(static)
+                    for (ptrdiff_t k = 0; k < left; ++k) state[undecided[k]] = OUT;
+                    return;
+                }
+                n_undecided = left;
                 n_open = compact(n_open, open, scratch, offset->data(), [=](const idx_t i) { return closest[i] != OUT; });
             }
         }
