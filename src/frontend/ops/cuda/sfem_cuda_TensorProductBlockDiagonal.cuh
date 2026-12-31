@@ -69,15 +69,8 @@ namespace sfem {
                     sh.g[t] = Ref::grad_1d()[t];
                 }
                 for (int t = threadIdx.x; t < count * NS; t += blockDim.x) {
-                    const int   le = t / NS, s = t % NS;
-                    const idx_t node = elements[s][first + le];
-                    sh.node[le][s]   = node;
-#pragma unroll
-                    for (int d = 0; d < 3; ++d) sh.x[le][d][s] = s_t(points[d][node]);
-                    if (!ux) continue;
-                    sh.u[le][0][s] = ux[node * u_stride];
-                    sh.u[le][1][s] = uy[node * u_stride];
-                    sh.u[le][2][s] = uz[node * u_stride];
+                    const int le = t / NS, s = t % NS;
+                    sh.node[le][s] = gather_node(elements, points, u_stride, ux, uy, uz, first + le, s, sh.x[le], sh.u[le]);
                 }
                 __syncthreads();
 

@@ -217,8 +217,8 @@ namespace {
     }
 
     // HEX8 with its interior nodes moved, so that no element is a parallelepiped.
-    std::shared_ptr<Mesh> distorted_cube() {
-        auto           mesh = cube();
+    std::shared_ptr<Mesh> distorted_cube(const int nx = 4) {
+        auto           mesh = Mesh::create_hex8_cube(Communicator::world(), nx, 3, 3, 0, 0, 0, 1, 1, 1);
         geom_t *const *xyz  = mesh->points()->data();
         for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
             const real_t p[3] = {xyz[0][i], xyz[1][i], xyz[2][i]};
@@ -227,6 +227,18 @@ namespace {
         }
         return mesh;
     }
+
+    // The hyperelastic materials with an exact and a projected tangent on the device.
+    const char *const materials[] = {
+            "{type: NeoHookeanOgden, mu: 1, lmbda: 2}",
+            "{type: StableNeoHookean, mu: 1, lmbda: 2}",
+            "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}",
+            "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}",
+            "{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
+            "{type: ContinuedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
+            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
+    };
 }  // namespace
 
 int test_linear_elasticity_block_diag_on_device() {
@@ -240,16 +252,6 @@ int test_linear_elasticity_block_diag_on_device() {
 // The energy materials' blocks on every element they have on the device: TET4 through its closed form,
 // TET10 and TRI6 a thread per element and point, the hexahedra by sum factorisation.
 int test_material_block_diag_on_device() {
-    const char *const materials[] = {
-            "{type: NeoHookeanOgden, mu: 1, lmbda: 2}",
-            "{type: StableNeoHookean, mu: 1, lmbda: 2}",
-            "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}",
-            "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}",
-            "{type: MooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
-            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
-            "{type: ContinuedMooneyRivlinProny, C10: 0.3, C01: 0.05, K: 50, "
-            "relaxation: {iso: {prony: [{g: 0.4, tau: 1}, {g: 0.3, tau: 10}]}}}",
-    };
     for (const char *const yaml : materials) {
         SFEM_TEST_ASSERT(block_diag_and_compare(distorted_cube(), yaml) < sfem::test::tol(1e-12, 2e-6));
         SFEM_TEST_ASSERT(block_diag_and_compare(tet_cube(), yaml) < sfem::test::tol(1e-12, 3e-6));
@@ -345,13 +347,74 @@ int test_neohookean_bsr_on_device() {
 
 // PROTEUS_HEX64, a cubic Lagrange element per macro element of a level-3 mesh: its element matrix,
 // 192 x 192, is beyond a thread's stack on AMD GPUs, and the device assembles it a trial node at a time
-// with a block per element (sfem_cuda_TensorProductBSRHessian.cuh).
+// (sfem_cuda_TensorProductBSRHessian.cuh).
 int test_proteus_hex64_bsr_on_device() {
     auto hex64 = smesh::to_semistructured(3, Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1), true, false);
-    for (const char *const yaml :
-         {"{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}", "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}"}) {
-        SFEM_TEST_ASSERT(assemble_and_compare(hex64, yaml, true) < sfem::test::tol(1e-12, 3e-6));
-        SFEM_TEST_ASSERT(assemble_and_compare(hex64, yaml, true, true) < sfem::test::tol(1e-10, 7e-6));
+    for (int m : {2, 3}) {
+        SFEM_TEST_ASSERT(assemble_and_compare(hex64, materials[m], true) < sfem::test::tol(1e-12, 3e-6));
+        SFEM_TEST_ASSERT(assemble_and_compare(hex64, materials[m], true, true) < sfem::test::tol(1e-10, 7e-6));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The hexahedra of up to 27 nodes, all pairs of an element's nodes at once (`node_pairs_kernel`), HEX8 four
+// elements to a block: 45 elements, so that the last block is not full.
+int test_hexahedra_bsr_on_device() {
+    for (const char *const yaml : materials) {
+        SFEM_TEST_ASSERT(assemble_and_compare(distorted_cube(5), yaml) < sfem::test::tol(1e-12, 2e-6));
+        SFEM_TEST_ASSERT(assemble_and_compare(distorted_cube(5), yaml, false, true) < sfem::test::tol(1e-10, 7e-6));
+    }
+    auto quadratic = smesh::promote_to(smesh::HEX27, distorted_cube(5));
+    for (int m : {0, 2, 3, 4, 5}) {
+        SFEM_TEST_ASSERT(assemble_and_compare(quadratic, materials[m]) < sfem::test::tol(1e-12, 3e-6));
+        SFEM_TEST_ASSERT(assemble_and_compare(quadratic, materials[m], false, true) < sfem::test::tol(1e-10, 7e-6));
+    }
+    SFEM_TEST_ASSERT(assemble_and_compare(quadratic, "{type: LinearElasticity, mu: 1, lmbda: 2}") < sfem::test::tol(1e-12, 3e-6));
+    auto coarse = Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1);
+    SFEM_TEST_ASSERT(assemble_and_compare(smesh::to_semistructured(2, coarse, true, false), materials[0], true) <
+                     sfem::test::tol(1e-12, 3e-6));
+
+    // A wedge is a hexahedron with an edge collapsed: two nodes of it twice.
+    auto wedges = cube();
+    auto nodes  = wedges->elements(0)->data();
+    nodes[3][0] = nodes[2][0];
+    nodes[7][0] = nodes[6][0];
+    SFEM_TEST_ASSERT(assemble_and_compare(wedges, materials[0]) < sfem::test::tol(1e-12, 2e-6));
+    return SFEM_TEST_SUCCESS;
+}
+
+// The middle third of the rows only, the others empty: the same blocks as of the whole matrix.
+int test_window_of_rows_on_device() {
+    ryml::Tree tree = ryml::parse_in_arena(ryml::to_csubstr(materials[0]));
+    for (const auto &mesh :
+         {distorted_cube(5), smesh::promote_to(smesh::HEX27, distorted_cube(5)), smesh::promote_to(smesh::TET10, tet_cube())}) {
+        auto fs = FunctionSpace::create(mesh, 3);
+        auto op = create_op_from_yaml(fs, tree.crootref(), EXECUTION_SPACE_DEVICE);
+        SFEM_TEST_ASSERT(op != nullptr);
+        auto            graph = fs->element_node_graph();
+        const ptrdiff_t n     = mesh->n_nodes();
+        const count_t  *full  = graph->rowptr()->data();
+        const count_t   first = full[n / 3], last = full[2 * n / 3];
+        auto            rows = create_host_buffer<count_t>(n + 1);
+        auto            cols = create_host_buffer<idx_t>(last - first);
+        for (ptrdiff_t i = 0; i <= n; ++i) rows->data()[i] = std::min(std::max(full[i], first), last) - first;
+        for (count_t k = first; k < last; ++k) cols->data()[k - first] = graph->colidx()->data()[k];
+
+        auto x        = smesh::to_device(deformed(mesh, fs->n_dofs()));
+        auto d_rowptr = smesh::to_device(graph->rowptr()), d_rows = smesh::to_device(rows);
+        auto d_colidx = smesh::to_device(graph->colidx()), d_cols = smesh::to_device(cols);
+        auto all    = create_buffer<real_t>(graph->nnz() * 9, EXECUTION_SPACE_DEVICE);
+        auto window = create_buffer<real_t>((last - first) * 9, EXECUTION_SPACE_DEVICE);
+        SFEM_TEST_ASSERT(op->hessian_bsr(x->data(), d_rowptr->data(), d_colidx->data(), all->data()) == SFEM_SUCCESS);
+        SFEM_TEST_ASSERT(op->hessian_bsr(x->data(), d_rows->data(), d_cols->data(), window->data()) == SFEM_SUCCESS);
+        auto   a = smesh::to_host(all), w = smesh::to_host(window);
+        real_t worst = 0, scale = 0;
+        for (ptrdiff_t k = 0; k < (last - first) * 9; ++k) {
+            worst = std::max(worst, std::abs(w->data()[k] - a->data()[first * 9 + k]));
+            scale = std::max(scale, std::abs(a->data()[first * 9 + k]));
+        }
+        printf("  rows %td to %td of %td: worst relative difference %.3g\n", n / 3, 2 * n / 3, n, (double)(worst / scale));
+        SFEM_TEST_ASSERT(scale > 0 && worst <= sfem::test::tol(1e-13, 1e-6) * scale);
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -435,13 +498,14 @@ int test_prony_bsr_on_device() {
     return SFEM_TEST_SUCCESS;
 }
 
-// TET4 through the thread-per-element assembly, PROTEUS_HEX64 through the block-per-element one
-// (sfem_cuda_TensorProductBSRHessian.cuh), each into float values.
+// TET4 through the thread-per-element assembly, HEX8 and PROTEUS_HEX64 through the two of
+// sfem_cuda_TensorProductBSRHessian.cuh, each into float values.
 int test_single_precision_tangent_on_device() {
 #if SFEM_REAL_T_IS_FLOAT32
     return SFEM_TEST_SUCCESS;
 #else
     SFEM_TEST_ASSERT(single_precision_tangent(tet_cube(), "{type: NeoHookeanOgden, mu: 1, lmbda: 2}", false) == SFEM_TEST_SUCCESS);
+    SFEM_TEST_ASSERT(single_precision_tangent(distorted_cube(5), materials[0], false) == SFEM_TEST_SUCCESS);
     auto hex64 = smesh::to_semistructured(3, Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1), true, false);
     SFEM_TEST_ASSERT(single_precision_tangent(hex64, "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}", true) == SFEM_TEST_SUCCESS);
     return SFEM_TEST_SUCCESS;
@@ -455,6 +519,8 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_neohookean_bsr_on_device);
     SFEM_RUN_TEST(test_prony_bsr_on_device);
     SFEM_RUN_TEST(test_proteus_hex64_bsr_on_device);
+    SFEM_RUN_TEST(test_hexahedra_bsr_on_device);
+    SFEM_RUN_TEST(test_window_of_rows_on_device);
     SFEM_RUN_TEST(test_linear_elasticity_block_diag_on_device);
     SFEM_RUN_TEST(test_material_block_diag_on_device);
     SFEM_RUN_TEST(test_plane_block_diag_on_device);
