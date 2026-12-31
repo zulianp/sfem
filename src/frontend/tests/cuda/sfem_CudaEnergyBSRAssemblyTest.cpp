@@ -98,11 +98,12 @@ namespace {
 
     // max |device - host| / max |host| over the BSR values, on `mesh` (a semi-structured one through
     // its micro elements, or with `high_order` one Lagrange element per macro element). With `projected`, on the
-    // projected tangent, at a squeezed state where it differs from the exact one.
+    // projected tangent, at a squeezed state where it differs from the exact one. With `affine`, one Jacobian an element.
     real_t assemble_and_compare(const std::shared_ptr<Mesh> &mesh,
                                 const char *const            yaml,
                                 const bool                   high_order = false,
-                                const bool                   projected  = false) {
+                                const bool                   projected  = false,
+                                const bool                   affine     = false) {
         auto fs = FunctionSpace::create(mesh, 3);
         if (high_order) fs->set_semi_structured_basis(FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
 
@@ -116,6 +117,7 @@ namespace {
                 if (!op->tangent_projection_supported()) return 1;
                 op->set_tangent_projection(true);
             }
+            if (affine) op->set_option("ASSUME_AFFINE", true);
             give_history(*op, *mesh, op == dev);
         }
 
@@ -149,7 +151,8 @@ namespace {
     // The symmetric block diagonal (hessian_block_diag_sym), what a block-Jacobi preconditioner of a
     // matrix-free tangent and the smoothers of SSMGC read, at the deformed state on `mesh` (as for
     // assemble_and_compare): the larger of max |device - host| and max |device - B| over max |B|, B the
-    // diagonal blocks of the host's BSR. With `projected`, on the projected tangent.
+    // diagonal blocks of the host's BSR. With `projected`, on the projected tangent, and its diagonal alone
+    // (hessian_diag) too.
     real_t block_diag_and_compare(const std::shared_ptr<Mesh> &mesh,
                                   const char *const            yaml,
                                   const bool                   high_order = false,
@@ -194,6 +197,16 @@ namespace {
         const idx_t *const   colidx = graph->colidx()->data();
 
         real_t worst = 0, scale = 0;
+        if (projected) {
+            auto d_diag = create_buffer<real_t>(fs->n_dofs(), EXECUTION_SPACE_DEVICE);
+            if (dev->hessian_diag(d_x->data(), d_diag->data()) != SFEM_SUCCESS) return 1;
+            auto diag = smesh::to_host(d_diag);
+            for (ptrdiff_t i = 0; i < n_nodes; ++i) {
+                for (int a = 0, c = 0; a < dim; c += dim - a, ++a) {
+                    worst = std::max(worst, std::abs(diag->data()[i * dim + a] - from_device->data()[i * n_sym + c]));
+                }
+            }
+        }
         for (ptrdiff_t i = 0; i < n_nodes; ++i) {
             for (count_t k = rowptr[i]; k < rowptr[i + 1]; ++k) {
                 if (colidx[k] != i) continue;
@@ -332,6 +345,17 @@ int test_linear_elasticity_bsr_on_device() {
     const char *const yaml = "{type: LinearElasticity, mu: 1, lmbda: 2}";
     SFEM_TEST_ASSERT(assemble_and_compare(cube(), yaml) < sfem::test::tol(1e-12, 2e-6));
     SFEM_TEST_ASSERT(assemble_and_compare(smesh::to_semistructured(3, cube(), true, false), yaml) < sfem::test::tol(1e-12, 1e-6));
+    return SFEM_TEST_SUCCESS;
+}
+
+// The affine kernels of HEX8: by the rows of the nodes on a plain mesh, eight elements to a block (45 elements,
+// so that the last block is not full), an element to a thread on the lattice of a semi-structured one.
+int test_affine_linear_elasticity_bsr_on_device() {
+    const char *const yaml = "{type: LinearElasticity, mu: 1, lmbda: 2}";
+    for (const auto &mesh : {Mesh::create_hex8_cube(Communicator::world(), 5, 3, 3, 0, 0, 0, 1, 2, 1),
+                             smesh::to_semistructured(3, cube(), true, false)}) {
+        SFEM_TEST_ASSERT(assemble_and_compare(mesh, yaml, false, false, true) < sfem::test::tol(1e-12, 2e-6));
+    }
     return SFEM_TEST_SUCCESS;
 }
 
@@ -516,6 +540,7 @@ int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_laplace_crs_on_device);
     SFEM_RUN_TEST(test_linear_elasticity_bsr_on_device);
+    SFEM_RUN_TEST(test_affine_linear_elasticity_bsr_on_device);
     SFEM_RUN_TEST(test_neohookean_bsr_on_device);
     SFEM_RUN_TEST(test_prony_bsr_on_device);
     SFEM_RUN_TEST(test_proteus_hex64_bsr_on_device);
