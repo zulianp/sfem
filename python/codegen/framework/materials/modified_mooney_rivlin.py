@@ -50,6 +50,9 @@ material = gen.CodeGenerator(
     op_name="ModifiedMooneyRivlin",
     parameter_defaults=(("c1", 1.0), ("c2", 1.0), ("kappa", 1.0)),
     matrix_formats=("bsr", "block_diag_sym"),
+    # Newton's retry on the tangent projected to positive semidefinite per quadrature
+    # point (solver.newton.tangent_projection).
+    tangent_projection=True,
 )
 
 

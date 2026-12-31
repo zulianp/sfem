@@ -1767,14 +1767,26 @@ def _tensor_product_field_arguments(streams, scalar_type):
 
 
 def _tensor_product_bsr_launch_lines(
-    launch, scalar_type, values_type, material_parameter_names, dim, streams=(), indent="  "
+    launch, scalar_type, values_type, material_parameter_names, dim, projected=False, streams=(), indent="  "
 ):
     """The entry point's launch of the library's assembly a block per element, on the caller's stream."""
     parameters = ", ".join("(%s)%s" % (scalar_type, parameter) for parameter in material_parameter_names)
     state = ", ".join("(const %s *)u%s" % (scalar_type, _component_name(d)) for d in range(dim))
     return (
-        "%sreturn sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::%s, %s<%s>, %s<%s>, %s, %s, geom_t, %d, %d>("
-        % (indent, launch.point, launch.ref, scalar_type, launch.quad, scalar_type, scalar_type, values_type, launch.nq1, launch.ns1),
+        "%sreturn sfem::tensor_product::cuda::bsr_hessian<sfem::codegen::%s, %s<%s>, %s<%s>, %s, %s, geom_t, %d, %d%s>("
+        % (
+            indent,
+            launch.point,
+            launch.ref,
+            scalar_type,
+            launch.quad,
+            scalar_type,
+            scalar_type,
+            values_type,
+            launch.nq1,
+            launch.ns1,
+            ", true" if projected else "",
+        ),
         "%s    nelements, elements, points, {{%s}}, %s, u_stride, %s, rowptr, colidx, (%s *)values, stream);"
         % (indent, parameters, _tensor_product_field_arguments(streams, scalar_type), state, values_type),
     )
@@ -10263,7 +10275,6 @@ def _holding_one_element_hessian_matrix_assembly_function(
         tensor_product=use_tensor_product_reference,
         tensor_product_geometry=use_tensor_product_geometry,
         affine=is_affine_assembly,
-        projected=projected,
     )
     tensor_product_launch = (
         TensorProductBSRLaunch(
@@ -10309,6 +10320,8 @@ def _holding_one_element_hessian_matrix_assembly_function(
                 material_parameter_names,
                 uses_current,
                 geometry_mode=geometry_mode,
+                quadrature_streams=quadrature_fields.quadrature_field_streams(form),
+                projected_formats=projected_matrix_formats(formats) if projected else (),
                 tensor_product_launch=tensor_product_launch,
             ),
             *diagonal_lines,
@@ -11712,6 +11725,7 @@ def _sfem_soa_hessian_matrix_public_wrappers(
                 quadrature_streams=quadrature_streams,
                 projected=True,
                 cooperative_points=cooperative_points,
+                tensor_product_launch=tensor_product_launch,
                 owner=owner,
             )
         )
@@ -11872,6 +11886,7 @@ def _sfem_soa_hessian_matrix_public_wrapper(
                 values_type or scalar_type,
                 material_parameter_names,
                 dim,
+                projected=projected,
                 streams=quadrature_streams,
             )
             if tensor_product_launch is not None

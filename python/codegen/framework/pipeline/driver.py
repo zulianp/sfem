@@ -320,6 +320,7 @@ class CodeGenerator:
     inexact_apply: bool = False
     #: Opt in to the BSR assembly on the tangent projected to positive
     #: semidefinite per quadrature point (`MatrixFormatPlan.tangent_projection`).
+    #: Of materials that are energies alone: the projection is of a symmetric tangent.
     #: Off by default and additive when on: the exact assembly is untouched, and
     #: the projected one is reached only through `set_tangent_projection`.
     tangent_projection: bool = False
@@ -343,6 +344,10 @@ class CodeGenerator:
         if not elements:
             raise ValueError("code generators require supported elements")
         object.__setattr__(self, "elements", elements)
+        if self.tangent_projection and any(
+            equation.is_residual for system in self.systems.systems for equation in system.equations
+        ):
+            raise ValueError("tangent_projection needs the symmetric tangent of an energy: %s has a residual" % self.name)
         object.__setattr__(
             self,
             "quadrature_settings",

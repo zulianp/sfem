@@ -62,6 +62,8 @@ namespace sfem {
     bool set_inexact_extra(const inexact::DiagonalExtra *extra, const bool overwrite) override;
     bool element_tangents_supported() const override;
     int element_tangents(const real_t *const x, const inexact::ElementTangents &out) override;
+    bool tangent_projection_supported() const override;
+    void set_tangent_projection(const bool on) override;
     std::size_t geometry_bytes() const override;
     int hessian_crs(const real_t *const x,
             const count_t *const rowptr,

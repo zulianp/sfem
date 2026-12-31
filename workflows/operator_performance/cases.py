@@ -17,6 +17,8 @@ RESOLUTION = {
     "TET4": (160, 120),
     "TET10": (80, 60),
     "HEX8": (160, 120),
+    "HEX27": (64, 48),
+    "HEX64": (40, 32),
 }
 PLANE = ("TRI3", "TRI6", "QUAD4")
 LEVELS = {"QUAD4": (1, 2, 4, 8), "TET4": (1, 2, 4, 8), "HEX8": (1, 2, 4, 8)}
@@ -27,8 +29,13 @@ FUNCTIONS = "value+value_steps+gradient+apply+diag"
 OPERATORS = (
     ("Laplace", True, True, FUNCTIONS + "+crs"),
     ("LinearElasticity" + ELASTIC, False, True, FUNCTIONS + "+block_diag+bsr"),
-    ("NeoHookeanOgden" + ELASTIC, False, False, FUNCTIONS + "+block_diag+bsr"),
+    ("NeoHookeanOgden" + ELASTIC, False, False, FUNCTIONS + "+block_diag+bsr+bsr_psd"),
 )
+#: The hexahedra of higher order: of vectors only, isoparametric.
+HIGH_ORDER = {
+    "HEX27": ("LinearElasticity" + ELASTIC, "NeoHookeanOgden" + ELASTIC),
+    "HEX64": ("SaintVenantKirchhoff" + ELASTIC,),
+}
 OF_VECTORS = "value+value_steps+gradient+apply"
 #: The stored tangents of the operator that is not linear, on the elements that have them.
 STORED = "".join(
@@ -43,15 +50,34 @@ def geometries(element, space):
     return ("affine", "isoparametric") if element in ("HEX8", "TET10") else ("affine",)
 
 
+def high_order_cases(space):
+    for element, operators in HIGH_ORDER.items():
+        for operator in operators:
+            projected = "" if operator.startswith("LinearElasticity") else "+bsr_psd"
+            yield {
+                "SFEM_ELEM_TYPE": element,
+                "SFEM_BASE_RESOLUTION": RESOLUTION[element][1],
+                "SFEM_ELEMENT_REFINE_LEVEL": 0,
+                "SFEM_BLOCK_SIZE": 3,
+                "SFEM_BENCH_GEOMETRY": "isoparametric",
+                "SFEM_BENCH_LAYOUT": "standard",
+                "SFEM_EXECUTION_SPACE": space,
+                "SFEM_OPS": "%s:%s" % (operator, FUNCTIONS + "+block_diag+bsr" + projected),
+            }
+
+
 def cases(space):
+    yield from high_order_cases(space)
     layouts = ("standard", "packed", "packed_two_pass") if space == "host" else ("standard",)
     for element, sizes in RESOLUTION.items():
+        if element in HIGH_ORDER:
+            continue
         for level in LEVELS.get(element, (1,)):
             for geometry in geometries(element, space):
                 for layout in layouts if level == 1 else ("standard",):
                     for operator, scalar, linear, functions in OPERATORS:
                         if space == "device" and level > 1 and not (linear and geometry == "affine"):
-                            functions = functions.replace("+crs", "").replace("+bsr", "")  # no matrices of those
+                            functions = functions.replace("+crs", "").replace("+bsr_psd", "").replace("+bsr", "")  # no matrices of those
                         functions = functions if layout == "standard" else OF_VECTORS
                         if not linear and element not in PLANE:
                             functions += STORED

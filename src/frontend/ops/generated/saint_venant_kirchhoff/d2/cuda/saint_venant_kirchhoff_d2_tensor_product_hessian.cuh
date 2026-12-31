@@ -11,6 +11,7 @@
 #include "kernel_math.cuh"
 #include "tensor_product_kernels.cuh"
 #include "tensor_product_diagonal.cuh"
+#include "sfem_TangentProjection.hpp"
 #ifndef SFEM_RESTRICT
 #define SFEM_RESTRICT __restrict__
 #endif
@@ -28,7 +29,7 @@ typedef double geom_t;
 namespace sfem {
 namespace codegen {
 
-template <typename s_t, int NQ, int NS>
+template <typename s_t, int NQ, int NS, bool PROJECT = false>
 static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_tensor_product_direct_hessian_tensor_product_element_matrix(
     const s_t *const RSTR badj0,
     const s_t *const RSTR badj1,
@@ -111,6 +112,9 @@ static __host__ __device__ __forceinline__ void saint_venant_kirchhoff_d2_tensor
     D[9] = D[6];
     D[13] = D[7];
     D[14] = D[11];
+    if constexpr (PROJECT) {
+      project_abs_symmetric<s_t, 4>(D);
+    }
     adj_q[0] = adj_value0;
     adj_q[1] = adj_value1;
     adj_q[2] = adj_value2;
