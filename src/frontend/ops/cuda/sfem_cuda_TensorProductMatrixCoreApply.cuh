@@ -59,6 +59,18 @@ namespace sfem {
             double value[N > 0 ? N : 1];
         };
 
+        /// Which node of the connectivity is each of the element's, in the order of the tensor product, passed by
+        /// value: a table of the connectivity permuted would be a launch more.
+        template <int NS>
+        struct MatrixCoreNodes {
+            int at[NS];
+
+            /// `order` on the host; null: the connectivity's own.
+            explicit MatrixCoreNodes(const int *const order) {
+                for (int s = 0; s < NS; ++s) at[s] = order ? order[s] : s;
+            }
+        };
+
         /// The affine geometry per element, passed by value: the adjugate's 9 entries, then the
         /// determinant.
         template <typename g_t>
@@ -108,9 +120,10 @@ namespace sfem {
 
 #if defined(SFEM_ENABLE_HIP) && !defined(__HIP_PLATFORM_SPIRV__)
         namespace hip {
-            using sfem::tensor_product::MATRIX_CORE_DECLINED;
             using sfem::tensor_product::matrix_core_apply_enabled;
+            using sfem::tensor_product::MATRIX_CORE_DECLINED;
             using sfem::tensor_product::MatrixCoreAffineGeometry;
+            using sfem::tensor_product::MatrixCoreNodes;
             using sfem::tensor_product::MatrixCoreParameters;
             using sfem::tensor_product::reference_gradient_entries;
 
@@ -135,25 +148,34 @@ namespace sfem {
                 return (!CURRENT && matrix_core_accumulators<NS1, NC, ISOPARAMETRIC, CURRENT>() <= 96) ? 8 : 4;
             }
 
-            template <class Basis, class Quadrature, int NS1, int NQ1, int NC, bool ISOPARAMETRIC, class P, int N_WAVES, typename g_t>
+            template <class Basis,
+                      class Quadrature,
+                      int  NS1,
+                      int  NQ1,
+                      int  NC,
+                      bool ISOPARAMETRIC,
+                      class P,
+                      int N_WAVES,
+                      typename g_t>
             __global__ void __launch_bounds__(64 * N_WAVES, 1)
-                    matrix_core_apply_kernel(const ptrdiff_t                                   nelements,
-                                             idx_t **const SFEM_RESTRICT                      elements,
-                                             const MatrixCoreAffineGeometry<g_t>              affine,
-                                             const g_t *const *const SFEM_RESTRICT            points,
-                                             const MatrixCoreParameters<P::n_parameters>      parameters,
-                                             const ptrdiff_t                                  u_stride,
-                                             const double *const u0,
-                                             const double *const u1,
-                                             const double *const u2,
-                                             const ptrdiff_t                                  h_stride,
-                                             const double *const h0,
-                                             const double *const h1,
-                                             const double *const h2,
-                                             const ptrdiff_t                                  out_stride,
-                                             double *const out0,
-                                             double *const out1,
-                                             double *const out2) {
+                    matrix_core_apply_kernel(const ptrdiff_t                             nelements,
+                                             idx_t **const SFEM_RESTRICT                 elements,
+                                             const MatrixCoreNodes<NS1 * NS1 * NS1>      nodes,
+                                             const MatrixCoreAffineGeometry<g_t>         affine,
+                                             const g_t *const *const SFEM_RESTRICT       points,
+                                             const MatrixCoreParameters<P::n_parameters> parameters,
+                                             const ptrdiff_t                             u_stride,
+                                             const double *const                         u0,
+                                             const double *const                         u1,
+                                             const double *const                         u2,
+                                             const ptrdiff_t                             h_stride,
+                                             const double *const                         h0,
+                                             const double *const                         h1,
+                                             const double *const                         h2,
+                                             const ptrdiff_t                             out_stride,
+                                             double *const                               out0,
+                                             double *const                               out1,
+                                             double *const                               out2) {
                 static constexpr int  NS      = NS1 * NS1 * NS1;
                 static constexpr int  NQ      = NQ1 * NQ1 * NQ1;
                 static constexpr int  KS      = (NS + 3) / 4;    // k-steps of the gradient GEMM
@@ -226,13 +248,13 @@ namespace sfem {
 #pragma unroll
                         for (int ks = 0; ks < KS; ++ks) {
                             const int s = 4 * ks + grp;
-                            idx[ks]     = (valid && s < NS) ? elements[s][e] : idx_t(-1);
+                            idx[ks]     = (valid && s < NS) ? elements[nodes.at[s]][e] : idx_t(-1);
                         }
                     }
                     auto node = [&](const int ks) -> idx_t {
                         if constexpr (ROLL) {
                             const int s = 4 * ks + grp;
-                            return (valid && s < NS) ? elements[s][e] : idx_t(-1);
+                            return (valid && s < NS) ? elements[nodes.at[s]][e] : idx_t(-1);
                         } else {
                             return idx[ks];
                         }
@@ -372,7 +394,8 @@ namespace sfem {
                 }
             }
 
-            /// Launches the apply on `stream`. `affine` holds the adjugate (9 entries) and determinant
+            /// Launches the apply on `stream`. `order` gives the place of each node in the connectivity (null: its
+            /// own order), on the host. `affine` holds the adjugate (9 entries) and determinant
             /// per element (unused when isoparametric), `points` the device array of the coordinate
             /// arrays (unused when affine), `u` the state when P reads it. Returns SFEM_SUCCESS or
             /// SFEM_FAILURE on a launch error, or MATRIX_CORE_DECLINED when turned off or on a GPU
@@ -380,6 +403,7 @@ namespace sfem {
             template <class Basis, class Quadrature, int NS1, int NQ1, int NC, bool ISOPARAMETRIC, class P, typename g_t>
             int matrix_core_apply(const ptrdiff_t                              nelements,
                                   idx_t **const                                elements,
+                                  const int *const                             order,
                                   const MatrixCoreAffineGeometry<g_t>         &affine,
                                   const g_t *const *const                      points,
                                   const MatrixCoreParameters<P::n_parameters> &parameters,
@@ -401,6 +425,7 @@ namespace sfem {
                 matrix_core_apply_kernel<Basis, Quadrature, NS1, NQ1, NC, ISOPARAMETRIC, P, N_WAVES, g_t>
                         <<<n_blocks, 64 * N_WAVES, 0, stream>>>(nelements,
                                                                 elements,
+                                                                MatrixCoreNodes<NS1 * NS1 * NS1>(order),
                                                                 affine,
                                                                 points,
                                                                 parameters,
@@ -440,11 +465,19 @@ namespace sfem {
 #endif
             }
 
-
-            template <class Basis, class Quadrature, int NS1, int NQ1, int NC, bool ISOPARAMETRIC, class P, int N_WARPS, typename g_t>
+            template <class Basis,
+                      class Quadrature,
+                      int  NS1,
+                      int  NQ1,
+                      int  NC,
+                      bool ISOPARAMETRIC,
+                      class P,
+                      int N_WARPS,
+                      typename g_t>
             __global__ void __launch_bounds__(32 * N_WARPS)
-                    matrix_core_apply_kernel(const ptrdiff_t                              nelements,
+                    matrix_core_apply_kernel(const ptrdiff_t                             nelements,
                                              idx_t **const SFEM_RESTRICT                 elements,
+                                             const MatrixCoreNodes<NS1 * NS1 * NS1>      nodes,
                                              const MatrixCoreAffineGeometry<g_t>         affine,
                                              const g_t *const *const SFEM_RESTRICT       points,
                                              const MatrixCoreParameters<P::n_parameters> parameters,
@@ -532,13 +565,13 @@ namespace sfem {
 #pragma unroll
                         for (int ks = 0; ks < KS; ++ks) {
                             const int s = 4 * ks + t;
-                            idx[ks]     = (valid && s < NS) ? elements[s][e] : idx_t(-1);
+                            idx[ks]     = (valid && s < NS) ? elements[nodes.at[s]][e] : idx_t(-1);
                         }
                     }
                     auto node = [&](const int ks) -> idx_t {
                         if constexpr (ROLL) {
                             const int s = 4 * ks + t;
-                            return (valid && s < NS) ? elements[s][e] : idx_t(-1);
+                            return (valid && s < NS) ? elements[nodes.at[s]][e] : idx_t(-1);
                         } else {
                             return idx[ks];
                         }
@@ -658,7 +691,7 @@ namespace sfem {
                             for (int i = 0; i < 2; ++i) {
                                 const int s = 8 * nt + 2 * t + i;
                                 if (s < NS) {
-                                    const idx_t id = elements[s][e];
+                                    const idx_t id = elements[nodes.at[s]][e];
 #pragma unroll
                                     for (int c = 0; c < NC; ++c) atomicAdd(&out_fields[c][id * out_stride], out[c][nt][i]);
                                 }
@@ -675,6 +708,7 @@ namespace sfem {
             template <class Basis, class Quadrature, int NS1, int NQ1, int NC, bool ISOPARAMETRIC, class P, typename g_t>
             int matrix_core_apply(const ptrdiff_t                              nelements,
                                   idx_t **const                                elements,
+                                  const int *const                             order,
                                   const MatrixCoreAffineGeometry<g_t>         &affine,
                                   const g_t *const *const                      points,
                                   const MatrixCoreParameters<P::n_parameters> &parameters,
@@ -706,6 +740,7 @@ namespace sfem {
                 matrix_core_apply_kernel<Basis, Quadrature, NS1, NQ1, NC, ISOPARAMETRIC, P, N_WARPS, g_t>
                         <<<n_blocks, 32 * N_WARPS, 0, stream>>>(nelements,
                                                                 elements,
+                                                                MatrixCoreNodes<NS1 * NS1 * NS1>(order),
                                                                 affine,
                                                                 points,
                                                                 parameters,
@@ -732,6 +767,7 @@ namespace sfem {
             template <class Basis, class Quadrature, int NS1, int NQ1, int NC, bool ISOPARAMETRIC, class P, typename g_t>
             int matrix_core_apply(const ptrdiff_t,
                                   idx_t **const,
+                                  const int *const,
                                   const MatrixCoreAffineGeometry<g_t> &,
                                   const g_t *const *const,
                                   const MatrixCoreParameters<P::n_parameters> &,

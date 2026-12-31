@@ -81,6 +81,11 @@ class MacroTraversalPlan:
     takes_order: bool = False
 
     @property
+    def node_order(self):
+        """The order of the nodes in a mesh's entry point: its parameter, or the element's own."""
+        return "order" if self.takes_order else "nullptr"
+
+    @property
     def macro_entries(self):
         """`("macro",)` where semi-structured meshes have an entry point of their own."""
         return ("macro",) if self.is_lattice else ()

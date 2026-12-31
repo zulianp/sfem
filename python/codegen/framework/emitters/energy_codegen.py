@@ -1921,10 +1921,11 @@ def _matrix_core_field_lines(declaration, name, cast, n_components, indent):
     }[n_components > 1]
 
 
-def _matrix_core_apply_launch_lines(launch, scalar_type, material_parameter_names, dim, indent="  "):
+def _matrix_core_apply_launch_lines(launch, scalar_type, material_parameter_names, dim, indent="  ", order="nullptr"):
     """The entry point's launch of the library's apply on the FP64 matrix units, in double only: it
     returns unless turned off (`SFEM_MATRIX_CORE_APPLY=0`) or without FP64 tensor cores (CUDA below
-    sm_80), so the generated kernel's launch after it is float's and the fallback."""
+    sm_80), so the generated kernel's launch after it is float's and the fallback. `order` is the
+    entry point's name for the order the nodes come in."""
     if launch is None or scalar_type != "double":
         return []
     at = indent + "  "
@@ -1959,9 +1960,10 @@ def _matrix_core_apply_launch_lines(launch, scalar_type, material_parameter_name
             "true" if launch.isoparametric else "false",
             launch.point,
         ),
-        "%s    nelements, elements, affine, %s, {{%s}}, %s, %s, h_stride, %s, out_stride, %s, (cudaStream_t)stream);"
+        "%s    nelements, elements, %s, affine, %s, {{%s}}, %s, %s, h_stride, %s, out_stride, %s, (cudaStream_t)stream);"
         % (
             at,
+            order,
             "points" if launch.isoparametric else "nullptr",
             parameters,
             "u_stride" if launch.reads_current else "0",
@@ -5950,9 +5952,11 @@ def _macro_traversal_lines(
     public_params,
     walks,
     weights=(),
+    matrix_core_launch=None,
 ):
     """The mesh kernel of a form that walks its mesh (`plans/macro_traversal.py`): the kernel of
-    macro elements, and at level 1 that of a mesh of elements."""
+    macro elements, and at level 1 that of a mesh of elements, whose entry point launches the apply
+    on the matrix units first where there is a `matrix_core_launch`."""
     lines = []
     components = tuple(_component_name(d) for d in range(n_field_components))
     streams = quadrature_fields.quadrature_field_streams(form)
@@ -6023,6 +6027,9 @@ def _macro_traversal_lines(
                 streams,
                 source_builder,
                 weights,
+                lambda scalar_type, order: _matrix_core_apply_launch_lines(
+                    matrix_core_launch, scalar_type, material_parameter_names, dim, order=order
+                ),
             )
         )
     return lines
@@ -6047,6 +6054,7 @@ def _host_walk_lines(
     streams,
     source_builder,
     _weights,
+    _launch_ahead,
 ):
     return macro_kernel_lines(
         plan,
@@ -6114,6 +6122,7 @@ def _device_walk_lines(
     streams,
     _source_builder,
     weights,
+    launch_ahead,
 ):
     return device_walk_lines(
         plan,
@@ -6133,6 +6142,7 @@ def _device_walk_lines(
         shape_order,
         streams=streams,
         weights=weights_lines(weights, geometry_streams),
+        launch_ahead=launch_ahead,
     )
 
 
@@ -6858,6 +6868,7 @@ def _sfem_soa_mesh_operator_function(
             wrapper_params,
             walks,
             weights=tuple(weight for affine_plan in affine_plans for weight in affine_plan.lattice_weights()),
+            matrix_core_launch=matrix_core_launch,
         )
     )
     return lines
