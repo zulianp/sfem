@@ -4,6 +4,7 @@
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticModuli.hpp"
+#include "sfem_MultiDomainOp.hpp"
 #include "sfem_mask.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
@@ -74,7 +75,8 @@ int steady_state_sim(const std::shared_ptr<sfem::Communicator> &comm, int argc, 
 
     auto op = sfem::create_op(fs, SFEM_OPERATOR, es);
     op->initialize();
-    sfem::set_lame_from_env(*op);
+    sfem::set_lame_from_env(*op, *fs);
+    sfem::assume_affine_where_exact(*op, *fs);
     auto conds = sfem::create_dirichlet_conditions_from_env(fs, es);
     auto f     = sfem::Function::create(fs);
     f->add_constraint(conds);

@@ -231,6 +231,9 @@ int test_affine() {
     auto hex = macro_mesh(smesh::HEX8);
     hex->points()->data()[0][0] -= geom_t(0.1);
     SFEM_TEST_ASSERT(!affine_macro_elements(*smesh::to_semistructured(4, hex, true, false)));
+    // HEX8 is a macro element of level 1.
+    SFEM_TEST_ASSERT(!affine_macro_elements(*hex));
+    SFEM_TEST_ASSERT(affine_macro_elements(*macro_mesh(smesh::HEX8)));
 
     for (const auto type : {smesh::HEX8, smesh::TET4}) {
         auto mesh = smesh::to_semistructured(4, macro_mesh(type), true, false);
@@ -250,11 +253,52 @@ int test_affine() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The affine kernels are given where they compute the same: on a box, not where a node of it is moved.
+int test_assume_affine_where_exact() {
+    for (const int level : {1, 4}) {
+        for (const bool moved : {false, true}) {
+            auto mesh = macro_mesh(smesh::HEX8);
+            if (moved) mesh->points()->data()[0][0] -= geom_t(0.1);
+            auto            fs = FunctionSpace::create(level > 1 ? smesh::to_semistructured(level, mesh, true, false) : mesh, 1);
+            const ptrdiff_t n  = fs->n_dofs();
+            auto            x  = create_host_buffer<real_t>(n);
+            const auto      points = fs->mesh()->points()->data();
+            for (ptrdiff_t i = 0; i < n; ++i) x->data()[i] = std::sin(3 * points[0][i]) * points[1][i] + points[2][i];
+            SharedBuffer<real_t> y[3];
+            bool                 given = false;
+            for (int k = 0; k < 3; ++k) {
+                auto op = create_op(fs, "Laplace", EXECUTION_SPACE_HOST);
+                SFEM_TEST_ASSERT(op->initialize() == SFEM_SUCCESS);
+                if (k == 1) given = assume_affine_where_exact(*op, *fs);
+                if (k == 2) op->set_option("ASSUME_AFFINE", true);
+                y[k] = create_host_buffer<real_t>(n);
+                SFEM_TEST_ASSERT(op->apply(nullptr, x->data(), y[k]->data()) == SFEM_SUCCESS);
+            }
+            SFEM_TEST_ASSERT(given == !moved);
+            double apart = 0, largest = 0, affine = 0;
+            for (ptrdiff_t i = 0; i < n; ++i) {
+                largest = std::max(largest, std::abs(double(y[0]->data()[i])));
+                apart   = std::max(apart, std::abs(double(y[1]->data()[i]) - y[0]->data()[i]));
+                affine  = std::max(affine, std::abs(double(y[2]->data()[i]) - y[0]->data()[i]));
+            }
+            printf("  level %d%s: %.1e from the isoparametric product, the affine one %.1e\n",
+                   level,
+                   moved ? ", a node moved" : "",
+                   apart / largest,
+                   affine / largest);
+            SFEM_TEST_ASSERT(apart <= (moved ? 0 : 1e-5) * largest);
+            if (moved) SFEM_TEST_ASSERT(affine > 1e-3 * largest);
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_operator);
     SFEM_RUN_TEST(test_levels);
     SFEM_RUN_TEST(test_affine);
+    SFEM_RUN_TEST(test_assume_affine_where_exact);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

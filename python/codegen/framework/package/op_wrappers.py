@@ -794,13 +794,15 @@ def _projected_tangent_elements(material, kernel_sources):
 
 
 def _tangent_projection_definitions(op_name, elements):
-    """The switch's definitions: supported where every element of the space has
-    the projected assembly; on, the BSR assembly takes it."""
+    """The switch's definitions: supported where every element of the space, or
+    the micro elements it is assembled by, has the projected assembly; on, the BSR
+    assembly takes it."""
     if not elements:
         return ""
     return """
   bool %(op)s::tangent_projection_supported() const {
     for (auto type : impl_->space->element_types()) {
+      if (impl_->space->micro_elements()) type = micro_element_type(type);
       if (!(%(condition)s)) return false;
     }
     return true;
@@ -2115,8 +2117,10 @@ namespace sfem {
     AffineOption options[] = {
 %(affine_options)s
     };
-    const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
-    if (matched && val && impl_->domains) {
+    // In 2D an element has affine kernels only where it has no others.
+    const bool affine  = val && impl_->space->mesh()->spatial_dimension() == 3;
+    const bool matched = set_affine_option(name, affine, options, sizeof(options) / sizeof(options[0]));
+    if (matched && affine && impl_->domains) {
       if (cache_affine_geometry(impl_->space, *impl_->domains, true) != SFEM_SUCCESS) {
         SFEM_ERROR("%(op)s failed to cache affine geometry\\n");
       }
@@ -2148,7 +2152,7 @@ namespace sfem {
     AffineOption options[] = {
 %(yaml_affine_options)s
     };
-    read_affine_options(node, options, sizeof(options) / sizeof(options[0]));
+    read_affine_options(node, space->mesh()->spatial_dimension(), options, sizeof(options) / sizeof(options[0]));
 
     if (ret->initialize(block_names) != SFEM_SUCCESS) {
       return nullptr;
@@ -2432,7 +2436,7 @@ namespace sfem {
         _HESSIAN_DIAG_METHOD
         % dict(
             substitutions,
-            projected=_HESSIAN_DIAG_OF_THE_PROJECTED % substitutions if projected_elements else "",
+            projected=_HESSIAN_DIAG_OF_THE_PROJECTED[_runs_on_device()] if projected_elements else "",
         )
         if any("_hessian_diag_" in name for name in kernels)
         else ""
@@ -3557,8 +3561,10 @@ namespace sfem {
     AffineOption options[] = {
 %(affine_options)s
     };
-    const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
-%(load_reset)s    if (matched && val && impl_->domains) {
+    // In 2D an element has affine kernels only where it has no others.
+    const bool affine  = val && impl_->space->mesh()->spatial_dimension() == 3;
+    const bool matched = set_affine_option(name, affine, options, sizeof(options) / sizeof(options[0]));
+%(load_reset)s    if (matched && affine && impl_->domains) {
       const bool needs_affine_jacobian =
           (impl_->residual_uses_affine && %(residual_affine_uses_jacobian)s) ||
           (impl_->jacobian_action_uses_affine && %(action_affine_uses_jacobian)s);
@@ -3596,7 +3602,7 @@ namespace sfem {
     AffineOption options[] = {
 %(yaml_affine_options)s
     };
-    read_affine_options(node, options, sizeof(options) / sizeof(options[0]));
+    read_affine_options(node, space->mesh()->spatial_dimension(), options, sizeof(options) / sizeof(options[0]));
 
     if (ret->initialize(block_names) != SFEM_SUCCESS) {
       return nullptr;
@@ -5478,8 +5484,10 @@ namespace sfem {
     AffineOption options[] = {
 %(affine_options)s
     };
-    const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
-    if (matched && val && impl_->domains &&
+    // In 2D an element has affine kernels only where it has no others.
+    const bool affine  = val && impl_->space->mesh()->spatial_dimension() == 3;
+    const bool matched = set_affine_option(name, affine, options, sizeof(options) / sizeof(options[0]));
+    if (matched && affine && impl_->domains &&
       cache_affine_geometry(impl_->space, *impl_->domains) != SFEM_SUCCESS) {
       SFEM_ERROR("%(op)s failed to cache affine geometry\\n");
     }
@@ -5510,7 +5518,7 @@ namespace sfem {
     AffineOption options[] = {
 %(yaml_affine_options)s
     };
-    read_affine_options(node, options, sizeof(options) / sizeof(options[0]));
+    read_affine_options(node, space->mesh()->spatial_dimension(), options, sizeof(options) / sizeof(options[0]));
 
     if (ret->initialize(block_names) != SFEM_SUCCESS) {
       return nullptr;
@@ -6108,8 +6116,9 @@ _HESSIAN_DIAG_METHOD = """
   }
 """
 
-#: Its diagonal where the tangent is projected: that of its blocks.
-_HESSIAN_DIAG_OF_THE_PROJECTED = """    if (impl_->project_tangent) {
+#: Its diagonal where the tangent is projected: that of its blocks. Where the Op runs on the device, so are they and `values`.
+_HESSIAN_DIAG_OF_THE_PROJECTED = {
+    False: """    if (impl_->project_tangent) {
       const int n = impl_->space->block_size();
       const int n_entries = n * (n + 1) / 2;
       const ptrdiff_t n_nodes = impl_->space->mesh()->n_nodes();
@@ -6124,7 +6133,18 @@ _HESSIAN_DIAG_OF_THE_PROJECTED = """    if (impl_->project_tangent) {
       }
       return SFEM_SUCCESS;
     }
-"""
+""",
+    True: """    if (impl_->project_tangent) {
+      const int n = impl_->space->block_size();
+      const ptrdiff_t n_nodes = impl_->space->mesh()->n_nodes();
+      auto blocks = create_buffer<real_t>(n_nodes * n * (n + 1) / 2, EXECUTION_SPACE_DEVICE);
+      if (hessian_block_diag_sym(x, blocks->data()) != SFEM_SUCCESS) {
+        return SFEM_FAILURE;
+      }
+      return add_diagonal_of_sbv(n_nodes, n, blocks->data(), values, stream);
+    }
+""",
+}
 
 _HESSIAN_CRS_METHOD = """\
   int %(op)s::hessian_crs(%(hessian_crs_current_parameter)s,
@@ -11932,13 +11952,12 @@ def _yaml_helpers(material):
       if (!node.has_child(key)) {
         return false;
       }
-      int raw = value ? 1 : 0;
-      node[key].load(&raw);
-      value = raw != 0;
+      node[key].load(&value);
       return true;
     }
 
     inline void read_affine_options(const ryml::ConstNodeRef &node,
+                    const int dim,
                     const AffineOption *const options,
                     const int n_options) {
       bool all = true;
@@ -11953,6 +11972,7 @@ def _yaml_helpers(material):
       }
       for (int i = 0; i < n_options; ++i) {
         yaml_read_bool(node, options[i].name, *options[i].flag);
+        *options[i].flag &= dim == 3;  // as in set_option
       }
     }
 #endif  // SFEM_ENABLE_RYAML""" % {

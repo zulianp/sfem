@@ -62,8 +62,15 @@ namespace sfem {
                                              const SharedBuffer<idx_t *> &elements);
 
     /// Whether the nodes of every macro element of the mesh, hexahedra and tetrahedra, are where the affine map
-    /// of its corners puts them, on all the ranks: what the kernels of macro elements with one metric need.
+    /// of its corners puts them, on all the ranks: what the kernels of macro elements with one metric need. A HEX8 is one
+    /// of level 1.
     bool affine_macro_elements(const smesh::Mesh &mesh);
+
+    /// Gives an operator the kernels of affine elements (`ASSUME_AFFINE`) where the elements of `space` are
+    /// (`affine_macro_elements`): the same operator, its product two to four times faster on HEX8. It keeps their
+    /// Jacobians, so not one whose mesh moves later. After its `initialize`.
+    /// @return Whether it has them.
+    bool assume_affine_where_exact(Op &op, const FunctionSpace &space);
 
     /**
      * @brief Manages multiple domains for operators that work across multiple mesh blocks

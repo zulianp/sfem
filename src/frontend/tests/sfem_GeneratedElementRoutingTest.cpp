@@ -3,6 +3,10 @@
 #include "sfem_API.hpp"
 #include "sfem_OpFactory.hpp"
 
+#include <ryml.hpp>
+#include <ryml_std.hpp>
+
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -26,7 +30,14 @@
 // operator's business, not the caller's, wherever the element leaves no choice.
 namespace {
 
+    // "quad4:2" is the QUAD4 mesh refined to level 2.
     std::shared_ptr<sfem::FunctionSpace> space_for(const std::string &mesh, const int block_size) {
+        const auto at = mesh.find(':');
+        if (at != std::string::npos) {
+            auto coarse = space_for(mesh.substr(0, at), block_size)->mesh();
+            return sfem::FunctionSpace::create(smesh::to_semistructured(std::stoi(mesh.substr(at + 1)), coarse, true, false),
+                                               block_size);
+        }
         auto comm = sfem::Communicator::self();
         if (mesh == "tet4") {
             return sfem::FunctionSpace::create(sfem::Mesh::create_tet4_cube(comm, 1, 1, 1), block_size);
@@ -128,8 +139,8 @@ namespace {
 int test_linear_energies_follow_the_gradient() {
     failures = 0;
     for (const bool affine : {false, true}) {
-        for (const char *mesh : {"tet4", "hex8", "tri3", "quad4"}) {
-            const int dim = !strcmp(mesh, "tri3") || !strcmp(mesh, "quad4") ? 2 : 3;
+        for (const char *mesh : {"tet4", "hex8", "tri3", "quad4", "tet4:2", "hex8:2", "quad4:2"}) {
+            const int dim = !strcmp(mesh, "tri3") || !strncmp(mesh, "quad4", 5) ? 2 : 3;
             energies("Laplace", mesh, 1, affine);
             energies("LinearElasticity", mesh, dim, affine);
         }
@@ -149,6 +160,7 @@ int test_every_element_routes_in_both_geometry_modes() {
         drive("LinearElasticity", "hex8", 3, affine);
         drive("LinearElasticity", "tri3", 2, affine);
         drive("LinearElasticity", "quad4", 2, affine);
+        drive("LinearElasticity", "quad4:2", 2, affine);
         drive("NeoHookeanOgden", "tet4", 3, affine);
         drive("NeoHookeanOgden", "hex8", 3, affine);
     }
@@ -157,10 +169,39 @@ int test_every_element_routes_in_both_geometry_modes() {
     return SFEM_TEST_SUCCESS;
 }
 
+// `assume_affine: true` in a case is the option of the operator: on a hexahedron that is no parallelepiped the two
+// geometries differ.
+int test_the_case_asks_for_affine_elements() {
+    auto space = space_for("hex8", 3);
+    space->mesh()->points()->data()[0][space->mesh()->elements(0)->data()[6][0]] += geom_t(0.3);
+    const ptrdiff_t ndofs = space->n_dofs();
+    auto            x     = sfem::create_host_buffer<real_t>(ndofs);
+    for (ptrdiff_t i = 0; i < ndofs; ++i) x->data()[i] = std::sin(real_t(i));
+
+    std::shared_ptr<sfem::Buffer<real_t>> of[3];
+    for (int k = 0; k < 3; ++k) {
+        ryml::Tree tree = ryml::parse_in_arena(
+                ryml::to_csubstr(k == 2 ? "{type: LinearElasticity, assume_affine: true}" : "{type: LinearElasticity}"));
+        auto op = sfem::create_op_from_yaml(space, tree.crootref(), sfem::EXECUTION_SPACE_HOST);
+        SFEM_TEST_ASSERT(op != nullptr);
+        if (k == 1) op->set_option("ASSUME_AFFINE", true);
+        of[k] = sfem::create_host_buffer<real_t>(ndofs);
+        SFEM_TEST_ASSERT(op->gradient(x->data(), of[k]->data()) == SFEM_SUCCESS);
+    }
+    double apart[2] = {0, 0};
+    for (ptrdiff_t i = 0; i < ndofs; ++i) {
+        for (int k = 0; k < 2; ++k) apart[k] = std::max(apart[k], std::abs(double(of[2]->data()[i]) - of[k]->data()[i]));
+    }
+    printf("  the case's operator is %g from the isoparametric one, %g from the affine one\n", apart[0], apart[1]);
+    SFEM_TEST_ASSERT(apart[0] > 1e-3 && apart[1] == 0);
+    return SFEM_TEST_SUCCESS;
+}
+
 int main(int argc, char *argv[]) {
     SFEM_UNIT_TEST_INIT(argc, argv);
     SFEM_RUN_TEST(test_linear_energies_follow_the_gradient);
     SFEM_RUN_TEST(test_every_element_routes_in_both_geometry_modes);
+    SFEM_RUN_TEST(test_the_case_asks_for_affine_elements);
     SFEM_UNIT_TEST_FINALIZE();
     return SFEM_UNIT_TEST_ERR();
 }

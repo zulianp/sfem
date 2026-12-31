@@ -193,17 +193,19 @@ namespace sfem {
         /// has a hexahedron that is no parallelepiped. Nor is it asked of a quadrilateral, whose kernels have no
         /// affine form.
         bool affine_elements(const smesh::Mesh &mesh, const smesh::Mesh::Block &block) {
-            const auto type = block.element_type();
-            if (!smesh::is_semistructured_type(type)) return false;
-            const bool hex = smesh::is_hex_ss_family(type);
+            const auto type  = block.element_type();
+            const bool plain = type == smesh::HEX8;
+            if (!plain && !smesh::is_semistructured_type(type)) return false;
+            const bool hex = plain || smesh::is_hex_ss_family(type);
             if (!hex && !smesh::is_tet_ss_family(type)) return false;
 
-            const int       level     = smesh::semistructured_level(type);
+            const int       level     = plain ? 1 : smesh::semistructured_level(type);
             const int       nxe       = hex ? smesh::sshex8_nxe(level) : smesh::sstet4_nxe(level);
             const ptrdiff_t nelements = block.n_elements();
             const auto      points    = mesh.points()->data();
             const auto      elements  = block.elements()->data();
             const auto      node      = [&](const int x, const int y, const int z) {
+                if (plain) return 4 * z + (y ? 3 - x : x);
                 return hex ? smesh::sshex8_lidx(level, x, y, z) : smesh::sstet4_lidx(level, x, y, z);
             };
             auto        lattice = create_host_buffer<int>(3, nxe);
@@ -257,6 +259,13 @@ namespace sfem {
         ptrdiff_t curved = 0;
         for (const auto &block : mesh.blocks()) curved += !affine_elements(mesh, *block);
         return mesh.comm()->sum(curved) == 0;
+    }
+
+    bool assume_affine_where_exact(Op &op, const FunctionSpace &space) {
+        if (space.has_semi_structured_mesh() && !space.micro_elements()) return false;
+        if (!affine_macro_elements(*space.mesh())) return false;
+        op.set_option("ASSUME_AFFINE", true);
+        return true;
     }
 
     int micro_elements_per_element(const smesh::ElemType type) {

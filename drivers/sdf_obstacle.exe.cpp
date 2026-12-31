@@ -13,6 +13,7 @@
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticModuli.hpp"
+#include "sfem_MultiDomainOp.hpp"
 
 #include "sshex8.hpp"
 
@@ -98,7 +99,8 @@ int solve_sdf_obstacle(const std::shared_ptr<sfem::Communicator> &comm, int argc
     auto f     = sfem::Function::create(fs);
     auto op    = sfem::create_op(fs, "LinearElasticity", es);
     op->initialize();
-    sfem::set_lame_from_env(*op);
+    sfem::set_lame_from_env(*op, *fs);
+    sfem::assume_affine_where_exact(*op, *fs);
     f->add_constraint(conds);
     f->add_operator(op);
 
@@ -108,17 +110,6 @@ int solve_sdf_obstacle(const std::shared_ptr<sfem::Communicator> &comm, int argc
     ptrdiff_t ndofs = fs->n_dofs();
     auto      x     = sfem::create_buffer<real_t>(ndofs, es);
     auto      rhs   = sfem::create_buffer<real_t>(ndofs, es);
-
-    std::shared_ptr<sfem::Operator<real_t>> linear_op;
-    if (SFEM_MATRIX_FREE) {
-        linear_op = sfem::make_linear_op(f);
-    } else {
-        if (fs->block_size() != 1) {
-            linear_op = sfem::hessian_bsr(f, x, es);
-        } else {
-            linear_op = sfem::hessian_crs(f, x, es);
-        }
-    }
 
     contact_conds->update(x->data());
 
@@ -130,47 +121,11 @@ int solve_sdf_obstacle(const std::shared_ptr<sfem::Communicator> &comm, int argc
         printf("Using Shifted-Penalty\n");
         int SFEM_USE_STEEPEST_DESCENT = 0;
         SFEM_READ_ENV(SFEM_USE_STEEPEST_DESCENT, atoi);
-        auto cc_op       = contact_conds->linear_constraints_op();
-        auto cc_op_t     = contact_conds->linear_constraints_op_transpose();
-        auto upper_bound = sfem::create_buffer<real_t>(contact_conds->n_constrained_dofs(), es);
-        contact_conds->signed_distance(x->data(), upper_bound->data());
-
-        int  sym_block_size = (block_size == 3 ? 6 : 3);
-        auto normal_prod    = sfem::create_buffer<real_t>(sym_block_size * contact_conds->n_constrained_dofs(), es);
-        contact_conds->hessian_block_diag_sym(x->data(), normal_prod->data());
-        auto sbv = sfem::create_sparse_block_vector(contact_conds->node_mapping(es), normal_prod);
-
-        auto sp = std::make_shared<sfem::ShiftedPenalty<real_t>>();
-        sp->set_op(linear_op);
-        sp->default_init();
-
-        sp->set_atol(1e-12);
+        auto sp = sfem::create_shifted_penalty(f, contact_conds, nullptr);
+        if (!SFEM_MATRIX_FREE) sp->set_op(sfem::hessian_bsr(f, x, es));
         sp->set_max_it(SFEM_MAX_IT);
-        sp->set_max_inner_it(30);
         sp->set_damping(SFEM_DAMPING);
-        sp->set_penalty_param(10);
-
-        auto cg     = sfem::create_cg(linear_op, es);
-        cg->verbose = false;
-        auto diag   = sfem::create_buffer<real_t>((fs->n_dofs() / block_size) * (block_size == 3 ? 6 : 3), es);
-        auto mask   = sfem::create_buffer<mask_t>(mask_count(fs->n_dofs()), es);
-        f->hessian_block_diag_sym(nullptr, diag->data());
-        f->constraints_mask(mask->data());
-
-        auto sj = sfem::create_shiftable_block_sym_jacobi(block_size, diag, mask, es);
-        cg->set_preconditioner_op(sj);
-
-        cg->set_atol(1e-12);
-        cg->set_rtol(1e-4);
-        cg->set_max_it(20000);
-
-        sp->linear_solver_ = cg;
         sp->enable_steepest_descent(SFEM_USE_STEEPEST_DESCENT);
-
-        sp->verbose = true;
-
-        sp->set_upper_bound(upper_bound);
-        sp->set_constraints_op(cc_op, cc_op_t, sbv);
         solver = sp;
     }
 

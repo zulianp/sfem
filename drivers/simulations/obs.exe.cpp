@@ -10,6 +10,7 @@
 
 #include "sfem_API.hpp"
 #include "sfem_ElasticModuli.hpp"
+#include "sfem_MultiDomainOp.hpp"
 
 #ifdef SFEM_ENABLE_CUDA
 #include "sfem_Function_incore_cuda.hpp"
@@ -61,7 +62,8 @@ int solve_obstacle_problem(const std::shared_ptr<sfem::Communicator> &comm, int 
     auto f                    = sfem::Function::create(fs);
     auto op                   = sfem::create_op(fs, SFEM_OPERATOR, es);
     op->initialize();
-    sfem::set_lame_from_env(*op);
+    sfem::set_lame_from_env(*op, *fs);
+    sfem::assume_affine_where_exact(*op, *fs);
     f->add_operator(op);
 
 #ifdef SFEM_ENABLE_CUDA

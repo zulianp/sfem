@@ -27,6 +27,7 @@
 #include "sfem_mprgp.hpp"
 
 #include "sfem_API.hpp"
+#include "sfem_MultiDomainOp.hpp"
 #include "sfem_Multigrid.hpp"
 #include "sfem_SSMultigrid.hpp"
 #include "sfem_ShiftedPenalty.hpp"
@@ -441,7 +442,11 @@ NB_MODULE(pysfem, m) {
                  [](Op &self, const std::string &block_name, const std::string &var_name, const real_t value) {
                      self.set_value_in_block(block_name, var_name, value);
                  })
+            .def("set_option", [](Op &self, const std::string &name, const bool val) { self.set_option(name, val); })
             .def("name", [](const Op &self) { return std::string(self.name()); });
+    m.def("assume_affine_where_exact", [](const std::shared_ptr<Op> &op, const std::shared_ptr<FunctionSpace> &space) {
+        return sfem::assume_affine_where_exact(*op, *space);
+    });
     m.def("create_op",
           [](const std::shared_ptr<FunctionSpace> &space, const char *name, nb::handle es_handle) {
               if (es_handle.is_none() || !es_handle.is_valid()) {
@@ -1057,24 +1062,56 @@ NB_MODULE(pysfem, m) {
           nb::arg("name1") = "block",
           nb::arg("name2") = "obstacle");
 
-    m.def("assemble_csr",
-          [](const std::shared_ptr<Function> &fun) -> nb::tuple {
-              auto crs = sfem::hessian_crs(fun, nullptr, sfem::EXECUTION_SPACE_HOST);
-              if (!crs) {
-                  throw std::runtime_error("assemble_csr: hessian_crs failed");
-              }
+    // The matrix by its unknowns, as SciPy takes it. Of a vector problem SFEM assembles the blocks of the nodes.
+    m.def("assemble_csr", [](const std::shared_ptr<Function> &fun) -> nb::tuple {
+        SharedBuffer<count_t> rowptr;
+        SharedBuffer<idx_t>   colidx;
+        SharedBuffer<real_t>  values;
+        const auto            space = fun->space();
+        const int             bs    = space->block_size();
+        if (bs == 1) {
+            auto crs = sfem::hessian_crs(fun, nullptr, sfem::EXECUTION_SPACE_HOST);
+            if (!crs) {
+                throw std::runtime_error("assemble_csr: hessian_crs failed");
+            }
+            rowptr = crs->row_ptr;
+            colidx = crs->col_idx;
+            values = crs->values;
+        } else {
+            auto graph  = space->node_to_node_graph();
+            auto blocks = create_host_buffer<real_t>(graph->nnz() * bs * bs);
+            if (fun->hessian_bsr(nullptr, graph->rowptr()->data(), graph->colidx()->data(), blocks->data()) != SFEM_SUCCESS) {
+                throw std::runtime_error("assemble_csr: hessian_bsr failed");
+            }
+            rowptr = create_host_buffer<count_t>(graph->n_nodes() * bs + 1);
+            colidx = create_host_buffer<idx_t>(graph->nnz() * bs * bs);
+            values = create_host_buffer<real_t>(graph->nnz() * bs * bs);
+            for (ptrdiff_t i = 0; i < graph->n_nodes(); ++i) {
+                const count_t begin = graph->rowptr()->data()[i], end = graph->rowptr()->data()[i + 1];
+                for (int di = 0; di < bs; ++di) {
+                    count_t at = (begin * bs + di * (end - begin)) * bs;
+                    for (count_t k = begin; k < end; ++k) {
+                        for (int dj = 0; dj < bs; ++dj, ++at) {
+                            colidx->data()[at] = graph->colidx()->data()[k] * bs + dj;
+                            values->data()[at] = blocks->data()[(k * bs + di) * bs + dj];
+                        }
+                    }
+                    rowptr->data()[i * bs + di + 1] = at;
+                }
+            }
+        }
 
-              auto copy_buf = [](const auto &buf) {
-                  using T          = std::remove_pointer_t<decltype(buf->data())>;
-                  const size_t n   = (size_t)buf->size();
-                  T           *out = new T[n];
-                  std::memcpy(out, buf->data(), n * sizeof(T));
-                  nb::capsule owner(out, [](void *p) noexcept { delete[] static_cast<T *>(p); });
-                  return nb::ndarray<nb::numpy, T>(out, {n}, owner);
-              };
+        auto copy_buf = [](const auto &buf) {
+            using T          = std::remove_pointer_t<decltype(buf->data())>;
+            const size_t n   = (size_t)buf->size();
+            T           *out = new T[n];
+            std::memcpy(out, buf->data(), n * sizeof(T));
+            nb::capsule owner(out, [](void *p) noexcept { delete[] static_cast<T *>(p); });
+            return nb::ndarray<nb::numpy, T>(out, {n}, owner);
+        };
 
-              return nb::make_tuple(copy_buf(crs->row_ptr), copy_buf(crs->col_idx), copy_buf(crs->values));
-          });
+        return nb::make_tuple(copy_buf(rowptr), copy_buf(colidx), copy_buf(values));
+    });
 
     // Add create_sdf function binding
     m.def("create_sdf",

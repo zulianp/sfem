@@ -8,6 +8,7 @@
 #include "sfem_OpFactory.hpp"
 #include "sfem_TangentProjection.hpp"
 #include "smesh_promotions.hpp"
+#include "smesh_semistructured.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -193,7 +194,11 @@ namespace {
             std::shared_ptr<sfem::Mesh> mesh;
         } meshes[] = {{"TET4", tets},
                       {"TET10", smesh::promote_to(smesh::TET10, tets)},
-                      {"HEX8", sfem::Mesh::create_hex8_cube(self, 2, 2, 2, 0, 0, 0, 1, 1, 1)}};
+                      {"HEX8", sfem::Mesh::create_hex8_cube(self, 2, 2, 2, 0, 0, 0, 1, 1, 1)},
+                      {"HEX8, level 3",
+                       smesh::to_semistructured(3, sfem::Mesh::create_hex8_cube(self, 1, 1, 1, 0, 0, 0, 1, 1, 1), true, false)},
+                      {"TET4, level 3",
+                       smesh::to_semistructured(3, sfem::Mesh::create_tet4_cube(self, 1, 1, 1, 0, 0, 0, 1, 1, 1), true, false)}};
         for (const auto &m : meshes) {
             const auto          fs = sfem::FunctionSpace::create(m.mesh, 3);
             const ptrdiff_t     n  = fs->n_dofs();
@@ -219,7 +224,7 @@ namespace {
                 const double              shift      = sfem::test::tol(1e-10, 1e-4) * scale;
                 const bool                indefinite = !is_positive(exact, n, shift), positive = is_positive(projected, n, shift);
                 const real_t              change = largest(projected_at_rest, at_rest) / rest_scale;
-                printf("%-6s %-28.28s indefinite %d, projected positive %d, at rest changed by %.1e\n",
+                printf("%-13s %-28.28s indefinite %d, projected positive %d, at rest changed by %.1e\n",
                        m.name,
                        yaml.c_str() + 7,
                        indefinite,
