@@ -65,6 +65,7 @@ namespace {
         int             components;
         int             n;
         int             level{1};
+        geom_t          held_from{2};  // every node from this height on, of a box of height 1
     };
 
     struct Problem {
@@ -118,6 +119,16 @@ namespace {
 
         std::vector<DirichletConditions::Condition> held;
         for (int d = 0; d < c.components; ++d) held.push_back({.sidesets = left, .value = 0, .component = d});
+        if (c.held_from <= 1) {
+            const geom_t *const z     = fs->points()->data()[2];
+            const ptrdiff_t     nodes = fs->n_dofs() / c.components;
+            const auto          above = [&](const geom_t at) { return at > c.held_from - geom_t(1e-5); };
+            auto                top   = create_host_buffer<idx_t>(std::count_if(z, z + nodes, above));
+            for (ptrdiff_t i = 0, k = 0; i < nodes; ++i) {
+                if (above(z[i])) top->data()[k++] = idx_t(i);
+            }
+            for (int d = 0; d < c.components; ++d) held.push_back({.nodeset = top, .value = 0, .component = d});
+        }
         Problem p;
         p.es    = execution_space();
         p.f     = Function::create(fs);
@@ -509,6 +520,13 @@ namespace {
         return check({"Laplace", smesh::TET10, 1, 8});
     }
 
+    // The upper ranks own no node of the coarse levels, but copies of the ranks' below. Enough elements for two of those levels
+    // over the ranks.
+    int test_rank_without_free_nodes() {
+        if (sfem::Communicator::world()->size() == 1) return SFEM_TEST_SKIPPED;
+        return check({"LinearElasticity", smesh::HEX8, 3, 20, 1, 0.5});
+    }
+
     int test_semi_structured() { return check({"LinearElasticity", smesh::HEX8, 3, 3, 4}); }
 
     // Few enough dofs for the first level to be the gathered one.
@@ -572,6 +590,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_scalar);
     SFEM_RUN_TEST(test_elasticity);
     SFEM_RUN_TEST(test_order_two);
+    SFEM_RUN_TEST(test_rank_without_free_nodes);
     SFEM_RUN_TEST(test_semi_structured);
     SFEM_RUN_TEST(test_newton);
     SFEM_UNIT_TEST_FINALIZE();

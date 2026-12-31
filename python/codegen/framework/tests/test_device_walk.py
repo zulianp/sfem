@@ -82,6 +82,15 @@ class OrderedAdditionsTest(unittest.TestCase):
         self.assertNotIn("return;", kernel)
         self.assertNotIn("continue;", kernel)
 
+    def test_plain_hexahedra_are_assembled_by_node_rows(self):
+        """A thread per element took 10.1 ms where one per element and node takes 7.3 (5.3 M dofs, GH200)."""
+        source = _generate("linear_elasticity", "PROTEUS_HEX8")
+        pairs = next(text for name, text in source.items() if name.endswith("pair_assembly.cuh"))
+        self.assertIn("return K::NS == 8 && K::NC == 3;", pairs)
+        assemble = pairs[pairs.index("void assemble_pairs(") : pairs.index("void assemble_lattice(")]
+        self.assertLess(assemble.index("if constexpr (by_node_rows<K>())"), assemble.index("node_rows_kernel<K, v_t><<<"))
+        self.assertLess(assemble.index("node_rows_kernel<K, v_t><<<"), assemble.index("pairs_kernel<K, false, v_t><<<"))
+
 
 class PointByPointTest(unittest.TestCase):
     def _bodies(self, material, element="PROTEUS_HEX8"):

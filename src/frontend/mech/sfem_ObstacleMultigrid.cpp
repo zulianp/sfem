@@ -16,25 +16,42 @@
 #include "sfem_log.hpp"
 #include "sfem_node_bounds.hpp"
 
+#ifdef SFEM_ENABLE_CUDA
+#include "sfem_ObstacleMultigrid_cuda.hpp"
+#endif
+
 namespace sfem {
 
     namespace {
-        // The root mean square distance of points in 3D from their centre.
-        real_t radius_of(const geom_t *const *const points, const ptrdiff_t n) {
+        // The root mean square distance of points in 3D from their centre, at(d, i) the coordinate d of point i.
+        template <class At>
+        real_t radius_of(const ptrdiff_t n, const At &at_point) {
             double square = 0;
             for (int d = 0; d < 3; ++d) {
-                const geom_t *const x   = points[d];
-                double              sum = 0, squares = 0;
+                double sum = 0, squares = 0;
 #pragma omp parallel for simd schedule(static) reduction(+ : sum, squares)
                 for (ptrdiff_t i = 0; i < n; ++i) {
                     // From the first, for the cancellation of a body far from the origin.
-                    const double at = double(x[i]) - double(x[0]);
+                    const double at = double(at_point(d, i)) - double(at_point(d, 0));
                     sum += at;
                     squares += at * at;
                 }
                 square += squares / double(n) - (sum / double(n)) * (sum / double(n));
             }
             return real_t(std::sqrt(std::max(0., square)));
+        }
+
+        // The same of a displacement: its length less that of the translation in it.
+        real_t radius_of(const real_t *const s, const ptrdiff_t n, const ExecutionSpace es) {
+#ifdef SFEM_ENABLE_CUDA
+            if (es == EXECUTION_SPACE_DEVICE) {
+                double sums[4], square = 0;
+                d_moments(n, s, sums);
+                for (int d = 0; d < 3; ++d) square += (sums[d] / double(n)) * (sums[d] / double(n));
+                return real_t(std::sqrt(std::max(0., sums[3] / double(n) - square)));
+            }
+#endif
+            return radius_of(n, [s](const int d, const ptrdiff_t i) { return s[3 * i + d]; });
         }
     }  // namespace
 
@@ -157,10 +174,13 @@ namespace sfem {
 
         // Whether s is a body that turns in its seat by more than a tangent is good for: by a tenth of its size, against
         // next to no stiffness. In such a direction the curvature may as well have come out negative, by the rounding of K.
-        // Not a step that carries the boundary along.
+        // Nor one carried along as far against no more than that rounding; against its inertia a tangent is good for any
+        // length. Not a step that carries the boundary.
         bool turned(const Problem &p, const real_t *const s) {
-            if (!(blas->norm2(n, s) > MOST_TURN * radius * std::sqrt(real_t(n / 3)))) return false;
-            return blas->norm2(n, p.start) == 0 && relative_curvature(s, p.inverse_scale) < options.least_curvature;
+            const bool turns = radius_of(s, n / 3, es) > MOST_TURN * radius;
+            if (!turns && !(blas->norm2(n, s) > MOST_TURN * radius * std::sqrt(real_t(n / 3)))) return false;
+            const real_t least = turns ? options.least_curvature : 64 * std::numeric_limits<real_t>::epsilon();
+            return blas->norm2(n, p.start) == 0 && relative_curvature(s, p.inverse_scale) < least;
         }
 
         // From s towards s + direction, the minimiser over the free part; false on negative curvature.
@@ -181,6 +201,18 @@ namespace sfem {
             const real_t least = back.slope < 0 ? back.best(1) : 0;
             // Past the least, up to twice as far: the energy is still below where it was, and more bounds are met.
             const real_t t = least > real_t(0.5) ? 1 : least;
+            // The way to the first bound may be worth more: a body still on its way to the obstacle is squashed by the clipping.
+            // The slope along it tells what it is worth at most.
+            if (room > 0 && room * blas->dot(n, g->data(), d) < back.energy(t)) {
+                K->apply(d, K_direction->data());
+                const Line   on = line(d, K_direction->data());
+                const real_t to = on.best(room);
+                if (on.slope < 0 && on.energy(to) < back.energy(t)) {
+                    bounds.unblock();
+                    take(to, d, K_direction->data(), s);
+                    return true;
+                }
+            }
             // Where little of it is left, the nodes that leave their bounds only to be brought back to them stay there until
             // a step gets through: they would take turns. Where nothing is, so do the first in its way.
             if (t == 1) {
@@ -323,7 +355,8 @@ namespace sfem {
         impl.es                                 = f->execution_space();
         impl.n                                  = fs->n_dofs();
         impl.blas                               = blas<real_t>(impl.es);
-        impl.radius                             = radius_of(fs->points()->data(), impl.n / 3);
+        impl.radius =
+                radius_of(impl.n / 3, [points = fs->points()->data()](const int d, const ptrdiff_t i) { return points[d][i]; });
         impl.bounds                             = bounds;
         impl.levels                             = levels;
         for (auto *buffer :

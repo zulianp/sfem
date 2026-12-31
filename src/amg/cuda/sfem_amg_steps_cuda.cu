@@ -286,7 +286,8 @@ namespace sfem {
                                       const SharedBuffer<mask_t> &held   = nullptr,
                                       const JoinedNodes *const    joined = nullptr) override {
                 SFEM_TRACE_SCOPE("amg::d_largest_eigenvalue");
-                const int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
+                int bs = int(ptrdiff_t(inverse_diagonal->size()) / std::max(ptrdiff_t(1), A.rows()));
+                if (halo) bs = halo->comm()->max(bs);  // none on a rank without rows, which gathers all the same
                 return sfem::largest_eigenvalue(
                         LanczosVectors{A, bs, inverse_diagonal->data(), work_, halo, held ? held->data() : nullptr, joined});
             }

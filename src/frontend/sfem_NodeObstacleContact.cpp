@@ -18,6 +18,7 @@
 #include "sfem_NodeObstacleView.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_mask.hpp"
+#include "sfem_node_obstacle_kernels.hpp"
 
 namespace sfem {
 
@@ -155,18 +156,18 @@ namespace sfem {
         offset(gap, normals);
     }
 
-    void NodeObstacleContact::set_constrained(const mask_t *const constrained) {
-        auto held = create_host_buffer<mask_t>(size());
-        bool any  = false;
-#pragma omp parallel for reduction(|| : any)
+    bool NodeObstacleContact::set_constrained(const mask_t *const constrained) {
+        auto                held   = create_host_buffer<mask_t>(size());
+        const mask_t *const before = held_on_host_ ? held_on_host_->data() : nullptr;
+        bool                any = false, others = false;
+#pragma omp parallel for reduction(|| : any, others)
         for (ptrdiff_t i = 0; i < size(); ++i) {
             const ptrdiff_t dof  = (ptrdiff_t)nodes_->data()[i] * 3;
             int             bits = 0;
             for (int d = 0; d < 3; ++d) bits |= (mask_get(dof + d, constrained) != 0) << d;
-            // One held in all of its dofs has nothing to move: the obstacle's own gap tells whether it is inside.
-            if (bits == 7) bits = 0;
             held->data()[i] = mask_t(bits);
             any             = any || bits != 0;
+            others          = others || bits != (before ? int(before[i]) : 0);
         }
         if (any && !sampled_gap_) {
             sampled_gap_     = create_buffer<real_t>(size(), execution_space());
@@ -178,10 +179,30 @@ namespace sfem {
             blas->copy(size(), gap_->data(), sampled_gap_->data());
             blas->copy(3 * size(), normals_->data(), sampled_normals_->data());
         }
-        held_ = any ? held : nullptr;
+        held_ = held_on_host_ = any ? held : nullptr;
 #ifdef SFEM_ENABLE_CUDA
         if (any && execution_space() == EXECUTION_SPACE_DEVICE) held_ = smesh::to_device(held);
 #endif
+        return others;
+    }
+
+    real_t NodeObstacleContact::held_penetration() const {
+        if (!held_) return 0;
+        auto gap = gap_, normals = normals_;
+#ifdef SFEM_ENABLE_CUDA
+        if (gap->mem_space() == MEMORY_SPACE_DEVICE) {
+            gap     = smesh::to_host(gap);
+            normals = smesh::to_host(normals);
+        }
+#endif
+        real_t deepest = 0;
+#pragma omp parallel for reduction(max : deepest)
+        for (ptrdiff_t i = 0; i < size(); ++i) {
+            real_t n[3];
+            for (int d = 0; d < 3; ++d) n[d] = normals->data()[d * size() + i];
+            if (::node_obstacle_prescribed(held_on_host_->data()[i], n)) deepest = std::max(deepest, -gap->data()[i]);
+        }
+        return deepest;
     }
 
     void NodeObstacleContact::offset(const SharedBuffer<real_t> &gap, const SharedBuffer<real_t> &normals) const {

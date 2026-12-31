@@ -334,7 +334,13 @@ int check_projected_on_elements(const char *const material) {
     auto tet10 = smesh::promote_to(smesh::TET10, sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 2, 2, 0, 0, 0, 1, 1, 1));
     SFEM_TEST_ASSERT(check_projected(space(tet10), "TET10 projected", material) == SFEM_TEST_SUCCESS);
     auto hex8 = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 3, 3, 3, 0, 0, 0, 1, 1, 1);
-    return check_projected(space(hex8), "HEX8 projected", material);
+    SFEM_TEST_ASSERT(check_projected(space(hex8), "HEX8 projected", material) == SFEM_TEST_SUCCESS);
+    // By the micro elements, their points and Jacobians exact in single precision.
+    auto coarse = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 1, 1, 1, 0, 0, 0, 1, 1, 1);
+    SFEM_TEST_ASSERT(check_projected(space(smesh::to_semistructured(4, coarse, true, false)), "HEX8 level 4", material) ==
+                     SFEM_TEST_SUCCESS);
+    auto tets = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 1, 1, 1, 0, 0, 0, 1, 1, 1);
+    return check_projected(space(smesh::to_semistructured(4, tets, true, false)), "TET4 level 4", material);
 }
 
 int test_projected_prony() { return check_projected_on_elements("MooneyRivlinProny"); }

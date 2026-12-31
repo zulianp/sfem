@@ -317,6 +317,48 @@ int test_aggregates() {
     return SFEM_TEST_SUCCESS;
 }
 
+// Couplings at the threshold, whose two values are a rounding apart, leave a graph that is not symmetric. Of three nodes in a
+// ring, each with the next for a neighbour and not the one before, no round of the independent set decides on one: they end
+// in no aggregate here, where they have no other neighbour, and the set-up ends. The rest is as without them.
+int test_aggregates_of_a_graph_that_is_not_symmetric() {
+    const ptrdiff_t chain = 1000, rings = 50, n = chain + 3 * rings;
+    StrongGraph     graph;
+    graph.rowptr   = create_host_buffer<count_t>(n + 1);
+    graph.colidx   = create_host_buffer<idx_t>(2 * chain - 2 + 3 * rings);
+    graph.coupling = create_host_buffer<float>(graph.colidx->size());
+    count_t    nnz = 0;
+    const auto add = [&](const ptrdiff_t j) {
+        graph.colidx->data()[nnz]     = idx_t(j);
+        graph.coupling->data()[nnz++] = 1;
+    };
+    for (ptrdiff_t i = 0; i < n; ++i) {
+        if (i < chain) {
+            if (i > 0) add(i - 1);
+            if (i + 1 < chain) add(i + 1);
+        } else {
+            const ptrdiff_t of_ring = (i - chain) % 3;
+            add(i - of_ring + (of_ring + 1) % 3);
+        }
+        graph.rowptr->data()[i + 1] = nnz;
+    }
+    const auto check = [&](const Aggregates &aggregates) {
+        const auto of = on_host(aggregates.of_node);
+        SFEM_TEST_ASSERT(aggregates.count > chain / 6 && aggregates.count <= chain / 3 + 1);
+        for (ptrdiff_t i = 0; i < n; ++i) SFEM_TEST_ASSERT((of->data()[i] == SFEM_IDX_INVALID) == (i >= chain));
+        return SFEM_TEST_SUCCESS;
+    };
+    const auto aggregates = aggregate(n, graph);
+    SFEM_TEST_ASSERT(check(aggregates) == SFEM_TEST_SUCCESS);
+#ifdef SFEM_ENABLE_CUDA
+    if (execution_space() == EXECUTION_SPACE_DEVICE) {
+        const StrongGraph there{smesh::to_device(graph.rowptr), smesh::to_device(graph.colidx), smesh::to_device(graph.coupling)};
+        const auto        d_aggregates = create_device_steps()->aggregate(there);
+        SFEM_TEST_ASSERT(check(d_aggregates) == SFEM_TEST_SUCCESS && same(aggregates.of_node, d_aggregates.of_node));
+    }
+#endif
+    return SFEM_TEST_SUCCESS;
+}
+
 // The levels are the same, to the last digit, for any number of threads.
 int test_levels_for_any_threads() {
     const int threads = sfem_team_max_threads();
@@ -958,6 +1000,52 @@ int test_unheld_bodies() {
     return SFEM_TEST_SUCCESS;
 }
 
+// A body that three of its corners hold, or against some of the rigid motions only: those it is held in belong to the coarsest
+// inverse, however small their energy, and the others do not.
+int test_barely_held_bodies() {
+    const auto es = execution_space();
+    for (const auto element : {smesh::HEX8, smesh::TET4}) {
+        for (const bool free_along_z : {false, true}) {
+            auto       p      = problem({"LinearElasticity", element, 3, 1}, 20, es, false);
+            const auto fs     = p.f->space();
+            const auto points = fs->points()->data();
+            auto       nodes  = create_host_buffer<idx_t>(fs->mesh()->n_nodes());
+            ptrdiff_t  size   = 0;
+            for (ptrdiff_t i = 0; i < fs->mesh()->n_nodes(); ++i) {
+                const bool x = points[0][i] < 1e-5, y = points[1][i] < 1e-5, bottom = points[2][i] < 1e-5;
+                const bool corner = (x || points[0][i] > 1 - 1e-5) && (y || (x && points[1][i] > 1 - 1e-5));
+                if (bottom && (free_along_z || corner)) nodes->data()[size++] = idx_t(i);
+            }
+            SFEM_TEST_ASSERT(free_along_z || size == 3);
+            auto held = create_host_buffer<idx_t>(size);
+            std::copy(nodes->data(), nodes->data() + size, held->data());
+            std::vector<DirichletConditions::Condition> conditions;
+            for (int d = 0; d < (free_along_z ? 2 : 3); ++d) conditions.push_back({.nodeset = held, .value = 0, .component = d});
+            p.f->add_constraint(create_dirichlet_conditions(fs, conditions, es));
+            p.A    = create_linear_operator(op_type::MATRIX_FREE, p.f, p.x, es);
+            auto b = create_buffer<real_t>(p.n, es);
+            p.f->apply_zero_constraints(p.b->data());
+            p.A->apply(p.b->data(), b->data());
+            p.f->apply_zero_constraints(b->data());
+            p.b = b;
+            for (const bool affinely : {false, true}) {
+                AMGOptions options;
+                if (affinely) options.coarse_space = AMGCoarseSpace::AFFINE;
+                SharedBuffer<real_t> x;
+                const int            iterations = solve(p, create_amg(p.f, p.x, es, options), es, x);
+                printf("  %s, %td dofs, %s, %s: %d iterations\n",
+                       type_to_string(element),
+                       p.n,
+                       free_along_z ? "free along z" : "held at three corners",
+                       affinely ? "affine" : "smoothed modes",
+                       iterations);
+                SFEM_TEST_ASSERT(iterations > 0 && iterations <= 30);
+            }
+        }
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // Held at one end the beam bends with next to no energy: its softest modes must stay in the coarsest
 // inverse, single precision or not.
 int test_slender_beam() {
@@ -969,6 +1057,47 @@ int test_slender_beam() {
         printf("  %s, %td dofs: %d iterations\n", type_to_string(element), p.n, iterations);
         SFEM_TEST_ASSERT(iterations > 0 && iterations <= 20);
     }
+    return SFEM_TEST_SUCCESS;
+}
+
+// Bodies held at one end whose bending leaves no more than the rounding of a free one: it stays in the coarsest inverse all the
+// same, or they take 1.6 times the iterations.
+int test_softest_held_bodies() {
+    const auto es     = execution_space();
+    const auto needed = [&](const char *const name, const std::shared_ptr<Mesh> &mesh) {
+        const auto      fs = FunctionSpace::create(mesh, 3);
+        const auto      f  = Function::create(fs);
+        const ptrdiff_t n  = fs->n_dofs();
+        const auto      op = create_op(fs, "LinearElasticity", es);
+        op->initialize();
+        f->add_operator(op);
+        const auto left =
+                Sideset::create_from_selector(mesh, [](const geom_t x, const geom_t, const geom_t) { return x < 1e-5; });
+        std::vector<DirichletConditions::Condition> conditions;
+        for (int d = 0; d < 3; ++d) conditions.push_back({.sidesets = left, .value = 0, .component = d});
+        f->add_constraint(create_dirichlet_conditions(fs, conditions, es));
+        auto b = create_host_buffer<real_t>(n);
+        for (ptrdiff_t i = 0; i < n; ++i) b->data()[i] = std::sin(real_t(0.01) * (i + 1)) + real_t(0.5);
+        b = to_space(b, es);
+        f->apply_zero_constraints(b->data());
+        const auto x  = create_buffer<real_t>(n, es);
+        const auto cg = create_cg<real_t>(create_linear_operator(op_type::MATRIX_FREE, f, x, es), es);
+        cg->set_preconditioner_op(create_amg(f, x, es));
+        cg->verbose = false;
+        cg->set_rtol(sizeof(real_t) == 4 ? 1e-4 : 1e-8);
+        cg->set_atol(0);
+        cg->set_max_it(1000);
+        const int status = cg->apply(b->data(), x->data());
+        printf("  %s, %td dofs: %d iterations\n", name, n, cg->iterations());
+        return status == SFEM_SUCCESS ? cg->iterations() : 0;
+    };
+    const auto world = Communicator::self();
+    const int  plate = needed("plate 1:400", Mesh::create_cube(world, smesh::HEX8, 40, 40, 1, 0, 0, 0, 40, 40, 0.1));
+    SFEM_TEST_ASSERT(plate > 0 && plate <= 320);
+    if (sizeof(real_t) == 4)
+        return SFEM_TEST_SUCCESS;  // the beam's condition number, the fourth power of its length, is beyond it
+    const int beam = needed("beam 1:400", Mesh::create_cube(world, smesh::HEX8, 800, 2, 2, 0, 0, 0, 400, 1, 1));
+    SFEM_TEST_ASSERT(beam > 0 && beam <= 180);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -2098,6 +2227,7 @@ int main(int argc, char *argv[]) {
     register_device_ops();
 #endif
     SFEM_RUN_TEST(test_aggregates);
+    SFEM_RUN_TEST(test_aggregates_of_a_graph_that_is_not_symmetric);
     SFEM_RUN_TEST(test_levels_for_any_threads);
     SFEM_RUN_TEST(test_coarse_spaces);
     SFEM_RUN_TEST(test_codes);
@@ -2110,7 +2240,9 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_indefinite_matrix);
     SFEM_RUN_TEST(test_iterations_do_not_grow);
     SFEM_RUN_TEST(test_unheld_bodies);
+    SFEM_RUN_TEST(test_barely_held_bodies);
     SFEM_RUN_TEST(test_slender_beam);
+    SFEM_RUN_TEST(test_softest_held_bodies);
     SFEM_RUN_TEST(test_matrix_free_finest_level);
     SFEM_RUN_TEST(test_affine_spaces);
     SFEM_RUN_TEST(test_affine_iterations);

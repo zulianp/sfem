@@ -218,12 +218,21 @@ namespace sfem {
                 }
 
                 const T alpha = rho / ptv;
+                if (!std::isfinite(alpha)) {
+                    info = SFEM_FAILURE;
+                    break;
+                }
 
                 e.zaxpby(1, x, alpha, p, h);
                 e.zaxpby(1, r, -alpha, v, s);
 
                 const T sts    = e.dot(s, s);
                 const T s_norm = sqrt(sts);
+
+                if (!std::isfinite(s_norm)) {
+                    info = SFEM_FAILURE;
+                    break;
+                }
 
                 if (converged(s_norm, r_norm0)) {
                     say(e, ++it, s_norm, r_norm0);

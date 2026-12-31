@@ -217,6 +217,14 @@ SFEM_HOST_DEVICE SFEM_INLINE void node_obstacle_hold(const int     held,
     *n2 = n[2];
 }
 
+// Whether the constraints alone move a node along its normal n (node_obstacle_hold), and nothing else can.
+SFEM_HOST_DEVICE SFEM_INLINE bool node_obstacle_prescribed(const int held, const real_t *const n) {
+    for (int d = 0; d < 3; ++d) {
+        if (((held >> d) & 1) && n[d] != 0) return true;
+    }
+    return false;
+}
+
 // The share of the sampled normal s along n (node_obstacle_hold), 0 where there is no obstacle.
 SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_share(const real_t *const n, const real_t *const s) {
     return n[0] * s[0] + n[1] * s[1] + n[2] * s[2];
@@ -252,17 +260,15 @@ SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_bound(const int           held
                                                         const real_t *const lift,
                                                         const real_t        unbounded) {
     if (!held) return gap;
+    if (node_obstacle_prescribed(held, n)) return unbounded;
     real_t taken = 0;
-    for (int d = 0; d < 3; ++d) {
-        if (!((held >> d) & 1)) continue;
-        if (n[d] != 0) return unbounded;
-        taken += s[d] * lift[d];
-    }
+    for (int d = 0; d < 3; ++d) taken += ((held >> d) & 1) ? s[d] * lift[d] : real_t(0);
     const real_t share = node_obstacle_share(n, s);
     return share > 0 ? gap - taken / share : gap;
 }
 
-// The mean of a contact node's diagonal entries d, of its free dofs' at a held one: a constrained row is the identity's.
+// The mean of a contact node's diagonal entries d, of its free dofs' at a held one: a constrained row is the identity's,
+// which a node held in all three keeps.
 SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_mean(const int held, const real_t *const d) {
     real_t sum   = 0;
     int    count = 0;
@@ -271,7 +277,7 @@ SFEM_HOST_DEVICE SFEM_INLINE real_t node_obstacle_mean(const int held, const rea
         sum += d[k];
         ++count;
     }
-    return sum / count;
+    return count ? sum / count : d[0];
 }
 
 // The upper triangle of a symmetric 3x3 block B, packed [xx, xy, xz, yy, yz, zz].

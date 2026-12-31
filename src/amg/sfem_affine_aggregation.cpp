@@ -25,8 +25,6 @@ namespace sfem {
 
         /// Sweeps over the nodes; the iterations of the solver gain nothing from more.
         constexpr int SWEEPS = 10;
-        /// Fewer nodes do not carry an affine function in each component well.
-        constexpr int SMALLEST = 12;
 
         // The nodes a level's groups are made of. Coordinates are integers, 2^24 along the longest side of the mesh, and
         // summed as such: the groups are the same for any number of threads.
@@ -623,7 +621,8 @@ namespace sfem {
         ptrdiff_t           before = n;
         while (int(ret->levels.size()) + 2 <= options.max_levels) {
             const bool      first = ret->levels.empty();
-            const ptrdiff_t count = group(nodes, first ? options.group_nodes : options.group_groups, first ? SMALLEST : 1, of);
+            const ptrdiff_t count = group(
+                    nodes, first ? options.group_nodes : options.group_groups, first ? AMGOptions::LEAST_GROUP_NODES : 1, of);
             if (count == 0 || count >= before) break;
             ret->levels.push_back(describe(nodes, of, count, lo, unit, spread));
             if (count * functions <= options.coarsest_dofs) break;

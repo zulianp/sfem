@@ -4,7 +4,8 @@
     check.py <recorded.csv> <new.csv>... [--slower 0.05]
 
 A row is one function of one operator on one mesh.  It fails where the new rate, the best of the new files, is more than
-`--slower` below that of the slowest recorded run (a run that took over 1.25 of the median counts as 1.25), and where no
+`--slower` below that of the slowest recorded run (a run that took over 1.25 of the median counts as 1.25), where its
+result is further from that of the operator it stands for than it was (`difference`, of the stored tangents), and where no
 new file has it: a function that is not measured any more is not one that is as fast as before.  Exit status 1 if any row
 fails.
 """
@@ -18,6 +19,9 @@ KEY = ("machine", "space", "threads", "real_bits", "scalar_bits", "element", "le
 
 #: A recorded run that took longer than this, in medians, was disturbed: it is no measure of the build.
 OUTLIER = 1.25
+
+#: How much the difference of a result may grow, as a factor, and what is rounding whatever it was before.
+LESS_ACCURATE, ROUNDING = 1.2, 1e-6
 
 
 def rows_of(*paths):
@@ -53,6 +57,10 @@ def main():
         if ratio < 1 - options.slower:
             failed += 1
             print("%.2fx: %s, %s -> %s MDOF/s" % (ratio, name, recorded[key]["mdof_per_s"], new[key]["mdof_per_s"]))
+        before, now = float(recorded[key]["difference"]), float(new[key]["difference"])
+        if before >= 0 and not now <= max(LESS_ACCURATE * before, ROUNDING):
+            failed += 1
+            print("difference %g -> %g: %s" % (before, now, name))
     commits = ["/".join(sorted({row["commit"] for row in rows.values()})) for rows in (recorded, new)]
     print("%d rows of %s against %s: %d failed, %d new ones" % (
         len(recorded), commits[1], commits[0], failed, len(new.keys() - recorded.keys())))

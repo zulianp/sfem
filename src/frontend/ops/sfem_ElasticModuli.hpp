@@ -11,8 +11,8 @@
 namespace sfem {
 
     /// Gives an operator made with its default parameters those of the environment, SFEM_SHEAR_MODULUS and
-    /// SFEM_FIRST_LAME_PARAMETER, where they are set.  After its `initialize`.
-    void set_lame_from_env(Op &op);
+    /// SFEM_FIRST_LAME_PARAMETER, where they are set; a scalar one on `space` has none.  After its `initialize`.
+    void set_lame_from_env(Op &op, const FunctionSpace &space);
 
 #ifdef SFEM_ENABLE_RYAML
     /// The Lame parameters of the two elastic moduli that `node` names, itself or in its `parameters` or `material`:

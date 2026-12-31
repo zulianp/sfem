@@ -79,9 +79,17 @@ namespace sfem {
         double               shift{0};  ///< the largest diagonal entry of the matrix, the energy they get for its inverse
     };
 
+    /// What single precision leaves of A v, over the largest row sum of the coarsest matrix A, is below, v a unit mode of a
+    /// body nothing holds. Of smoothed modes: up to 2.4e-5 for beams of 1:100, against 1.1e-4 for such beams held at one end.
+    /// Of affine functions, whose coarse matrices are sums over the elements: up to 2.5e-7, against 2.2e-5.
+    constexpr double ROUNDING_OF_SMOOTHED_MODES = 5e-5;
+    constexpr double ROUNDING_OF_AFFINE         = 2e-6;
+
     /// The inverse of the last level's matrix, in its memory space; on a body nothing holds the pseudoinverse, which leaves
-    /// out the modes the matrix maps to zero: up to rounding, whose inverse would be all there is.
-    SharedBuffer<float> dense_inverse(const AMGMatrix &A, const NearNullSpace &space);
+    /// out the modes the matrix maps to zero: up to `rounding`, whose inverse would be all there is.
+    SharedBuffer<float> dense_inverse(const AMGMatrix     &A,
+                                      const NearNullSpace &space,
+                                      const double         rounding = ROUNDING_OF_SMOOTHED_MODES);
 
     /// The inverses of the diagonal blocks of A, in its memory space, a dof without a stiffness of its own left at zero.
     SharedBuffer<float> inverse_diagonal_blocks(const AMGMatrix &A);

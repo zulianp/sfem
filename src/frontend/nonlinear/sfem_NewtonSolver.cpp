@@ -281,7 +281,10 @@ namespace sfem {
                 if (!std::isfinite(size)) return NonlinearReport::Status::STEP_FAILED;
                 const bool rounding = size > 0 && size <= 64 * std::numeric_limits<real_t>::epsilon() * impl.reductions->norm2(x);
 
-                if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected && impl.step->met_negative_curvature()) {
+                // On the last of fixed iterations no iteration is left to repeat on the projected tangent.
+                const bool repeats = opts.tangent_projection == TangentProjection::ON_FAILURE && !projected &&
+                                     !(opts.fixed_iterations && it + 1 == opts.max_it);
+                if (repeats && impl.step->met_negative_curvature()) {
                     // The tangent is indefinite here (CG's curvature is a global sum, the same on
                     // every rank): the iteration again from x on the projected tangent, rather than
                     // along the truncated direction CG returned.
@@ -305,7 +308,8 @@ namespace sfem {
                         log.line_search.status = LineSearchResult::Status::AT_RESOLUTION;
                     }
                     if (opts.line_search.enabled && opts.line_search.rule == LineSearchOptions::Rule::ARMIJO &&
-                        log.line_search.status != LineSearchResult::Status::NON_FINITE && std::abs(slope) < LineSearch::resolution(m0)) {
+                        log.line_search.status != LineSearchResult::Status::NON_FINITE &&
+                        std::abs(slope) < line_search.resolution(m0)) {
                         // Below the merit's resolution its rounding picks the step: a short one, or none. The
                         // first step of the schedule, as long as it halves the residual.
                         const real_t s = opts.line_search.steps.front();
@@ -331,9 +335,8 @@ namespace sfem {
                     case LineSearchResult::Status::DESCENT:
                     case LineSearchResult::Status::BEST_DECREASE:
                     case LineSearchResult::Status::NONMONOTONE:
-                        if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected &&
-                            opts.line_search.rule != LineSearchOptions::Rule::DAMPED &&
-                            log.line_search.alpha < opts.project_below_alpha && !(opts.fixed_iterations && it + 1 == opts.max_it)) {
+                        if (repeats && opts.line_search.rule != LineSearchOptions::Rule::DAMPED &&
+                            log.line_search.alpha < opts.project_below_alpha) {
                             // A direction the merit decreases along only for a tiny step: the
                             // tangent is indefinite here, as for no decrease at all. The step is
                             // not taken: the next iterate's monitor shows x where it was, the step
@@ -352,7 +355,7 @@ namespace sfem {
                         return NonlinearReport::Status::CONVERGED_AT_RESOLUTION;
                     case LineSearchResult::Status::NO_DECREASE:
                     case LineSearchResult::Status::NON_FINITE:
-                        if (opts.tangent_projection == TangentProjection::ON_FAILURE && !projected) {
+                        if (repeats) {
                             // The tangent is indefinite here: the iteration again from x, on the
                             // projected tangent.
                             project();

@@ -92,8 +92,12 @@ namespace sfem {
         /// node held in some of its dofs meets the obstacle with the others alone: the normal is the obstacle's without the
         /// held dofs, of length one, the gap the way along it, and the curvature has nothing in them. Else the reaction read
         /// from a residual without the constrained rows is not the obstacle's, and the frames mix their identity rows with the
-        /// body's. The gap field, the least gap and the reaction stay the obstacle's own.
-        void set_constrained(const mask_t *const constrained);
+        /// body's. The gap field, the least gap and the reaction stay the obstacle's own. Where the held dofs alone move a node
+        /// along the normal it has no bound, and kkt_residual leaves out its penetration (held_penetration): the constraints
+        /// put it there. Returns whether a contact node is held in other dofs than before.
+        bool set_constrained(const mask_t *const constrained);
+        /// How deep the constraints hold a node inside the obstacle, at the last update; on the host.
+        real_t held_penetration() const;
 
         // out <- s .* (Q^T in) at the contact nodes and s .* in elsewhere: into their frames, then
         // scaled. Over all ndofs, s per dof or null for none, in may be out.
@@ -217,8 +221,9 @@ namespace sfem {
         SharedBuffer<real_t>         ahead_gap_;
         SharedBuffer<real_t>         ahead_normals_;  // 3 rows
         SharedBuffer<real_t>         p0_;             // null until capture_penetration
-        // set_constrained: the held dofs of each node, null if no node is held in some only, and what the obstacle gives.
+        // set_constrained: the held dofs of each node, null if no node is held, on the host too, and what the obstacle gives.
         SharedBuffer<mask_t>         held_;
+        SharedBuffer<mask_t>         held_on_host_;
         SharedBuffer<real_t>         sampled_gap_;
         SharedBuffer<real_t>         sampled_normals_;  // 3 rows
         real_t                       shift_{0};

@@ -490,6 +490,7 @@ def device_walk_lines(
     weights=(),
     weight_entries=(),
     mesh_outputs=None,
+    launch_ahead=lambda scalar_type, order: (),
 ):
     """The kernel of one form on one element, and its entry points: that of macro elements where the element
     has a lattice, and that of a mesh of elements where the plan has no other for it.
@@ -497,7 +498,9 @@ def device_walk_lines(
     `weights` is what the rows of its matrix are formed with, where it has them: how many numbers a weight has,
     and the lines that give it (`weight` in `macro_walk.cuh`); `weight_entries` which of them the numbers of a
     node are, for a kernel that adds the matrix's diagonal.  `mesh_outputs` names where the numbers of a node
-    go in a mesh's entry point, by the scalar: their stride, then the address of each.
+    go in a mesh's entry point, by the scalar: their stride, then the address of each.  `launch_ahead` gives the
+    lines a mesh's entry point starts with, by the scalar and its name for the order of the nodes: the launch of
+    another kernel, which returns where that one takes the mesh.
     """
     outputs = tuple(block_outputs) or tuple(components)
 
@@ -538,30 +541,34 @@ def device_walk_lines(
         )
     for _mesh in plan.mesh_entries:
         order = (NODE_ORDER_PARAMETER,) * plan.takes_order
+        walk_lines = _launch_lines(
+            plan,
+            structure,
+            "OneElement<%d>" % n_nodes,
+            public_name,
+            components,
+            mesh_outputs or of_the_arguments,
+            material_parameters,
+            streams,
+            [
+                *(
+                    "kernel.geometries[%d] = %s;" % (k, abi_geometry_name(stream))
+                    for _geometry in plan.cached_geometry
+                    for k, stream in enumerate(geometry_streams)
+                ),
+                *("kernel.points = points;" for _geometry in plan.computed_geometry),
+                *("for (int k = 0; order && k < %d; ++k) kernel.place[k] = order[k];" % n_nodes for _order in order),
+            ],
+            "elements",
+            "1",
+        )
         lines += runtime_typed_entry_point_lines(
             public_name + ABI_ORDER_TAIL * plan.takes_order,
             (*public_params, *order),
-            _launch_lines(
-                plan,
-                structure,
-                "OneElement<%d>" % n_nodes,
-                public_name,
-                components,
-                mesh_outputs or of_the_arguments,
-                material_parameters,
-                streams,
-                [
-                    *(
-                        "kernel.geometries[%d] = %s;" % (k, abi_geometry_name(stream))
-                        for _geometry in plan.cached_geometry
-                        for k, stream in enumerate(geometry_streams)
-                    ),
-                    *("kernel.points = points;" for _geometry in plan.computed_geometry),
-                    *("for (int k = 0; order && k < %d; ++k) kernel.place[k] = order[k];" % n_nodes for _order in order),
-                ],
-                "elements",
-                "1",
-            ),
+            lambda scalar_type, arguments: [
+                *launch_ahead(scalar_type, plan.node_order),
+                *walk_lines(scalar_type, arguments),
+            ],
             parameter_lines=parameter_list_lines,
             discards=("nnodes",),
         )

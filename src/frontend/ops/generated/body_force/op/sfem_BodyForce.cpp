@@ -164,13 +164,12 @@ namespace sfem {
       if (!node.has_child(key)) {
         return false;
       }
-      int raw = value ? 1 : 0;
-      node[key].load(&raw);
-      value = raw != 0;
+      node[key].load(&value);
       return true;
     }
 
     inline void read_affine_options(const ryml::ConstNodeRef &node,
+                    const int dim,
                     const AffineOption *const options,
                     const int n_options) {
       bool all = true;
@@ -185,6 +184,7 @@ namespace sfem {
       }
       for (int i = 0; i < n_options; ++i) {
         yaml_read_bool(node, options[i].name, *options[i].flag);
+        *options[i].flag &= dim == 3;  // as in set_option
       }
     }
 #endif  // SFEM_ENABLE_RYAML
@@ -659,9 +659,11 @@ namespace sfem {
       {"ASSUME_AFFINE_APPLY", &impl_->jacobian_action_uses_affine},
       {"apply_assume_affine", &impl_->jacobian_action_uses_affine},
     };
-    const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
+    // In 2D an element has affine kernels only where it has no others.
+    const bool affine  = val && impl_->space->mesh()->spatial_dimension() == 3;
+    const bool matched = set_affine_option(name, affine, options, sizeof(options) / sizeof(options[0]));
     impl_->load.reset();
-    if (matched && val && impl_->domains) {
+    if (matched && affine && impl_->domains) {
       const bool needs_affine_jacobian =
           (impl_->residual_uses_affine && true) ||
           (impl_->jacobian_action_uses_affine && true);
@@ -706,7 +708,7 @@ namespace sfem {
       {"ASSUME_AFFINE_APPLY", &ret->impl_->jacobian_action_uses_affine},
       {"apply_assume_affine", &ret->impl_->jacobian_action_uses_affine},
     };
-    read_affine_options(node, options, sizeof(options) / sizeof(options[0]));
+    read_affine_options(node, space->mesh()->spatial_dimension(), options, sizeof(options) / sizeof(options[0]));
 
     if (ret->initialize(block_names) != SFEM_SUCCESS) {
       return nullptr;

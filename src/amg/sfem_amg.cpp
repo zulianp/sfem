@@ -586,7 +586,7 @@ namespace sfem {
             if (matrix->rows() > std::max(LARGEST, options.resolved(es).coarsest_dofs)) {
                 return smoother(op, smoothed_level(matrix), options, es);
             }
-            return dense_op(matrix->rows(), dense_inverse(*matrix, rigid_modes(*spaces)), es);
+            return dense_op(matrix->rows(), dense_inverse(*matrix, rigid_modes(*spaces), ROUNDING_OF_AFFINE), es);
         }
 
         // The inverse blocks with the normals held, if there are any.

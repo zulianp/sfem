@@ -19,6 +19,8 @@ namespace sfem {
         /// AFFINE: the nodes in a group of the first coarse level, and its groups in one of the next. 0: 4 on the host; 16
         /// on the device, for which few levels with a larger dense inverse are faster.
         int group_nodes{64};
+        /// The fewest of them: fewer do not carry an affine function in each component well.
+        static constexpr int LEAST_GROUP_NODES = 12;
         int group_groups{0};
         /// The share of a node's largest coupling (the negative trace of the block) an entry must reach to
         /// be a strong connection. Below zero: 0.3 for a scalar problem, 0.1 for a displacement, whose

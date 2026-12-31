@@ -1,6 +1,7 @@
 #include "sfem_ElasticModuli.hpp"
 
 #include "sfem_ElasticityParameters.hpp"
+#include "sfem_FunctionSpace.hpp"
 #include "sfem_Op.hpp"
 #include "sfem_logger.hpp"
 #include "smesh_env.hpp"
@@ -11,7 +12,8 @@
 
 namespace sfem {
 
-    void set_lame_from_env(Op &op) {
+    void set_lame_from_env(Op &op, const FunctionSpace &space) {
+        if (space.block_size() == 1) return;
         const struct {
             const char *variable, *parameter;
         } moduli[] = {{"SFEM_SHEAR_MODULUS", "mu"}, {"SFEM_FIRST_LAME_PARAMETER", "lambda"}};

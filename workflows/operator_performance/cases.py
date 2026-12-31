@@ -4,7 +4,7 @@
     cases.py host|device
 
 Every element at a size that fills a socket of a Grace or a GH200's GPU, in standard and packed layout where the
-layout is one of the host's, with affine and with isoparametric geometry where the element tells them apart.
+host has both, with affine and with isoparametric geometry where the element tells them apart.
 """
 
 import sys
@@ -74,7 +74,7 @@ def cases(space):
             continue
         for level in LEVELS.get(element, (1,)):
             for geometry in geometries(element, space):
-                for layout in layouts if level == 1 else ("standard",):
+                for layout in layouts if level == 1 and element not in PLANE else ("standard",):  # no packed kernels in 2D
                     for operator, scalar, linear, functions in OPERATORS:
                         if space == "device" and level > 1 and not (linear and geometry == "affine"):
                             functions = functions.replace("+crs", "").replace("+bsr_psd", "").replace("+bsr", "")  # no matrices of those

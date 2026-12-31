@@ -20,6 +20,7 @@ python3 check.py gh200.csv <new folder>/operators.csv
 outlier counts as 1.25 of the median. Two runs of one build agree within 5 % on 99 % of the device's rows and on 84 to
 89 % of the host's. One run fails on 1 to 2 % of the rows without any change, so a row that fails counts only if it
 fails again: give `check.py` the files of both runs, it takes the better of each row (1 to 7 rows of 1500 are left).
+It also fails on a stored tangent whose `difference` grew by more than a fifth.
 After an intended change, record four runs in the same commit:
 
 ```sh

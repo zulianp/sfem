@@ -106,11 +106,12 @@ namespace sfem {
             if (space != "affine" && space != "smoothed_modes") {
                 SFEM_ERROR("solver.linear.amg.coarse_space: %s is neither smoothed_modes nor affine\n", space.c_str());
             }
-            if (options.amg.group_nodes < 1 || options.amg.group_groups < 0 || options.amg.group_groups == 1 ||
-                options.amg.coarsest_dofs < 0) {
+            if (options.amg.group_nodes < AMGOptions::LEAST_GROUP_NODES || options.amg.group_groups < 0 ||
+                options.amg.group_groups == 1 || options.amg.coarsest_dofs < 0) {
                 SFEM_ERROR(
-                        "solver.linear.amg: needs group_nodes >= 1, group_groups >= 2 and coarsest_dofs >= 1, or 0 for the last "
-                        "two\n");
+                        "solver.linear.amg: needs group_nodes >= %d, group_groups >= 2 and coarsest_dofs >= 1, or 0 for the last "
+                        "two\n",
+                        AMGOptions::LEAST_GROUP_NODES);
             }
         }
         if (has(ln, "inexact")) options.inexact = inexact_options_from_yaml(ln["inexact"]);

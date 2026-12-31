@@ -187,6 +187,11 @@ namespace sfem {
             }
         }
 
+        __global__ void leave_out_kernel(const ptrdiff_t n, const idx_t *const undecided, SetState *const state) {
+            SFEM_THREAD_ITEM(k, n);
+            state[undecided[k]] = SET_STATE_OUT;
+        }
+
         // independent_set of the host, node by node.
         void independent_set(const std::shared_ptr<DeviceWork> &work,
                              const ptrdiff_t                    n,
@@ -203,6 +208,7 @@ namespace sfem {
             undecided.keep(all->data(), n, Active{active});
             open.keep(all->data(), n, Active{active});
             for (int round = 0; undecided.size() > 0; ++round) {
+                const ptrdiff_t before = undecided.size();
                 SFEM_LAUNCH_ITEMS(priority_kernel, undecided.size(), s, undecided.size(), undecided.nodes(), round, state);
                 SFEM_LAUNCH_ITEMS(
                         closest_kernel, open.size(), s, open.size(), open.nodes(), rowptr, colidx, active, state, closest);
@@ -217,6 +223,10 @@ namespace sfem {
                                   closest,
                                   state);
                 undecided.keep(Undecided{state});
+                if (undecided.size() == before) {  // as on the host
+                    SFEM_LAUNCH_ITEMS(leave_out_kernel, before, s, before, undecided.nodes(), state);
+                    return;
+                }
                 open.keep(Open{closest});
             }
         }

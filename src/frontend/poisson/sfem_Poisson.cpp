@@ -77,9 +77,7 @@ namespace sfem {
                 return SFEM_FAILURE;
             }
             // Affine macro elements take the kernels with one metric for each.
-            if (fs->has_semi_structured_mesh() && fs->micro_elements() && affine_macro_elements(*mesh)) {
-                op->set_option("ASSUME_AFFINE", true);
-            }
+            assume_affine_where_exact(*op, *fs);
             material = op;
             f->add_operator(op);
 

@@ -588,6 +588,15 @@ if(SFEM_ENABLE_TESTING)
                 COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelAMGTest>)
             set_tests_properties(sfem_ParallelAMGTest_np${np} PROPERTIES ENVIRONMENT "OMP_NUM_THREADS=1" TIMEOUT 120 PROCESSORS ${np})
         endforeach()
+        if(SFEM_ENABLE_CUDA)
+            foreach(np 2 4)
+                add_test(
+                    NAME sfem_ParallelAMGTest_device_np${np}
+                    COMMAND ${MPIEXEC_EXECUTABLE} ${MPIEXEC_NUMPROC_FLAG} ${np} $<TARGET_FILE:sfem_ParallelAMGTest>)
+                set_tests_properties(sfem_ParallelAMGTest_device_np${np} PROPERTIES
+                    ENVIRONMENT "OMP_NUM_THREADS=1;SFEM_EXECUTION_SPACE=device" TIMEOUT 120 PROCESSORS ${np})
+            endforeach()
+        endif()
         list(APPEND SFEM_TARGETS sfem_ParallelAMGTest)
 
         # Loads, contact surfaces, conditions and files on the boundary, against one rank's.

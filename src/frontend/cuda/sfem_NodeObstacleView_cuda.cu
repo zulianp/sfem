@@ -143,7 +143,7 @@ namespace sfem {
                 real_t          ci;
                 c.mu[i]            = ::node_obstacle_kkt(n, &projected[node * 3], c.gap[i], k[node * 3], &ci);
                 complementarity[i] = ci;
-                penetration[i]     = -c.gap[i];
+                penetration[i]     = c.held && ::node_obstacle_prescribed(c.held[i], n) ? real_t(0) : -c.gap[i];
             }
         }
 

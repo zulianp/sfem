@@ -262,7 +262,7 @@ namespace sfem {
             if (constraints_op_) {
                 fill_finest_residual();
                 residual_norm_0 = reduce_norm2(n_dofs, mem->work->data());
-                trap_finite_scalar("||g|| start", residual_norm_0);
+                if (diverged("||g|| start", residual_norm_0)) return SFEM_FAILURE;
 
                 if (debug && is_root_rank()) {
                     printf("||g|| start: %e\n", (double)residual_norm_0);
@@ -288,6 +288,7 @@ namespace sfem {
 
                     CycleReturnCode ret = nonlinear_cycle();
 
+                    if (ret == CYCLE_FAILURE) return SFEM_FAILURE;
                     if (ret == CYCLE_CONVERGED) {
                         break;
                     }
@@ -295,7 +296,7 @@ namespace sfem {
                     fill_finest_residual();
 
                     const T residual_norm = reduce_norm2(n_dofs, mem->work->data());
-                    trap_finite_scalar("r_norm", residual_norm);
+                    if (diverged("r_norm", residual_norm)) return SFEM_FAILURE;
 
                     if (debug && is_root_rank()) {
                         printf("%d) r_norm=%g (<%g)\n", inner_iter, (double)residual_norm, omega);
@@ -665,12 +666,16 @@ namespace sfem {
             }
         }
 
-        // Unconditional: a non-finite residual norm or step length stops the solve whatever `debug` says.
-        void trap_finite_scalar(const char* tag, const T v) const {
-            if (v == v && std::isfinite(static_cast<double>(v))) {
-                return;
+        // Whether a residual norm or step length, the same on every rank, is not finite: the solve ends there, whatever `debug`
+        // says. The next does not start from the multipliers it leaves.
+        bool diverged(const char* tag, const T v) {
+            if (std::isfinite(static_cast<double>(v))) {
+                return false;
             }
-            SFEM_ERROR("ShiftedPenaltyMultigrid NaN trap [%s]: val=%g\n", tag, (double)v);
+            if (is_root_rank()) fprintf(stderr, "ShiftedPenaltyMultigrid: diverged, %s is %g\n", tag, (double)v);
+            lagr_lb = nullptr;
+            lagr_ub = nullptr;
+            return true;
         }
 
         void maybe_linearize() {
@@ -1281,7 +1286,7 @@ namespace sfem {
                         T numerator   = dots[0];
                         T denominator = dots[1];
                         T alpha       = numerator / (denominator == 0 ? T(1e-16) : denominator);
-                        trap_finite_scalar("line_search:alpha", alpha);
+                        if (diverged("line_search:alpha", alpha)) return CYCLE_FAILURE;
 
                         if (debug && is_root_rank()) printf("alpha = %g\n", alpha);
 

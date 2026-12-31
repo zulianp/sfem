@@ -221,7 +221,7 @@ namespace sfem {
             real_t          n[3];
             normal_at(c, i, n);
             c.mu[i]        = ::node_obstacle_kkt(n, &projected[node * 3], c.gap[i], k[node * 3], &complementarity[i]);
-            penetration[i] = -c.gap[i];
+            penetration[i] = c.held && ::node_obstacle_prescribed(c.held[i], n) ? real_t(0) : -c.gap[i];
         }
     }
 

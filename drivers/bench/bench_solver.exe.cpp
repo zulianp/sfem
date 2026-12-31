@@ -8,14 +8,15 @@
 #include <vector>
 
 #include "sfem_API.hpp"
+#include "sfem_BLAS_openmp.hpp"
 #include "sfem_BSR.hpp"
 #include "sfem_BSRBlockGaussSeidel.hpp"
 #include "sfem_Function.hpp"
+#include "sfem_MultiDomainOp.hpp"
 #include "sfem_Stationary.hpp"
 #include "sfem_aliases.hpp"
 #include "sfem_base.hpp"
 #include "sfem_mask.hpp"
-#include "sfem_BLAS_openmp.hpp"
 #include "smesh_env.hpp"
 #include "smesh_mesh_reorder.hpp"
 
@@ -148,6 +149,7 @@ int main(int argc, char** argv) {
     auto f  = Function::create(fs);
     auto op = create_op(fs, SFEM_OPERATOR, es);
     op->initialize();
+    sfem::assume_affine_where_exact(*op, *fs);
     f->add_operator(op);
 
     auto left_ss = Sideset::create_from_selector(

@@ -38,6 +38,8 @@ namespace sfem {
                                         const real_t        reference) {
         SFEM_TRACE_SCOPE("LineSearch::search");
 
+        if (scale_ < 0 && std::isfinite(m0) && std::isfinite(slope)) scale_ = std::max(std::abs(m0), std::abs(slope));
+
         LineSearchResult result;
         if (!options_.enabled) {
             result.status = LineSearchResult::Status::ACCEPTED;
@@ -139,8 +141,8 @@ namespace sfem {
         return result;
     }
 
-    real_t LineSearch::resolution(const real_t m0) {
-        return 64 * std::numeric_limits<real_t>::epsilon() * std::max(std::abs(m0), real_t(1));
+    real_t LineSearch::resolution(const real_t m0) const {
+        return 64 * std::numeric_limits<real_t>::epsilon() * std::max(std::abs(m0), scale_);
     }
 
 }  // namespace sfem

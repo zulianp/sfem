@@ -169,13 +169,12 @@ namespace sfem {
       if (!node.has_child(key)) {
         return false;
       }
-      int raw = value ? 1 : 0;
-      node[key].load(&raw);
-      value = raw != 0;
+      node[key].load(&value);
       return true;
     }
 
     inline void read_affine_options(const ryml::ConstNodeRef &node,
+                    const int dim,
                     const AffineOption *const options,
                     const int n_options) {
       bool all = true;
@@ -190,6 +189,7 @@ namespace sfem {
       }
       for (int i = 0; i < n_options; ++i) {
         yaml_read_bool(node, options[i].name, *options[i].flag);
+        *options[i].flag &= dim == 3;  // as in set_option
       }
     }
 #endif  // SFEM_ENABLE_RYAML
@@ -1060,18 +1060,12 @@ namespace sfem {
     SFEM_TRACE_SCOPE("GPUModifiedMooneyRivlin::hessian_diag");
     if (impl_->project_tangent) {
       const int n = impl_->space->block_size();
-      const int n_entries = n * (n + 1) / 2;
       const ptrdiff_t n_nodes = impl_->space->mesh()->n_nodes();
-      auto blocks = create_host_buffer<real_t>(n_nodes * n_entries);
+      auto blocks = create_buffer<real_t>(n_nodes * n * (n + 1) / 2, EXECUTION_SPACE_DEVICE);
       if (hessian_block_diag_sym(x, blocks->data()) != SFEM_SUCCESS) {
         return SFEM_FAILURE;
       }
-      const real_t *const b = blocks->data();
-#pragma omp parallel for
-      for (ptrdiff_t i = 0; i < n_nodes; ++i) {
-        for (int c = 0, entry = 0; c < n; entry += n - c, ++c) values[i * n + c] += b[i * n_entries + entry];
-      }
-      return SFEM_SUCCESS;
+      return add_diagonal_of_sbv(n_nodes, n, blocks->data(), values, stream);
     }
     if (auto term = time_scheme_term(impl_->time_scheme)) {
       if (term->hessian_diag(x, values) != SFEM_SUCCESS) {
@@ -1146,8 +1140,10 @@ namespace sfem {
       {"ASSUME_AFFINE_APPLY", &impl_->apply_uses_affine},
       {"apply_assume_affine", &impl_->apply_uses_affine},
     };
-    const bool matched = set_affine_option(name, val, options, sizeof(options) / sizeof(options[0]));
-    if (matched && val && impl_->domains) {
+    // In 2D an element has affine kernels only where it has no others.
+    const bool affine  = val && impl_->space->mesh()->spatial_dimension() == 3;
+    const bool matched = set_affine_option(name, affine, options, sizeof(options) / sizeof(options[0]));
+    if (matched && affine && impl_->domains) {
       if (cache_affine_geometry(impl_->space, *impl_->domains, true) != SFEM_SUCCESS) {
         SFEM_ERROR("GPUModifiedMooneyRivlin failed to cache affine geometry\n");
       }
@@ -1208,7 +1204,7 @@ namespace sfem {
       {"ASSUME_AFFINE_APPLY", &ret->impl_->apply_uses_affine},
       {"apply_assume_affine", &ret->impl_->apply_uses_affine},
     };
-    read_affine_options(node, options, sizeof(options) / sizeof(options[0]));
+    read_affine_options(node, space->mesh()->spatial_dimension(), options, sizeof(options) / sizeof(options[0]));
 
     if (ret->initialize(block_names) != SFEM_SUCCESS) {
       return nullptr;
@@ -1244,6 +1240,7 @@ namespace sfem {
 #endif  // SFEM_ENABLE_RYAML
   bool GPUModifiedMooneyRivlin::tangent_projection_supported() const {
     for (auto type : impl_->space->element_types()) {
+      if (impl_->space->micro_elements()) type = micro_element_type(type);
       if (!(type == smesh::HEX27 || type == smesh::HEX8 || type == smesh::PROTEUS_HEX27 || type == smesh::PROTEUS_HEX64 || type == smesh::PROTEUS_HEX8 || type == smesh::PROTEUS_QUAD4 || type == smesh::QUAD4 || type == smesh::TET10 || type == smesh::TET4 || type == smesh::TRI3 || type == smesh::TRI6)) return false;
     }
     return true;

@@ -594,12 +594,25 @@ int test_operator_replaced() {
     auto bcgs     = sfem::create_bcgs<real_t>(dense(laplacian(n), n), H);
     bcgs->verbose = false;
     bcgs->set_op(dense(laplacian(2 * n), 2 * n));
+    bcgs->set_rtol(sfem::test::tol(1e-10, 1e-5));  // the default is out of reach at this condition in float32
     SFEM_TEST_ASSERT(bcgs->rows() == 2 * n);
     V b2(2 * n, 1), x2(2 * n, 0), r2(2 * n, 0);
     SFEM_TEST_ASSERT(bcgs->apply(b2.data(), x2.data()) == SFEM_SUCCESS);
     dense(laplacian(2 * n), 2 * n)->apply(x2.data(), r2.data());
     // x reaches 1800: its rounding alone is a residual of 5e-4 in float32.
     SFEM_TEST_ASSERT(max_difference(r2, b2) < sfem::test::tol(1e-6, 5e-3));
+    return SFEM_TEST_SUCCESS;
+}
+
+// The shadow residual becomes orthogonal to the residual in the first iteration, and the third direction is not a number: a
+// failure, with the last iterate.
+int test_bcgs_breakdown_keeps_the_iterate() {
+    const V    b = {1, 0, 0};
+    V          x(3, 0);
+    const auto bcgs = sfem::create_bcgs<real_t>(dense({1, 0, 1, -1, 1, -1, 0, 1, 1}, 3), H);
+    bcgs->verbose   = false;
+    SFEM_TEST_ASSERT(bcgs->apply(b.data(), x.data()) == SFEM_FAILURE);
+    for (const real_t v : x) SFEM_TEST_ASSERT(std::isfinite(v));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -708,7 +721,7 @@ int test_shifted_penalty_multigrid_bounds() {
             SFEM_TEST_ASSERT(mg->apply(b.data(), x.data()) == SFEM_SUCCESS);
             const V ref = lower ? reference(laplacian(n), b, bound, V(n, inf)) : reference(laplacian(n), b, V(n, -inf), bound);
             printf("  %d levels, %s bound: error %.1e\n", levels, lower ? "lower" : "upper", (double)max_difference(x, ref));
-            SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-5, 2e-3));
+            SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-5, 1e-4));
         }
     }
     return SFEM_TEST_SUCCESS;
@@ -734,7 +747,7 @@ int test_shifted_penalty_multigrid_stops_at_the_resolution() {
         SFEM_TEST_ASSERT((status == SFEM_SUCCESS) == (max_it == 100));
         if (status != SFEM_SUCCESS) continue;
         SFEM_TEST_ASSERT(mg->iterations() < 90);
-        SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-5, 2e-3));
+        SFEM_TEST_ASSERT(max_difference(x, ref) < sfem::test::tol(1e-5, 1e-5));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -752,6 +765,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_iterations_are_the_steps);
     SFEM_RUN_TEST(test_shifted_penalty_reused);
     SFEM_RUN_TEST(test_operator_replaced);
+    SFEM_RUN_TEST(test_bcgs_breakdown_keeps_the_iterate);
     SFEM_RUN_TEST(test_block_jacobi_shift_replaced);
     SFEM_RUN_TEST(test_multigrid_outcome);
     SFEM_RUN_TEST(test_shifted_penalty_multigrid_bounds);

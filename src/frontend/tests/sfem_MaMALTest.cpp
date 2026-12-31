@@ -135,7 +135,8 @@ int test_contact_objective_gradient_hessian_finite_differences() {
     }
 
     const real_t fd_grad_dot_p = (fp - fm) / (2 * eps);
-    SFEM_TEST_ASSERT(std::fabs(fd_grad_dot_p - grad_dot_p) < sfem::test::tol(1e-7, 2e-4));
+    printf("  gradient: %.3e from the difference quotient\n", (double)std::fabs(fd_grad_dot_p - grad_dot_p));
+    SFEM_TEST_ASSERT(std::fabs(fd_grad_dot_p - grad_dot_p) < sfem::test::tol(1e-7, 5e-6));
 
     real_t macaulay_p[nnodes];
     real_t macaulay_m[nnodes];
@@ -150,7 +151,8 @@ int test_contact_objective_gradient_hessian_finite_differences() {
         max_hessian_error  = std::max(max_hessian_error, std::fabs(fd_hp - hp[i]));
     }
 
-    SFEM_TEST_ASSERT(max_hessian_error < sfem::test::tol(1e-7, 2e-4));
+    printf("  Hessian: %.3e from the difference quotient\n", (double)max_hessian_error);
+    SFEM_TEST_ASSERT(max_hessian_error < sfem::test::tol(1e-7, 2e-5));
 
     return SFEM_TEST_SUCCESS;
 }

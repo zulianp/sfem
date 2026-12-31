@@ -227,7 +227,8 @@ int test_composed_tangent() {
     }
     for (size_t k = 1; k < runs.size(); ++k) {
         SFEM_TEST_ASSERT(first[k] == first[0]);
-        SFEM_TEST_ASSERT(std::abs(impulse[k] - impulse[0]) <= std::max(real_t(runs[k].tol), sfem::test::tol(0, 2e-3)) * std::abs(impulse[0]));
+        SFEM_TEST_ASSERT(std::abs(impulse[k] - impulse[0]) <=
+                         std::max(real_t(runs[k].tol), sfem::test::tol(0, 1e-4)) * std::abs(impulse[0]));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -311,7 +312,7 @@ int test_composed_tangent_fallback() {
         std::remove(csv.c_str());
     }
     printf("  assembled: %zu rows, impulse %.12g; composed: %zu rows, impulse %.12g\n", steps[0], impulse[0], steps[1], impulse[1]);
-    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-3, 1e-1) * std::abs(impulse[0]));
+    SFEM_TEST_ASSERT(std::abs(impulse[1] - impulse[0]) <= sfem::test::tol(1e-3, 1e-4) * std::abs(impulse[0]));
     return SFEM_TEST_SUCCESS;
 }
 
@@ -383,6 +384,36 @@ int test_ssmgc_refusals() {
     SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: LinearElasticity}"}) == nullptr);
     SFEM_TEST_ASSERT(assemble(DROP, {"contact.backend=ssmgc", "material={type: LinearElasticity}", "mesh.semistructured_level=2",
                                      "mesh.basis=high_order"}) == nullptr);
+    return SFEM_TEST_SUCCESS;
+}
+
+// A coarse free block that lands within one long step: SSMGC diverges until its residual overflows. The step fails and is
+// cut, as with any solver, and the run reaches its end.
+int test_ssmgc_divergence_cuts_the_step() {
+    const std::string csv = "test_ssmgc_divergence_cuts_the_step.csv";
+    auto              pg  = assemble(R"(
+mesh: {box: {n: [3, 3, 3]}, semistructured_level: 4}
+material: {type: LinearElasticity, mu: 1, lmbda: 4}
+loads: {body_force: {density: 1, g: [0, 0, -10]}}
+contact: {backend: ssmgc, obstacle: {direction: z, shape: {type: hemisphere, plane: 0}}}
+regime: dynamic
+dynamics: {scheme: newmark, density: 1}
+time: {dt: 0.15, t_end: 0.3}
+output: {probes: [{type: contact}]}
+)",
+                                     {"output.history_csv=" + csv});
+    SFEM_TEST_ASSERT(pg != nullptr);
+    SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+    double most = 0, end = 0;
+    for (auto &row : sfem::test::read_history(csv)) {
+        most = std::max(most, row["attempts"]);
+        end  = row["t"];
+    }
+    std::remove(csv.c_str());
+    printf("  up to %g attempts a step, the last step at t = %g\n", most, end);
+    // In float32 the solve on the projected curvature is good enough for the step.
+    SFEM_TEST_ASSERT(most > (sizeof(real_t) == 8 ? 1 : 0));
+    SFEM_TEST_ASSERT(std::abs(end - 0.3) < 1e-6);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -758,6 +789,65 @@ output:
     return SFEM_TEST_SUCCESS;
 }
 
+// A stiff block dropped onto the floor: until its nodes are at the floor nothing but its inertia holds it, and the step that
+// brings it there is no way for the nodes to be clipped to. By multigrid Newton takes the iterations it takes by MPRGP.
+int test_multigrid_qp_of_a_falling_block() {
+    const char *const yaml = R"(
+mesh: {box: {n: [12, 12, 12], min: [0, 0, 0.15], max: [1, 1, 1.15], type: TET4}}
+material: {type: NeoHookeanOgden, mu: 1.0e10, lmbda: 1.0e10}
+contact: {backend: node_sdf, obstacle: {direction: z, shape: {type: plane, plane: 0}}}
+regime: dynamic
+dynamics: {scheme: newmark, density: 2000}
+time: {dt: 0.01, steps: 3, max_cutbacks: 4}
+solver: {newton: {max_it: 30, atol: 1e-3, rtol: 1e-6, verbose: false}, linear: {format: BSR}}
+output:
+  probes: [{type: contact}]
+)";
+    if (sizeof(real_t) == 4) return SFEM_TEST_SKIPPED;  // the inertia is below the rounding of the stiffness
+    const auto dir = (std::filesystem::temp_directory_path() /
+                      ("sfem_falling_block_" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count())))
+                             .string();
+    std::filesystem::create_directories(dir);
+    const std::string        velocity = dir + "/velocity.raw", csv = dir + "/history.csv";
+    std::vector<std::string> spaces = {"host"};
+#ifdef SFEM_ENABLE_CUDA
+    spaces.push_back("device");
+#endif
+    for (const auto &es : spaces) {
+        int newton[2] = {0, 0}, linear[2] = {0, 0};
+        for (const int multigrid : {0, 1}) {
+            const std::vector<std::string> set = {
+                    "execution_space=" + es,
+                    std::string("contact.node_sdf.qp={solver: ") + (multigrid ? "multigrid}" : "mprgp}"),
+                    "output.history_csv=" + csv,
+                    "initial_conditions={velocity: {file: " + velocity + "}}"};
+            const size_t        n_nodes = 13 * 13 * 13 + 12 * 12 * 12;
+            std::vector<real_t> falling(3 * n_nodes, 0);
+            for (size_t i = 0; i < n_nodes; ++i) falling[3 * i + 2] = -10;
+            std::ofstream(velocity, std::ios::binary)
+                    .write((const char *)falling.data(), std::streamsize(falling.size() * sizeof(real_t)));
+            std::shared_ptr<sfem::Playground> pg = assemble(yaml, set);
+            SFEM_TEST_ASSERT(pg != nullptr);
+            SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+            auto rows = sfem::test::read_history(csv);
+            SFEM_TEST_ASSERT(rows.size() == 4 && rows.back()["touched"] == 1);
+            for (size_t k = 1; k < rows.size(); ++k) {
+                newton[multigrid] += int(rows[k]["newton"]);
+                linear[multigrid] += int(rows[k]["linear"]);
+            }
+            std::remove(csv.c_str());
+        }
+        printf("  %s: %d Newton iterations by MPRGP, %d by multigrid with %d cycles\n",
+               es.c_str(),
+               newton[0],
+               newton[1],
+               linear[1]);
+        SFEM_TEST_ASSERT(newton[1] <= newton[0] + 2 && linear[1] < 400);
+    }
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // contact.node_sdf.qp.solver: multigrid and nonlinear_multigrid against MPRGP: a rubber block pressed onto a hemisphere in
 // four load steps, the levels of one tangent serving others, host and device. The steps are the same, those of the
 // nonlinear cycles one Newton iteration each whatever length its line search starts from, and a run restarted at the second
@@ -1016,6 +1106,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_obstacle_needs_newmark);
     SFEM_RUN_TEST(test_static_reaction_balances_load);
     SFEM_RUN_TEST(test_tet10_contact);
+    SFEM_RUN_TEST(test_multigrid_qp_of_a_falling_block);
     SFEM_RUN_TEST(test_multigrid_qp_in_a_case);
     SFEM_RUN_TEST(test_gap_tol);
     SFEM_RUN_TEST(test_disc_traction);
@@ -1025,6 +1116,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_projection_by_default);
     SFEM_RUN_TEST(test_ssmgc_free_flight_matches_node_sdf);
     SFEM_RUN_TEST(test_ssmgc_refusals);
+    SFEM_RUN_TEST(test_ssmgc_divergence_cuts_the_step);
     SFEM_RUN_TEST(test_wide_hemisphere);
     SFEM_RUN_TEST(test_contact_force_field_is_the_reaction);
     SFEM_RUN_TEST(test_memory_probe);

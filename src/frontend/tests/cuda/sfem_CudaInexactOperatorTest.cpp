@@ -479,7 +479,14 @@ int check_projected_on_elements(const char *const material) {
     const bool ok4   = check_projected(space(tet4), "TET4 projected", material) == SFEM_TEST_SUCCESS;
     const bool ok10  = check_projected(space(tet10), "TET10 projected", material) == SFEM_TEST_SUCCESS;
     const bool ok8   = check_projected(space(hex8), "HEX8 projected", material) == SFEM_TEST_SUCCESS;
-    SFEM_TEST_ASSERT(ok4 && ok10 && ok8);
+    // By the micro elements.
+    auto       hexes = sfem::Mesh::create_hex8_cube(sfem::Communicator::self(), 2, 1, 1, 0, 0, 0, 1, 1, 1);
+    auto       tets  = sfem::Mesh::create_tet4_cube(sfem::Communicator::self(), 2, 1, 1, 0, 0, 0, 1, 1, 1);
+    const bool ok83  = check_projected(space(smesh::to_semistructured(4, hexes, true, false)), "HEX8 level 4", material) ==
+                       SFEM_TEST_SUCCESS;
+    const bool ok43 =
+            check_projected(space(smesh::to_semistructured(4, tets, true, false)), "TET4 level 4", material) == SFEM_TEST_SUCCESS;
+    SFEM_TEST_ASSERT(ok4 && ok10 && ok8 && ok83 && ok43);
     return SFEM_TEST_SUCCESS;
 }
 
