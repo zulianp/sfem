@@ -282,7 +282,7 @@ namespace sfem {
             /// block barrier), then the nine (cj, ci) contractions, each by a group of 32 threads that
             /// synchronise among themselves only: two block barriers per node (a column at a time with
             /// block-wide stages took four per column, 1.55 times as long on an H100).
-            template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1>
+            template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1, bool PROJECT>
             __global__ void __launch_bounds__(GROUP *GROUPS) bsr_hessian_kernel(const ptrdiff_t nelements,
                                                                                       idx_t **const SFEM_RESTRICT elements,
                                                                                       const g_t *const *const SFEM_RESTRICT points,
@@ -330,7 +330,7 @@ namespace sfem {
                     if (q < NQ) {
                         s_t qp[n_quadrature_components<M>() + 1];
                         load_quadrature_fields<M, NQ>(fields, nelements, e, q, qp);
-                        point_tangent<M, Quad, s_t, NQ1, NS1>(sh.b, sh.g, sh.x, sh.u, q, parameters, qp, A);
+                        point_tangent<M, Quad, s_t, NQ1, NS1, PROJECT>(sh.b, sh.g, sh.x, sh.u, q, parameters, qp, A);
                     }
 
                     for (int j = 0; j < NS; ++j) {
@@ -377,8 +377,9 @@ namespace sfem {
             }
 #endif
 
-            /// Launches the node kernel: a block of 128 threads per element (at most 125 points).
-            template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1>
+            /// Launches the node kernel: a block of 128 threads per element (at most 125 points). PROJECT: each
+            /// point's tangent projected to positive semidefinite first.
+            template <class M, class Ref, class Quad, typename s_t, typename v_t, typename g_t, int NQ1, int NS1, bool PROJECT = false>
             int bsr_hessian(const ptrdiff_t                       nelements,
                             idx_t **const                         elements,
                             const g_t *const *const               points,
@@ -412,7 +413,7 @@ namespace sfem {
                     }
                 }
 #endif
-                bsr_hessian_kernel<M, Ref, Quad, s_t, v_t, g_t, NQ1, NS1><<<grid, GROUP * GROUPS, 0, (cudaStream_t)stream>>>(
+                bsr_hessian_kernel<M, Ref, Quad, s_t, v_t, g_t, NQ1, NS1, PROJECT><<<grid, GROUP * GROUPS, 0, (cudaStream_t)stream>>>(
                         nelements, elements, points, parameters, fields, u_stride, ux, uy, uz, rowptr, colidx, values);
                 return cudaPeekAtLastError() == cudaSuccess ? SFEM_SUCCESS : SFEM_FAILURE;
             }

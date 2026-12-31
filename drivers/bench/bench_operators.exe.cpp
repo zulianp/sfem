@@ -7,9 +7,10 @@
 //   SFEM_OPS="<name>:<function>+<function> <name>:..."   operators by their key; the first is the reference of
 //                                   `difference`.  A name may carry parameters: "X{mu=2,lmbda=3}:apply".  The functions:
 //                                     value value_steps gradient update apply diag block_diag crs bsr
+//                                     bsr_psd   the matrix of the projected tangent
 //                                     stored_update_<store>_<encoding> stored_apply_<store>_<encoding>   the stored
 //                                     tangent of a generated operator in a format of InexactOptions: points_f16
-//   SFEM_ELEM_TYPE=HEX8             TRI3 TRI6 QUAD4 TET4 TET10 HEX8 HEX27
+//   SFEM_ELEM_TYPE=HEX8             TRI3 TRI6 QUAD4 TET4 TET10 HEX8 HEX27 HEX64 (cubic, PROTEUS_HEX64)
 //   SFEM_BASE_RESOLUTION=<n>        elements per side, default 32
 //   SFEM_ELEMENT_REFINE_LEVEL=<L>   a semi-structured mesh of level L (> 1), default 0
 //   SFEM_BLOCK_SIZE=<n>             unknowns per node, default 1
@@ -103,7 +104,7 @@ namespace {
             mesh = M::create_quad4_square(comm, n, n, 0, 0, 1, 1);
         } else if (element == "TET4" || element == "TET10") {
             mesh = M::create_tet4_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1);
-        } else if (element == "HEX8" || element == "HEX27") {
+        } else if (element == "HEX8" || element == "HEX27" || element == "HEX64") {
             mesh = M::create_hex8_cube(comm, n, n, n, 0, 0, 0, 1, 1, 1);
         } else {
             SFEM_ERROR("SFEM_ELEM_TYPE=%s: no mesh of it here\n", element.c_str());
@@ -117,7 +118,11 @@ namespace {
                 for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) points[i] += geom_t(distort / n * std::sin(real_t(7 * i + 3 * d + 1)));
             }
         }
-        if (level > 1) mesh = smesh::to_semistructured(level, mesh, true, false);
+        if (element == "HEX64") {
+            mesh = smesh::to_semistructured(3, mesh, true, false);
+        } else if (level > 1) {
+            mesh = smesh::to_semistructured(level, mesh, true, false);
+        }
         return mesh;
     }
 
@@ -225,7 +230,11 @@ namespace {
                 if (!crs.rowptr) crs = graph_of(space->dof_to_dof_graph());
                 c.out  = buffer(crs.nnz);
                 c.call = [=, g = crs, o = c.out]() { return op->hessian_crs(u, g.rowptr->data(), g.colidx->data(), o->data()); };
-            } else if (function == "bsr") {
+            } else if (function == "bsr" || function == "bsr_psd") {
+                if (function == "bsr_psd") {
+                    if (!op->tangent_projection_supported()) SFEM_ERROR("%s does not project its tangent\n", name.c_str());
+                    op->set_tangent_projection(true);
+                }
                 if (!bsr.rowptr) bsr = graph_of(space->element_node_graph());
                 c.out  = buffer(bsr.nnz * block_size * block_size);
                 c.call = [=, g = bsr, o = c.out]() { return op->hessian_bsr(u, g.rowptr->data(), g.colidx->data(), o->data()); };
@@ -305,6 +314,7 @@ int main(int argc, char *argv[]) {
         } else {
             SFEM_ERROR("SFEM_BENCH_LAYOUT=%s\n", layout.c_str());
         }
+        if (element == "HEX64") b.space->set_semi_structured_basis(sfem::FunctionSpace::SemiStructuredBasis::HIGH_ORDER);
 
         // A smooth state with gradients of some percent, a direction without structure, small enough for the elements
         // to stay the right way round at every trial step.
@@ -312,7 +322,7 @@ int main(int argc, char *argv[]) {
         auto x     = sfem::create_host_buffer<real_t>(b.n), h = sfem::create_host_buffer<real_t>(b.n);
         auto xyz   = mesh->points()->data();
         const int    dim   = mesh->spatial_dimension();
-        const bool   quadratic = element == "TET10" || element == "TRI6" || element == "HEX27";
+        const bool   quadratic = element == "TET10" || element == "TRI6" || element == "HEX27" || element == "HEX64";
         const real_t small     = real_t(quadratic ? 0.02 : 0.05) / (resolution * std::max(level, 1));
 #pragma omp parallel for
         for (ptrdiff_t i = 0; i < mesh->n_nodes(); ++i) {
@@ -337,8 +347,8 @@ int main(int argc, char *argv[]) {
         };
         for (auto &r : requests) {
             const auto op = create(r);
-            // An operator holds its tangent in one format.
-            for (auto &f : r.functions) cases.push_back(b.make(is_stored(f) ? create(r) : op, r.name, f));
+            // An operator holds its tangent in one format, and its matrix is of the exact tangent or of the projected one.
+            for (auto &f : r.functions) cases.push_back(b.make(is_stored(f) || f == "bsr_psd" ? create(r) : op, r.name, f));
         }
 
         // The result of one call, against the first operator with the function, and the number of calls per round.

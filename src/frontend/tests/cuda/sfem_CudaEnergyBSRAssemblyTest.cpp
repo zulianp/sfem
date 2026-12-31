@@ -344,14 +344,15 @@ int test_neohookean_bsr_on_device() {
 }
 
 // PROTEUS_HEX64, a cubic Lagrange element per macro element of a level-3 mesh: its element matrix,
-// 192 x 192, is beyond a thread's stack on AMD GPUs, and the device assembles it a column at a time
-// with a block per element (sfem_cuda_TensorProductBSRHessian.cuh; on CUDA with
-// SFEM_TP_HESSIAN_ASSEMBLY=cooperative).
+// 192 x 192, is beyond a thread's stack on AMD GPUs, and the device assembles it a trial node at a time
+// with a block per element (sfem_cuda_TensorProductBSRHessian.cuh).
 int test_proteus_hex64_bsr_on_device() {
     auto hex64 = smesh::to_semistructured(3, Mesh::create_hex8_cube(Communicator::world(), 2, 2, 1, 0, 0, 0, 1, 1, 1), true, false);
-    SFEM_TEST_ASSERT(assemble_and_compare(hex64, "{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}", true) < sfem::test::tol(1e-12, 3e-6));
-    SFEM_TEST_ASSERT(
-            assemble_and_compare(hex64, "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}", true) < sfem::test::tol(1e-12, 3e-6));
+    for (const char *const yaml :
+         {"{type: SaintVenantKirchhoff, mu: 1, lmbda: 2}", "{type: ModifiedMooneyRivlin, c1: 0.3, c2: 0.05, kappa: 50}"}) {
+        SFEM_TEST_ASSERT(assemble_and_compare(hex64, yaml, true) < sfem::test::tol(1e-12, 3e-6));
+        SFEM_TEST_ASSERT(assemble_and_compare(hex64, yaml, true, true) < sfem::test::tol(1e-10, 7e-6));
+    }
     return SFEM_TEST_SUCCESS;
 }
 

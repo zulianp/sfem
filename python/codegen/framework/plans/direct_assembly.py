@@ -449,7 +449,7 @@ def block_diagonal_admits(
 
 
 def block_assembly_admits(
-    form, dim, n_nodes, n_qp, formats, *, on_device, tensor_product, tensor_product_geometry, affine, projected
+    form, dim, n_nodes, n_qp, formats, *, on_device, tensor_product, tensor_product_geometry, affine
 ):
     """Whether the device assembles the element's BSR a block of threads per element, a thread per
     point (at most 128), rather than a thread per element holding the element matrix: where that
@@ -459,7 +459,6 @@ def block_assembly_admits(
         and form_reads_current(form, default=True)
         and tensor_product_geometry
         and not affine
-        and not projected
         and tuple(formats) == ("bsr",)
         and n_qp <= 128
         and (form_n_field_components(form, dim) * n_nodes) ** 2 * 8 > PER_THREAD_ELEMENT_MATRIX_BYTES
