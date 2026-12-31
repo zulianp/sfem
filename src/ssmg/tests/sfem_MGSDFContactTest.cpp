@@ -471,7 +471,8 @@ static int run_ssmgc_on_ss_mesh(const std::shared_ptr<sfem::Mesh>               
                                 const char                                        *op_name  = "LinearElasticity",
                                 const char                                        *out_dir  = nullptr,
                                 std::vector<real_t>                               *solution = nullptr,
-                                const sfem::ExecutionSpace                         es       = sfem::EXECUTION_SPACE_HOST) {
+                                const sfem::ExecutionSpace                         es       = sfem::EXECUTION_SPACE_HOST,
+                                const bool                                         levels   = true) {
     SFEM_TEST_ASSERT(ss != nullptr);
     SFEM_TEST_ASSERT(!contact_sides.empty());
     auto comm = ss->comm();
@@ -525,7 +526,12 @@ static int run_ssmgc_on_ss_mesh(const std::shared_ptr<sfem::Mesh>               
     contact_conds->init();
     f->apply_constraints(x->data());
 
-    auto solver = sfem::create_ssmgc(f, contact_conds, nullptr);
+    std::shared_ptr<sfem::Operator<real_t>> solver;
+    if (levels) {
+        solver = sfem::create_ssmgc(f, contact_conds, nullptr);
+    } else {
+        solver = sfem::create_shifted_penalty(f, contact_conds, nullptr);
+    }
     SFEM_TEST_ASSERT(solver != nullptr);
     SFEM_TEST_ASSERT(solver->apply(rhs->data(), x->data()) == SFEM_SUCCESS);
     if (es != sfem::EXECUTION_SPACE_HOST) {
@@ -602,8 +608,9 @@ int test_checkerboard_hex_ssmgc() {
     return run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05));
 }
 
-// The device (SFEM_EXECUTION_SPACE=device) against the host: every coarse level is a derefine of the operator.
-int test_checkerboard_hex_ssmgc_device_vs_host() {
+// The device (SFEM_EXECUTION_SPACE=device) against the host, by create_ssmgc, whose coarse levels are all a derefine of the
+// operator, or, without levels, by create_shifted_penalty.
+int device_vs_host(const bool levels) {
     if (EnvOptions::read().execution_space != sfem::EXECUTION_SPACE_DEVICE) return SFEM_TEST_SKIPPED;
     auto hex = sfem::Mesh::create_hex8_checkerboard_cube(sfem::Communicator::self(), 2, 2, 2);
     auto ss  = smesh::to_semistructured(4, hex, true, false);
@@ -619,19 +626,25 @@ int test_checkerboard_hex_ssmgc_device_vs_host() {
                 return radius - sqrt(dx * dx + dy * dy + dz * dz);
             });
     std::vector<real_t> host, device;
-    SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "LinearElasticity", nullptr, &host) ==
-                     SFEM_TEST_SUCCESS);
-    SFEM_TEST_ASSERT(run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "LinearElasticity", nullptr,
-                                          &device, sfem::EXECUTION_SPACE_DEVICE) == SFEM_TEST_SUCCESS);
+    for (auto *const u : {&host, &device}) {
+        const auto es = u == &host ? sfem::EXECUTION_SPACE_HOST : sfem::EXECUTION_SPACE_DEVICE;
+        SFEM_TEST_ASSERT(
+                run_ssmgc_on_ss_mesh(ss, 3, contact_ss, sdf, real_t(-0.05), "LinearElasticity", nullptr, u, es, levels) ==
+                SFEM_TEST_SUCCESS);
+    }
     real_t worst = 0, scale = 0;
     for (size_t i = 0; i < host.size(); ++i) {
         worst = std::max(worst, std::abs(host[i] - device[i]));
         scale = std::max(scale, std::abs(host[i]));
     }
-    printf("  SSMGC, level 4: device against host %.3g (max |u| %g)\n", (double)(worst / scale), (double)scale);
+    printf("  level 4: device against host %.3g (max |u| %g)\n", (double)(worst / scale), (double)scale);
     SFEM_TEST_ASSERT(worst <= 1e-5 * scale);
     return SFEM_TEST_SUCCESS;
 }
+
+int test_checkerboard_hex_ssmgc_device_vs_host() { return device_vs_host(true); }
+
+int test_checkerboard_hex_shifted_penalty_device_vs_host() { return device_vs_host(false); }
 
 int test_tet_ssmgc() {
     auto tet = sfem::Mesh::create_tet4_cube(sfem::Communicator::world(), 2, 2, 2);
@@ -761,6 +774,7 @@ int main(int argc, char *argv[]) {
     if (!smesh::Env::read("SFEM_MGSDF_CONTACT_ONLY", int(0))) {
         SFEM_RUN_TEST(test_checkerboard_hex_ssmgc);
         SFEM_RUN_TEST(test_checkerboard_hex_ssmgc_device_vs_host);
+        SFEM_RUN_TEST(test_checkerboard_hex_shifted_penalty_device_vs_host);
         SFEM_RUN_TEST(test_tet_ssmgc);
         SFEM_RUN_TEST(test_hex8_tet4_ssmgc);
         SFEM_RUN_TEST(test_quad2d_ssmgc);

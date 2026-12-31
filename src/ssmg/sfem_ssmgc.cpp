@@ -212,9 +212,17 @@ namespace sfem {
 
         auto linear_op = sfem::create_linear_operator(op_type::MATRIX_FREE, f, nullptr, es);
         sp->set_op(linear_op);
-        sp->default_init();
+#ifdef SFEM_ENABLE_CUDA
+        if (es == EXECUTION_SPACE_DEVICE) {
+            sp->blas = GPUBLAS<real_t>::create();
+            GPUShiftedPenaltyKernels<real_t>::build(sp->impl);
+        } else
+#endif
+        {
+            sp->default_init();
+        }
 
-        sp->set_atol(1e-12);
+        sp->set_atol(by_precision<real_t>(1e-12, 1e-6));
         sp->set_max_it(20);
         sp->set_max_inner_it(30);
         sp->set_damping(1);
