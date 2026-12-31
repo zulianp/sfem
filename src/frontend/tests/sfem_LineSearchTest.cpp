@@ -90,10 +90,17 @@ int test_ascent_direction_fails() {
     return SFEM_TEST_SUCCESS;
 }
 
-// A predicted decrease below the merit's rounding is convergence, not failure.
+// A predicted decrease below the merit's rounding is convergence, not failure: relative to the first search of the
+// solve. Small in itself it says nothing, the merit has units.
 int test_at_resolution() {
-    Parabola m(1e-16, true);
-    SFEM_TEST_ASSERT(search(m).status == sfem::LineSearchResult::Status::AT_RESOLUTION);
+    sfem::LineSearch ls;
+    Parabola         first(1, true), last(1e-16, true);
+    SFEM_TEST_ASSERT(
+            ls.search(first, nullptr, nullptr, first.at(nullptr, nullptr), first.slope(nullptr, nullptr, nullptr, 0)).alpha > 0);
+    SFEM_TEST_ASSERT(
+            ls.search(last, nullptr, nullptr, last.at(nullptr, nullptr), last.slope(nullptr, nullptr, nullptr, 0)).status ==
+            sfem::LineSearchResult::Status::AT_RESOLUTION);
+    SFEM_TEST_ASSERT(search(last).status == sfem::LineSearchResult::Status::NO_DECREASE);
     return SFEM_TEST_SUCCESS;
 }
 
@@ -206,7 +213,7 @@ int test_nonmonotone_reference() {
 
 namespace {
     // Near the solution: every trial at `value`, a little above m0 = 0.05 as rounding leaves it, and
-    // a slope set relative to the merit's resolution, 64 eps max(|m0|, 1).
+    // a slope set relative to the merit's resolution, 64 eps |m0|.
     class Flat final : public sfem::Merit {
     public:
         Flat(const real_t slope, const real_t value) : slope_(slope), value_(value) {}
@@ -221,7 +228,7 @@ namespace {
 
         static constexpr real_t m0         = real_t(0.05);
         static constexpr real_t eps        = std::numeric_limits<real_t>::epsilon();
-        static constexpr real_t resolution = 64 * eps;
+        static constexpr real_t resolution = 64 * eps * m0;
 
     private:
         real_t slope_, value_;

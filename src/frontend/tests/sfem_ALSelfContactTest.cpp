@@ -782,6 +782,57 @@ int test_twisting_sheet_folds_without_crossing() {
     return SFEM_TEST_SUCCESS;
 }
 
+// The same sheet in other units: moduli, density and tolerance times 2^-40 (2^-20 in float32) change no digit but the
+// exponents, so the steps and their Newton iterations stay the same. Twisted to 3 rad, for line searches that end by what
+// is rounding of the energy. On one thread: the sums' order is then the same too.
+int test_twisting_sheet_in_other_units() {
+#ifdef _OPENMP
+    const int threads = omp_get_max_threads();
+    omp_set_num_threads(1);
+#endif
+    const auto dir  = temp_dir("sfem_al_self_units_");
+    const auto mesh = write_sheet(dir);
+    SFEM_TEST_ASSERT(!mesh.empty());
+    std::vector<double> newton[2];
+    for (int scaled = 0; scaled < 2; ++scaled) {
+        const double      f     = scaled ? std::ldexp(1.0, sizeof(real_t) == 4 ? -20 : -40) : 1;
+        const std::string csv   = dir + "/history.csv";
+        const auto        twist = [](const std::string &side, const int angle) {
+            return "{type: rotation, sideset: " + side + ", axis: y, center: [0, 0, 0], angle: " + std::to_string(angle) +
+                   ", hold_axial: true, profile: {type: linear_ramp, start_time: 0, end_time: 0.6}}";
+        };
+        const auto in = [&](const char *const key, const double value) {
+            char text[128];
+            std::snprintf(text, sizeof(text), "%s=%.17g", key, value * f);
+            return std::string(text);
+        };
+        auto pg = assemble_twist(mesh,
+                                 {in("material.mu", 38461.53846153846),
+                                  in("material.lmbda", 57692.30769230769),
+                                  in("material.eta_s", 1),
+                                  in("material.eta_b", 1.6666666666666667),
+                                  in("dynamics.density", 20),
+                                  in("contact.al_self.tol", sizeof(real_t) == 4 ? 5e-2 : 1e-3),
+                                  "time.dt=0.04",
+                                  "constraints=[" + twist("pos", -3) + ", " + twist("neg", 3) + "]",
+                                  "output.history_csv=" + csv});
+        SFEM_TEST_ASSERT(pg != nullptr);
+        SFEM_TEST_ASSERT(pg->run() == SFEM_SUCCESS);
+        double sum = 0;
+        for (auto &row : sfem::test::read_history(csv)) {
+            newton[scaled].push_back(row["newton"]);
+            sum += row["newton"];
+        }
+        printf("  times %g: %zu rows, %g Newton iterations\n", f, newton[scaled].size(), sum);
+    }
+#ifdef _OPENMP
+    omp_set_num_threads(threads);
+#endif
+    SFEM_TEST_ASSERT(newton[0] == newton[1]);
+    std::filesystem::remove_all(dir);
+    return SFEM_TEST_SUCCESS;
+}
+
 // The HEX8 sheet folds the same way: vertex-quad and edge-edge pairs on its quad skin, every step
 // converges, no edge crosses a bilinear face and no element inverts (at its corners and centre). One
 // layer of trilinear hexes is stiffer in bending than the tets (it locks), so it is twisted further
@@ -1201,6 +1252,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_hex8_min_det_jacobian);
     SFEM_RUN_TEST(test_hex8_inverted_at_gauss_points);
     SFEM_RUN_TEST(test_twisting_sheet_folds_without_crossing);
+    SFEM_RUN_TEST(test_twisting_sheet_in_other_units);
     SFEM_RUN_TEST(test_hex8_sheet_folds_without_crossing);
     SFEM_RUN_TEST(test_faces_starting_within_the_witness_do_not_stall);
     SFEM_RUN_TEST(test_material_without_projection_cuts_the_step);

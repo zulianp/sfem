@@ -1155,7 +1155,7 @@ namespace sfem {
             real_t* const xs = xtrial->data();
             const auto    L  = [&](const real_t* const z) { return bulk_value(z) + contact_energy(lin, mu, x0, z); };
 
-            real_t E0 = L(y);
+            real_t E0 = L(y), scale = 0;
             *gnorm    = INFINITY;
 
             bool projected  = false;
@@ -1189,16 +1189,15 @@ namespace sfem {
                     slope = dot(g->data(), pp);
                 }
 
+                scale = std::max({scale, std::abs(E0), std::abs(slope)});
+
                 real_t r = 1, E1 = INFINITY;
                 {
                     SFEM_TRACE_SCOPE("ALSelfContactSolver::line_search");
                     for (int ls = 0; ls < 40; ++ls) {
                         axpy_into(y, r, pp, xs);
                         E1 = L(xs);
-                        if (E1 <= E0 + real_t(1e-4) * r * slope ||
-                            (std::isfinite(E1) && std::abs(E1 - E0) <= AL_SMALL * std::max(real_t(1), std::abs(E0)))) {
-                            break;
-                        }
+                        if (al_takes_step(E0, E1, r, slope, scale)) break;
                         r /= 2;
                     }
                 }

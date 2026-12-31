@@ -95,6 +95,38 @@ int test_stops_at_the_resolution() {
     return SFEM_TEST_SUCCESS;
 }
 
+// In other units the same iterates: a merit small in itself is not below its rounding. At these stretches the line search
+// has steps to shorten.
+int test_independent_of_the_units() {
+    const real_t small = std::ldexp(real_t(1), sizeof(real_t) == 4 ? -30 : -70);
+    for (const real_t stretch : {real_t(1), real_t(1.5), real_t(5)}) {
+        int iterations[2];
+        for (const int k : {0, 1}) {
+            auto p = sfem::test::make_cube_problem(
+                    "NeoHookeanOgden", 3, stretch, sfem::EXECUTION_SPACE_HOST, false, k ? small : real_t(1));
+            sfem::LinearSolverOptions linear;
+            linear.rtol = real_t(1e-3);
+            linear.atol = 0;
+            sfem::NewtonOptions options;
+            options.atol = 0;
+            options.rtol = sfem::by_precision<real_t>(1e-8, 1e-4);
+            sfem::NewtonSolver newton(p.f, sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear), options);
+            const auto         report = newton.solve(sfem::StepContext(), p.x->data());
+            iterations[k]             = report.iterations;
+            printf("  stretch %g, mu %.1e: %s after %d iterations, |r| / |r_0| = %.1e\n",
+                   (double)stretch,
+                   k ? (double)small : 1.,
+                   sfem::to_string(report.status),
+                   report.iterations,
+                   double(report.final_measure / report.reference));
+            SFEM_TEST_ASSERT(report.status == sfem::NonlinearReport::Status::CONVERGED);
+        }
+        // Sums in another order can cost one or two.
+        SFEM_TEST_ASSERT(std::abs(iterations[0] - iterations[1]) <= 2);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // With exact inner solves, Newton's residual contracts quadratically near the solution. Judged on
 // the residual merit: at rtol 1e-12 the decrease of the energy falls below the energy's rounding.
 int test_neohookean_quadratic() {
@@ -271,6 +303,39 @@ int test_amg_on_indefinite_tangent() {
         SFEM_TEST_ASSERT(solve.negative_curvature || status == SFEM_SUCCESS);
         SFEM_TEST_ASSERT(step->met_negative_curvature() == solve.negative_curvature);
         SFEM_TEST_ASSERT(step->amg_setups() == solve.setups);
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
+// The solve repeated on the projected tangent, which has no negative curvature, takes the levels again.
+int test_amg_on_projected_tangent() {
+    auto                      p = sfem::test::make_cube_problem("NeoHookeanOgden", 12, real_t(0));
+    const ptrdiff_t           n = p.fs->n_dofs();
+    sfem::LinearSolverOptions linear;
+    linear.preconditioner = "amg";
+    linear.rtol           = sfem::by_precision<real_t>(1e-6, 1e-4);
+    linear.max_it         = 1000;
+    auto step             = sfem::UnconstrainedStep::create(p.f, sfem::EXECUTION_SPACE_HOST, linear);
+    SFEM_TEST_ASSERT(step != nullptr);
+
+    auto pressed = sfem::create_host_buffer<real_t>(n), r = sfem::create_host_buffer<real_t>(n),
+         dx = sfem::create_host_buffer<real_t>(n);
+    for (ptrdiff_t i = 0; i < n / 3; ++i) pressed->data()[i * 3] = real_t(-2. / 3) * p.fs->points()->data()[0][i];
+    for (ptrdiff_t i = 0; i < n; ++i) r->data()[i] = 1 + std::sin(real_t(0.01) * i) / 2;
+    p.f->apply_zero_constraints(r->data());
+    for (const bool projected : {false, true}) {
+        step->set_tangent_projection(projected);
+        std::fill(dx->data(), dx->data() + n, real_t(0));
+        SFEM_TEST_ASSERT(step->linearize(pressed->data(), r->data()) == SFEM_SUCCESS);
+        const int status = step->solve(pressed->data(), r->data(), dx->data());
+        printf("  %s: %d iterations, negative curvature %d, levels built %d times\n",
+               projected ? "projected" : "exact",
+               step->iterations(),
+               step->met_negative_curvature(),
+               step->amg_setups());
+        SFEM_TEST_ASSERT(step->met_negative_curvature() == !projected);
+        SFEM_TEST_ASSERT(step->amg_setups() == (projected ? 2 : 1));
+        SFEM_TEST_ASSERT(!projected || (status == SFEM_SUCCESS && step->iterations() < 60));
     }
     return SFEM_TEST_SUCCESS;
 }
@@ -972,6 +1037,39 @@ int test_below_alpha_last_fixed_iteration() {
     return SFEM_TEST_SUCCESS;
 }
 
+// As above where CG meets negative curvature, or the line search finds no decrease: nothing is left to repeat, and
+// the step is taken or has failed. Reported done, the state would be the one Newton began with.
+int test_fails_or_steps_on_the_last_fixed_iteration() {
+    for (const bool decreases : {true, false}) {
+        auto p           = sfem::test::make_cube_problem("NeoHookeanOgden", 2, real_t(0.1));
+        auto step        = std::make_shared<ScriptedStep>(p.fs->n_dofs());
+        auto merit       = std::make_shared<ScriptedMerit>();
+        merit->values    = {1};
+        merit->trials    = {decreases ? real_t(0) : real_t(2)};
+        step->own_merit  = merit;
+        step->direction  = -1e-3;
+        step->indefinite = {decreases};
+        sfem::NewtonOptions options;
+        options.tangent_projection = sfem::TangentProjection::ON_FAILURE;
+        options.max_it             = 1;
+        options.fixed_iterations   = true;
+
+        sfem::NewtonSolver  newton(p.f, step, options);
+        std::vector<real_t> measures;
+        newton.add_monitor([&](const sfem::NewtonIteration &it) { measures.push_back(it.measure.value); });
+        const auto report = newton.solve(sfem::StepContext(), p.x->data());
+        printf("  %s after %d iterations, %d projections\n",
+               sfem::to_string(report.status),
+               report.iterations,
+               report.projections);
+        SFEM_TEST_ASSERT(report.projections == 0);
+        SFEM_TEST_ASSERT(report.status == (decreases ? sfem::NonlinearReport::Status::ITERATIONS_DONE
+                                                     : sfem::NonlinearReport::Status::LINE_SEARCH_FAILED));
+        SFEM_TEST_ASSERT(!decreases || (measures.size() == 2 && measures[1] < measures[0]));
+    }
+    return SFEM_TEST_SUCCESS;
+}
+
 // The iteration repeated after a discarded step (project_below_alpha) does not push its iterate's
 // merit into the nonmonotone window again: a second copy would push out the older, larger merit
 // that the repeated iteration's step needs as its reference. A scripted merit, a window of two,
@@ -1252,9 +1350,11 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_linear_one_iteration);
     SFEM_RUN_TEST(test_neohookean_quadratic);
     SFEM_RUN_TEST(test_stops_at_the_resolution);
+    SFEM_RUN_TEST(test_independent_of_the_units);
     SFEM_RUN_TEST(test_block_jacobi);
     SFEM_RUN_TEST(test_amg);
     SFEM_RUN_TEST(test_amg_on_indefinite_tangent);
+    SFEM_RUN_TEST(test_amg_on_projected_tangent);
     SFEM_RUN_TEST(test_amg_levels_built_anew);
     SFEM_RUN_TEST(test_amg_tangent_out_of_bounds);
     SFEM_RUN_TEST(test_default_preconditioner);
@@ -1266,6 +1366,7 @@ int main(int argc, char *argv[]) {
     SFEM_RUN_TEST(test_projects_below_alpha);
     SFEM_RUN_TEST(test_takes_the_tangent_back);
     SFEM_RUN_TEST(test_below_alpha_last_fixed_iteration);
+    SFEM_RUN_TEST(test_fails_or_steps_on_the_last_fixed_iteration);
     SFEM_RUN_TEST(test_discarded_step_keeps_window);
     SFEM_RUN_TEST(test_no_decrease_keeps_window);
     SFEM_RUN_TEST(test_correction_below_the_rounding);

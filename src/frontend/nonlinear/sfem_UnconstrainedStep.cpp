@@ -529,7 +529,10 @@ namespace sfem {
         return (impl_->tangent || stored) && impl_->f->tangent_projection_supported();
     }
 
-    void UnconstrainedStep::set_tangent_projection(const bool on) { impl_->f->set_tangent_projection(on); }
+    void UnconstrainedStep::set_tangent_projection(const bool on) {
+        impl_->f->set_tangent_projection(on);
+        if (on) impl_->indefinite = false;
+    }
 
     int UnconstrainedStep::begin_step(const StepContext &context) {
         // The levels keep the time scheme's weights they were built with: a tangent with others (BDF2 after

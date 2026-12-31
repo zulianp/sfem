@@ -28,6 +28,17 @@ namespace sfem {
     static constexpr real_t AL_STEP     = by_precision<real_t>(1e-14, 1e-7);
     static constexpr real_t AL_EPS      = std::numeric_limits<real_t>::epsilon();
 
+    /// Whether a line search takes the step r along a direction the energy falls by `slope` along: from E0 to E1 it falls
+    /// enough, or changes by less than its rounding, told by `scale`, the largest energy or slope of the solve so far (an
+    /// absolute number would take any step of a problem in units that make its energies small).
+    static SFEM_INLINE bool al_takes_step(const real_t E0,
+                                          const real_t E1,
+                                          const real_t r,
+                                          const real_t slope,
+                                          const real_t scale) {
+        return E1 <= E0 + real_t(1e-4) * r * slope || (std::isfinite(E1) && std::abs(E1 - E0) <= AL_SMALL * scale);
+    }
+
     /// x clamped to [0, 1]
     static SFEM_HOST_DEVICE SFEM_INLINE real_t al_clamp01(const real_t x) { return x < 0 ? real_t(0) : (x > 1 ? real_t(1) : x); }
 

@@ -87,14 +87,16 @@ namespace sfem {
             return search(merit, x, h, m0, slope, m0);
         }
 
-        /// The smallest decrease a merit of value `m0` can show: the rounding in evaluating it.
-        static real_t resolution(const real_t m0);
+        /// The smallest decrease a merit of value `m0` can show: the rounding in evaluating it, relative to m0 or, where
+        /// that is larger, to the merit and its predicted decrease in the first search. A LineSearch is made for one solve.
+        real_t resolution(const real_t m0) const;
 
         const LineSearchOptions &options() const { return options_; }
 
     private:
         LineSearchOptions   options_;
         std::vector<real_t> values_;
+        real_t              scale_{-1};  // max(|m0|, |slope|) of the first search
     };
 
 }  // namespace sfem
