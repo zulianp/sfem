@@ -503,7 +503,7 @@ int test_flux() {
         const double e =
                 error(COLUMN, {std::string("mesh.box.type=") + type}, [](double, double, double z) { return 5 + 0.75 * z; });
         if (root()) printf("%s flux, error %.1e\n", space.c_str(), e);
-        SFEM_TEST_ASSERT(e >= 0 && e < sfem::test::tol(1e-6, 5e-3));
+        SFEM_TEST_ASSERT(e >= 0 && e < sfem::test::tol(1e-6, 5e-5));
     }
     // On a refined mesh too, which the multigrid needs.
     for (const char *const type : {"HEX8", "TET4"}) {
@@ -514,7 +514,7 @@ int test_flux() {
                                     std::string("solver.linear.preconditioner=") + preconditioner},
                                    [](double, double, double z) { return 5 + 0.75 * z; });
             if (root()) printf("%s flux, error %.1e\n", space.c_str(), e);
-            SFEM_TEST_ASSERT(e >= 0 && e < sfem::test::tol(1e-6, 5e-3));
+            SFEM_TEST_ASSERT(e >= 0 && e < sfem::test::tol(1e-6, 5e-5));
         }
     }
     return SFEM_TEST_SUCCESS;
